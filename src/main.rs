@@ -22,6 +22,11 @@ struct Config {
     db_path: String,
     api_token: String,
     summon_optical: bool,
+    /// Webhook notifikasi opsional (Telegram/WA relay). Kosong = mati,
+    /// tidak mengirim ke mana pun.
+    notify_webhook_url: String,
+    notify_offline_minutes: i64,
+    refresh_interval_min: i64,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -53,6 +58,11 @@ fn main() {
         db_path: env_or("ACS_DB", "gobesnet-acs.db"),
         api_token: std::env::var("ACS_API_TOKEN").unwrap_or_default(),
         summon_optical: env_or("ACS_SUMMON_OPTICAL", "1") != "0",
+        notify_webhook_url: env_or("ACS_NOTIFY_WEBHOOK_URL", ""),
+        notify_offline_minutes: env_or("ACS_NOTIFY_OFFLINE_MINUTES", "30")
+            .parse().unwrap_or(30),
+        refresh_interval_min: env_or("ACS_REFRESH_INTERVAL_MIN", "60")
+            .parse().unwrap_or(60),
     };
 
     if args.len() > 1 && args[1] == "create-user" {
@@ -94,6 +104,22 @@ fn main() {
         cfg.cwmp_port, cfg.api_port, cfg.db_path
     );
 
+    if !cfg.notify_webhook_url.is_empty() {
+        let st = state.clone();
+        std::thread::spawn(move || notify_loop(st));
+        println!("Notifikasi webhook aktif (offline >= {} menit / RX kritis).",
+                 cfg.notify_offline_minutes);
+    }
+    if cfg.refresh_interval_min > 0 {
+        let st = state.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            // Bertahap maks 20 modem/menit agar STB dan modem tidak terbebani.
+            st.db.queue_periodic_refresh(st.cfg.refresh_interval_min, 20);
+        });
+        println!("Refresh data modem berkala tiap {} menit (bertahap).",
+                 cfg.refresh_interval_min);
+    }
     let st = state.clone();
     std::thread::spawn(move || serve(cwmp_listener, st, handle_cwmp));
     serve(api_listener, state, handle_api);
@@ -128,6 +154,7 @@ struct Response {
     status: u16,
     content_type: String,
     body: String,
+    body_bytes: Option<Vec<u8>>,
     extra_headers: Vec<(String, String)>,
 }
 
@@ -137,6 +164,7 @@ impl Response {
             status,
             content_type: "text/plain; charset=utf-8".into(),
             body: body.to_string(),
+            body_bytes: None,
             extra_headers: vec![],
         }
     }
@@ -145,6 +173,7 @@ impl Response {
             status,
             content_type: "application/json".into(),
             body: v.to_string(),
+            body_bytes: None,
             extra_headers: vec![],
         }
     }
@@ -153,7 +182,20 @@ impl Response {
             status: 200,
             content_type: "text/xml; charset=utf-8".into(),
             body,
+            body_bytes: None,
             extra_headers: vec![],
+        }
+    }
+    fn download(content_type: &str, filename: &str, bytes: Vec<u8>) -> Response {
+        Response {
+            status: 200,
+            content_type: content_type.into(),
+            body: String::new(),
+            body_bytes: Some(bytes),
+            extra_headers: vec![(
+                "Content-Disposition".into(),
+                format!("attachment; filename=\"{}\"", filename),
+            )],
         }
     }
     fn no_content() -> Response {
@@ -161,6 +203,7 @@ impl Response {
             status: 204,
             content_type: "text/plain".into(),
             body: String::new(),
+            body_bytes: None,
             extra_headers: vec![],
         }
     }
@@ -244,14 +287,17 @@ where
         resp.status,
         reason,
         resp.content_type,
-        resp.body.len()
+        resp.body_bytes.as_ref().map(|b| b.len()).unwrap_or(resp.body.len())
     );
     for (k, v) in &resp.extra_headers {
         out.push_str(&format!("{}: {}\r\n", k, v));
     }
     out.push_str("\r\n");
-    out.push_str(&resp.body);
     stream.write_all(out.as_bytes())?;
+    match &resp.body_bytes {
+        Some(bytes) => stream.write_all(bytes)?,
+        None => stream.write_all(resp.body.as_bytes())?,
+    }
     stream.flush()
 }
 
@@ -451,14 +497,23 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
         "reboot" => cwmp::reboot(&rpc_id),
         "set_ssid" => {
             let ssid = payload["ssid"].as_str().unwrap_or("");
-            cwmp::set_parameter_values(&rpc_id, &[(profile.ssid_24.into(), ssid.into())])
+            let idx = payload["wlan_index"].as_i64().filter(|i| (1..=8).contains(i));
+            let path = match idx {
+                Some(i) => format!(
+                    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i),
+                None => profile.ssid_24.to_string(),
+            };
+            cwmp::set_parameter_values(&rpc_id, &[(path, ssid.into())])
         }
         "set_wifi_password" => {
             let pw = payload["password"].as_str().unwrap_or("");
-            cwmp::set_parameter_values(
-                &rpc_id,
-                &[(profile.wifi_password_24.into(), pw.into())],
-            )
+            let idx = payload["wlan_index"].as_i64().filter(|i| (1..=8).contains(i));
+            let path = match idx {
+                Some(i) => format!(
+                    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.PreSharedKey.1.KeyPassphrase", i),
+                None => profile.wifi_password_24.to_string(),
+            };
+            cwmp::set_parameter_values(&rpc_id, &[(path, pw.into())])
         }
         "set_pppoe" => {
             let mut pairs = vec![(
@@ -510,6 +565,66 @@ fn authorized(state: &State, req: &Request) -> bool {
     auth::token_eq(given, &state.cfg.api_token)
 }
 
+/// Pesan notifikasi satu modem (teks untuk Telegram/WA webhook).
+fn notify_text(c: &Value) -> String {
+    let nama = c["name"].as_str().filter(|n| !n.is_empty())
+        .unwrap_or_else(|| c["serial"].as_str().unwrap_or("-"));
+    match c["kind"].as_str() {
+        Some("rx_kritis") => format!(
+            "ACS Gobes Net: RX kritis {} ({}) {} dB. Periksa redaman/ODP.",
+            nama, c["product_class"].as_str().unwrap_or("-"),
+            c["rx_power"].as_f64().map(|v| format!("{:.1}", v).replace('.', ","))
+                .unwrap_or_else(|| "-".into())),
+        _ => format!(
+            "ACS Gobes Net: modem {} ({}) offline {} menit.",
+            nama, c["product_class"].as_str().unwrap_or("-"),
+            c["offline_duration_sec"].as_i64().unwrap_or(0) / 60),
+    }
+}
+
+/// POST JSON {"text": ...} ke webhook http://. HTTPS belum didukung binary
+/// ramping ini (tanpa TLS): arahkan webhook ke relay lokal/LAN yang
+/// meneruskan ke Telegram/WA, atau kosongkan untuk mematikan.
+fn post_webhook(url: &str, text: &str) -> Result<(), String> {
+    let rest = url.strip_prefix("http://")
+        .ok_or_else(|| "webhook harus http:// (relay lokal untuk HTTPS)".to_string())?;
+    let (hostport, path) = match rest.split_once('/') {
+        Some((h, p)) => (h, format!("/{}", p)),
+        None => (rest, "/".to_string()),
+    };
+    let body = json!({"text": text}).to_string();
+    let mut stream = TcpStream::connect(hostport).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        path, hostport, body.len(), body);
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    if resp.starts_with("HTTP/1.1 2") || resp.starts_with("HTTP/1.0 2") {
+        Ok(())
+    } else {
+        Err(resp.lines().next().unwrap_or("webhook menolak").to_string())
+    }
+}
+
+/// Cek berkala modem offline lama / RX kritis, kirim webhook anti-spam
+/// (maks 1x per modem per jenis per 6 jam). Hanya jalan bila
+/// ACS_NOTIFY_WEBHOOK_URL diisi Imam.
+fn notify_loop(state: Arc<State>) {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        for c in state.db.notify_candidates(state.cfg.notify_offline_minutes, 6 * 3600) {
+            match post_webhook(&state.cfg.notify_webhook_url, &notify_text(&c)) {
+                Ok(()) => state.db.mark_notified(
+                    c["serial"].as_str().unwrap_or(""), c["kind"].as_str().unwrap_or("")),
+                Err(e) => eprintln!("Notifikasi webhook gagal: {}", e),
+            }
+        }
+    }
+}
+
 fn handle_api(state: &State, req: &Request) -> Response {
     if req.method == "GET" && (req.path == "/" || req.path == "/panel") {
         let mut resp = Response::text(200, panel::PANEL_HTML);
@@ -538,6 +653,61 @@ fn handle_api(state: &State, req: &Request) -> Response {
     if req.method == "GET" && req.path == "/api/devices" {
         let q = query_param(&req.query, "q");
         return Response::json(200, &Value::Array(state.db.list_devices(&q)));
+    }
+    if req.method == "GET" && req.path == "/api/area-summary" {
+        return Response::json(200, &Value::Array(state.db.area_summary()));
+    }
+    if req.method == "GET" && req.path == "/api/daily-report" {
+        return Response::json(200, &state.db.daily_report());
+    }
+    if req.method == "GET" && req.path == "/api/firmware-summary" {
+        return Response::json(200, &Value::Array(state.db.firmware_summary()));
+    }
+    if req.method == "POST" && req.path == "/api/summon-incomplete" {
+        let made = state.db.summon_incomplete(&actor);
+        state.db.audit(&actor, "summon_incomplete", "", &format!("{} modem", made));
+        return Response::json(201, &json!({"ok": true, "queued": made}));
+    }
+    if req.method == "GET" && req.path == "/api/tasks" {
+        let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
+        return Response::json(200, &Value::Array(state.db.tasks_global(limit)));
+    }
+    if req.method == "GET" && req.path == "/api/export.csv" {
+        let esc = |v: &Value| {
+            let t = match v {
+                Value::Null => String::new(),
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            format!("\"{}\"", t.replace('"', "\"\""))
+        };
+        let mut csv = String::from(
+            "serial,model,nama,pppoe,status,rx_db,ssid_rumahan_24,ssid_rumahan_5,ssid_voucher_24,ssid_voucher_5,device_wifi,terakhir_inform\r\n");
+        for d in state.db.list_devices("") {
+            let ssids = d["ssids"].as_array().cloned().unwrap_or_default();
+            let ssid_at = |i: usize| ssids.get(i)
+                .map(|x| x["ssid"].clone()).unwrap_or(Value::Null);
+            csv.push_str(&[
+                esc(&d["serial"]), esc(&d["product_class"]), esc(&d["name"]),
+                esc(&d["pppoe_username"]),
+                esc(&json!(if d["online"].as_bool() == Some(true) { "online" } else { "offline" })),
+                esc(&d["rx_power"]), esc(&ssid_at(0)), esc(&ssid_at(1)),
+                esc(&ssid_at(2)), esc(&ssid_at(3)),
+                esc(&d["wifi_clients_total"]), esc(&d["last_inform"]),
+            ].join(","));
+            csv.push_str("\r\n");
+        }
+        state.db.audit(&actor, "export_csv", "", "");
+        return Response::download("text/csv; charset=utf-8", "acs-gobesnet-modem.csv", csv.into_bytes());
+    }
+    if req.method == "GET" && req.path == "/api/backup.db" {
+        return match state.db.backup_bytes() {
+            Some(bytes) => {
+                state.db.audit(&actor, "backup_db", "", "");
+                Response::download("application/octet-stream", "gobesnet-acs-backup.db", bytes)
+            }
+            None => Response::json(500, &json!({"error": "backup gagal dibuat"})),
+        };
     }
     // /api/devices/{serial} dan /api/devices/{serial}/tasks
     let segments: Vec<&str> = req.path.trim_matches('/').split('/').collect();

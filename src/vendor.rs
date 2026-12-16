@@ -75,6 +75,8 @@ pub struct Profile {
     pub wan_ip: &'static str,
     pub mac_address: &'static str,
     pub ssid_24: &'static str,
+    /// Kompatibilitas kolom lama; 4 SSID kini dibaca per indeks 1..8.
+    #[allow(dead_code)]
     pub ssid_5: &'static str,
     pub wifi_password_24: &'static str,
     /// Jalur sandi WiFi alternatif dari kamus (X_HW/X_CMCC KeyPassphrase dll).
@@ -240,15 +242,58 @@ pub fn association_index(param: &str) -> Option<i64> {
     None
 }
 
+/// Label 4 SSID yang diaktifkan Imam di tiap modem, menurut URUTAN indeks
+/// WLAN yang terisi (bukan nomor indeks pasti — indeks per model belum
+/// terbukti). Urutan: 2,4 rumahan (IP LAN lokal router), 5 rumahan,
+/// 2,4 voucheran (IP pool MikroTik), 5 voucheran. Bila bukti modem asli
+/// menunjukkan urutan lain, cukup ubah urutan label di sini.
+pub const SSID_LABELS: [&str; 4] = [
+    "2,4 GHz Rumahan",
+    "5 GHz Rumahan",
+    "2,4 GHz Voucher",
+    "5 GHz Voucher",
+];
+
+/// Label SSID ke-`rank` (0-based) menurut urutan indeks yang terisi.
+pub fn ssid_label(rank: usize) -> String {
+    SSID_LABELS
+        .get(rank)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("SSID {}", rank + 1))
+}
+
+/// Indeks SSID dari jalur nama SSID:
+/// InternetGatewayDevice.LANDevice.1.WLANConfiguration.{1..8}.SSID dan
+/// Device.WiFi.SSID.{1..8}.SSID (TR-181).
+pub fn ssid_index(param: &str) -> Option<i64> {
+    let seg: Vec<&str> = param.split('.').collect();
+    if seg.last() != Some(&"SSID") {
+        return None;
+    }
+    for w in seg.windows(2) {
+        if w[0] == "WLANConfiguration" || (w[0] == "SSID" && seg.contains(&"WiFi")) {
+            if let Ok(i) = w[1].parse::<i64>() {
+                if (1..=8).contains(&i) {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
+}
+
 impl Profile {
     /// Jalur yang diminta saat Summon/refresh, mengikuti baca massal
     /// provision `default` lama (DeviceInfo, WLAN, WAN/PPPoE, VLAN, RX,
-    /// suhu) + jumlah asosiasi WiFi per SSID dari kamus.
+    /// suhu) + keempat SSID Imam: semua indeks WLANConfiguration 1..8
+    /// dibaca (nama SSID, jumlah asosiasi, subtree perangkat terhubung),
+    /// yang tampil hanya yang terisi — indeks pasti per model belum
+    /// terbukti, jadi tidak dikarang.
     /// Risiko: sebagian CPE me-fault seluruh GetParameterValues bila satu
     /// jalur tidak ada; jalur optik bisa dimatikan lewat ACS_SUMMON_OPTICAL=0
     /// sampai terbukti per model di modem asli.
-    pub fn summon_paths(&self, include_optical: bool) -> Vec<&'static str> {
-        let mut v = vec![
+    pub fn summon_paths(&self, include_optical: bool) -> Vec<String> {
+        let mut v: Vec<String> = [
             self.uptime,
             self.firmware,
             self.serial,
@@ -256,23 +301,28 @@ impl Profile {
             self.pppoe_status,
             self.wan_ip,
             self.mac_address,
-            self.ssid_24,
-            self.ssid_5,
             self.vlan_id,
             self.pon_mode,
             self.connection_request_url,
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for i in 1..=8 {
+            v.push(format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i));
+            v.push(format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i));
             // Subtree perangkat terhubung (nama parsial berakhir titik =
             // ambil seluruh isi tabel menurut TR-069).
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.",
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.AssociatedDevice.",
-            "InternetGatewayDevice.LANDevice.1.Hosts.Host.",
-        ];
+            v.push(format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i));
+        }
+        v.push("InternetGatewayDevice.LANDevice.1.Hosts.Host.".to_string());
         if include_optical {
-            v.push(self.rx_power);
-            v.push(self.tx_power);
-            v.push(self.temperature);
+            v.push(self.rx_power.to_string());
+            v.push(self.tx_power.to_string());
+            v.push(self.temperature.to_string());
         }
         v
     }
@@ -393,8 +443,32 @@ mod tests {
         let without = HUAWEI.summon_paths(false);
         assert_eq!(with.len(), without.len() + 3);
         assert!(without.iter().all(|p| !p.contains("Power")));
-        assert!(with.iter().any(|p| p.ends_with("WLANConfiguration.1.TotalAssociations")));
-        assert!(with.iter().any(|p| p.ends_with("WLANConfiguration.5.TotalAssociations")));
+        // Keempat SSID Imam: semua indeks WLAN 1..8 dibaca saat summon.
+        for i in 1..=8 {
+            assert!(with.iter().any(|p| p == &format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i)), "SSID {}", i);
+            assert!(with.iter().any(|p| p == &format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i)));
+            assert!(with.iter().any(|p| p == &format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)));
+        }
+    }
+
+    #[test]
+    fn ssid_index_and_labels() {
+        for i in 1..=8 {
+            assert_eq!(ssid_index(&format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i)), Some(i));
+            assert_eq!(ssid_index(&format!("Device.WiFi.SSID.{}.SSID", i)), Some(i));
+        }
+        assert_eq!(ssid_index(
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.9.SSID"), None);
+        assert_eq!(ssid_index(
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations"), None);
+        assert_eq!(ssid_label(0), "2,4 GHz Rumahan");
+        assert_eq!(ssid_label(1), "5 GHz Rumahan");
+        assert_eq!(ssid_label(2), "2,4 GHz Voucher");
+        assert_eq!(ssid_label(3), "5 GHz Voucher");
     }
 
     #[test]

@@ -65,12 +65,29 @@ berikutnya, jadi detailnya terisi sendiri tanpa perintah manual.
 
 ## Fungsi
 
-- **Monitoring modem**: online/offline, terakhir inform, RX/TX optik, suhu
-  transceiver, model/firmware/serial, WAN IP, username PPPoE, SSID
-  2,4/5 GHz, uptime, dan jumlah perangkat user yang terhubung per SSID.
-- **Remote router**: summon/refresh, reboot, ganti SSID, ganti sandi WiFi,
-  ganti username/sandi PPPoE, edit nama/tag, pasangkan modem ke pelanggan
-  Billing. Setiap tugas tercatat di audit log.
+- **Monitoring modem**: online/offline + offline sejak kapan, terakhir
+  inform, redaman/RX dalam dB berwarna (hijau/kuning/merah, perhatian
+  ≤ -27 dB, kritis ≤ -28 dB) + grafik riwayat RX 24 jam, TX/suhu,
+  model/firmware/serial, WAN IP, PPPoE, uptime modem + PPPoE.
+- **4 SSID per modem**: 2,4/5 GHz rumahan (IP LAN lokal router) dan
+  2,4/5 GHz voucheran (IP pool MikroTik), dibaca dari semua indeks WLAN
+  1–8, berlabel menurut urutan indeks terisi, lengkap jumlah device
+  terhubung per SSID dan daftar device (hostname/MAC/IP/SSID/sinyal).
+- **Panel**: filter Semua/Online/Offline/RX Kritis/Perhatian RX/Belum
+  Lengkap, urut RX terburuk, cari serial/nama/PPPoE/SSID/MAC langsung
+  saring, refresh otomatis 30 detik, mode terang/gelap tersimpan, token
+  cukup sekali masuk, banner dugaan gangguan area/OLT/listrik bila banyak
+  modem offline bergerombol, ringkasan per area/tag + firmware per model,
+  laporan harian, riwayat tugas per modem + global, export CSV, unduh
+  backup database, summon semua modem belum lengkap satu klik.
+- **Remote router**: summon manual (daftar + detail) dan otomatis,
+  refresh berkala bertahap (`ACS_REFRESH_INTERVAL_MIN`, bawaan 60 menit,
+  0=mati), reboot, ganti nama SSID + sandi WiFi per SSID, ganti
+  PPPoE, edit nama/tag/pairing Billing, deteksi modem ganti/pindah
+  (serial sama, PPPoE berubah) tercatat di detail + audit log.
+- **Notifikasi opsional** modem offline lama / RX kritis lewat webhook
+  Telegram/WA relay (`ACS_NOTIFY_WEBHOOK_URL`, kosong = mati, anti-spam
+  6 jam per modem). Webhook harus `http://` relay lokal/LAN.
 - **API internal untuk Billing** (port 7557, wajib header token
   `X-Api-Token`): statistik, daftar/detail modem, buat tugas remote.
 - **Panel admin sederhana** di port yang sama: statistik, daftar + cari
@@ -88,9 +105,12 @@ kecil di belakang layar; Billing wajah utamanya.
 
 ## Status (jujur)
 
-- ✅ Lulus uji lokal dengan simulator modem: 14/14 tes unit, 67/67
-  pemeriksaan end-to-end dalam 3 putaran, termasuk summon otomatis
-  modem baru tanpa perintah manual.
+- ✅ Lulus uji lokal dengan simulator modem: 17/17 tes unit (3x),
+  95/95 pemeriksaan end-to-end dalam 3 putaran, termasuk summon otomatis,
+  4 SSID berlabel, device terhubung, CSV/backup, laporan harian.
+- ✅ Modem asli sudah inform ke ACS ini di STB Imam (23 online dalam
+  4 menit pertama); kelengkapan data detail per model masih dibuktikan
+  bertahap dari panel.
 - ✅ Binary aarch64 untuk STB: ±1,6 MB; RAM saat uji simulator ±4,2 MB.
 - ⚠️ **Belum terbukti di modem asli.** Pemasangan pertama di STB adalah uji
   nyata pertama: pantau modem yang inform dan bandingkan RX/PPPoE/SSID
@@ -100,6 +120,13 @@ kecil di belakang layar; Billing wajah utamanya.
   daftar ini wajib dibuktikan per model di modem asli.
 - ⚠️ Sebagian jalur optik vendor bentuk utuhnya belum terbukti; ditandai di
   kode dan API, tidak dikarang.
+
+## Tahap berikutnya (belum dikerjakan, butuh langkah/izin Imam)
+
+1. Route Cloudflare untuk panel ACS (subdomain + tunnel).
+2. Update satu klik dari panel.
+3. Integrasi Billing live (ACS dihubungkan ke Billing yang sedang
+   melayani pembayaran asli) — hanya dengan izin spesifik + backup dulu.
 
 ## Alamat dan port
 
@@ -150,7 +177,7 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 ```
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
-SHA256: `f7faa2c5ef51a7b315a0c0b7e6d786a59e86eac97155305c62c89cdccd8ae025`.
+SHA256: `a8707bb51d408ca65e71e5b12a3e1fe5e1b5d3ae1c731d5872ce1cc5e690419e`.
 Arsip itu ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz` dan
 dipakai otomatis oleh `quick-install.sh` sesudah clone — lihat bagian
 [Cara Instal di STB](#-cara-instal-di-stb) di atas dan

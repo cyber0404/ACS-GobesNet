@@ -95,7 +95,7 @@ def main():
             check("online", dev.get("online") is True)
             check("suhu terbaca 41.0", dev.get("temperature") == 41.0, f"(dapat {dev.get('temperature')})")
             check("SSID terbaca", dev.get("ssid_24") == "GobesNet-Wifi")
-            check("jumlah perangkat WiFi = 5 (3+2)", dev.get("wifi_clients_total") == 5,
+            check("jumlah perangkat WiFi = 10 (3+1+2+4)", dev.get("wifi_clients_total") == 10,
                   f"(dapat {dev.get('wifi_clients_total')})")
             check("VLAN/mode PON/MAC terbaca",
                   dev.get("vlan_id") == "100" and dev.get("pon_mode") == "GPON"
@@ -125,16 +125,109 @@ def main():
             check("semua tugas berstatus done", len(done) >= 3 * round_no,
                   f"({len(done)} done)")
             check("asosiasi per SSID di detail",
-                  {a["wlan_index"]: a["count"] for a in detail.get("wifi_associations", [])} == {1: 3, 5: 2})
+                  {a["wlan_index"]: a["count"] for a in detail.get("wifi_associations", [])}
+                  == {1: 3, 2: 1, 5: 2, 6: 4})
+            check("4 SSID berlabel rumahan/voucher + device per SSID",
+                  [(x["label"], x["clients"]) for x in detail.get("ssids", [])] == [
+                      ("2,4 GHz Rumahan", 3), ("5 GHz Rumahan", 1),
+                      ("2,4 GHz Voucher", 2), ("5 GHz Voucher", 4)],
+                  f"(dapat {detail.get('ssids')})")
+            check("RX tampil dB koma desimal", dev.get("rx_display") == "-23,5 dB",
+                  f"(dapat {dev.get('rx_display')})")
+            conn = detail.get("connected_devices", [])
             check("daftar perangkat terhubung terparsing (belum terbukti modem asli)",
-                  len(detail.get("connected_devices", [])) == 2
-                  and detail.get("connected_devices_proven") is False)
-            check("panel terlayani", urllib.request.urlopen(API + "/", timeout=5).status == 200)
+                  len(conn) == 3 and detail.get("connected_devices_proven") is False)
+            check("device terhubung menyebut SSID + sinyal",
+                  any(c.get("hostname") == "hp-voucher"
+                      and c.get("ssid") == "GobesNet-Voucher"
+                      and c.get("ssid_label") == "2,4 GHz Voucher"
+                      and c.get("signal") == "-70" for c in conn),
+                  f"(dapat {conn})")
+            panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
+            check("panel terlayani + RX dB + Summon + token persisten",
+                  "dB" in panel and "Summon" in panel
+                  and "localStorage" in panel and "Keluar" in panel
+                  and "RX Kritis" in panel and "Belum Lengkap" in panel
+                  and "RX terburuk" in panel and "Export CSV" in panel
+                  and "Unduh backup DB" in panel and "Riwayat tugas" in panel
+                  and "pairing Billing" in panel
+                  and "setInterval(load, 30000)" in panel)
             auto = [t for t in detail.get("tasks", [])
                     if t["kind"] == "summon" and t["created_by"] == "acs-auto"]
             check("summon otomatis tepat satu, tidak dobel tiap inform",
                   len(auto) == 1 and auto[0]["status"] == "done",
                   f"({len(auto)} tugas acs-auto)")
+
+        # Fitur panel/API tambahan (filter di panel, data dari API ini)
+        status, found = api("GET", "/api/devices?q=GobesNet-Voucher")
+        check("cari SSID voucher ketemu", status == 200 and len(found) == 1)
+        status, found = api("GET", "/api/devices?q=AA:BB:CC:DD:EE:03")
+        check("cari MAC device terhubung ketemu", status == 200 and len(found) == 1)
+        status, _ = api("PATCH", f"/api/devices/{SERIAL}",
+                        {"name": "Pelanggan Uji", "tag": "RT015",
+                         "billing_customer_id": "BILL-001"})
+        status2, detail = api("GET", f"/api/devices/{SERIAL}")
+        check("edit nama/tag/pairing Billing tersimpan",
+              status == 200 and detail.get("name") == "Pelanggan Uji"
+              and detail.get("tag") == "RT015"
+              and detail.get("billing_customer_id") == "BILL-001")
+        status, found = api("GET", "/api/devices?q=Pelanggan%20Uji")
+        check("cari nama pelanggan ketemu", status == 200 and len(found) == 1)
+        status, tasks = api("GET", "/api/tasks?limit=100")
+        check("riwayat tugas global ada status+siapa+kapan",
+              status == 200 and len(tasks) >= 10
+              and all("status" in t and "created_by" in t and "created_at" in t for t in tasks))
+        check("flag belum lengkap + durasi offline di API",
+              detail.get("incomplete") is False
+              and detail.get("offline_duration_sec") == 0)
+        # set SSID per indeks (voucher = WLAN 5)
+        status, resp = api("POST", f"/api/devices/{SERIAL}/tasks",
+                           {"kind": "set_ssid", "ssid": "VoucherBaru", "wlan_index": 5})
+        out = simulator()
+        check("ganti nama SSID voucher per indeks dieksekusi",
+              status == 201 and "WLANConfiguration.5.SSID=VoucherBaru" in out)
+        # export CSV + backup DB (token wajib)
+        for path, needle in [("/api/export.csv", b"GobesNet-Voucher"),
+                             ("/api/backup.db", b"SQLite format 3")]:
+            req = urllib.request.Request(API + path, headers={"X-Api-Token": TOKEN})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                body = r.read()
+            check(f"unduh {path} berisi data", needle in body, f"({len(body)} byte)")
+            try:
+                req = urllib.request.Request(API + path, headers={"X-Api-Token": "salah"})
+                urllib.request.urlopen(req, timeout=5)
+                check(f"{path} tanpa token ditolak", False)
+            except urllib.error.HTTPError as e:
+                check(f"{path} tanpa token ditolak", e.code == 401)
+
+        status, stats = api("GET", "/api/stats")
+        check("stats perhatian RX + cluster offline",
+              status == 200 and "rx_attention" in stats and "offline_cluster" in stats)
+        status, fw = api("GET", "/api/firmware-summary")
+        check("ringkasan firmware per model",
+              status == 200 and any(r["product_class"] == "HG8145V5" for r in fw))
+        status, resp = api("POST", "/api/summon-incomplete", {})
+        check("summon semua belum lengkap (0, sudah lengkap)",
+              status == 201 and resp.get("queued") == 0)
+        status, detail = api("GET", f"/api/devices/{SERIAL}")
+        check("riwayat RX 24 jam tercatat",
+              len(detail.get("rx_history", [])) >= 1)
+        panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
+        check("panel putaran 2: banner/grafik/tema/firmware/summon massal",
+              all(x in panel for x in ["clusterBanner", "Riwayat RX 24 jam",
+                  "Mode terang/gelap", "Ringkasan firmware",
+                  "Summon semua belum lengkap", "Perhatian RX", "Uptime PPPoE"]))
+
+        status, area = api("GET", "/api/area-summary")
+        check("ringkasan per area/tag", status == 200
+              and any(a["tag"] == "RT015" and a["online"] == 1 for a in area))
+        status, report = api("GET", "/api/daily-report")
+        check("laporan harian API", status == 200
+              and "offline_lama" in report and "rx_kritis" in report
+              and len(report.get("modem_baru_24jam", [])) == 1)
+        panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
+        check("panel putaran 3: area/laporan harian",
+              "Ringkasan per area" in panel and "Laporan harian" in panel)
 
         # RAM proses server
         with open(f"/proc/{proc.pid}/status") as f:

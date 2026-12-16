@@ -94,6 +94,20 @@ impl Db {
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (serial, mac, hostname, ip)
              );
+             CREATE TABLE IF NOT EXISTS rx_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                serial TEXT NOT NULL,
+                rx_power REAL NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_rx_history_serial_time
+                ON rx_history(serial, created_at);
+             CREATE TABLE IF NOT EXISTS notifications (
+                serial TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                last_sent INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (serial, kind)
+             );
              CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT NOT NULL UNIQUE,
@@ -108,6 +122,7 @@ impl Db {
             ("device_serial", "TEXT"), ("mac_address", "TEXT"),
             ("vlan_id", "TEXT"), ("pon_mode", "TEXT"),
             ("access_type", "TEXT"), ("pppoe_uptime_sec", "INTEGER"),
+            ("pppoe_previous", "TEXT"), ("pppoe_changed_at", "INTEGER"),
         ] {
             let exists: bool = conn.query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1",
@@ -115,6 +130,14 @@ impl Db {
             if !exists {
                 let _ = conn.execute(&format!("ALTER TABLE devices ADD COLUMN {} {}", col, ty), []);
             }
+        }
+        // Nama SSID per indeks WLAN (4 SSID Imam) menumpang tabel asosiasi.
+        let has_ssid: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('wifi_associations') WHERE name='ssid'",
+            [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+        if !has_ssid {
+            let _ = conn.execute(
+                "ALTER TABLE wifi_associations ADD COLUMN ssid TEXT NOT NULL DEFAULT ''", []);
         }
         Ok(Db(Mutex::new(conn)))
     }
@@ -314,9 +337,14 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let like = format!("%{}%", query);
         let mut stmt = match conn.prepare(
-            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial)
+            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial),pppoe_previous,pppoe_changed_at
              FROM devices
-             WHERE ?1='' OR serial LIKE ?2 OR product_class LIKE ?2 OR pppoe_username LIKE ?2 OR ssid_24 LIKE ?2 OR name LIKE ?2 OR tag LIKE ?2
+             WHERE ?1='' OR serial LIKE ?2 OR product_class LIKE ?2 OR pppoe_username LIKE ?2
+                OR ssid_24 LIKE ?2 OR ssid_5 LIKE ?2 OR name LIKE ?2 OR tag LIKE ?2
+                OR mac_address LIKE ?2 OR billing_customer_id LIKE ?2 OR wan_ip LIKE ?2
+                OR EXISTS (SELECT 1 FROM wifi_associations w2 WHERE w2.serial=devices.serial AND w2.ssid LIKE ?2)
+                OR EXISTS (SELECT 1 FROM connected_devices c2 WHERE c2.serial=devices.serial
+                           AND (c2.mac LIKE ?2 OR c2.hostname LIKE ?2 OR c2.ip LIKE ?2))
              ORDER BY last_inform DESC LIMIT 500",
         ) {
             Ok(s) => s,
@@ -350,12 +378,39 @@ impl Db {
                 "access_type": r.get::<_, Option<String>>(22)?,
                 "pppoe_uptime_sec": r.get::<_, Option<i64>>(23)?,
                 "wifi_clients_total": r.get::<_, i64>(24)?,
+                "pppoe_previous": r.get::<_, Option<String>>(25)?,
+                "pppoe_changed_at": r.get::<_, Option<i64>>(26)?,
             }))
         });
-        match rows {
+        let mut devices: Vec<Value> = match rows {
             Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
-            Err(_) => vec![],
+            Err(_) => return vec![],
+        };
+        // Keempat SSID berlabel + total device terhubung per modem.
+        for dev in devices.iter_mut() {
+            let serial = dev["serial"].as_str().unwrap_or("").to_string();
+            dev["ssids"] = json!(ssids_for(&conn, &serial));
+            let connected: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM connected_devices WHERE serial=?1",
+                params![serial], |r| r.get(0)).unwrap_or(0);
+            dev["connected_total"] = json!(connected);
+            // Belum lengkap: data detail penting masih kosong.
+            dev["incomplete"] = json!(
+                dev["rx_power"].is_null() || dev["pppoe_username"].is_null()
+                || dev["ssids"].as_array().map(|a| a.is_empty()).unwrap_or(true));
+            let last = dev["last_inform"].as_i64().unwrap_or(0);
+            dev["offline_since"] = if dev["online"].as_bool() == Some(true) {
+                Value::Null
+            } else { json!(last) };
+            dev["offline_duration_sec"] = if dev["online"].as_bool() == Some(true) {
+                json!(0)
+            } else { json!((now_unix() - last).max(0)) };
+            dev["rx_display"] = match dev["rx_power"].as_f64() {
+                Some(v) => json!(format!("{} dB", format!("{:.1}", v).replace('.', ","))),
+                None => Value::Null,
+            };
         }
+        devices
     }
 
     pub fn device_detail(&self, serial: &str) -> Option<Value> {
@@ -396,16 +451,19 @@ impl Db {
         }
         let mut assoc_out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT wlan_index,count,source,updated_at FROM wifi_associations WHERE serial=?1 ORDER BY wlan_index",
+            "SELECT wlan_index,count,ssid,source,updated_at FROM wifi_associations WHERE serial=?1 ORDER BY wlan_index",
         ) {
             if let Ok(rows) = stmt.query_map(params![serial], |r| {
                 Ok(json!({"wlan_index": r.get::<_, i64>(0)?, "count": r.get::<_, i64>(1)?,
-                          "source": r.get::<_, String>(2)?, "updated_at": r.get::<_, i64>(3)?}))
+                          "ssid": r.get::<_, String>(2)?,
+                          "source": r.get::<_, String>(3)?, "updated_at": r.get::<_, i64>(4)?}))
             }) {
                 assoc_out = rows.flatten().collect();
             }
         }
         dev["wifi_associations"] = json!(assoc_out);
+        let ssids = ssids_for(&conn, serial);
+        dev["ssids"] = json!(ssids.clone());
         // Daftar per perangkat: struktur siap, jalur AssociatedDevice/Hosts
         // BELUM terbukti di modem asli (kamus lama hanya menghitung jumlah).
         let mut conn_out = Vec::new();
@@ -421,7 +479,28 @@ impl Db {
                 conn_out = rows.flatten().collect();
             }
         }
+        // Sebut nama + label SSID asal tiap device terhubung.
+        for c in conn_out.iter_mut() {
+            if let Some(idx) = c["ssid_index"].as_i64() {
+                if let Some(s) = ssids.iter().find(|s| s["wlan_index"].as_i64() == Some(idx)) {
+                    c["ssid"] = s["ssid"].clone();
+                    c["ssid_label"] = s["label"].clone();
+                }
+            }
+        }
         dev["connected_devices"] = json!(conn_out);
+        let mut rx_out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT rx_power,created_at FROM rx_history
+             WHERE serial=?1 AND created_at>=?2 ORDER BY created_at",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![serial, now_unix() - 86400], |r| {
+                Ok(json!({"rx_power": r.get::<_, f64>(0)?, "created_at": r.get::<_, i64>(1)?}))
+            }) {
+                rx_out = rows.flatten().collect();
+            }
+        }
+        dev["rx_history"] = json!(rx_out);
         dev["connected_devices_proven"] = json!(false);
         dev["params"] = json!(params_out);
         dev["tasks"] = json!(tasks_out);
@@ -485,8 +564,270 @@ impl Db {
                 r.get(0)
             })
             .unwrap_or(0);
+        let rx_attention: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM devices WHERE rx_power IS NOT NULL AND rx_power <= -27",
+            [], |r| r.get(0)).unwrap_or(0);
+        // Offline bergerombol: >=5 modem offline yang terakhir informnya
+        // berdekatan (rentang <=30 menit) -> dugaan gangguan area/OLT/listrik.
+        let mut offline_times: Vec<i64> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT last_inform FROM devices WHERE last_inform < ?1 ORDER BY last_inform",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![now_unix() - 900], |r| r.get::<_, i64>(0)) {
+                offline_times = rows.flatten().collect();
+            }
+        }
+        let mut cluster = 0i64;
+        for (i, t) in offline_times.iter().enumerate() {
+            let n = offline_times[i..].iter().take_while(|x| **x - t <= 1800).count() as i64;
+            cluster = cluster.max(n);
+        }
         json!({"total": total, "online": online, "offline": total - online,
-               "rx_critical": rx_critical, "tasks_open": pending})
+               "rx_critical": rx_critical, "rx_attention": rx_attention,
+               "offline_cluster": if cluster >= 5 { cluster } else { 0 },
+               "tasks_open": pending})
+    }
+
+    /// Riwayat tugas global (semua modem): berhasil/gagal, siapa, kapan.
+    pub fn tasks_global(&self, limit: i64) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT t.id,t.serial,t.kind,t.status,t.result,t.created_by,t.created_at,t.finished_at,
+                    COALESCE(d.name,''),COALESCE(d.product_class,'')
+             FROM tasks t LEFT JOIN devices d ON d.serial=t.serial
+             ORDER BY t.id DESC LIMIT ?1",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![limit.clamp(1, 500)], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?, "serial": r.get::<_, String>(1)?,
+                    "kind": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?,
+                    "result": r.get::<_, String>(4)?, "created_by": r.get::<_, String>(5)?,
+                    "created_at": r.get::<_, i64>(6)?,
+                    "finished_at": r.get::<_, Option<i64>>(7)?,
+                    "name": r.get::<_, String>(8)?, "product_class": r.get::<_, String>(9)?,
+                }))
+            }) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    /// Salinan database utuh (VACUUM INTO berkas sementara) untuk unduhan
+    /// backup dari panel. Token diperiksa pemanggil.
+    pub fn backup_bytes(&self) -> Option<Vec<u8>> {
+        let path = format!("{}/gobesnet-acs-backup-{}.db",
+            std::env::temp_dir().display(), now_unix());
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = self.0.lock().unwrap();
+            conn.execute("VACUUM INTO ?1", params![path]).ok()?;
+        }
+        let bytes = std::fs::read(&path).ok();
+        let _ = std::fs::remove_file(&path);
+        bytes
+    }
+
+    /// Ringkasan firmware per model.
+    pub fn firmware_summary(&self) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT product_class, COALESCE(firmware,'-'), COUNT(*) FROM devices
+             GROUP BY product_class, firmware ORDER BY product_class, COUNT(*) DESC",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({"product_class": r.get::<_, String>(0)?,
+                          "firmware": r.get::<_, String>(1)?,
+                          "count": r.get::<_, i64>(2)?}))
+            }) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    /// Antrekan summon untuk semua modem belum lengkap (satu klik panel).
+    /// Melewati yang sudah punya tugas summon/get terbuka.
+    pub fn summon_incomplete(&self, actor: &str) -> i64 {
+        let serials: Vec<String> = self.list_devices("").iter()
+            .filter(|d| d["incomplete"].as_bool() == Some(true))
+            .filter_map(|d| d["serial"].as_str().map(|s| s.to_string()))
+            .collect();
+        let mut made = 0;
+        for serial in serials {
+            let open: i64 = {
+                let conn = self.0.lock().unwrap();
+                conn.query_row(
+                    "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
+                     AND status IN ('pending','sent')",
+                    params![serial], |r| r.get(0)).unwrap_or(0)
+            };
+            if open == 0
+                && self.create_task(&serial, "summon",
+                    &json!({"kind": "summon", "bulk_incomplete": true}), actor).is_ok() {
+                made += 1;
+            }
+        }
+        made
+    }
+
+    /// Kandidat notifikasi: offline lama / RX kritis yang belum dikirimi
+    /// dalam masa anti-spam. Menandai terkirim dilakukan pemanggil sesudah
+    /// webhook benar-benar terkirim.
+    pub fn notify_candidates(&self, offline_minutes: i64, cooldown_sec: i64) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let now = now_unix();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT serial,name,product_class,last_inform,rx_power FROM devices",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?, r.get::<_, i64>(3)?,
+                    r.get::<_, Option<f64>>(4)?))
+            }) {
+                for (serial, name, model, last, rx) in rows.flatten() {
+                    let mut kinds = Vec::new();
+                    if now - last >= offline_minutes.max(1) * 60 {
+                        kinds.push("offline_lama");
+                    }
+                    if rx.map(|v| v <= -28.0).unwrap_or(false) {
+                        kinds.push("rx_kritis");
+                    }
+                    for kind in kinds {
+                        let last_sent: i64 = conn.query_row(
+                            "SELECT COALESCE(MAX(last_sent),0) FROM notifications
+                             WHERE serial=?1 AND kind=?2",
+                            params![serial, kind], |r| r.get(0)).unwrap_or(0);
+                        if now - last_sent >= cooldown_sec {
+                            out.push(json!({
+                                "serial": serial, "name": name, "product_class": model,
+                                "kind": kind, "last_inform": last, "rx_power": rx,
+                                "offline_duration_sec": (now - last).max(0),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn mark_notified(&self, serial: &str, kind: &str) {
+        if let Ok(conn) = self.0.lock() {
+            let _ = conn.execute(
+                "INSERT INTO notifications(serial,kind,last_sent) VALUES(?1,?2,?3)
+                 ON CONFLICT(serial,kind) DO UPDATE SET last_sent=excluded.last_sent",
+                params![serial, kind, now_unix()],
+            );
+        }
+    }
+
+    /// Ringkasan per area/tag: total, online, offline, RX kritis.
+    pub fn area_summary(&self) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT CASE WHEN tag='' THEN '(belum ditag)' ELSE tag END,
+                    COUNT(*),
+                    SUM(CASE WHEN last_inform>=?1 THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN rx_power IS NOT NULL AND rx_power<=-28 THEN 1 ELSE 0 END)
+             FROM devices GROUP BY tag ORDER BY tag",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![now_unix() - 900], |r| {
+                let total: i64 = r.get(1)?;
+                let online: i64 = r.get(2)?;
+                Ok(json!({"tag": r.get::<_, String>(0)?, "total": total,
+                          "online": online, "offline": total - online,
+                          "rx_critical": r.get::<_, i64>(3)?}))
+            }) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    /// Laporan harian ringkas untuk panel/Billing (tidak mengirim WA).
+    pub fn daily_report(&self) -> Value {
+        let now = now_unix();
+        let devices = self.list_devices("");
+        let brief = |d: &Value| json!({
+            "serial": d["serial"], "name": d["name"],
+            "product_class": d["product_class"], "tag": d["tag"],
+            "rx_power": d["rx_power"], "last_inform": d["last_inform"],
+            "offline_duration_sec": d["offline_duration_sec"],
+        });
+        let offline_lama: Vec<Value> = devices.iter()
+            .filter(|d| d["offline_duration_sec"].as_i64().unwrap_or(0) >= 3600)
+            .map(brief).collect();
+        let rx_kritis: Vec<Value> = devices.iter()
+            .filter(|d| d["rx_power"].as_f64().map(|v| v <= -28.0).unwrap_or(false))
+            .map(brief).collect();
+        let baru: Vec<Value> = {
+            let conn = self.0.lock().unwrap();
+            let mut out = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT serial,name,product_class,tag,rx_power,last_inform FROM devices
+                 WHERE created_at>=?1 ORDER BY created_at DESC",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![now - 86400], |r| {
+                    Ok(json!({"serial": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?,
+                              "product_class": r.get::<_, String>(2)?, "tag": r.get::<_, String>(3)?,
+                              "rx_power": r.get::<_, Option<f64>>(4)?,
+                              "last_inform": r.get::<_, i64>(5)?,
+                              "offline_duration_sec": 0}))
+                }) {
+                    out = rows.flatten().collect();
+                }
+            }
+            out
+        };
+        json!({
+            "generated_at": now,
+            "stats": self.stats(),
+            "offline_lama": offline_lama,
+            "rx_kritis": rx_kritis,
+            "modem_baru_24jam": baru,
+            "per_area": self.area_summary(),
+        })
+    }
+
+    /// Antrekan summon refresh berkala bertahap: modem online yang belum
+    /// di-summon dalam interval, maks `limit` per putaran, anti-dobel.
+    pub fn queue_periodic_refresh(&self, interval_min: i64, limit: i64) -> i64 {
+        if interval_min <= 0 {
+            return 0;
+        }
+        let now = now_unix();
+        let serials: Vec<String> = {
+            let conn = self.0.lock().unwrap();
+            let mut out = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT serial FROM devices
+                 WHERE last_inform>=?1
+                   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.serial=devices.serial
+                        AND t.kind IN ('summon','get')
+                        AND (t.status IN ('pending','sent') OR t.created_at>=?2))
+                 ORDER BY last_inform LIMIT ?3",
+            ) {
+                if let Ok(rows) = stmt.query_map(
+                    params![now - 900, now - interval_min * 60, limit.clamp(1, 100)],
+                    |r| r.get::<_, String>(0)) {
+                    out = rows.flatten().collect();
+                }
+            }
+            out
+        };
+        let mut made = 0;
+        for serial in serials {
+            if self.create_task(&serial, "summon",
+                &json!({"kind": "summon", "periodic_refresh": true}), "acs-refresh").is_ok() {
+                made += 1;
+            }
+        }
+        made
     }
 
     pub fn create_user(&self, username: &str, password: &str, role: &str) -> rusqlite::Result<()> {
@@ -500,6 +841,31 @@ impl Db {
         )?;
         Ok(())
     }
+}
+
+/// SSID terisi per modem, urut indeks WLAN, berlabel rumahan/voucher
+/// menurut urutan terisi (lihat vendor::SSID_LABELS) + jumlah device
+/// terhubung per SSID.
+fn ssids_for(conn: &Connection, serial: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT wlan_index,ssid,count FROM wifi_associations
+         WHERE serial=?1 AND ssid<>'' ORDER BY wlan_index",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![serial], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        }) {
+            for (rank, row) in rows.flatten().enumerate() {
+                out.push(json!({
+                    "wlan_index": row.0,
+                    "ssid": row.1,
+                    "label": crate::vendor::ssid_label(rank),
+                    "clients": row.2,
+                }));
+            }
+        }
+    }
+    out
 }
 
 pub fn is_secret_param(name: &str) -> bool {
@@ -523,6 +889,20 @@ fn apply_params_tx(
              ON CONFLICT(serial,name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
             params![serial, name, stored, now],
         )?;
+        // Nama SSID per indeks WLAN 1..8 (4 SSID Imam: rumahan/voucher
+        // 2,4+5 GHz). Yang kosong tidak disimpan agar label urutan hanya
+        // menghitung SSID yang benar-benar terisi.
+        if let Some(idx) = crate::vendor::ssid_index(name) {
+            if !value.trim().is_empty() {
+                tx.execute(
+                    "INSERT INTO wifi_associations(serial,wlan_index,count,ssid,source,updated_at)
+                     VALUES(?1,?2,0,?3,?4,?5)
+                     ON CONFLICT(serial,wlan_index) DO UPDATE SET
+                       ssid=excluded.ssid, updated_at=excluded.updated_at",
+                    params![serial, idx, value, name, now],
+                )?;
+            }
+        }
         // Jumlah asosiasi WiFi per SSID (kamus: TotalAssociations WLAN
         // 1/2/3/5, AssociatedDeviceNumberOfEntries).
         if let Some(idx) = crate::vendor::association_index(name) {
@@ -542,6 +922,21 @@ fn apply_params_tx(
                     if let Ok(v) = parse_optical(value) {
                         let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                         tx.execute(&sql, params![serial, v])?;
+                        if col == "rx_power" {
+                            // Sampel riwayat RX (grafik 24 jam), maks 1/menit
+                            // per modem agar tabel tetap ramping.
+                            let recent: i64 = tx.query_row(
+                                "SELECT COUNT(*) FROM rx_history WHERE serial=?1 AND created_at>=?2",
+                                params![serial, now - 60], |r| r.get(0)).unwrap_or(0);
+                            if recent == 0 {
+                                tx.execute(
+                                    "INSERT INTO rx_history(serial,rx_power,created_at) VALUES(?1,?2,?3)",
+                                    params![serial, v, now])?;
+                                tx.execute(
+                                    "DELETE FROM rx_history WHERE serial=?1 AND created_at<?2",
+                                    params![serial, now - 7 * 86400])?;
+                            }
+                        }
                     }
                 }
                 "uptime_sec" | "pppoe_uptime_sec" => {
@@ -551,6 +946,21 @@ fn apply_params_tx(
                     }
                 }
                 _ => {
+                    if col == "pppoe_username" && !value.trim().is_empty() {
+                        // Deteksi modem ganti/pindah: serial sama, PPPoE berubah.
+                        let old: Option<String> = tx.query_row(
+                            "SELECT pppoe_username FROM devices WHERE serial=?1",
+                            params![serial], |r| r.get(0)).ok().flatten();
+                        if let Some(old) = old.filter(|o| !o.is_empty() && o != value) {
+                            tx.execute(
+                                "UPDATE devices SET pppoe_previous=?2, pppoe_changed_at=?3 WHERE serial=?1",
+                                params![serial, old, now])?;
+                            tx.execute(
+                                "INSERT INTO audit_log(actor,action,serial,detail,created_at)
+                                 VALUES('acs','pppoe_changed',?1,?2,?3)",
+                                params![serial, format!("PPPoE berubah dari {} ke {}", old, value), now])?;
+                        }
+                    }
                     let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                     tx.execute(&sql, params![serial, value])?;
                 }
@@ -611,7 +1021,8 @@ fn apply_connected_devices_tx(
             "HostName" | "Hostname" | "AssociatedDeviceHostname" => e.1 = value.clone(),
             "IPAddress" | "AssociatedDeviceIPAddress" => e.2 = value.clone(),
             "InterfaceType" | "Interface" => e.3 = value.clone(),
-            "SignalStrength" | "RSSI" | "X_HW_RSSI" => e.5 = value.clone(),
+            "SignalStrength" | "AssociatedDeviceSignalStrength" | "RSSI"
+            | "X_HW_RSSI" | "X_ZTE-COM_RSSI" => e.5 = value.clone(),
             _ => {}
         }
         if e.4.is_none() {
@@ -684,6 +1095,9 @@ mod tests {
                 (profile.ssid_24.into(), "GobesNet-Wifi".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations".into(), "3".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations".into(), "2".into()),
+                ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID".into(), "GobesNet-Wifi-5G".into()),
+                ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID".into(), "GobesNet-Voucher".into()),
+                ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.6.SSID".into(), "GobesNet-Voucher-5G".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.MACAddress".into(), "AA:BB:CC:DD:EE:01".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.IPAddress".into(), "192.168.1.10".into()),
                 ("InternetGatewayDevice.LANDevice.1.Hosts.Host.1.HostName".into(), "hp-pelanggan".into()),
@@ -701,7 +1115,12 @@ mod tests {
         assert_eq!(detail["ssid_24"], "GobesNet-Wifi");
         assert_eq!(detail["online"], true);
         assert_eq!(detail["wifi_clients_total"], 5);
-        assert_eq!(detail["wifi_associations"].as_array().unwrap().len(), 2);
+        let labels: Vec<&str> = detail["ssids"].as_array().unwrap().iter()
+            .map(|x| x["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["2,4 GHz Rumahan", "5 GHz Rumahan",
+                            "2,4 GHz Voucher", "5 GHz Voucher"]);
+        assert_eq!(detail["rx_display"], "-23,5 dB");
+        assert_eq!(detail["wifi_associations"].as_array().unwrap().len(), 4);
         assert_eq!(detail["connected_devices"].as_array().unwrap().len(), 2);
         assert_eq!(detail["connected_devices_proven"], false);
         assert_eq!(detail["vlan_id"], "100");
@@ -748,6 +1167,69 @@ mod tests {
             (profile.uptime.into(), "3600".into()),
         ], profile).unwrap();
         assert!(!db.ensure_auto_summon("AZVGSIM001"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cluster_attention_and_notify_antispam() {
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("F670L", "ZTE");
+        // 6 modem offline berdekatan + RX perhatian/kritis.
+        for i in 0..6 {
+            db.upsert_inform("ZTE", "000000", "F670L", &format!("CLU{:03}", i),
+                profile.name, &["2 PERIODIC".into()], "10.0.0.1",
+                &[(profile.rx_power.into(), "-28.5".into())], profile).unwrap();
+        }
+        {
+            let conn = db.0.lock().unwrap();
+            conn.execute("UPDATE devices SET last_inform=?1",
+                         params![now_unix() - 7200]).unwrap();
+        }
+        let st = db.stats();
+        assert_eq!(st["offline_cluster"], 6);
+        assert_eq!(st["rx_attention"], 6);
+        assert_eq!(st["rx_critical"], 6);
+        // Kandidat notifikasi: offline lama + RX kritis, anti-spam sesudah ditandai.
+        let cands = db.notify_candidates(30, 6 * 3600);
+        assert_eq!(cands.len(), 12);
+        for c in &cands {
+            db.mark_notified(c["serial"].as_str().unwrap(), c["kind"].as_str().unwrap());
+        }
+        assert!(db.notify_candidates(30, 6 * 3600).is_empty(), "anti-spam harus menahan");
+        // Riwayat RX tercatat + ringkasan firmware + summon belum lengkap.
+        let detail = db.device_detail("CLU000").unwrap();
+        assert_eq!(detail["rx_history"].as_array().unwrap().len(), 1);
+        let fw = db.firmware_summary();
+        assert_eq!(fw.len(), 1);
+        assert_eq!(fw[0]["count"], 6);
+        assert!(db.summon_incomplete("uji") >= 1);
+        assert_eq!(db.summon_incomplete("uji"), 0, "tidak dobel saat antrean terbuka");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pppoe_change_area_report_and_periodic_refresh() {
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("HG8145V5", "Huawei");
+        db.upsert_inform("Huawei", "001E10", "HG8145V5", "CHG001", profile.name,
+            &["2 PERIODIC".into()], "10.0.0.2",
+            &[(profile.pppoe_username.into(), "pelanggan-lama".into())], profile).unwrap();
+        db.update_device_meta("CHG001", Some("Budi"), Some("RT015"), None);
+        db.apply_params("CHG001",
+            &[(profile.pppoe_username.into(), "pelanggan-baru".into())], profile).unwrap();
+        let d = db.device_detail("CHG001").unwrap();
+        assert_eq!(d["pppoe_previous"], "pelanggan-lama");
+        assert!(d["pppoe_changed_at"].as_i64().unwrap() > 0);
+        let area = db.area_summary();
+        assert_eq!(area[0]["tag"], "RT015");
+        assert_eq!(area[0]["online"], 1);
+        let report = db.daily_report();
+        assert_eq!(report["modem_baru_24jam"].as_array().unwrap().len(), 1);
+        assert!(report["offline_lama"].as_array().unwrap().is_empty());
+        // Refresh berkala: antre sekali, anti-dobel, 0 = mati.
+        assert_eq!(db.queue_periodic_refresh(0, 20), 0);
+        assert_eq!(db.queue_periodic_refresh(60, 20), 1);
+        assert_eq!(db.queue_periodic_refresh(60, 20), 0);
         let _ = std::fs::remove_file(path);
     }
 
