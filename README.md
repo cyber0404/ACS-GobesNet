@@ -6,6 +6,64 @@ tanpa MongoDB dan tanpa Node.js. Ringan untuk STB.
 
 *Created by Cyber 004*
 
+## 🚀 Cara Instal di STB
+
+Panduan lengkap langkah demi langkah: **[`docs/CARA-INSTAL-STB.md`](docs/CARA-INSTAL-STB.md)**.
+
+Ringkasan instal di STB ACS (`server2-acs`, LAN `192.168.4.52`, ZeroTier
+`10.243.176.236`):
+
+> ⚠️ **Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` belum ada di repo
+> ini** (belum ada di halaman repo maupun Release), jadi arsip itu
+> **belum bisa diunduh dari GitHub**. Pilih salah satu jalan di bawah.
+
+**Pilihan A — pakai arsip siap pasang (paling mudah):**
+
+1. Upload manual file `gobesnet-acs-aarch64.tar.gz` yang sudah dilampirkan
+   di chat ke Release/repo ini dari halaman GitHub, **atau** salin langsung
+   file itu dari laptop ke STB:
+   `scp gobesnet-acs-aarch64.tar.gz root@192.168.4.52:/root/`
+2. Di STB, cek arsip utuh:
+   `sha256sum /root/gobesnet-acs-aarch64.tar.gz` — harus persis
+   `94d52427a28e6a28ea719b41698b29324eede3d820ebd4e288c47c4f51869305`.
+3. Ekstrak dan instal dengan token buatan sendiri:
+   ```bash
+   cd /root
+   tar xzf gobesnet-acs-aarch64.tar.gz
+   cd gobesnet-acs-aarch64
+   ACS_API_TOKEN='token-unik-buatan-anda' sudo -E ./install.sh
+   ```
+
+**Pilihan B — build dari source repo ini:**
+
+```bash
+git clone https://github.com/cyber0404/ACS-GobesNet.git
+cd ACS-GobesNet
+cargo build --release --target aarch64-unknown-linux-gnu
+```
+
+Perintah build itu butuh toolchain Rust + target
+`aarch64-unknown-linux-gnu` dan linker aarch64 terpasang di mesin build.
+Binary hasil build ada di
+`target/aarch64-unknown-linux-gnu/release/gobesnet-acs`; salin binary itu
+ke folder paket bersama file `deploy/` lalu jalankan `install.sh` seperti
+Pilihan A. Rinciannya di [`docs/CARA-INSTAL-STB.md`](docs/CARA-INSTAL-STB.md).
+
+Sesudah instal, verifikasi:
+
+```bash
+systemctl status gobesnet-acs
+ss -lntp | grep -E '7547|7557'
+curl http://127.0.0.1:7557/api/health
+journalctl -u gobesnet-acs -f
+```
+
+Panel dibuka di `http://192.168.4.52:7557/` (LAN) atau
+`http://10.243.176.236:7557/` (ZeroTier). Semua modem sudah menunjuk
+`http://10.243.176.236:7547/`, jadi modem inform sendiri dalam ±10 menit
+tanpa setting ulang. Syarat STB: aarch64 dan glibc ≥ 2.34; installer
+berhenti dengan pesan jelas bila tidak memenuhi.
+
 ## Fungsi
 
 - **Monitoring modem**: online/offline, terakhir inform, RX/TX optik, suhu
@@ -92,12 +150,12 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
 SHA256: `94d52427a28e6a28ea719b41698b29324eede3d820ebd4e288c47c4f51869305`.
-Bila arsip itu belum ada di repo/release, bangun dari source:
-
-```bash
-cargo build --release
-ACS_API_TOKEN='token-unik-anda' ./target/release/gobesnet-acs
-```
+**Arsip itu saat ini belum ada di repo ini** (belum ada di halaman repo
+maupun Release), jadi belum bisa diunduh dari GitHub. Upload manual arsip
+yang sudah dilampirkan di chat ke Release/repo, salin langsung ke STB,
+atau build dari source — lihat bagian
+[Cara Instal di STB](#-cara-instal-di-stb) di atas dan
+[`docs/CARA-INSTAL-STB.md`](docs/CARA-INSTAL-STB.md).
 
 Uji lokal:
 

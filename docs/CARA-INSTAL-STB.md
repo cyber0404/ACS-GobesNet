@@ -19,15 +19,40 @@ tanpa setting ulang satu-satu.
    harus kosong sebelum instal.
 5. Akses root/sudo di STB.
 
-## Langkah 1 — Unduh arsip siap pasang
+## Langkah 1 — Siapkan arsip siap pasang
 
-Unduh `gobesnet-acs-aarch64.tar.gz` dari repo ini (halaman repo atau
-Release bila tersedia), lalu salin ke STB, misalnya dengan `scp` dari
-laptop di LAN yang sama:
+> ⚠️ **Arsip `gobesnet-acs-aarch64.tar.gz` saat ini belum ada di repo
+> GitHub ini** (belum ada di halaman repo maupun Release), jadi arsip itu
+> **belum bisa diunduh dari GitHub**. Jangan mencari tombol unduh arsip di
+> repo — memang belum ada. Pilih salah satu jalan berikut.
+
+**Pilihan A — arsip yang sudah dilampirkan di chat (paling mudah):**
+
+1. Upload manual file `gobesnet-acs-aarch64.tar.gz` dari lampiran chat ke
+   Release/repo ini dari halaman GitHub, lalu unduh di STB, **atau**
+   langsung salin file itu dari laptop ke STB di LAN yang sama:
+
+   ```bash
+   scp gobesnet-acs-aarch64.tar.gz root@192.168.4.52:/root/
+   ```
+
+2. Lanjut ke Langkah 2 (cek SHA256).
+
+**Pilihan B — build dari source repo ini:**
 
 ```bash
-scp gobesnet-acs-aarch64.tar.gz root@192.168.4.52:/root/
+git clone https://github.com/cyber0404/ACS-GobesNet.git
+cd ACS-GobesNet
+cargo build --release --target aarch64-unknown-linux-gnu
 ```
+
+Perintah build itu butuh toolchain Rust + target
+`aarch64-unknown-linux-gnu` dan linker aarch64 terpasang di mesin build.
+Binary hasil build ada di
+`target/aarch64-unknown-linux-gnu/release/gobesnet-acs`. Salin binary itu
+bersama isi folder `deploy/` ke satu folder di STB, lalu jalankan
+`install.sh` dari folder itu seperti Langkah 4. Pada pilihan ini tidak ada
+arsip `.tar.gz`, jadi Langkah 2–3 (cek SHA256 dan ekstrak arsip) dilewati.
 
 ## Langkah 2 — Cek SHA256 arsip
 
