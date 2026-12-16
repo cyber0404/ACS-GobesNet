@@ -19,57 +19,61 @@ tanpa setting ulang satu-satu.
    harus kosong sebelum instal.
 5. Akses root/sudo di STB.
 
-## Langkah 1 — Siapkan arsip siap pasang
+## Cara utama — quick install dari clone
 
-> ⚠️ **Arsip `gobesnet-acs-aarch64.tar.gz` saat ini belum ada di repo
-> GitHub ini** (belum ada di halaman repo maupun Release), jadi arsip itu
-> **belum bisa diunduh dari GitHub**. Jangan mencari tombol unduh arsip di
-> repo — memang belum ada. Pilih salah satu jalan berikut.
-
-**Pilihan A — arsip yang sudah dilampirkan di chat (paling mudah):**
-
-1. Upload manual file `gobesnet-acs-aarch64.tar.gz` dari lampiran chat ke
-   Release/repo ini dari halaman GitHub, lalu unduh di STB, **atau**
-   langsung salin file itu dari laptop ke STB di LAN yang sama:
-
-   ```bash
-   scp gobesnet-acs-aarch64.tar.gz root@192.168.4.52:/root/
-   ```
-
-2. Lanjut ke Langkah 2 (cek SHA256).
-
-**Pilihan B — build dari source repo ini:**
+Tidak perlu download arsip manual. Di STB:
 
 ```bash
 git clone https://github.com/cyber0404/ACS-GobesNet.git
 cd ACS-GobesNet
-cargo build --release --target aarch64-unknown-linux-gnu
+sudo ./quick-install.sh
 ```
 
-Perintah build itu butuh toolchain Rust + target
-`aarch64-unknown-linux-gnu` dan linker aarch64 terpasang di mesin build.
-Binary hasil build ada di
-`target/aarch64-unknown-linux-gnu/release/gobesnet-acs`. Salin binary itu
-bersama isi folder `deploy/` ke satu folder di STB, lalu jalankan
-`install.sh` dari folder itu seperti Langkah 4. Pada pilihan ini tidak ada
-arsip `.tar.gz`, jadi Langkah 2–3 (cek SHA256 dan ekstrak arsip) dilewati.
+Yang dilakukan script:
+
+1. Memeriksa root, arsitektur aarch64, dan glibc ≥ 2.34; berhenti dengan
+   pesan jelas bila tidak memenuhi.
+2. Token API: memakai `ACS_API_TOKEN` dari lingkungan bila diisi
+   (`ACS_API_TOKEN='token-unik' sudo -E ./quick-install.sh`); bila tidak,
+   membuat token acak sendiri dan menampilkannya **sekali** di akhir —
+   simpan baik-baik, jangan dibagikan ke chat/repo.
+3. Memasang binary + service + backup harian lewat `deploy/install.sh`,
+   lalu memverifikasi port 7547/7557 dan panel.
+
+Quick install memakai arsip siap pasang
+`dist/gobesnet-acs-aarch64.tar.gz` di repo ini sesudah verifikasi SHA256
+`94d52427a28e6a28ea719b41698b29324eede3d820ebd4e288c47c4f51869305` —
+tidak perlu cargo dan tidak perlu build. Bila arsip tidak ada (clone
+lama), script membangun dari source dengan cargo bila tersedia, atau
+berhenti dengan petunjuk cara manual di bawah.
+
+Uji aman tanpa memasang apa pun:
+`QUICK_INSTALL_DRY_RUN=1 ./quick-install.sh`.
+
+Sesudah quick install berhasil, lanjut ke Langkah 5 (pengguna panel) dan
+Langkah 6–7 (verifikasi + pantau modem). Langkah 1–4 di bawah adalah
+cara alternatif arsip manual.
+
+## Langkah 1 — Siapkan arsip siap pasang (alternatif manual)
+
+Arsip ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz`; cara manual
+ini hanya perlu bila quick install tidak dipakai. Salin dari clone/laptop
+ke STB:
+
+```bash
+scp gobesnet-acs-aarch64.tar.gz root@192.168.4.52:/root/
+```
 
 ## Langkah 2 — Cek SHA256 arsip
-
-Di STB, pastikan arsip utuh dan asli:
 
 ```bash
 cd /root
 sha256sum gobesnet-acs-aarch64.tar.gz
 ```
 
-Hasilnya harus persis:
-
-```
-94d52427a28e6a28ea719b41698b29324eede3d820ebd4e288c47c4f51869305
-```
-
-Bila berbeda, **jangan dipasang** — unduh ulang arsipnya.
+Hasilnya harus persis
+`94d52427a28e6a28ea719b41698b29324eede3d820ebd4e288c47c4f51869305`.
+Bila berbeda, **jangan dipasang** — salin ulang arsipnya.
 
 ## Langkah 3 — Ekstrak
 
@@ -79,47 +83,21 @@ cd gobesnet-acs-aarch64
 ls
 ```
 
-Isi folder: binary `gobesnet-acs`, `install.sh`, unit systemd
-(`gobesnet-acs.service`, `gobesnet-acs-backup.service`,
-`gobesnet-acs-backup.timer`), script backup, dan contoh konfigurasi.
-Tidak ada token atau sandi di dalam paket.
+Isi folder: binary `gobesnet-acs`, `install.sh`, unit systemd, script
+backup, dan contoh konfigurasi. Tidak ada token atau sandi di paket.
 
-## Langkah 4 — Buat token API sendiri, lalu instal
-
-Token API adalah kunci panel dan API Billing. Buat token unik yang panjang
-dan acak, simpan di tempat aman, **jangan dibagikan ke chat/repo**.
-Contoh membuat token acak di STB:
-
-```bash
-openssl rand -hex 24
-```
-
-Lalu instal dengan token itu (ganti contoh di bawah dengan token Anda):
+## Langkah 4 — Instal arsip manual
 
 ```bash
 ACS_API_TOKEN='token-unik-buatan-anda' sudo -E ./install.sh
 ```
 
-Installer akan:
-
-1. Memeriksa arsitektur dan versi glibc; berhenti bila tidak memenuhi.
-2. Membuat pengguna sistem khusus `gobesnet`.
-3. Membackup binary/config/unit lama (bila ada) ke
-   `/opt/gobesnet-acs/backups/preinstall-<waktu>/`.
-4. Memasang binary ke `/opt/gobesnet-acs/`, data SQLite di
-   `/opt/gobesnet-acs/data/`, konfigurasi
-   `/etc/gobesnet-acs/gobesnet-acs.env` dengan izin `600`.
-5. Mengaktifkan service + timer backup harian (02.30, simpan 14 hari).
-6. Memverifikasi port 7547/7557 mendengarkan, `/api/health` menjawab,
-   dan panel HTTP 200.
-
-Database SQLite yang sudah ada **tidak pernah dihapus** oleh installer,
-jadi aman dijalankan ulang untuk update.
-
-Bila token belum diisi saat instal: edit
-`/etc/gobesnet-acs/gobesnet-acs.env`, isi `ACS_API_TOKEN=...`, lalu
-`systemctl restart gobesnet-acs`. Tanpa token, CWMP tetap menerima modem
-tetapi API/panel menolak semua.
+Installer memeriksa arsitektur/glibc, membuat pengguna sistem
+`gobesnet`, membackup binary/config lama, memasang ke
+`/opt/gobesnet-acs/` dengan konfigurasi
+`/etc/gobesnet-acs/gobesnet-acs.env` izin `600`, mengaktifkan service +
+timer backup harian, dan memverifikasi port serta panel. Database SQLite
+yang sudah ada tidak pernah dihapus, jadi aman dijalankan ulang.
 
 ## Langkah 5 — Buat pengguna panel (opsional)
 
