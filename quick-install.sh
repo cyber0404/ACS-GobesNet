@@ -2,7 +2,7 @@
 # Quick install ACS Gobes Net dari hasil git clone:
 #   git clone https://github.com/cyber0404/ACS-GobesNet.git
 #   cd ACS-GobesNet
-#   sudo ./quick-install.sh
+#   sudo bash quick-install.sh
 #
 # Cara kerja:
 # 1. Arsip dist/gobesnet-acs-aarch64.tar.gz di repo diverifikasi
@@ -40,7 +40,7 @@ if [ "$DRY_RUN" = "1" ]; then
   log "DRY-RUN: tidak memasang apa pun, hanya mencetak langkah."
   log "DRY-RUN: cek root dilewati; arsitektur terdeteksi '$arch' (syarat aarch64), glibc '${glibc_ver:-tidak diketahui}' (syarat >= 2.34)."
 else
-  [ "$(id -u)" -eq 0 ] || die "jalankan sebagai root: sudo ./quick-install.sh"
+  [ "$(id -u)" -eq 0 ] || die "jalankan sebagai root: sudo bash quick-install.sh"
   case "$arch" in
     aarch64|arm64) ;;
     *) die "arsitektur '$arch' bukan aarch64; ACS Gobes Net paket ini untuk STB aarch64" ;;
@@ -142,7 +142,7 @@ Pilih salah satu:
   A) Pasang Rust lalu ulangi quick install:
        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
        source \"\$HOME/.cargo/env\"
-       sudo -E ./quick-install.sh
+       sudo -E bash quick-install.sh
   B) Pasang arsip manual: salin gobesnet-acs-aarch64.tar.gz ke STB, lalu
        sha256sum gobesnet-acs-aarch64.tar.gz   # harus $ARCHIVE_SHA256
        tar xzf gobesnet-acs-aarch64.tar.gz

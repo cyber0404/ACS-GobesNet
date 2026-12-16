@@ -26,7 +26,7 @@ Tidak perlu download arsip manual. Di STB:
 ```bash
 git clone https://github.com/cyber0404/ACS-GobesNet.git
 cd ACS-GobesNet
-sudo ./quick-install.sh
+sudo bash quick-install.sh
 ```
 
 Yang dilakukan script:
@@ -34,7 +34,7 @@ Yang dilakukan script:
 1. Memeriksa root, arsitektur aarch64, dan glibc ≥ 2.34; berhenti dengan
    pesan jelas bila tidak memenuhi.
 2. Token API: memakai `ACS_API_TOKEN` dari lingkungan bila diisi
-   (`ACS_API_TOKEN='token-unik' sudo -E ./quick-install.sh`); bila tidak,
+   (`ACS_API_TOKEN='token-unik' sudo -E bash quick-install.sh`); bila tidak,
    membuat token acak sendiri dan menampilkannya **sekali** di akhir —
    simpan baik-baik, jangan dibagikan ke chat/repo.
 3. Memasang binary + service + backup harian lewat `deploy/install.sh`,

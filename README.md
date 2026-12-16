@@ -14,7 +14,7 @@ Cukup clone, lalu satu perintah instal. Di STB ACS (`server2-acs`, LAN
 ```bash
 git clone https://github.com/cyber0404/ACS-GobesNet.git
 cd ACS-GobesNet
-sudo ./quick-install.sh
+sudo bash quick-install.sh
 ```
 
 Script itu memeriksa arsitektur aarch64 dan glibc ≥ 2.34, membuat token
@@ -23,7 +23,7 @@ API acak sendiri bila `ACS_API_TOKEN` tidak diisi (token ditampilkan
 dan backup harian. Bila mau token buatan sendiri:
 
 ```bash
-ACS_API_TOKEN='token-unik-buatan-anda' sudo -E ./quick-install.sh
+ACS_API_TOKEN='token-unik-buatan-anda' sudo -E bash quick-install.sh
 ```
 
 Quick install memakai arsip siap pasang
