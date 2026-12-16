@@ -127,6 +127,8 @@ for _i in (1,2,5,6):
     PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.Standard"] = "802.11ac" if _i>=5 else "802.11n"
     PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.OperatingFrequencyBand"] = "5GHz" if _i>=5 else "2.4GHz"
     PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.Enable"] = "1"
+for _i in [x for x in os.environ.get("SIM_SSID_DISABLED","").split(",") if x]:
+    PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.Enable"] = "0"
 PARAMS["InternetGatewayDevice.ManagementServer.PeriodicInformEnable"] = "1"
 PARAMS["InternetGatewayDevice.ManagementServer.PeriodicInformInterval"] = "600"
 PARAMS["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Uptime"] = "3600"

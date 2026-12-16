@@ -260,3 +260,14 @@ tepercaya dengan firewall. Bawaan mati.
   arsip, backup binary+database, pasang, cek health, rollback otomatis
   bila health gagal. Log di `/opt/gobesnet-acs/update.log`.
 - Binary aarch64 statis (static-pie): tidak menuntut versi glibc STB.
+## Tampilan panel (NMS)
+
+Panel bergaya NMS modern versi Gobes Net sendiri: sidebar berkelompok
+(Dashboard, Monitoring ONU, Alarm, Laporan, Administrasi), kartu
+statistik, grafik tren inform 24 jam, donat status ONU, alarm terbaru
+(RX kritis/perhatian, offline lama, fault tugas), inventory model,
+distribusi RX, kartu Sistem STB & OLT, mode terang/gelap, responsif
+HP/desktop. SSID yang ditampilkan hanya yang **enable** di ONU
+(enable 2 tampil 2, enable 4 tampil 4). OLT HSGQ tampil dari SNMP asli
+bila `ACS_OLT_HOST` + `ACS_OLT_COMMUNITY` diatur; tanpa itu statusnya
+jujur "belum terhubung", tanpa angka karangan.

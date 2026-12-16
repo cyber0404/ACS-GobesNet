@@ -1168,8 +1168,15 @@ fn nbi_device(state: &State, serial: &str) -> Option<Value> {
     let d = state.db.device_detail(serial)?;
     let ts = iso_time(d["last_inform"].as_i64().unwrap_or(0));
     let mut dev = json!({});
+    let enabled_idx: Vec<i64> = ["ssids", "ssids_other"].iter()
+        .flat_map(|k| d[*k].as_array().cloned().unwrap_or_default())
+        .filter_map(|x| x["wlan_index"].as_i64()).collect();
     for (name, value) in state.db.device_params(serial) {
         if crate::db::is_secret_param(&name) { continue; }
+        // SSID nonaktif tidak dikirim ke Billing (koreksi Imam).
+        if let Some(idx) = crate::vendor::ssid_index(&name) {
+            if !enabled_idx.contains(&idx) { continue; }
+        }
         inflate_param(&mut dev, &name, &value, &ts);
     }
     let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
@@ -1422,6 +1429,141 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
         }
     }
     Some(Response::json(404, &json!({"error": "endpoint NBI tidak ditemukan"})))
+}
+
+
+/// Info sistem STB dari /proc (data asli, bukan karangan).
+fn system_info() -> Value {
+    let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = |key: &str| mem.lines().find(|l| l.starts_with(key))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let uptime = std::fs::read_to_string("/proc/uptime").unwrap_or_default()
+        .split_whitespace().next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let rss_kb = std::fs::read_to_string("/proc/self/status").unwrap_or_default()
+        .lines().find(|l| l.starts_with("VmRSS"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    json!({"mem_total_mb": kb("MemTotal:")/1024,
+           "mem_available_mb": kb("MemAvailable:")/1024,
+           "uptime_sec": uptime as i64,
+           "load": load.split_whitespace().take(3).collect::<Vec<_>>().join(" "),
+           "acs_rss_mb": (rss_kb as f64/1024.0*10.0).round()/10.0})
+}
+
+/// OLT HSGQ via SNMPv2c GET sysDescr+sysUpTime, hanya bila
+/// ACS_OLT_HOST + ACS_OLT_COMMUNITY diatur. Tanpa konfigurasi atau
+/// tanpa jawaban: status jujur, tidak ada angka karangan.
+fn olt_info() -> Value {
+    use std::sync::Mutex as M;
+    use std::time::{Duration, Instant};
+    static CACHE: M<Option<(Instant, Value)>> = M::new(None);
+    if let Ok(mut c) = CACHE.lock() {
+        if let Some((at, v)) = &*c {
+            if at.elapsed() < Duration::from_secs(60) { return v.clone(); }
+        }
+        let v = olt_probe();
+        *c = Some((Instant::now(), v.clone()));
+        return v;
+    }
+    olt_probe()
+}
+
+fn olt_probe() -> Value {
+    let host = std::env::var("ACS_OLT_HOST").unwrap_or_default();
+    let community = std::env::var("ACS_OLT_COMMUNITY").unwrap_or_default();
+    if host.is_empty() || community.is_empty() {
+        return json!({"configured": false,
+            "note": "OLT HSGQ belum terhubung: atur ACS_OLT_HOST dan ACS_OLT_COMMUNITY (SNMP) di env ACS."});
+    }
+    let port: u16 = std::env::var("ACS_OLT_PORT").ok()
+        .and_then(|v| v.parse().ok()).unwrap_or(161);
+    match snmp_get(&host, port, &community,
+                   &["1.3.6.1.2.1.1.1.0", "1.3.6.1.2.1.1.3.0", "1.3.6.1.2.1.1.5.0"]) {
+        Some(vals) => json!({"configured": true, "reachable": true, "host": host,
+            "sys_descr": vals.get(0).cloned().unwrap_or_default(),
+            "sys_uptime_ticks": vals.get(1).cloned().unwrap_or_default(),
+            "sys_name": vals.get(2).cloned().unwrap_or_default()}),
+        None => json!({"configured": true, "reachable": false, "host": host,
+            "note": "OLT tidak menjawab SNMP (cek IP/community/port)."}),
+    }
+}
+
+/// SNMPv2c GET minimal (BER), cukup untuk sysDescr/sysUpTime/sysName.
+fn snmp_get(host: &str, port: u16, community: &str, oids: &[&str]) -> Option<Vec<String>> {
+    use std::net::UdpSocket;
+    use std::time::Duration;
+    fn len(out: &mut Vec<u8>, n: usize) {
+        if n < 128 { out.push(n as u8); }
+        else { out.push(0x81); out.push(n as u8); }
+    }
+    fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut o = vec![tag]; len(&mut o, body.len()); o.extend_from_slice(body); o
+    }
+    fn oid_bytes(oid: &str) -> Vec<u8> {
+        let parts: Vec<u32> = oid.split('.').filter_map(|x| x.parse().ok()).collect();
+        let mut o = vec![(parts[0] * 40 + parts[1]) as u8];
+        for &v in &parts[2..] {
+            if v == 0 { o.push(0); continue; }
+            let mut stack = vec![];
+            let mut x = v;
+            while x > 0 { stack.push((x & 0x7f) as u8); x >>= 7; }
+            for (i, b) in stack.iter().rev().enumerate() {
+                o.push(if i + 1 < stack.len() { b | 0x80 } else { *b });
+            }
+        }
+        o
+    }
+    let mut varbinds = Vec::new();
+    for oid in oids {
+        let mut vb = tlv(0x06, &oid_bytes(oid));
+        vb.extend(tlv(0x05, &[]));
+        varbinds.extend(tlv(0x30, &vb));
+    }
+    let mut pdu_body = tlv(0x02, &[0x2a]);
+    pdu_body.extend(tlv(0x02, &[0]));
+    pdu_body.extend(tlv(0x02, &[0]));
+    pdu_body.extend(tlv(0x30, &varbinds));
+    let mut msg_body = tlv(0x02, &[1]); // version v2c
+    msg_body.extend(tlv(0x04, community.as_bytes()));
+    msg_body.extend(tlv(0xa0, &pdu_body));
+    let msg = tlv(0x30, &msg_body);
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.set_read_timeout(Some(Duration::from_millis(900))).ok()?;
+    sock.send_to(&msg, (host, port)).ok()?;
+    let mut buf = [0u8; 4096];
+    let (n, _) = sock.recv_from(&mut buf).ok()?;
+    // Kumpulkan semua OCTET STRING / TimeTicks sesudah OID varbind.
+    let data = &buf[..n];
+    let mut vals = Vec::new();
+    let mut i = 0;
+    while i + 2 < data.len() {
+        let tag = data[i];
+        let mut l = data[i + 1] as usize;
+        let mut hdr = 2;
+        if l & 0x80 != 0 {
+            let nb = (l & 0x7f) as usize;
+            if i + 2 + nb > data.len() { break; }
+            l = data[i + 2..i + 2 + nb].iter().fold(0usize, |a, b| a * 256 + *b as usize);
+            hdr = 2 + nb;
+        }
+        if i + hdr + l > data.len() { break; }
+        let body = &data[i + hdr..i + hdr + l];
+        if tag == 0x04 && body != community.as_bytes() {
+            vals.push(String::from_utf8_lossy(body).to_string());
+            i += hdr + l;
+        } else if tag == 0x43 {
+            let ticks = body.iter().fold(0u64, |a, b| a * 256 + *b as u64);
+            vals.push(ticks.to_string());
+            i += hdr + l;
+        } else if matches!(tag, 0x30 | 0xa2) {
+            i += hdr;
+        } else {
+            i += hdr + l;
+        }
+    }
+    if vals.is_empty() { None } else { Some(vals) }
 }
 
 fn handle_api(state: &State, req: &Request) -> Response {
@@ -1682,7 +1824,12 @@ fn handle_api(state: &State, req: &Request) -> Response {
             .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_att).unwrap_or(false)).count();
         let cluster = if me.restricted() { 0 }
             else { state.db.stats()["offline_cluster"].as_i64().unwrap_or(0) };
+        let failed_tasks: Vec<Value> = state.db.tasks_global(30).into_iter()
+            .filter(|t| t["status"] == "failed").take(10).collect();
         return Response::json(200, &json!({
+            "system": system_info(),
+            "olt": olt_info(),
+            "failed_tasks": failed_tasks,
             "stats": {"total": all.len(), "online": online,
                       "offline": all.len() - online, "rx_critical": rx_critical,
                       "rx_attention": rx_attention,

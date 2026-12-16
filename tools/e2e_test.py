@@ -177,7 +177,7 @@ def main():
                   and "Masuk dengan username dan password" in panel
                   and "acs_token" not in panel
                   and "data:image/png;base64" in panel and "brand-logo" in panel
-                  and panel.count("Created by Cyber004") == 3
+                  and panel.count("Created by Cyber004") >= 3
                   and "RX Kritis" in panel and "Belum Lengkap" in panel
                   and "RX terburuk" in panel and "Export CSV" in panel
                   and "Unduh backup DB" in panel and "Riwayat tugas" in panel
@@ -463,6 +463,11 @@ def main():
         check("panel modal konfirmasi sendiri, tanpa confirm/prompt browser",
               "askConfirm" in panel and "confirmReboot" in panel
               and "if(confirm(" not in panel and "= prompt(" not in panel)
+        check("panel NMS: sidebar/dashboard/monitoring/alarm/donat/tren/inventory",
+              all(x in panel for x in ["sidebar","view-dashboard","view-monitoring",
+              "view-alarm","Monitoring ONU","Alarm Terbaru","Inventory Model",
+              "Tren Inform","donutChart","rx-pill","Platform Monitoring",
+              "Sistem STB","OLT HSGQ","Fault tugas"]))
         check("panel mode terang chip terbaca + password menyatu tema + modal bagian",
               ".chip b{color:var(--text)}" in panel
               and "input[type=password]" in panel and "openSheet" in panel

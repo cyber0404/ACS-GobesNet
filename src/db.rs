@@ -210,6 +210,15 @@ impl Db {
             let _ = conn.execute(
                 "ALTER TABLE wifi_associations ADD COLUMN ssid TEXT NOT NULL DEFAULT ''", []);
         }
+        let has_enabled: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('wifi_associations') WHERE name='enabled'",
+            [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+        if !has_enabled {
+            // -1 = modem belum melaporkan Enable; 0 = nonaktif (disaring
+            // dari semua tampilan/API/Billing); 1 = aktif.
+            let _ = conn.execute(
+                "ALTER TABLE wifi_associations ADD COLUMN enabled INTEGER NOT NULL DEFAULT -1", []);
+        }
         let has_band: bool = conn.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('wifi_associations') WHERE name='band'",
             [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
@@ -746,12 +755,12 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let like = format!("%{}%", query);
         let mut stmt = match conn.prepare(
-            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial),pppoe_previous,pppoe_changed_at
+            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial AND w.enabled!=0),pppoe_previous,pppoe_changed_at
              FROM devices
              WHERE ?1='' OR serial LIKE ?2 OR product_class LIKE ?2 OR pppoe_username LIKE ?2
                 OR ssid_24 LIKE ?2 OR ssid_5 LIKE ?2 OR name LIKE ?2 OR tag LIKE ?2
                 OR mac_address LIKE ?2 OR billing_customer_id LIKE ?2 OR wan_ip LIKE ?2
-                OR EXISTS (SELECT 1 FROM wifi_associations w2 WHERE w2.serial=devices.serial AND w2.ssid LIKE ?2)
+                OR EXISTS (SELECT 1 FROM wifi_associations w2 WHERE w2.serial=devices.serial AND w2.ssid LIKE ?2 AND w2.enabled!=0)
                 OR EXISTS (SELECT 1 FROM connected_devices c2 WHERE c2.serial=devices.serial
                            AND (c2.mac LIKE ?2 OR c2.hostname LIKE ?2 OR c2.ip LIKE ?2))
              ORDER BY last_inform DESC LIMIT 500",
@@ -798,7 +807,16 @@ impl Db {
         // Keempat SSID berlabel + total device terhubung per modem.
         for dev in devices.iter_mut() {
             let serial = dev["serial"].as_str().unwrap_or("").to_string();
-            dev["ssids"] = json!(ssids_for(&conn, &serial));
+            let enabled_ssids = ssids_for(&conn, &serial);
+            // Kolom lama ssid_24/ssid_5 mengikuti SSID AKTIF pertama per
+            // band; SSID nonaktif tidak bocor ke API/Billing.
+            dev["ssid_24"] = enabled_ssids.iter()
+                .find(|x| x["band"] == "2.4").map(|x| x["ssid"].clone())
+                .unwrap_or(Value::Null);
+            dev["ssid_5"] = enabled_ssids.iter()
+                .find(|x| x["band"] == "5").map(|x| x["ssid"].clone())
+                .unwrap_or(Value::Null);
+            dev["ssids"] = json!(enabled_ssids);
             let connected: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM connected_devices WHERE serial=?1",
                 params![serial], |r| r.get(0)).unwrap_or(0);
@@ -834,7 +852,21 @@ impl Db {
             if let Ok(rows) = stmt.query_map(params![serial], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             }) {
+                let enabled_idx: Vec<i64> = {
+                    let mut v = Vec::new();
+                    if let Ok(mut st) = conn.prepare(
+                        "SELECT wlan_index FROM wifi_associations WHERE serial=?1 AND enabled!=0") {
+                        if let Ok(rs) = st.query_map(params![serial], |r| r.get::<_, i64>(0)) {
+                            v = rs.flatten().collect();
+                        }
+                    }
+                    v
+                };
                 for row in rows.flatten() {
+                    // SSID nonaktif tidak tampil di parameter detail.
+                    if let Some(idx) = crate::vendor::ssid_index(&row.0) {
+                        if !enabled_idx.contains(&idx) { continue; }
+                    }
                     if is_secret_param(&row.0) {
                         params_out.push(json!({"name": row.0, "value": "***"}));
                     } else {
@@ -860,12 +892,13 @@ impl Db {
         }
         let mut assoc_out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT wlan_index,count,ssid,source,updated_at FROM wifi_associations WHERE serial=?1 ORDER BY wlan_index",
+            "SELECT wlan_index,count,ssid,source,updated_at,enabled FROM wifi_associations WHERE serial=?1 AND enabled!=0 ORDER BY wlan_index",
         ) {
             if let Ok(rows) = stmt.query_map(params![serial], |r| {
                 Ok(json!({"wlan_index": r.get::<_, i64>(0)?, "count": r.get::<_, i64>(1)?,
                           "ssid": r.get::<_, String>(2)?,
-                          "source": r.get::<_, String>(3)?, "updated_at": r.get::<_, i64>(4)?}))
+                          "source": r.get::<_, String>(3)?, "updated_at": r.get::<_, i64>(4)?,
+                          "enabled": r.get::<_, i64>(5)? != 0}))
             }) {
                 assoc_out = rows.flatten().collect();
             }
@@ -1566,7 +1599,7 @@ fn ssid_rows(conn: &Connection, serial: &str) -> Vec<(i64, String, i64, String)>
     let mut out = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
         "SELECT wlan_index,ssid,count,band FROM wifi_associations
-         WHERE serial=?1 ORDER BY wlan_index",
+         WHERE serial=?1 AND enabled!=0 ORDER BY wlan_index",
     ) {
         if let Ok(rows) = stmt.query_map(params![serial], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
@@ -1667,6 +1700,28 @@ fn apply_params_tx(
                        ssid=excluded.ssid, updated_at=excluded.updated_at",
                     params![serial, idx, value, name, now],
                 )?;
+            }
+        }
+        // Status Enable SSID (koreksi Imam: hanya SSID enable yang
+        // ditampilkan/dibaca; enable 2 tampil 2, enable 4 tampil 4).
+        {
+            let seg: Vec<&str> = name.split('.').collect();
+            if seg.last().copied() == Some("Enable") {
+                if let Some(idx) = seg.windows(2).find_map(|w| {
+                    if w[0] == "WLANConfiguration" || w[0] == "AccessPoint"
+                        || (w[0] == "SSID" && seg.contains(&"WiFi")) {
+                        w[1].parse::<i64>().ok().filter(|i| (1..=8).contains(i))
+                    } else { None }
+                }) {
+                    let on = matches!(value.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "enable" | "enabled" | "on");
+                    tx.execute(
+                        "INSERT INTO wifi_associations(serial,wlan_index,count,ssid,enabled,source,updated_at)
+                         VALUES(?1,?2,0,'',?3,?4,?5)
+                         ON CONFLICT(serial,wlan_index) DO UPDATE SET
+                           enabled=excluded.enabled, updated_at=excluded.updated_at",
+                        params![serial, idx, if on {1} else {0}, name, now])?;
+                }
             }
         }
         // Band per indeks WLAN dari laporan modem.
@@ -1931,6 +1986,37 @@ mod tests {
         assert_eq!(db.sent_task("HWTC001").unwrap().0, id);
         db.finish_task(id, "done", "ok");
         assert!(db.sent_task("HWTC001").is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+
+    #[test]
+    fn ssid_hanya_yang_enable_ditampilkan() {
+        // Koreksi Imam: enable 2 tampil 2, SSID nonaktif disaring dari
+        // daftar/detail/API dan label mengikuti SSID aktif.
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("HG8145V5", "Huawei");
+        let w = |i: i64, leaf: &str| format!(
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}", i, leaf);
+        db.upsert_inform("Huawei", "001E10", "HG8145V5", "HWTC002", profile.name,
+            &["2 PERIODIC".into()], "192.168.4.101",
+            &[(w(1,"SSID"), "Rumah".into()), (w(1,"Enable"), "1".into()),
+              (w(1,"TotalAssociations"), "3".into()),
+              (w(2,"SSID"), "VoucherMati".into()), (w(2,"Enable"), "0".into()),
+              (w(2,"TotalAssociations"), "9".into()),
+              (w(5,"SSID"), "Rumah-5G".into()), (w(5,"Enable"), "true".into()),
+              (w(6,"SSID"), "Voucher-5G-Mati".into()), (w(6,"Enable"), "false".into())],
+            profile).unwrap();
+        let d = db.device_detail("HWTC002").unwrap();
+        let names: Vec<&str> = d["ssids"].as_array().unwrap().iter()
+            .map(|x| x["ssid"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Rumah", "Rumah-5G"]);
+        assert_eq!(d["ssid_24"], "Rumah");
+        assert_eq!(d["ssid_5"], "Rumah-5G");
+        assert_eq!(d["wifi_clients_total"], 3);
+        assert_eq!(d["wifi_associations"].as_array().unwrap().len(), 2);
+        assert!(!d.to_string().contains("VoucherMati"));
+        assert!(db.list_devices("VoucherMati").is_empty());
         let _ = std::fs::remove_file(path);
     }
 
