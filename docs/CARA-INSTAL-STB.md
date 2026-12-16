@@ -33,16 +33,18 @@ Yang dilakukan script:
 
 1. Memeriksa root, arsitektur aarch64, dan glibc ≥ 2.34; berhenti dengan
    pesan jelas bila tidak memenuhi.
-2. Token API: memakai `ACS_API_TOKEN` dari lingkungan bila diisi
-   (`ACS_API_TOKEN='token-unik' sudo -E bash quick-install.sh`); bila tidak,
-   membuat token acak sendiri dan menampilkannya **sekali** di akhir —
-   simpan baik-baik, jangan dibagikan ke chat/repo.
+2. Token API: pada **update**, token lama di
+   `/etc/gobesnet-acs/gobesnet-acs.env` **dipertahankan** — token panel
+   tidak berubah. Token acak baru hanya dibuat pada instal pertama dan
+   ditampilkan **sekali** di akhir — simpan baik-baik, jangan dibagikan
+   ke chat/repo. Mengganti token hanya bila eksplisit:
+   `ACS_API_TOKEN='token-baru-buatan-anda' sudo -E bash quick-install.sh`.
 3. Memasang binary + service + backup harian lewat `deploy/install.sh`,
    lalu memverifikasi port 7547/7557 dan panel.
 
 Quick install memakai arsip siap pasang
 `dist/gobesnet-acs-aarch64.tar.gz` di repo ini sesudah verifikasi SHA256
-`a8707bb51d408ca65e71e5b12a3e1fe5e1b5d3ae1c731d5872ce1cc5e690419e` —
+`f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d` —
 tidak perlu cargo dan tidak perlu build. Bila arsip tidak ada (clone
 lama), script membangun dari source dengan cargo bila tersedia, atau
 berhenti dengan petunjuk cara manual di bawah.
@@ -72,7 +74,7 @@ sha256sum gobesnet-acs-aarch64.tar.gz
 ```
 
 Hasilnya harus persis
-`a8707bb51d408ca65e71e5b12a3e1fe5e1b5d3ae1c731d5872ce1cc5e690419e`.
+`f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d`.
 Bila berbeda, **jangan dipasang** — salin ulang arsipnya.
 
 ## Langkah 3 — Ekstrak

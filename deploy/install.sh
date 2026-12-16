@@ -69,9 +69,26 @@ install -m 0644 "$SRC_DIR/gobesnet-acs-backup.service" /etc/systemd/system/gobes
 install -m 0644 "$SRC_DIR/gobesnet-acs-backup.timer" /etc/systemd/system/gobesnet-acs-backup.timer
 install -m 0644 "$SRC_DIR/gobesnet-acs.env.example" "$CONFIG_DIR/gobesnet-acs.env.example"
 
-# Konfigurasi: pertahankan yang sudah ada. Token hanya dari lingkungan
-# pemasangan (dibuat Imam) atau diisi manual sesudahnya.
-if [ -n "${ACS_API_TOKEN:-}" ]; then
+# Konfigurasi: token lama WAJIB dipertahankan saat update agar token panel
+# Imam tidak berubah. Token lingkungan hanya dipakai untuk instal pertama,
+# atau rotasi eksplisit bila ACS_FORCE_TOKEN=1 (quick-install mengeset ini
+# hanya bila Imam sendiri memberi ACS_API_TOKEN di lingkungan).
+existing_token=""
+if [ -f "$CONFIG_FILE" ]; then
+  existing_token="$(sed -n 's/^ACS_API_TOKEN=//p' "$CONFIG_FILE" | head -1)"
+fi
+if [ -n "$existing_token" ] && [ "${ACS_FORCE_TOKEN:-0}" != "1" ]; then
+  log "token lama dipertahankan (konfigurasi tidak ditimpa): $CONFIG_FILE"
+elif [ -n "${ACS_API_TOKEN:-}" ] && [ -f "$CONFIG_FILE" ]; then
+  # Rotasi eksplisit: ubah baris token saja, pengaturan lain dipertahankan.
+  umask 077
+  tmp_cfg="$(mktemp)"
+  grep -v '^ACS_API_TOKEN=' "$CONFIG_FILE" > "$tmp_cfg" || true
+  printf 'ACS_API_TOKEN=%s\n' "$ACS_API_TOKEN" >> "$tmp_cfg"
+  cat "$tmp_cfg" > "$CONFIG_FILE"
+  rm -f "$tmp_cfg"
+  log "token diganti atas permintaan eksplisit; pengaturan lain dipertahankan"
+elif [ -n "${ACS_API_TOKEN:-}" ]; then
   umask 077
   cat > "$CONFIG_FILE" <<EOF
 ACS_CWMP_PORT=$CWMP_PORT

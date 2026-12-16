@@ -17,10 +17,11 @@ cd ACS-GobesNet
 sudo bash quick-install.sh
 ```
 
-Script itu memeriksa arsitektur aarch64 dan glibc ≥ 2.34, membuat token
-API acak sendiri bila `ACS_API_TOKEN` tidak diisi (token ditampilkan
-**sekali** di akhir — simpan baik-baik), lalu memasang service, panel,
-dan backup harian. Bila mau token buatan sendiri:
+Script itu memeriksa arsitektur aarch64 dan glibc ≥ 2.34, lalu memasang
+service, panel, dan backup harian. Token API dibuat acak **hanya pada
+instal pertama** (ditampilkan **sekali** di akhir — simpan baik-baik);
+pada update berikutnya **token lama dipertahankan**, tidak berubah.
+Bila mau mengganti token dengan buatan sendiri (rotasi eksplisit):
 
 ```bash
 ACS_API_TOKEN='token-unik-buatan-anda' sudo -E bash quick-install.sh
@@ -58,7 +59,8 @@ git pull
 sudo bash quick-install.sh
 ```
 
-Database modem dan token yang sudah ada **tidak terhapus**; installer
+Database modem dan token yang sudah ada **dipertahankan apa adanya**
+(token panel tidak berubah saat update); installer
 membuat backup pra-pasang lebih dulu. Modem yang data detailnya masih
 kosong (RX/SSID/PPPoE/suhu/uptime) akan di-summon otomatis pada inform
 berikutnya, jadi detailnya terisi sendiri tanpa perintah manual.
@@ -177,7 +179,7 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 ```
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
-SHA256: `a8707bb51d408ca65e71e5b12a3e1fe5e1b5d3ae1c731d5872ce1cc5e690419e`.
+SHA256: `f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d`.
 Arsip itu ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz` dan
 dipakai otomatis oleh `quick-install.sh` sesudah clone — lihat bagian
 [Cara Instal di STB](#-cara-instal-di-stb) di atas dan

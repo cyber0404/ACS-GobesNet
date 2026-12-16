@@ -13,9 +13,11 @@
 # 3. Bila arsip tidak ada dan cargo juga tidak ada, script berhenti dengan
 #    petunjuk cara pasang arsip manual.
 #
-# Token API: pakai ACS_API_TOKEN dari lingkungan bila diisi; bila tidak,
-# script membuat token acak sendiri dan menampilkannya SEKALI di akhir.
-# Simpan token itu baik-baik; jangan dibagikan ke chat/repo.
+# Token API: bila konfigurasi lama sudah punya token, token lama
+# DIPERTAHANKAN saat update (tidak dibuat baru, tidak ditimpa). Token baru
+# hanya dibuat pada instal pertama, atau bila Imam eksplisit memberi
+# ACS_API_TOKEN di lingkungan (rotasi). Token buatan script ditampilkan
+# SEKALI di akhir; simpan baik-baik, jangan dibagikan ke chat/repo.
 #
 # Uji aman tanpa memasang apa pun:
 #   QUICK_INSTALL_DRY_RUN=1 ./quick-install.sh
@@ -23,7 +25,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCHIVE="$REPO_DIR/dist/gobesnet-acs-aarch64.tar.gz"
-ARCHIVE_SHA256="a8707bb51d408ca65e71e5b12a3e1fe5e1b5d3ae1c731d5872ce1cc5e690419e"
+ARCHIVE_SHA256="f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d"
 DRY_RUN="${QUICK_INSTALL_DRY_RUN:-0}"
 
 log() { echo "[quick-install] $*"; }
@@ -56,9 +58,19 @@ else
 fi
 
 # --- Token API ---------------------------------------------------------------
+# Urutan: 1) ACS_API_TOKEN eksplisit dari Imam = rotasi token.
+#         2) Token lama di konfigurasi = dipertahankan apa adanya.
+#         3) Belum ada token = buat acak (instal pertama).
+CONFIG_FILE="${ACS_CONFIG_FILE:-/etc/gobesnet-acs/gobesnet-acs.env}"
 TOKEN_GENERATED=0
+TOKEN_PRESERVED=0
 if [ -n "${ACS_API_TOKEN:-}" ]; then
-  log "token API memakai ACS_API_TOKEN dari lingkungan."
+  export ACS_FORCE_TOKEN=1
+  log "token API memakai ACS_API_TOKEN dari lingkungan (rotasi eksplisit)."
+elif [ -f "$CONFIG_FILE" ] && grep -q '^ACS_API_TOKEN=..*' "$CONFIG_FILE"; then
+  TOKEN_PRESERVED=1
+  unset ACS_API_TOKEN
+  log "token lama dipertahankan (update tidak mengganti token panel)."
 else
   if command -v openssl >/dev/null 2>&1; then
     ACS_API_TOKEN="$(openssl rand -hex 24)"
@@ -69,7 +81,7 @@ else
   TOKEN_GENERATED=1
   log "token API dibuat otomatis (ditampilkan sekali di akhir)."
 fi
-export ACS_API_TOKEN
+[ -n "${ACS_API_TOKEN:-}" ] && export ACS_API_TOKEN || true
 
 print_generated_token() {
   if [ "$TOKEN_GENERATED" -eq 1 ]; then
