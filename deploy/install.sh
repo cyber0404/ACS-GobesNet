@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Pemasang ACS Gobes Net untuk STB Armbian aarch64. Idempoten:
 # aman dijalankan ulang; database SQLite yang sudah ada TIDAK dihapus.
-# Token API dan sandi admin dibuat Imam saat pemasangan, bukan dari paket:
+# Login panel memakai username+password. Akun admin pertama dibuat
+# saat instal pertama (env ACS_ADMIN_USER/ACS_ADMIN_PASSWORD bila diisi;
+# bila tidak, password acak ditampilkan sekali + wajib ganti).
+# Update tidak menimpa akun/password yang sudah ada. Token API hanya
+# untuk API Billing di belakang layar, bukan untuk login manusia:
 #   ACS_API_TOKEN='token-unik' sudo -E ./install.sh
 # atau isi /etc/gobesnet-acs/gobesnet-acs.env sesudahnya lalu restart service.
 set -euo pipefail
@@ -109,6 +113,22 @@ fi
 chmod 600 "$CONFIG_FILE"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
 chown root:"$SERVICE_USER" "$CONFIG_FILE" || true
+
+# Akun admin pertama: hanya bila belum ada pengguna sama sekali.
+# Dijalankan sebagai pengguna service agar database tetap miliknya.
+log "memastikan akun admin pertama (akun yang sudah ada tidak diubah)..."
+if command -v runuser >/dev/null 2>&1; then
+  runuser -u "$SERVICE_USER" -- env \
+    ACS_DB="$DATA_DIR/gobesnet-acs.db" \
+    ACS_ADMIN_USER="${ACS_ADMIN_USER:-admin}" \
+    ACS_ADMIN_PASSWORD="${ACS_ADMIN_PASSWORD:-}" \
+    "$PREFIX/gobesnet-acs" ensure-admin || log "PERINGATAN: ensure-admin gagal; cek journal sesudah service jalan"
+else
+  su -s /bin/sh "$SERVICE_USER" -c \
+    "ACS_DB='$DATA_DIR/gobesnet-acs.db' ACS_ADMIN_USER='${ACS_ADMIN_USER:-admin}' ACS_ADMIN_PASSWORD='${ACS_ADMIN_PASSWORD:-}' '$PREFIX/gobesnet-acs' ensure-admin" \
+    || log "PERINGATAN: ensure-admin gagal; cek journal sesudah service jalan"
+fi
+chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
 
 systemctl daemon-reload
 systemctl enable gobesnet-acs.service gobesnet-acs-backup.timer >/dev/null

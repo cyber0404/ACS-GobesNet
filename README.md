@@ -4,7 +4,7 @@ ACS (Auto Configuration Server) TR-069/CWMP milik Gobes Net sendiri:
 monitoring dan remote modem pelanggan dalam **satu binary Rust + SQLite**,
 tanpa MongoDB dan tanpa Node.js. Ringan untuk STB.
 
-*Created by Cyber 004*
+*Created by Cyber004*
 
 ## 🚀 Cara Instal di STB (quick install)
 
@@ -18,10 +18,25 @@ sudo bash quick-install.sh
 ```
 
 Script itu memeriksa arsitektur aarch64 dan glibc ≥ 2.34, lalu memasang
-service, panel, dan backup harian. Token API dibuat acak **hanya pada
-instal pertama** (ditampilkan **sekali** di akhir — simpan baik-baik);
-pada update berikutnya **token lama dipertahankan**, tidak berubah.
-Bila mau mengganti token dengan buatan sendiri (rotasi eksplisit):
+service, panel, dan backup harian.
+
+**Login panel memakai username + password** (logo resmi Gobes.Net di
+layar login dan header). Akun admin pertama dibuat saat instal pertama:
+bila tidak ditentukan, username `admin` dengan password acak
+ditampilkan **sekali** di output installer dan **wajib diganti** saat
+login pertama. Mau menentukan sendiri:
+
+```bash
+ACS_ADMIN_USER=imam ACS_ADMIN_PASSWORD='password-pilihan-imam' sudo -E bash quick-install.sh
+```
+
+Update **tidak menimpa** akun/password yang sudah ada. Akun teknisi/
+viewer dibuat admin lewat menu **Pengguna** di panel (tambah/edit/
+nonaktifkan/hapus, reset password, peran, area/tag tugas).
+
+Token API hanya untuk API Billing di belakang layar, bukan login
+manusia: dibuat acak hanya pada instal pertama, pada update berikutnya
+**token lama dipertahankan**. Rotasi eksplisit:
 
 ```bash
 ACS_API_TOKEN='token-unik-buatan-anda' sudo -E bash quick-install.sh
@@ -59,8 +74,8 @@ git pull
 sudo bash quick-install.sh
 ```
 
-Database modem dan token yang sudah ada **dipertahankan apa adanya**
-(token panel tidak berubah saat update); installer
+Database modem, akun/password, dan token API Billing yang sudah ada
+**dipertahankan apa adanya**; installer
 membuat backup pra-pasang lebih dulu. Modem yang data detailnya masih
 kosong (RX/SSID/PPPoE/suhu/uptime) akan di-summon otomatis pada inform
 berikutnya, jadi detailnya terisi sendiri tanpa perintah manual.
@@ -77,8 +92,11 @@ berikutnya, jadi detailnya terisi sendiri tanpa perintah manual.
   terhubung per SSID dan daftar device (hostname/MAC/IP/SSID/sinyal).
 - **Panel**: filter Semua/Online/Offline/RX Kritis/Perhatian RX/Belum
   Lengkap, urut RX terburuk, cari serial/nama/PPPoE/SSID/MAC langsung
-  saring, refresh otomatis 30 detik, mode terang/gelap tersimpan, token
-  cukup sekali masuk, banner dugaan gangguan area/OLT/listrik bila banyak
+  saring, refresh otomatis 30 detik, mode terang/gelap tersimpan, login
+  username+password (sesi cookie HttpOnly, rate limit login gagal,
+  menu Pengguna khusus admin, peran admin/teknisi/viewer ditegakkan di
+  server, teknisi bisa dibatasi area/tag, sesi teknisi keluar sendiri
+  sesudah 30 menit diam, audit log siapa login/aksi), banner dugaan gangguan area/OLT/listrik bila banyak
   modem offline bergerombol, ringkasan per area/tag + firmware per model,
   laporan harian, riwayat tugas per modem + global, export CSV, unduh
   backup database, summon semua modem belum lengkap satu klik.
@@ -148,7 +166,9 @@ STB ACS: LAN `192.168.4.52`, ZeroTier `10.243.176.236`. Panel dibuka di
 
 ## Keamanan
 
-- Token API dibuat sendiri oleh pemilik saat instal; tidak ada token,
+- Password akun di-hash PBKDF2-HMAC-SHA256 210.000 iterasi + salt acak;
+  sesi cookie HttpOnly, yang disimpan server hanya hash token sesi.
+- Token API Billing dibuat saat instal; tidak ada token,
   sandi, atau kredensial asli di repo ini.
 - Tanpa token terkonfigurasi, API/panel menolak semua permintaan
   (CWMP modem tetap diterima).
@@ -179,7 +199,7 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 ```
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
-SHA256: `f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d`.
+SHA256: `5cfb8d4487b03ec53a502dbf27adbbe411cda10b5fcd45c9f0386ef8e61f02cd`.
 Arsip itu ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz` dan
 dipakai otomatis oleh `quick-install.sh` sesudah clone — lihat bagian
 [Cara Instal di STB](#-cara-instal-di-stb) di atas dan

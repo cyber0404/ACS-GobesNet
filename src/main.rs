@@ -4,6 +4,7 @@
 
 mod auth;
 mod cwmp;
+mod logo;
 mod db;
 mod panel;
 mod vendor;
@@ -65,6 +66,35 @@ fn main() {
             .parse().unwrap_or(60),
     };
 
+    if args.len() > 1 && args[1] == "ensure-admin" {
+        // Akun pertama: hanya dibuat bila belum ada pengguna sama sekali
+        // (instal pertama / update dari versi tanpa akun). Update tidak
+        // pernah menimpa akun/password yang sudah ada.
+        let db = Db::open(&cfg.db_path).expect("buka database");
+        if db.user_count() > 0 {
+            println!("Akun sudah ada, tidak diubah.");
+            return;
+        }
+        let username = env_or("ACS_ADMIN_USER", "admin");
+        let given = std::env::var("ACS_ADMIN_PASSWORD").unwrap_or_default();
+        if given.len() >= 8 {
+            db.create_user_full(&username, &given, "admin", "", false)
+                .expect("buat admin pertama");
+            println!("Admin pertama '{}' dibuat dari ACS_ADMIN_PASSWORD.", username);
+        } else {
+            let password = auth::random_password();
+            db.create_user_full(&username, &password, "admin", "", true)
+                .expect("buat admin pertama");
+            println!("============================================================");
+            println!("AKUN ADMIN PERTAMA (tampil sekali ini saja, simpan baik-baik):");
+            println!("  Username: {}", username);
+            println!("  Password: {}", password);
+            println!("Wajib ganti password saat login pertama di panel.");
+            println!("============================================================");
+        }
+        return;
+    }
+
     if args.len() > 1 && args[1] == "create-user" {
         // gobesnet-acs create-user <username> <role>  (sandi dibaca dari env ACS_NEW_PASSWORD)
         let username = args.get(2).map(|s| s.as_str()).unwrap_or("");
@@ -75,6 +105,10 @@ fn main() {
             std::process::exit(2);
         }
         let db = Db::open(&cfg.db_path).expect("buka database");
+        if db.get_user(username).is_some() {
+            eprintln!("Pengguna {} sudah ada; tidak ditimpa. Reset lewat menu Pengguna.", username);
+            std::process::exit(2);
+        }
         db.create_user(username, &password, role).expect("buat pengguna");
         println!("Pengguna {} ({}) tersimpan.", username, role);
         return;
@@ -86,6 +120,22 @@ fn main() {
              Atur token unik sebelum dipakai.",
             cfg.api_port
         );
+    }
+
+    {
+        let db = Db::open(&cfg.db_path).expect("buka database SQLite");
+        if db.user_count() == 0 {
+            let username = env_or("ACS_ADMIN_USER", "admin");
+            let given = std::env::var("ACS_ADMIN_PASSWORD").unwrap_or_default();
+            if given.len() >= 8 {
+                let _ = db.create_user_full(&username, &given, "admin", "", false);
+                println!("Admin pertama '{}' dibuat dari ACS_ADMIN_PASSWORD.", username);
+            } else {
+                let password = auth::random_password();
+                let _ = db.create_user_full(&username, &password, "admin", "", true);
+                println!("AKUN ADMIN PERTAMA: username={} password={} (tampil sekali, wajib ganti saat login pertama)", username, password);
+            }
+        }
     }
 
     let state = Arc::new(State {
@@ -553,16 +603,70 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
 
 // ---------------- API + panel ----------------
 
-fn authorized(state: &State, req: &Request) -> bool {
-    if state.cfg.api_token.is_empty() {
-        return false;
+/// Siapa yang meminta: manusia (sesi login) atau Billing (token API).
+/// Token hanya untuk API Billing di belakang layar, bukan untuk manusia.
+struct Principal {
+    username: String,
+    role: String, // admin | teknisi | viewer | api
+    areas: Vec<String>,
+    must_change: bool,
+    via_token: bool,
+}
+
+impl Principal {
+    fn is_admin(&self) -> bool { self.role == "admin" }
+    fn can_write_devices(&self) -> bool {
+        matches!(self.role.as_str(), "admin" | "teknisi" | "api")
     }
-    let given = req
-        .headers
-        .get("x-api-token")
-        .map(|s| s.as_str())
-        .unwrap_or("");
-    auth::token_eq(given, &state.cfg.api_token)
+    /// Teknisi/viewer dengan area tugas hanya melihat modem tag itu.
+    fn area_allowed(&self, tag: &str) -> bool {
+        self.areas.is_empty() || self.areas.iter().any(|a| a == tag)
+    }
+    fn restricted(&self) -> bool { !self.areas.is_empty() }
+}
+
+fn session_cookie(req: &Request) -> String {
+    if let Some(cookie) = req.headers.get("cookie") {
+        for part in cookie.split(';') {
+            if let Some(v) = part.trim().strip_prefix("acs_session=") {
+                return v.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn principal(state: &State, req: &Request) -> Option<Principal> {
+    let given = req.headers.get("x-api-token").map(|s| s.as_str()).unwrap_or("");
+    if !state.cfg.api_token.is_empty() && auth::token_eq(given, &state.cfg.api_token) {
+        return Some(Principal {
+            username: "billing-api".into(), role: "api".into(),
+            areas: vec![], must_change: false, via_token: true,
+        });
+    }
+    let user = state.db.session_user(&session_cookie(req))?;
+    Some(Principal {
+        username: user["username"].as_str().unwrap_or("").to_string(),
+        role: user["role"].as_str().unwrap_or("viewer").to_string(),
+        areas: user["areas"].as_str().unwrap_or("")
+            .split(',').map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty()).collect(),
+        must_change: user["must_change"].as_bool() == Some(true),
+        via_token: false,
+    })
+}
+
+fn forbidden(msg: &str) -> Response {
+    Response::json(403, &json!({"error": msg}))
+}
+
+fn valid_username(u: &str) -> bool {
+    (3..=32).contains(&u.len())
+        && u.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+fn valid_role(r: &str) -> bool {
+    matches!(r, "admin" | "teknisi" | "viewer")
 }
 
 /// Pesan notifikasi satu modem (teks untuk Telegram/WA webhook).
@@ -627,7 +731,7 @@ fn notify_loop(state: Arc<State>) {
 
 fn handle_api(state: &State, req: &Request) -> Response {
     if req.method == "GET" && (req.path == "/" || req.path == "/panel") {
-        let mut resp = Response::text(200, panel::PANEL_HTML);
+        let mut resp = Response::text(200, &panel::panel_html());
         resp.content_type = "text/html; charset=utf-8".into();
         return resp;
     }
@@ -637,22 +741,207 @@ fn handle_api(state: &State, req: &Request) -> Response {
     if !req.path.starts_with("/api/") {
         return Response::json(404, &json!({"error": "tidak ditemukan"}));
     }
-    if !authorized(state, req) {
-        return Response::json(401, &json!({"error": "token API salah atau belum diatur"}));
+
+    // --- Login manusia: username + password, sesi cookie HttpOnly ---
+    if req.method == "POST" && req.path == "/api/login" {
+        let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+        let username = body["username"].as_str().unwrap_or("").trim().to_string();
+        let password = body["password"].as_str().unwrap_or("");
+        let locked = state.db.login_locked_for(&username, &req.remote_ip);
+        if locked > 0 {
+            return Response::json(429, &json!({
+                "error": format!("Terlalu banyak login gagal. Coba lagi dalam {} detik.", locked)}));
+        }
+        return match state.db.verify_login(&username, password) {
+            Some(user) => {
+                state.db.login_succeeded(&username, &req.remote_ip);
+                state.db.audit(&username, "login", "", &req.remote_ip);
+                let token = state.db.create_session(&username);
+                let mut resp = Response::json(200, &json!({
+                    "ok": true, "username": user["username"], "role": user["role"],
+                    "must_change": user["must_change"], "areas": user["areas"],
+                }));
+                resp.extra_headers.push(("Set-Cookie".into(), format!(
+                    "acs_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+                    token, 7 * 24 * 3600)));
+                resp
+            }
+            None => {
+                state.db.login_failed(&username, &req.remote_ip);
+                state.db.audit(&username, "login_gagal", "", &req.remote_ip);
+                Response::json(401, &json!({"error": "Username atau password salah"}))
+            }
+        };
     }
-    let actor = req
-        .headers
-        .get("x-actor")
-        .map(|s| s.as_str())
-        .unwrap_or("api")
-        .to_string();
+
+    let me = match principal(state, req) {
+        Some(p) => p,
+        None => return Response::json(401, &json!({"error": "belum login"})),
+    };
+    let actor = me.username.clone();
+
+    if req.method == "POST" && req.path == "/api/logout" {
+        state.db.delete_session(&session_cookie(req));
+        state.db.audit(&actor, "logout", "", "");
+        let mut resp = Response::json(200, &json!({"ok": true}));
+        resp.extra_headers.push(("Set-Cookie".into(),
+            "acs_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0".into()));
+        return resp;
+    }
+    if req.method == "GET" && req.path == "/api/me" {
+        return Response::json(200, &json!({
+            "username": me.username, "role": me.role,
+            "must_change": me.must_change, "areas": me.areas.join(","),
+            "via_token": me.via_token,
+        }));
+    }
+    if req.method == "POST" && req.path == "/api/change-password" {
+        if me.via_token {
+            return forbidden("token API tidak bisa mengganti password");
+        }
+        let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+        let current = body["current"].as_str().unwrap_or("");
+        let new = body["new"].as_str().unwrap_or("");
+        if new.len() < 8 {
+            return Response::json(400, &json!({"error": "password baru minimal 8 karakter"}));
+        }
+        if state.db.verify_login(&me.username, current).is_none() {
+            state.db.audit(&actor, "ganti_password_gagal", "", "");
+            return Response::json(401, &json!({"error": "password sekarang salah"}));
+        }
+        return match state.db.set_password(&me.username, new, false) {
+            Ok(()) => {
+                state.db.audit(&actor, "ganti_password", "", "");
+                // Sesi lama dihapus set_password; buat sesi baru agar
+                // pengguna tidak terlempar keluar sesudah ganti password.
+                let token = state.db.create_session(&me.username);
+                let mut resp = Response::json(200, &json!({"ok": true}));
+                resp.extra_headers.push(("Set-Cookie".into(), format!(
+                    "acs_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+                    token, 7 * 24 * 3600)));
+                resp
+            }
+            Err(e) => Response::json(500, &json!({"error": e})),
+        };
+    }
+    // Wajib ganti password awal sebelum memakai panel.
+    if me.must_change {
+        return Response::json(403, &json!({
+            "error": "wajib ganti password dulu", "must_change": true}));
+    }
+
+    // --- Menu Pengguna: khusus admin manusia ---
+    if req.path == "/api/users" || req.path.starts_with("/api/users/") {
+        if !me.is_admin() {
+            return forbidden("menu Pengguna khusus admin");
+        }
+        if req.method == "GET" && req.path == "/api/users" {
+            return Response::json(200, &Value::Array(state.db.list_users()));
+        }
+        if req.method == "POST" && req.path == "/api/users" {
+            let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+            let username = body["username"].as_str().unwrap_or("").trim().to_string();
+            let password = body["password"].as_str().unwrap_or("");
+            let role = body["role"].as_str().unwrap_or("teknisi");
+            let areas = body["areas"].as_str().unwrap_or("").trim().to_string();
+            if !valid_username(&username) {
+                return Response::json(400, &json!({"error": "username 3-32 karakter: huruf, angka, titik, strip, garis bawah"}));
+            }
+            if password.len() < 8 {
+                return Response::json(400, &json!({"error": "password minimal 8 karakter"}));
+            }
+            if !valid_role(role) {
+                return Response::json(400, &json!({"error": "peran harus admin, teknisi, atau viewer"}));
+            }
+            if state.db.get_user(&username).is_some() {
+                return Response::json(409, &json!({"error": "username sudah dipakai"}));
+            }
+            return match state.db.create_user_full(&username, password, role, &areas, true) {
+                Ok(()) => {
+                    state.db.audit(&actor, "buat_pengguna", "",
+                                   &format!("{} ({})", username, role));
+                    Response::json(201, &json!({"ok": true, "username": username}))
+                }
+                Err(e) => Response::json(500, &json!({"error": e.to_string()})),
+            };
+        }
+        let segments: Vec<&str> = req.path.trim_matches('/').split('/').collect();
+        if segments.len() >= 3 {
+            let target = url_decode(segments[2]);
+            if req.method == "PATCH" && segments.len() == 3 {
+                let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+                if let Some(role) = body["role"].as_str() {
+                    if !valid_role(role) {
+                        return Response::json(400, &json!({"error": "peran tidak valid"}));
+                    }
+                }
+                if target == me.username && body["active"].as_bool() == Some(false) {
+                    return Response::json(400, &json!({"error": "tidak bisa menonaktifkan akun sendiri"}));
+                }
+                return match state.db.update_user(
+                    &target, body["role"].as_str(),
+                    body["areas"].as_str().map(|a| a.trim()),
+                    body["active"].as_bool(),
+                ) {
+                    Ok(()) => {
+                        state.db.audit(&actor, "ubah_pengguna", "", &target);
+                        Response::json(200, &json!({"ok": true}))
+                    }
+                    Err(e) => Response::json(400, &json!({"error": e})),
+                };
+            }
+            if req.method == "POST" && segments.len() == 4 && segments[3] == "reset-password" {
+                let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+                let password = body["password"].as_str().unwrap_or("");
+                if password.len() < 8 {
+                    return Response::json(400, &json!({"error": "password minimal 8 karakter"}));
+                }
+                return match state.db.set_password(&target, password, true) {
+                    Ok(()) => {
+                        state.db.audit(&actor, "reset_password", "", &target);
+                        Response::json(200, &json!({"ok": true}))
+                    }
+                    Err(e) => Response::json(404, &json!({"error": e})),
+                };
+            }
+            if req.method == "DELETE" && segments.len() == 3 {
+                if target == me.username {
+                    return Response::json(400, &json!({"error": "tidak bisa menghapus akun sendiri"}));
+                }
+                return match state.db.delete_user(&target) {
+                    Ok(()) => {
+                        state.db.audit(&actor, "hapus_pengguna", "", &target);
+                        Response::json(200, &json!({"ok": true}))
+                    }
+                    Err(e) => Response::json(400, &json!({"error": e})),
+                };
+            }
+        }
+        return Response::json(404, &json!({"error": "tidak ditemukan"}));
+    }
 
     if req.method == "GET" && req.path == "/api/stats" {
+        if me.restricted() {
+            let devices: Vec<Value> = state.db.list_devices("").into_iter()
+                .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect();
+            let online = devices.iter().filter(|d| d["online"] == true).count();
+            let rx_critical = devices.iter()
+                .filter(|d| d["rx_power"].as_f64().map(|v| v <= -28.0).unwrap_or(false)).count();
+            let rx_attention = devices.iter()
+                .filter(|d| d["rx_power"].as_f64().map(|v| v <= -27.0).unwrap_or(false)).count();
+            return Response::json(200, &json!({
+                "total": devices.len(), "online": online,
+                "offline": devices.len() - online, "rx_critical": rx_critical,
+                "rx_attention": rx_attention, "offline_cluster": 0, "tasks_open": 0,
+            }));
+        }
         return Response::json(200, &state.db.stats());
     }
     if req.method == "GET" && req.path == "/api/devices" {
         let q = query_param(&req.query, "q");
-        return Response::json(200, &Value::Array(state.db.list_devices(&q)));
+        let devices: Vec<Value> = state.db.list_devices(&q).into_iter()
+            .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect();
+        return Response::json(200, &Value::Array(devices));
     }
     if req.method == "GET" && req.path == "/api/area-summary" {
         return Response::json(200, &Value::Array(state.db.area_summary()));
@@ -664,15 +953,29 @@ fn handle_api(state: &State, req: &Request) -> Response {
         return Response::json(200, &Value::Array(state.db.firmware_summary()));
     }
     if req.method == "POST" && req.path == "/api/summon-incomplete" {
+        if !me.can_write_devices() {
+            return forbidden("peran viewer hanya bisa melihat");
+        }
+        if me.restricted() {
+            return forbidden("summon semua hanya untuk akun tanpa batas area");
+        }
         let made = state.db.summon_incomplete(&actor);
         state.db.audit(&actor, "summon_incomplete", "", &format!("{} modem", made));
         return Response::json(201, &json!({"ok": true, "queued": made}));
     }
     if req.method == "GET" && req.path == "/api/tasks" {
         let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
-        return Response::json(200, &Value::Array(state.db.tasks_global(limit)));
+        let tasks: Vec<Value> = state.db.tasks_global(limit).into_iter()
+            .filter(|t| me.area_allowed(
+                state.db.device_tag(t["serial"].as_str().unwrap_or(""))
+                    .as_deref().unwrap_or("")))
+            .collect();
+        return Response::json(200, &Value::Array(tasks));
     }
     if req.method == "GET" && req.path == "/api/export.csv" {
+        if !me.is_admin() {
+            return forbidden("export CSV khusus admin");
+        }
         let esc = |v: &Value| {
             let t = match v {
                 Value::Null => String::new(),
@@ -701,6 +1004,9 @@ fn handle_api(state: &State, req: &Request) -> Response {
         return Response::download("text/csv; charset=utf-8", "acs-gobesnet-modem.csv", csv.into_bytes());
     }
     if req.method == "GET" && req.path == "/api/backup.db" {
+        if !me.is_admin() {
+            return forbidden("unduh backup khusus admin");
+        }
         return match state.db.backup_bytes() {
             Some(bytes) => {
                 state.db.audit(&actor, "backup_db", "", "");
@@ -714,6 +1020,11 @@ fn handle_api(state: &State, req: &Request) -> Response {
     if segments.len() >= 3 && segments[0] == "api" && segments[1] == "devices" {
         let serial = url_decode(segments[2]);
         if req.method == "GET" && segments.len() == 3 {
+            if let Some(tag) = state.db.device_tag(&serial) {
+                if !me.area_allowed(&tag) {
+                    return forbidden("modem ini di luar area tugas Anda");
+                }
+            }
             return match state.db.device_detail(&serial) {
                 Some(mut d) => {
                     if let Some((pc, mf, _)) = state.db.device_profile_name(&serial) {
@@ -743,6 +1054,9 @@ fn handle_api(state: &State, req: &Request) -> Response {
             };
         }
         if req.method == "PATCH" && segments.len() == 3 {
+            if !(me.is_admin() || me.via_token) {
+                return forbidden("edit nama/tag/pairing khusus admin");
+            }
             let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
             let ok = state.db.update_device_meta(
                 &serial,
@@ -757,6 +1071,14 @@ fn handle_api(state: &State, req: &Request) -> Response {
             return Response::json(404, &json!({"error": "modem tidak ditemukan"}));
         }
         if req.method == "POST" && segments.len() == 4 && segments[3] == "tasks" {
+            if !me.can_write_devices() {
+                return forbidden("peran viewer hanya bisa melihat");
+            }
+            if let Some(tag) = state.db.device_tag(&serial) {
+                if !me.area_allowed(&tag) {
+                    return forbidden("modem ini di luar area tugas Anda");
+                }
+            }
             if !state.db.device_exists(&serial) {
                 return Response::json(404, &json!({"error": "modem tidak ditemukan"}));
             }
@@ -777,6 +1099,9 @@ fn handle_api(state: &State, req: &Request) -> Response {
                     400,
                     &json!({"error": "jenis tugas/isi tidak valid (summon, reboot, set_ssid, set_wifi_password, set_pppoe)"}),
                 );
+            }
+            if kind == "set_pppoe" && !(me.is_admin() || me.via_token) {
+                return forbidden("ganti kredensial PPPoE khusus admin");
             }
             // Payload tugas menyimpan nilai yang akan dikirim ke modem
             // (termasuk sandi baru). Ia tidak pernah dikembalikan lewat API.

@@ -30,6 +30,28 @@ def check(name, ok, extra=""):
     print(f"  [{'LULUS' if ok else 'GAGAL'}] {name} {extra}")
 
 
+def session_api(method, path, body=None, cookie=None):
+    headers = {"Content-Type": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
+    req = urllib.request.Request(
+        API + path, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read() or b"null"), r.headers.get("Set-Cookie", "")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"null"), e.headers.get("Set-Cookie", "")
+
+
+def login(username, password):
+    status, data, set_cookie = session_api(
+        "POST", "/api/login", {"username": username, "password": password})
+    cookie = set_cookie.split(";")[0] if set_cookie else ""
+    return status, data, cookie, set_cookie
+
+
 def api(method, path, body=None, token=TOKEN):
     req = urllib.request.Request(
         API + path,
@@ -63,6 +85,8 @@ def main():
         "ACS_API_PORT": "17557",
         "ACS_DB": os.path.join(tmp, "acs.db"),
         "ACS_API_TOKEN": TOKEN,
+        "ACS_ADMIN_USER": "admin",
+        "ACS_ADMIN_PASSWORD": "admin-uji-123",
     })
     proc = subprocess.Popen([BINARY], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
@@ -144,9 +168,15 @@ def main():
                       and c.get("signal") == "-70" for c in conn),
                   f"(dapat {conn})")
             panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
-            check("panel terlayani + RX dB + Summon + token persisten",
+            check("panel terlayani + RX dB + Summon + login username/password + logo",
                   "dB" in panel and "Summon" in panel
-                  and "localStorage" in panel and "Keluar" in panel
+                  and "Keluar" in panel and "Pengguna" in panel
+                  and 'id="loginForm"' in panel and 'id="loginUser"' in panel
+                  and 'id="loginToken"' in panel and 'id="toggleToken"' in panel
+                  and "Masuk dengan username dan password" in panel
+                  and "acs_token" not in panel
+                  and "data:image/png;base64" in panel and "brand-logo" in panel
+                  and panel.count("Created by Cyber004") == 3
                   and "RX Kritis" in panel and "Belum Lengkap" in panel
                   and "RX terburuk" in panel and "Export CSV" in panel
                   and "Unduh backup DB" in panel and "Riwayat tugas" in panel
@@ -186,19 +216,23 @@ def main():
         out = simulator()
         check("ganti nama SSID voucher per indeks dieksekusi",
               status == 201 and "WLANConfiguration.5.SSID=VoucherBaru" in out)
-        # export CSV + backup DB (token wajib)
+        # export CSV + backup DB khusus admin manusia; token Billing ditolak
+        _, _, admin_cookie, _ = login("admin", "admin-uji-123")
         for path, needle in [("/api/export.csv", b"GobesNet-Voucher"),
                              ("/api/backup.db", b"SQLite format 3")]:
-            req = urllib.request.Request(API + path, headers={"X-Api-Token": TOKEN})
+            req = urllib.request.Request(API + path, headers={"Cookie": admin_cookie})
             with urllib.request.urlopen(req, timeout=5) as r:
                 body = r.read()
-            check(f"unduh {path} berisi data", needle in body, f"({len(body)} byte)")
-            try:
-                req = urllib.request.Request(API + path, headers={"X-Api-Token": "salah"})
-                urllib.request.urlopen(req, timeout=5)
-                check(f"{path} tanpa token ditolak", False)
-            except urllib.error.HTTPError as e:
-                check(f"{path} tanpa token ditolak", e.code == 401)
+            check(f"admin unduh {path} berisi data", needle in body, f"({len(body)} byte)")
+            for label, headers in [("tanpa login", {}),
+                                   ("token Billing", {"X-Api-Token": TOKEN})]:
+                try:
+                    req = urllib.request.Request(API + path, headers=headers)
+                    urllib.request.urlopen(req, timeout=5)
+                    check(f"{path} {label} ditolak", False)
+                except urllib.error.HTTPError as e:
+                    check(f"{path} {label} ditolak", e.code in (401, 403),
+                          f"(HTTP {e.code})")
 
         status, stats = api("GET", "/api/stats")
         check("stats perhatian RX + cluster offline",
@@ -228,6 +262,108 @@ def main():
         panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
         check("panel putaran 3: area/laporan harian",
               "Ringkasan per area" in panel and "Laporan harian" in panel)
+
+        # --- Akun manusia: login, peran, rate limit, sesi ---
+        status, data, _, _ = login("admin", "password-salah")
+        check("login password salah ditolak 401", status == 401)
+        status, data, admin_cookie, set_cookie = login("admin", "admin-uji-123")
+        check("login admin benar + cookie HttpOnly",
+              status == 200 and data.get("role") == "admin"
+              and "HttpOnly" in set_cookie and admin_cookie.startswith("acs_session="))
+        status, me, _ = session_api("GET", "/api/me", cookie=admin_cookie)
+        check("/api/me admin", status == 200 and me.get("username") == "admin")
+        status, _, _ = session_api("GET", "/api/devices")
+        check("tanpa login ditolak 401", status == 401)
+        # Admin membuat teknisi area RT015 + viewer + teknisi area lain
+        for username, role, areas in [("teknisi1", "teknisi", "RT015"),
+                                      ("viewer1", "viewer", ""),
+                                      ("teknisi2", "teknisi", "RT099")]:
+            status, resp, _ = session_api("POST", "/api/users", {
+                "username": username, "password": "awal-uji-123",
+                "role": role, "areas": areas}, cookie=admin_cookie)
+            check(f"admin buat {username} ({role})", status == 201)
+        status, users, _ = session_api("GET", "/api/users", cookie=admin_cookie)
+        check("daftar pengguna admin+3 akun, tanpa hash password",
+              status == 200 and len(users) == 4
+              and not any("password" in k or "hash" in k or "salt" in k
+                          for u in users for k in u.keys()))
+        # Teknisi: wajib ganti password awal dulu
+        status, data, tek_cookie, _ = login("teknisi1", "awal-uji-123")
+        check("teknisi login pertama wajib ganti password",
+              status == 200 and data.get("must_change") is True)
+        status, _, _ = session_api("GET", "/api/devices", cookie=tek_cookie)
+        check("sebelum ganti password API ditolak 403", status == 403)
+        status, _, tek_cookie2 = session_api("POST", "/api/change-password", {
+            "current": "awal-uji-123", "new": "teknisi-uji-456"}, cookie=tek_cookie)
+        tek_cookie = tek_cookie2.split(";")[0] if tek_cookie2 else tek_cookie
+        check("teknisi ganti password berhasil", status == 200)
+        status, devices, _ = session_api("GET", "/api/devices", cookie=tek_cookie)
+        check("teknisi area RT015 melihat modem RT015",
+              status == 200 and len(devices) == 1)
+        status, resp, _ = session_api("POST", f"/api/devices/{SERIAL}/tasks",
+                                      {"kind": "summon"}, cookie=tek_cookie)
+        check("teknisi boleh summon", status == 201)
+        for label, method, path, body in [
+                ("menu Pengguna", "GET", "/api/users", None),
+                ("backup DB", "GET", "/api/backup.db", None),
+                ("export CSV", "GET", "/api/export.csv", None),
+                ("ganti PPPoE", "POST", f"/api/devices/{SERIAL}/tasks",
+                 {"kind": "set_pppoe", "username": "x"}),
+                ("edit nama/tag", "PATCH", f"/api/devices/{SERIAL}", {"name": "X"})]:
+            status, _, _ = session_api(method, path, body, cookie=tek_cookie)
+            check(f"teknisi ditolak {label} 403", status == 403, f"(HTTP {status})")
+        # Teknisi area lain tidak melihat modem RT015
+        _, _, tek2_cookie, _ = login("teknisi2", "awal-uji-123")
+        session_api("POST", "/api/change-password", {
+            "current": "awal-uji-123", "new": "teknisi-uji-789"}, cookie=tek2_cookie)
+        _, _, tek2_cookie, _ = login("teknisi2", "teknisi-uji-789")
+        status, devices, _ = session_api("GET", "/api/devices", cookie=tek2_cookie)
+        check("teknisi area RT099 tidak melihat modem RT015",
+              status == 200 and len(devices) == 0)
+        status, _, _ = session_api("GET", f"/api/devices/{SERIAL}", cookie=tek2_cookie)
+        check("teknisi area lain ditolak detail modem 403", status == 403)
+        # Viewer hanya lihat
+        _, _, view_cookie, _ = login("viewer1", "awal-uji-123")
+        session_api("POST", "/api/change-password", {
+            "current": "awal-uji-123", "new": "viewer-uji-456"}, cookie=view_cookie)
+        _, _, view_cookie, _ = login("viewer1", "viewer-uji-456")
+        status, devices, _ = session_api("GET", "/api/devices", cookie=view_cookie)
+        check("viewer boleh melihat daftar", status == 200 and len(devices) == 1)
+        status, _, _ = session_api("POST", f"/api/devices/{SERIAL}/tasks",
+                                   {"kind": "reboot"}, cookie=view_cookie)
+        check("viewer ditolak reboot 403", status == 403)
+        # Token Billing: API jalan, menu manusia ditolak
+        status, devices = api("GET", "/api/devices")
+        check("token Billing tetap bisa API modem", status == 200 and len(devices) == 1)
+        status, _ = api("GET", "/api/users")
+        check("token Billing ditolak menu Pengguna 403", status == 403)
+        # Rate limit: 5x gagal lalu terkunci
+        for _ in range(5):
+            login("viewer1", "salah-terus")
+        status, data, _, _ = login("viewer1", "viewer-uji-456")
+        check("rate limit login: terkunci 429 sesudah 5 gagal", status == 429,
+              f"(HTTP {status})")
+        # Reset password + nonaktifkan + hapus oleh admin
+        status, _, _ = session_api("POST", "/api/users/viewer1/reset-password",
+                                   {"password": "reset-uji-123"}, cookie=admin_cookie)
+        check("admin reset password viewer", status == 200)
+        status, data, _, _ = login("viewer1", "reset-uji-123")
+        check("viewer login password reset wajib ganti lagi",
+              status == 200 and data.get("must_change") is True)
+        status, _, _ = session_api("PATCH", "/api/users/teknisi2",
+                                   {"active": False}, cookie=admin_cookie)
+        check("admin nonaktifkan teknisi2", status == 200)
+        status, _, _ = session_api("GET", "/api/me", cookie=tek2_cookie)
+        check("sesi teknisi nonaktif langsung berakhir 401", status == 401)
+        status, _, _ = session_api("DELETE", "/api/users/teknisi2", cookie=admin_cookie)
+        check("admin hapus teknisi2", status == 200)
+        status, _, _ = session_api("DELETE", "/api/users/admin", cookie=admin_cookie)
+        check("admin tidak bisa hapus diri sendiri", status == 400)
+        # Keluar: sesi berakhir
+        status, _, _ = session_api("POST", "/api/logout", {}, cookie=tek_cookie)
+        check("logout teknisi berhasil", status == 200)
+        status, _, _ = session_api("GET", "/api/me", cookie=tek_cookie)
+        check("sesudah logout /api/me ditolak 401", status == 401)
 
         # RAM proses server
         with open(f"/proc/{proc.pid}/status") as f:

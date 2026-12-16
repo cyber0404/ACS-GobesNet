@@ -115,6 +115,19 @@ impl Db {
                 salt TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'teknisi',
                 created_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_seen INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS login_attempts (
+                username TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                failed INTEGER NOT NULL DEFAULT 0,
+                locked_until INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (username, ip)
              );",
         )?;
         // Migrasi kolom tambahan (database lama tanpa kolom ini).
@@ -129,6 +142,21 @@ impl Db {
                 params![col], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
             if !exists {
                 let _ = conn.execute(&format!("ALTER TABLE devices ADD COLUMN {} {}", col, ty), []);
+            }
+        }
+        // Migrasi kolom akun: aktif, wajib ganti sandi, area/tag tugas,
+        // login terakhir.
+        for (col, ty) in [
+            ("active", "INTEGER NOT NULL DEFAULT 1"),
+            ("must_change", "INTEGER NOT NULL DEFAULT 0"),
+            ("areas", "TEXT NOT NULL DEFAULT ''"),
+            ("last_login", "INTEGER"),
+        ] {
+            let exists: bool = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name=?1",
+                params![col], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+            if !exists {
+                let _ = conn.execute(&format!("ALTER TABLE users ADD COLUMN {} {}", col, ty), []);
             }
         }
         // Nama SSID per indeks WLAN (4 SSID Imam) menumpang tabel asosiasi.
@@ -831,16 +859,263 @@ impl Db {
     }
 
     pub fn create_user(&self, username: &str, password: &str, role: &str) -> rusqlite::Result<()> {
+        self.create_user_full(username, password, role, "", false)
+    }
+
+    pub fn create_user_full(
+        &self, username: &str, password: &str, role: &str, areas: &str, must_change: bool,
+    ) -> rusqlite::Result<()> {
         let salt = crate::auth::random_salt();
-        let hash = crate::auth::hash_password(&salt, password);
+        let hash = crate::auth::hash_password_new(&salt, password);
         let conn = self.0.lock().unwrap();
         conn.execute(
-            "INSERT INTO users(username,password_hash,salt,role,created_at) VALUES(?1,?2,?3,?4,?5)
-             ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash, salt=excluded.salt, role=excluded.role",
-            params![username, hash, salt, role, now_unix()],
+            "INSERT INTO users(username,password_hash,salt,role,created_at,active,must_change,areas)
+             VALUES(?1,?2,?3,?4,?5,1,?6,?7)",
+            params![username, hash, salt, role, now_unix(),
+                    if must_change { 1 } else { 0 }, areas],
         )?;
         Ok(())
     }
+
+    pub fn user_count(&self) -> i64 {
+        let conn = self.0.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    pub fn list_users(&self) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT username,role,active,must_change,areas,created_at,last_login
+             FROM users ORDER BY username",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({
+                    "username": r.get::<_, String>(0)?,
+                    "role": r.get::<_, String>(1)?,
+                    "active": r.get::<_, i64>(2)? != 0,
+                    "must_change": r.get::<_, i64>(3)? != 0,
+                    "areas": r.get::<_, String>(4)?,
+                    "created_at": r.get::<_, i64>(5)?,
+                    "last_login": r.get::<_, Option<i64>>(6)?,
+                }))
+            }) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    pub fn get_user(&self, username: &str) -> Option<Value> {
+        self.list_users().into_iter().find(|u| u["username"] == username)
+    }
+
+    fn active_admin_count(&self, conn: &Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE role='admin' AND active=1", [], |r| r.get(0),
+        ).unwrap_or(0)
+    }
+
+    /// Ubah peran/area/aktif. Menolak menonaktifkan/menurunkan admin
+    /// aktif terakhir. Mengembalikan pesan galat bila ditolak.
+    pub fn update_user(
+        &self, username: &str, role: Option<&str>, areas: Option<&str>, active: Option<bool>,
+    ) -> Result<(), String> {
+        let conn = self.0.lock().unwrap();
+        let cur: Option<(String, i64)> = conn.query_row(
+            "SELECT role,active FROM users WHERE username=?1", params![username],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).ok();
+        let (cur_role, cur_active) = cur.ok_or("pengguna tidak ditemukan")?;
+        let new_role = role.unwrap_or(&cur_role);
+        let new_active = active.unwrap_or(cur_active != 0);
+        if cur_role == "admin" && cur_active != 0
+            && (new_role != "admin" || !new_active)
+            && self.active_admin_count(&conn) <= 1
+        {
+            return Err("tidak bisa menonaktifkan/menurunkan admin aktif terakhir".into());
+        }
+        conn.execute(
+            "UPDATE users SET role=?1, areas=COALESCE(?2,areas), active=?3 WHERE username=?4",
+            params![new_role, areas, if new_active { 1 } else { 0 }, username],
+        ).map_err(|e| e.to_string())?;
+        if !new_active {
+            let _ = conn.execute("DELETE FROM sessions WHERE username=?1", params![username]);
+        }
+        Ok(())
+    }
+
+    pub fn delete_user(&self, username: &str) -> Result<(), String> {
+        let conn = self.0.lock().unwrap();
+        let cur: Option<(String, i64)> = conn.query_row(
+            "SELECT role,active FROM users WHERE username=?1", params![username],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).ok();
+        let (cur_role, cur_active) = cur.ok_or("pengguna tidak ditemukan")?;
+        if cur_role == "admin" && cur_active != 0 && self.active_admin_count(&conn) <= 1 {
+            return Err("tidak bisa menghapus admin aktif terakhir".into());
+        }
+        conn.execute("DELETE FROM users WHERE username=?1", params![username])
+            .map_err(|e| e.to_string())?;
+        let _ = conn.execute("DELETE FROM sessions WHERE username=?1", params![username]);
+        Ok(())
+    }
+
+    /// Atur sandi baru (reset oleh admin / ganti sendiri). Sesi lain
+    /// pengguna itu dihapus; must_change sesuai parameter.
+    pub fn set_password(&self, username: &str, password: &str, must_change: bool) -> Result<(), String> {
+        let salt = crate::auth::random_salt();
+        let hash = crate::auth::hash_password_new(&salt, password);
+        let conn = self.0.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE users SET password_hash=?1, salt=?2, must_change=?3 WHERE username=?4",
+            params![hash, salt, if must_change { 1 } else { 0 }, username],
+        ).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("pengguna tidak ditemukan".into());
+        }
+        let _ = conn.execute("DELETE FROM sessions WHERE username=?1", params![username]);
+        // Reset password oleh admin juga membuka kunci rate-limit login.
+        let _ = conn.execute("DELETE FROM login_attempts WHERE username=?1", params![username]);
+        Ok(())
+    }
+
+    pub fn verify_login(&self, username: &str, password: &str) -> Option<Value> {
+        let (hash, salt, role, active, must_change, areas) = {
+            let conn = self.0.lock().unwrap();
+            conn.query_row(
+                "SELECT password_hash,salt,role,active,must_change,areas FROM users WHERE username=?1",
+                params![username],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?, r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?, r.get::<_, String>(5)?)),
+            ).ok()?
+        };
+        if active == 0 || !crate::auth::verify_password(&hash, &salt, password) {
+            return None;
+        }
+        // Naik kelas hash lama ke PBKDF2 diam-diam sesudah login benar.
+        if !hash.starts_with("pbkdf2$") {
+            let _ = self.set_password_keep_sessions(username, password);
+        }
+        let conn = self.0.lock().unwrap();
+        let _ = conn.execute(
+            "UPDATE users SET last_login=?1 WHERE username=?2",
+            params![now_unix(), username],
+        );
+        Some(json!({"username": username, "role": role,
+                    "must_change": must_change != 0, "areas": areas}))
+    }
+
+    fn set_password_keep_sessions(&self, username: &str, password: &str) -> Result<(), String> {
+        let salt = crate::auth::random_salt();
+        let hash = crate::auth::hash_password_new(&salt, password);
+        let conn = self.0.lock().unwrap();
+        conn.execute(
+            "UPDATE users SET password_hash=?1, salt=?2 WHERE username=?3",
+            params![hash, salt, username],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // --- Sesi login (cookie HttpOnly; yang disimpan hanya hash token) ---
+
+    pub fn create_session(&self, username: &str) -> String {
+        let token = crate::auth::random_token();
+        let hash = crate::auth::sha256_hex(token.as_bytes());
+        let conn = self.0.lock().unwrap();
+        let now = now_unix();
+        let _ = conn.execute(
+            "INSERT INTO sessions(token_hash,username,created_at,last_seen) VALUES(?1,?2,?3,?3)",
+            params![hash, username, now],
+        );
+        token
+    }
+
+    /// Pengguna dari token sesi; sesi kedaluwarsa/diam terlalu lama
+    /// dihapus. Teknisi/viewer: diam >30 menit keluar; admin >12 jam.
+    pub fn session_user(&self, token: &str) -> Option<Value> {
+        if token.is_empty() {
+            return None;
+        }
+        let hash = crate::auth::sha256_hex(token.as_bytes());
+        let conn = self.0.lock().unwrap();
+        let row: Option<(String, i64, i64, String, i64, i64, String)> = conn.query_row(
+            "SELECT s.username,s.created_at,s.last_seen,u.role,u.active,u.must_change,u.areas
+             FROM sessions s JOIN users u ON u.username=s.username
+             WHERE s.token_hash=?1",
+            params![hash],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                    r.get(4)?, r.get(5)?, r.get(6)?)),
+        ).ok();
+        let (username, created, last_seen, role, active, must_change, areas) = row?;
+        let now = now_unix();
+        let idle_limit = if role == "admin" { 12 * 3600 } else { 30 * 60 };
+        let absolute_limit = if role == "admin" { 7 * 24 * 3600 } else { 12 * 3600 };
+        if active == 0 || now - last_seen > idle_limit || now - created > absolute_limit {
+            let _ = conn.execute("DELETE FROM sessions WHERE token_hash=?1", params![hash]);
+            return None;
+        }
+        if now - last_seen > 60 {
+            let _ = conn.execute(
+                "UPDATE sessions SET last_seen=?1 WHERE token_hash=?2", params![now, hash]);
+        }
+        Some(json!({"username": username, "role": role,
+                    "must_change": must_change != 0, "areas": areas}))
+    }
+
+    pub fn delete_session(&self, token: &str) {
+        let hash = crate::auth::sha256_hex(token.as_bytes());
+        let conn = self.0.lock().unwrap();
+        let _ = conn.execute("DELETE FROM sessions WHERE token_hash=?1", params![hash]);
+    }
+
+    // --- Rate limit login gagal: 5x gagal -> kunci 5 menit ---
+
+    pub fn login_locked_for(&self, username: &str, ip: &str) -> i64 {
+        let conn = self.0.lock().unwrap();
+        let locked_until: i64 = conn.query_row(
+            "SELECT locked_until FROM login_attempts WHERE username=?1 AND ip=?2",
+            params![username, ip], |r| r.get(0),
+        ).unwrap_or(0);
+        (locked_until - now_unix()).max(0)
+    }
+
+    pub fn login_failed(&self, username: &str, ip: &str) {
+        let conn = self.0.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO login_attempts(username,ip,failed,locked_until) VALUES(?1,?2,1,0)
+             ON CONFLICT(username,ip) DO UPDATE SET failed=failed+1",
+            params![username, ip],
+        );
+        let failed: i64 = conn.query_row(
+            "SELECT failed FROM login_attempts WHERE username=?1 AND ip=?2",
+            params![username, ip], |r| r.get(0),
+        ).unwrap_or(0);
+        if failed >= 5 {
+            let _ = conn.execute(
+                "UPDATE login_attempts SET locked_until=?1, failed=0
+                 WHERE username=?2 AND ip=?3",
+                params![now_unix() + 300, username, ip],
+            );
+        }
+    }
+
+    pub fn login_succeeded(&self, username: &str, ip: &str) {
+        let conn = self.0.lock().unwrap();
+        let _ = conn.execute(
+            "DELETE FROM login_attempts WHERE username=?1 AND ip=?2",
+            params![username, ip],
+        );
+    }
+
+    pub fn device_tag(&self, serial: &str) -> Option<String> {
+        let conn = self.0.lock().unwrap();
+        conn.query_row(
+            "SELECT tag FROM devices WHERE serial=?1", params![serial], |r| r.get(0),
+        ).ok()
+    }
+
 }
 
 /// SSID terisi per modem, urut indeks WLAN, berlabel rumahan/voucher

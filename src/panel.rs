@@ -1,13 +1,19 @@
 //! Panel admin sederhana, satu halaman HTML tertanam di binary.
-//! Token API diminta sekali lalu disimpan persisten di localStorage peramban;
-//! token tidak pernah ditampilkan di UI.
+//! Masuk lewat layar login username + password (sesi cookie HttpOnly
+//! dari server). Token API hanya untuk Billing di belakang layar,
+//! tidak pernah diminta ke manusia dan tidak ditampilkan di UI.
 
-pub const PANEL_HTML: &str = r#"<!DOCTYPE html>
+pub fn panel_html() -> String {
+    PANEL_TEMPLATE.replace("{{LOGO}}", crate::logo::LOGO_DATA_URI)
+}
+
+const PANEL_TEMPLATE: &str = r#"<!DOCTYPE html>
 <html lang="id">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ACS Gobes Net</title>
+<link rel="icon" type="image/png" href="{{LOGO}}">
 <style>
 :root{--bg:#0b1220;--card:#111a2e;--line:#1f2c47;--text:#e8eef8;--muted:#93a4bf;--accent:#2f9e6e;--danger:#e5534b;--warn:#e8a33d}
 html[data-theme=light]{--bg:#f4f6fa;--card:#ffffff;--line:#d7dee9;--text:#16233a;--muted:#5b6b84}
@@ -15,7 +21,9 @@ html[data-theme=light]{--bg:#f4f6fa;--card:#ffffff;--line:#d7dee9;--text:#16233a
 html[data-theme=light] .banner{background:#fff3df;color:#7a4a00}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
 header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-.logo{width:40px;height:40px;border-radius:10px;background:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;color:#fff}
+.brand-logo{background-color:#0b1220;background-image:url({{LOGO}});background-size:contain;background-repeat:no-repeat;background-position:center;border-radius:10px;border:1px solid var(--line)}
+header .brand-logo{width:150px;height:46px;flex:none}
+@media(max-width:720px){header .brand-logo{width:118px;height:37px}}
 h1{font-size:19px;margin:0}h1 small{display:block;font-size:12px;color:var(--muted);font-weight:400}
 .stats{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 .chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px}
@@ -48,14 +56,60 @@ tr:last-child td{border-bottom:none}
 .kv{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
 .kv span{display:block;color:var(--muted);font-size:12px}.kv b{font-size:15px;word-break:break-all}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.login{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;padding:18px;z-index:50}
+.login.show{display:flex}
+.login-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 24px;width:100%;max-width:380px;text-align:center}
+.login-card .brand-logo{margin:0 auto 14px;width:min(280px,100%);height:86px;border-radius:14px}
+.login-card h1{font-size:22px}.login-card p{color:var(--muted);font-size:14px;margin:8px 0 18px}
+.login-card label{display:block;text-align:left;font-size:13px;color:var(--muted);margin-bottom:6px}
+.tokenrow{display:flex;gap:8px}.tokenrow input{flex:1;min-width:0;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:15px}
+.login-error{display:none;background:#4a1712;border:1px solid var(--danger);color:#ffb4ab;border-radius:10px;padding:10px 12px;font-size:14px;margin:12px 0;text-align:left}
+html[data-theme=light] .login-error{background:#fdecea;color:#8c1d18}
+.login-card button[type=submit]{width:100%;margin-top:14px;padding:12px;font-size:16px;font-weight:700}
+.login-card button[type=submit]:disabled{opacity:.6;cursor:wait}
 footer{padding:18px;text-align:center;color:var(--muted);font-size:12px}
 footer em{font-size:11px}
+.created-by{margin:14px 0 0;font-size:11px;color:var(--muted)}
+.created-by em{font-style:italic}
 @media(max-width:720px){.hide-m{display:none}th,td{padding:8px}}
 </style>
 </head>
 <body>
+<div class="login" id="loginScreen">
+  <form class="login-card" id="loginForm">
+    <div class="brand-logo" role="img" aria-label="Logo Gobes.Net"></div>
+    <h1>ACS Gobes Net</h1>
+    <p>Monitoring &amp; remote modem pelanggan.<br>Masuk dengan username dan password Anda.</p>
+    <label for="loginUser">Username</label>
+    <div class="tokenrow">
+      <input type="text" id="loginUser" name="username" autocomplete="username" placeholder="Username">
+    </div>
+    <label for="loginToken" style="margin-top:12px">Password</label>
+    <div class="tokenrow">
+      <input type="password" id="loginToken" name="password" autocomplete="current-password" placeholder="Password">
+      <button type="button" id="toggleToken" title="Tampilkan/sembunyikan password">Lihat</button>
+    </div>
+    <div class="login-error" id="loginError"></div>
+    <button type="submit" class="primary" id="loginSubmit">Masuk</button>
+    <p class="created-by"><em>Created by Cyber004</em></p>
+  </form>
+</div>
+<div class="login" id="changeScreen">
+  <form class="login-card" id="changeForm">
+    <div class="brand-logo" role="img" aria-label="Logo Gobes.Net"></div>
+    <h1>Ganti Password</h1>
+    <p>Password awal wajib diganti sebelum memakai panel.</p>
+    <label for="changeCurrent">Password sekarang</label>
+    <div class="tokenrow"><input type="password" id="changeCurrent" autocomplete="current-password"></div>
+    <label for="changeNew" style="margin-top:12px">Password baru (min. 8 karakter)</label>
+    <div class="tokenrow"><input type="password" id="changeNew" autocomplete="new-password"></div>
+    <div class="login-error" id="changeError"></div>
+    <button type="submit" class="primary" id="changeSubmit">Simpan password baru</button>
+    <p class="created-by"><em>Created by Cyber004</em></p>
+  </form>
+</div>
 <header>
-  <div class="logo">G</div>
+  <div class="brand-logo" role="img" aria-label="Logo Gobes.Net"></div>
   <h1>ACS Gobes Net<small>Monitoring &amp; remote modem pelanggan</small></h1>
   <div class="stats" id="stats"></div>
 </header>
@@ -71,7 +125,9 @@ footer em{font-size:11px}
     <button id="reportBtn">Laporan harian</button>
     <button id="summonIncomplete">Summon semua belum lengkap</button>
     <button id="themeBtn">Mode terang/gelap</button>
-    <button id="logout" title="Hapus token tersimpan di peramban ini">Keluar</button>
+    <button id="usersBtn" style="display:none">Pengguna</button>
+    <span class="chip" id="meChip" style="display:none"></span>
+    <button id="logout" title="Keluar dari sesi panel">Keluar</button>
   </div>
   <div class="banner" id="clusterBanner"></div>
   <div class="filters" id="filters">
@@ -95,54 +151,165 @@ footer em{font-size:11px}
     </tr></thead>
     <tbody id="rows"><tr><td colspan="8" class="muted">Memuat...</td></tr></tbody>
   </table></div>
+  <section class="detail" id="users" style="display:none"></section>
   <section class="detail" id="history" style="display:none"></section>
   <section class="detail" id="firmware" style="display:none"></section>
   <section class="detail" id="report" style="display:none"></section>
   <section class="detail" id="detail"></section>
 </main>
-<footer><em>Created by Cyber 004</em></footer>
+<footer><em>Created by Cyber004</em></footer>
 <script>
-// Token disimpan persisten di localStorage: diminta sekali saja, tetap
-// tersimpan sesudah tab/peramban ditutup. Token lama di sessionStorage
-// (versi panel sebelumnya) dipindahkan sekali. Token tidak ditampilkan.
-let token = localStorage.getItem('acs_token') || sessionStorage.getItem('acs_token') || '';
-if(token) localStorage.setItem('acs_token', token);
-sessionStorage.removeItem('acs_token');
-let tokenPrompt = null;
-function askToken(message){
-  // Satu prompt bersama untuk semua permintaan yang berjalan paralel,
-  // supaya tidak muncul berulang-ulang.
-  if(!tokenPrompt){
-    tokenPrompt = Promise.resolve().then(() => {
-      const v = (prompt(message) || '').trim();
-      if(v){ token = v; localStorage.setItem('acs_token', token); }
-      return v;
-    }).finally(() => { tokenPrompt = null; });
-  }
-  return tokenPrompt;
+// Masuk dengan username + password; sesi cookie HttpOnly dari server.
+// Token API hanya untuk Billing, tidak diminta ke manusia.
+let me = null;          // {username, role, must_change, areas}
+let loginWait = null;   // janji bersama: permintaan paralel menunggu login yang sama
+let loginResolve = null;
+let loginWaiters = 0;
+function showLogin(message){
+  const err = document.getElementById('loginError');
+  if(message){ err.textContent = message; err.style.display = 'block'; }
+  else { err.textContent = ''; err.style.display = 'none'; }
+  document.getElementById('loginScreen').classList.add('show');
+  setTimeout(() => document.getElementById('loginUser').focus(), 50);
 }
-function clearToken(usedToken){
-  // Hanya hapus bila token tersimpan masih yang ditolak server; permintaan
-  // paralel lain mungkin sudah menggantinya dengan token baru.
-  if(token === usedToken){ token = ''; localStorage.removeItem('acs_token'); }
+function hideLogin(){
+  document.getElementById('loginScreen').classList.remove('show');
+  document.getElementById('loginError').style.display = 'none';
+}
+function ensureLogin(message){
+  if(me && !me.must_change) return Promise.resolve(me);
+  loginWaiters++;
+  if(!loginWait){
+    loginWait = new Promise(resolve => { loginResolve = resolve; });
+    if(me && me.must_change) showChange();
+    else showLogin(message || '');
+  } else if(message){
+    showLogin(message);
+  }
+  return loginWait;
+}
+function finishLogin(){
+  hideLogin();
+  document.getElementById('changeScreen').classList.remove('show');
+  const resolve = loginResolve;
+  const hadWaiters = loginWaiters > 0;
+  loginWait = null; loginResolve = null; loginWaiters = 0;
+  if(resolve) resolve(me);
+  return hadWaiters;
+}
+function applyRole(){
+  const admin = me && me.role === 'admin';
+  const viewer = me && me.role === 'viewer';
+  document.getElementById('usersBtn').style.display = admin ? '' : 'none';
+  document.getElementById('exportCsv').style.display = admin ? '' : 'none';
+  document.getElementById('backupDb').style.display = admin ? '' : 'none';
+  document.getElementById('summonIncomplete').style.display = viewer ? 'none' : '';
+  const chip = document.getElementById('meChip');
+  if(me){ chip.style.display = ''; chip.textContent = me.username + ' · ' + me.role; }
+  else chip.style.display = 'none';
+}
+function showChange(){
+  hideLogin();
+  document.getElementById('changeScreen').classList.add('show');
+  setTimeout(() => document.getElementById('changeCurrent').focus(), 50);
+}
+async function submitLogin(ev){
+  ev.preventDefault();
+  const username = document.getElementById('loginUser').value.trim();
+  const password = document.getElementById('loginToken').value;
+  const err = document.getElementById('loginError');
+  const btn = document.getElementById('loginSubmit');
+  if(!username || !password){
+    err.textContent = 'Username dan password wajib diisi.';
+    err.style.display = 'block';
+    return;
+  }
+  btn.disabled = true; btn.textContent = 'Memeriksa...';
+  try{
+    const r = await fetch('/api/login', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({username, password})});
+    const data = await r.json().catch(() => ({}));
+    if(!r.ok){
+      err.textContent = data.error || ('Login gagal (HTTP ' + r.status + ')');
+      err.style.display = 'block';
+      document.getElementById('loginToken').select();
+      return;
+    }
+    me = data;
+    document.getElementById('loginToken').value = '';
+    applyRole();
+    if(me.must_change){ showChange(); return; }
+    if(!finishLogin()) load();
+  }catch(e){
+    err.textContent = 'Gagal login (' + e.message + '). Periksa koneksi ke STB, lalu coba lagi.';
+    err.style.display = 'block';
+  }finally{
+    btn.disabled = false; btn.textContent = 'Masuk';
+  }
+}
+document.getElementById('loginForm').addEventListener('submit', submitLogin);
+document.getElementById('toggleToken').addEventListener('click', () => {
+  const input = document.getElementById('loginToken');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  document.getElementById('toggleToken').textContent = show ? 'Sembunyi' : 'Lihat';
+  input.focus();
+});
+document.getElementById('changeForm').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const err = document.getElementById('changeError');
+  const btn = document.getElementById('changeSubmit');
+  btn.disabled = true; btn.textContent = 'Menyimpan...';
+  try{
+    const r = await fetch('/api/change-password', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        current: document.getElementById('changeCurrent').value,
+        new: document.getElementById('changeNew').value})});
+    const data = await r.json().catch(() => ({}));
+    if(!r.ok){
+      err.textContent = data.error || ('Gagal (HTTP ' + r.status + ')');
+      err.style.display = 'block';
+      return;
+    }
+    if(me) me.must_change = false;
+    if(!finishLogin()) load();
+  }catch(e){
+    err.textContent = 'Gagal (' + e.message + ')';
+    err.style.display = 'block';
+  }finally{
+    btn.disabled = false; btn.textContent = 'Simpan password baru';
+  }
+});
+// Permintaan API ber-sesi; 401 -> layar login sekali (single-flight),
+// 403 -> pesan peran, tidak loop login.
+async function fetchWithAuth(path, opts){
+  opts = opts || {};
+  await ensureLogin();
+  const send = () => fetch(path, Object.assign({}, opts, {
+    headers: Object.assign({'Content-Type':'application/json'}, opts.headers||{})
+  }));
+  let r = await send();
+  if(r.status === 401){
+    me = null; applyRole();
+    await ensureLogin('Sesi berakhir. Masuk lagi untuk melanjutkan.');
+    r = await send();
+    if(r.status === 401) throw new Error('sesi tidak valid, masuk lagi');
+  }
+  if(r.status === 403){
+    const data = await r.clone().json().catch(() => ({}));
+    if(data.must_change && me){ me.must_change = true; showChange(); }
+    throw new Error(data.error || 'tidak diizinkan untuk peran Anda');
+  }
+  return r;
 }
 async function api(path, opts){
-  opts = opts || {};
-  if(!token) await askToken('Masukkan token API ACS (cukup sekali, tersimpan di peramban ini):');
-  if(!token) throw new Error('token API belum dimasukkan');
-  const send = t => fetch(path, Object.assign({}, opts, {
-    headers: Object.assign({'X-Api-Token': t, 'Content-Type':'application/json'}, opts.headers||{})
-  }));
-  const usedToken = token;
-  let r = await send(usedToken);
-  if(r.status === 401){
-    clearToken(usedToken);
-    if(!token) await askToken('Token API salah atau sudah diganti. Masukkan token API ACS yang benar:');
-    if(!token) throw new Error('token API belum dimasukkan');
-    r = await send(token);
-    if(r.status === 401){ clearToken(token); throw new Error('token API salah'); }
+  const r = await fetchWithAuth(path, opts);
+  if(!r.ok){
+    const data = await r.json().catch(() => ({}));
+    throw new Error(data.error || ('HTTP ' + r.status));
   }
-  if(!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
 const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -178,14 +345,16 @@ function applyFilterSort(devices){
   return out;
 }
 async function download(path, filename){
-  if(!token) await askToken('Masukkan token API ACS:');
-  const r = await fetch(path, {headers:{'X-Api-Token': token}});
+  const r = await fetchWithAuth(path, {});
   if(!r.ok) throw new Error('HTTP ' + r.status);
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
   URL.revokeObjectURL(url);
 }
+let loadRunning = false, loadAgain = false;
 async function load(){
+  if(loadRunning){ loadAgain = true; return; }
+  loadRunning = true;
   try{
     const [stats, devices] = await Promise.all([
       api('/api/stats'),
@@ -214,11 +383,14 @@ async function load(){
       <td class="hide-m">${fmtSsids(d)}</td>
       <td><b>${d.wifi_clients_total ?? 0}</b><div class="muted">WiFi${d.connected_total?` · ${d.connected_total} terdaftar`:''}</div></td>
       <td class="hide-m">${fmtTime(d.last_inform)}${d.online?'':'<div class="muted">offline '+fmtDur(d.offline_duration_sec)+'</div>'}</td>
-      <td><button class="primary" onclick="task('${esc(d.serial)}','summon')">Summon</button>
+      <td>${me && me.role==='viewer' ? '' : `<button class="primary" onclick="task('${esc(d.serial)}','summon')">Summon</button>`}
       <button onclick="showDetail('${esc(d.serial)}')">Detail</button></td>
     </tr>`).join('');
   }catch(e){
     document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Gagal memuat: ' + esc(e.message) + '</td></tr>';
+  }finally{
+    loadRunning = false;
+    if(loadAgain){ loadAgain = false; load(); }
   }
 }
 async function showDetail(serial){
@@ -386,15 +558,96 @@ document.getElementById('reportBtn').addEventListener('click', async () => {
 });
 document.getElementById('historyBtn').addEventListener('click', () =>
   showHistory().catch(e=>alert('Riwayat gagal dimuat: '+e.message)));
-document.getElementById('logout').addEventListener('click', () => {
-  token = '';
-  localStorage.removeItem('acs_token');
-  sessionStorage.removeItem('acs_token');
+
+// --- Menu Pengguna (khusus admin; server yang menegakkan) ---
+async function showUsers(){
+  const el = document.getElementById('users');
+  const users = await api('/api/users');
+  el.style.display = 'block';
+  el.innerHTML = `<h2>Pengguna panel</h2>
+  <div class="muted">Admin: semua. Teknisi: lihat, summon, reboot, ganti SSID/sandi WiFi
+  (tanpa pengguna, backup, export, kredensial PPPoE). Viewer: hanya lihat.
+  Area/tag: teknisi/viewer hanya melihat modem dengan tag itu (kosong = semua area).
+  Akun baru/reset wajib ganti password saat login pertama.</div>
+  <table><thead><tr><th>Username</th><th>Peran</th><th>Area/tag</th><th>Aktif</th><th>Login terakhir</th><th></th></tr></thead><tbody>
+  ${users.map(u=>`<tr>
+    <td><b>${esc(u.username)}</b>${u.must_change?'<div class="muted">wajib ganti password</div>':''}</td>
+    <td><select id="role-${esc(u.username)}">
+      ${['admin','teknisi','viewer'].map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${r}</option>`).join('')}
+    </select></td>
+    <td><input type="text" id="areas-${esc(u.username)}" value="${esc(u.areas||'')}" placeholder="mis. RT015,RT016"></td>
+    <td><input type="checkbox" id="active-${esc(u.username)}" ${u.active?'checked':''}></td>
+    <td>${fmtTime(u.last_login)}</td>
+    <td><button onclick="saveUser('${esc(u.username)}')">Simpan</button>
+    <button onclick="resetUser('${esc(u.username)}')">Reset password</button>
+    <button class="danger" onclick="deleteUser('${esc(u.username)}')">Hapus</button></td>
+  </tr>`).join('')}
+  </tbody></table>
+  <h3>Tambah pengguna</h3>
+  <div class="editgrid">
+    <div><label>Username</label><input type="text" id="newUser" autocomplete="off"></div>
+    <div><label>Password awal (min. 8)</label><input type="password" id="newPass" autocomplete="new-password"></div>
+    <div><label>Peran</label><select id="newRole">
+      <option value="teknisi">teknisi</option><option value="viewer">viewer</option><option value="admin">admin</option>
+    </select></div>
+    <div><label>Area/tag (opsional)</label><input type="text" id="newAreas" placeholder="mis. RT015"></div>
+  </div>
+  <button class="primary" onclick="addUser()">Tambah pengguna</button>`;
+  el.scrollIntoView({behavior:'smooth'});
+}
+async function addUser(){
+  const username = document.getElementById('newUser').value.trim();
+  const password = document.getElementById('newPass').value;
+  if(!username || password.length < 8){ alert('Username wajib, password awal minimal 8 karakter.'); return; }
+  await api('/api/users', {method:'POST', body: JSON.stringify({
+    username, password,
+    role: document.getElementById('newRole').value,
+    areas: document.getElementById('newAreas').value.trim()})});
+  alert('Pengguna ' + username + ' dibuat. Ia wajib ganti password saat login pertama.');
+  showUsers();
+}
+async function saveUser(username){
+  await api('/api/users/' + encodeURIComponent(username), {method:'PATCH', body: JSON.stringify({
+    role: document.getElementById('role-' + username).value,
+    areas: document.getElementById('areas-' + username).value.trim(),
+    active: document.getElementById('active-' + username).checked})});
+  alert('Pengguna ' + username + ' tersimpan.');
+  showUsers();
+}
+async function resetUser(username){
+  const password = prompt('Password baru untuk ' + username + ' (min. 8 karakter). Ia wajib ganti saat login berikutnya:');
+  if(!password) return;
+  if(password.length < 8){ alert('Password minimal 8 karakter.'); return; }
+  await api('/api/users/' + encodeURIComponent(username) + '/reset-password',
+    {method:'POST', body: JSON.stringify({password})});
+  alert('Password ' + username + ' direset.');
+  showUsers();
+}
+async function deleteUser(username){
+  if(!confirm('Hapus pengguna ' + username + '? Sesi loginnya langsung berakhir.')) return;
+  await api('/api/users/' + encodeURIComponent(username), {method:'DELETE'});
+  showUsers();
+}
+document.getElementById('usersBtn').addEventListener('click', () =>
+  showUsers().catch(e=>alert('Pengguna gagal dimuat: '+e.message)));
+document.getElementById('logout').addEventListener('click', async () => {
+  try{ await fetch('/api/logout', {method:'POST'}); }catch(e){}
+  me = null; applyRole();
   document.getElementById('stats').innerHTML = '';
+  document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Sudah keluar.</td></tr>';
   document.getElementById('detail').style.display = 'none';
-  load();
+  document.getElementById('users').style.display = 'none';
+  showLogin('Sudah keluar. Masuk lagi untuk melanjutkan.');
 });
-load();
+(async () => {
+  try{
+    const r = await fetch('/api/me');
+    if(r.ok){ me = await r.json(); applyRole(); }
+  }catch(e){}
+  if(!me) ensureLogin();
+  else if(me.must_change) showChange();
+  load();
+})();
 setInterval(load, 30000);
 </script>
 </body>

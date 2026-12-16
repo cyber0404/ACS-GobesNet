@@ -13,11 +13,16 @@
 # 3. Bila arsip tidak ada dan cargo juga tidak ada, script berhenti dengan
 #    petunjuk cara pasang arsip manual.
 #
-# Token API: bila konfigurasi lama sudah punya token, token lama
-# DIPERTAHANKAN saat update (tidak dibuat baru, tidak ditimpa). Token baru
-# hanya dibuat pada instal pertama, atau bila Imam eksplisit memberi
-# ACS_API_TOKEN di lingkungan (rotasi). Token buatan script ditampilkan
-# SEKALI di akhir; simpan baik-baik, jangan dibagikan ke chat/repo.
+# Login panel memakai username+password. Akun admin pertama dibuat saat
+# instal pertama: isi ACS_ADMIN_USER/ACS_ADMIN_PASSWORD di lingkungan
+# bila mau menentukan sendiri, atau kosongkan agar password acak
+# ditampilkan sekali di output installer + wajib ganti saat login
+# pertama. Update tidak menimpa akun/password yang sudah ada.
+#
+# Token API hanya untuk API Billing di belakang layar (bukan login
+# manusia): bila konfigurasi lama sudah punya token, token lama
+# DIPERTAHANKAN saat update. Token baru hanya dibuat pada instal
+# pertama, atau rotasi eksplisit ACS_API_TOKEN dari lingkungan.
 #
 # Uji aman tanpa memasang apa pun:
 #   QUICK_INSTALL_DRY_RUN=1 ./quick-install.sh
@@ -25,7 +30,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCHIVE="$REPO_DIR/dist/gobesnet-acs-aarch64.tar.gz"
-ARCHIVE_SHA256="f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d"
+ARCHIVE_SHA256="5cfb8d4487b03ec53a502dbf27adbbe411cda10b5fcd45c9f0386ef8e61f02cd"
 DRY_RUN="${QUICK_INSTALL_DRY_RUN:-0}"
 
 log() { echo "[quick-install] $*"; }
@@ -70,7 +75,7 @@ if [ -n "${ACS_API_TOKEN:-}" ]; then
 elif [ -f "$CONFIG_FILE" ] && grep -q '^ACS_API_TOKEN=..*' "$CONFIG_FILE"; then
   TOKEN_PRESERVED=1
   unset ACS_API_TOKEN
-  log "token lama dipertahankan (update tidak mengganti token panel)."
+  log "token lama dipertahankan (update tidak mengganti token API Billing)."
 else
   if command -v openssl >/dev/null 2>&1; then
     ACS_API_TOKEN="$(openssl rand -hex 24)"
@@ -82,6 +87,9 @@ else
   log "token API dibuat otomatis (ditampilkan sekali di akhir)."
 fi
 [ -n "${ACS_API_TOKEN:-}" ] && export ACS_API_TOKEN || true
+# Akun admin pertama (opsional ditentukan Imam; kosong = acak sekali tampil)
+[ -n "${ACS_ADMIN_USER:-}" ] && export ACS_ADMIN_USER || true
+[ -n "${ACS_ADMIN_PASSWORD:-}" ] && export ACS_ADMIN_PASSWORD || true
 
 print_generated_token() {
   if [ "$TOKEN_GENERATED" -eq 1 ]; then
@@ -89,7 +97,7 @@ print_generated_token() {
     echo "=================================================================="
     echo "TOKEN API ANDA (tampil sekali ini saja, simpan baik-baik):"
     echo "  $ACS_API_TOKEN"
-    echo "Token ini kunci panel dan API Billing. Jangan dibagikan ke"
+    echo "Token ini kunci API Billing (login panel pakai username+password)."
     echo "chat/repo. Tersimpan di STB pada /etc/gobesnet-acs/gobesnet-acs.env"
     echo "(izin 600)."
     echo "=================================================================="

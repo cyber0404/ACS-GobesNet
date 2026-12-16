@@ -1,6 +1,9 @@
-//! Hash sandi pengguna panel: SHA-256(salt || sandi) diulang 10.000x.
-//! Implementasi SHA-256 mandiri agar binary tetap ramping tanpa crate kripto.
-//! Ini cukup untuk prototype; sebelum go-live pertimbangkan argon2/bcrypt.
+//! Hash sandi pengguna panel: PBKDF2-HMAC-SHA256 210.000 iterasi, salt
+//! acak per pengguna (rekomendasi OWASP untuk PBKDF2-HMAC-SHA256).
+//! Implementasi SHA-256/HMAC mandiri agar binary tetap ramping tanpa
+//! crate kripto. Hash lama (SHA-256 diulang 10.000x) tetap bisa
+//! diverifikasi agar akun lama tidak terkunci, lalu naik kelas saat
+//! sandi diganti.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -13,7 +16,7 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-pub fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -65,7 +68,97 @@ pub fn sha256_hex(data: &[u8]) -> String {
         h[6] = h[6].wrapping_add(g);
         h[7] = h[7].wrapping_add(hh);
     }
-    h.iter().map(|x| format!("{:08x}", x)).collect()
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    sha256_bytes(data).iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&sha256_bytes(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    inner.extend_from_slice(msg);
+    let inner_hash = sha256_bytes(&inner);
+    let mut outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    outer.extend_from_slice(&inner_hash);
+    sha256_bytes(&outer)
+}
+
+/// PBKDF2-HMAC-SHA256, keluaran 32 byte (satu blok).
+pub fn pbkdf2_hex(password: &str, salt_hex: &str, iterations: u32) -> String {
+    let salt: Vec<u8> = (0..salt_hex.len())
+        .step_by(2)
+        .filter_map(|i| u8::from_str_radix(salt_hex.get(i..i + 2)?, 16).ok())
+        .collect();
+    let mut block = salt.clone();
+    block.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = hmac_sha256(password.as_bytes(), &block);
+    let mut out = u;
+    for _ in 1..iterations {
+        u = hmac_sha256(password.as_bytes(), &u);
+        for i in 0..32 {
+            out[i] ^= u[i];
+        }
+    }
+    out.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub const PBKDF2_ITERATIONS: u32 = 210_000;
+
+/// Hash sandi format baru: pbkdf2$<iterasi>$<salt>$<hash>.
+pub fn hash_password_new(salt: &str, password: &str) -> String {
+    format!("pbkdf2${}${}${}", PBKDF2_ITERATIONS, salt,
+            pbkdf2_hex(password, salt, PBKDF2_ITERATIONS))
+}
+
+/// Verifikasi sandi terhadap hash tersimpan (format baru maupun lama).
+pub fn verify_password(stored: &str, salt: &str, password: &str) -> bool {
+    if let Some(rest) = stored.strip_prefix("pbkdf2$") {
+        let mut parts = rest.split('$');
+        let iterations: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let stored_salt = parts.next().unwrap_or("");
+        let stored_hash = parts.next().unwrap_or("");
+        if iterations == 0 || stored_hash.is_empty() {
+            return false;
+        }
+        let calc = pbkdf2_hex(password, stored_salt, iterations);
+        return token_eq(&calc, stored_hash);
+    }
+    // Format lama: SHA-256(salt:sandi) diulang 10.000x.
+    token_eq(&hash_password(salt, password), stored)
+}
+
+/// Token sesi acak 32 byte hex dari /dev/urandom.
+pub fn random_token() -> String {
+    let mut buf = [0u8; 32];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        if f.read_exact(&mut buf).is_ok() {
+            return buf.iter().map(|b| format!("{:02x}", b)).collect();
+        }
+    }
+    format!("{}{}", random_salt(), random_salt())
+}
+
+/// Sandi acak awal yang mudah dibaca/diketik ulang (16 karakter).
+pub fn random_password() -> String {
+    const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let mut buf = [0u8; 16];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(&mut buf);
+    }
+    buf.iter().map(|b| CHARS[(*b as usize) % CHARS.len()] as char).collect()
 }
 
 pub fn random_salt() -> String {
@@ -115,6 +208,23 @@ mod tests {
             sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+
+    #[test]
+    fn pbkdf2_known_vector() {
+        // Vektor uji PBKDF2-HMAC-SHA256 umum: sandi "password", salt "salt"
+        // (hex 73616c74), 1 iterasi.
+        assert_eq!(
+            pbkdf2_hex("password", "73616c74", 1),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        let stored = hash_password_new("aabbccdd", "sandi-rahasia");
+        assert!(verify_password(&stored, "aabbccdd", "sandi-rahasia"));
+        assert!(!verify_password(&stored, "aabbccdd", "sandi-salah"));
+        // Hash lama tetap terverifikasi.
+        let legacy = hash_password("s1", "sandi");
+        assert!(verify_password(&legacy, "s1", "sandi"));
+        assert!(!verify_password(&legacy, "s1", "lain"));
     }
 
     #[test]

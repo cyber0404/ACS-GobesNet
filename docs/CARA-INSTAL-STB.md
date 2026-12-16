@@ -33,18 +33,14 @@ Yang dilakukan script:
 
 1. Memeriksa root, arsitektur aarch64, dan glibc ≥ 2.34; berhenti dengan
    pesan jelas bila tidak memenuhi.
-2. Token API: pada **update**, token lama di
-   `/etc/gobesnet-acs/gobesnet-acs.env` **dipertahankan** — token panel
-   tidak berubah. Token acak baru hanya dibuat pada instal pertama dan
-   ditampilkan **sekali** di akhir — simpan baik-baik, jangan dibagikan
-   ke chat/repo. Mengganti token hanya bila eksplisit:
-   `ACS_API_TOKEN='token-baru-buatan-anda' sudo -E bash quick-install.sh`.
+2. Akun admin pertama dibuat hanya bila belum ada pengguna (lihat
+   keterangan quick install di atas).
 3. Memasang binary + service + backup harian lewat `deploy/install.sh`,
    lalu memverifikasi port 7547/7557 dan panel.
 
 Quick install memakai arsip siap pasang
 `dist/gobesnet-acs-aarch64.tar.gz` di repo ini sesudah verifikasi SHA256
-`f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d` —
+`5cfb8d4487b03ec53a502dbf27adbbe411cda10b5fcd45c9f0386ef8e61f02cd` —
 tidak perlu cargo dan tidak perlu build. Bila arsip tidak ada (clone
 lama), script membangun dari source dengan cargo bila tersedia, atau
 berhenti dengan petunjuk cara manual di bawah.
@@ -74,7 +70,7 @@ sha256sum gobesnet-acs-aarch64.tar.gz
 ```
 
 Hasilnya harus persis
-`f2381cf7e8ba1869f9d6d6043c058cf5d2764b25457d42b18b9252badb36fc9d`.
+`5cfb8d4487b03ec53a502dbf27adbbe411cda10b5fcd45c9f0386ef8e61f02cd`.
 Bila berbeda, **jangan dipasang** — salin ulang arsipnya.
 
 ## Langkah 3 — Ekstrak
@@ -134,9 +130,14 @@ Dalam ±10 menit modem-modem mulai inform ke
 - LAN: `http://192.168.4.52:7557/`
 - ZeroTier: `http://10.243.176.236:7557/`
 
-Masukkan token API saat diminta — cukup sekali, token tersimpan di
-peramban itu dan tidak diminta lagi sesudah tab/peramban ditutup.
-Tombol **Keluar** di panel menghapus token tersimpan. Bandingkan RX, username PPPoE, dan SSID
+Panel membuka **layar login** logo Gobes.Net: masukkan **username +
+password** lalu klik **Masuk** (tombol Lihat/Sembunyi untuk memeriksa
+password). Password awal acak wajib diganti saat login pertama.
+Sesudah masuk, sesi tersimpan sebagai cookie HttpOnly; tombol
+**Keluar** mengakhiri sesi. Akun teknisi/viewer dibuat admin di menu
+**Pengguna**: isi username, password awal, peran (teknisi/viewer),
+area/tag tugas bila dibatasi (mis. `RT015,RT016`, kosong = semua).
+Teknisi wajib ganti password awalnya saat login pertama. Bandingkan RX, username PPPoE, dan SSID
 beberapa modem dengan kenyataan sebelum percaya penuh — pemasangan pertama
 adalah uji nyata pertama, karena sebelumnya baru lulus uji simulator.
 
