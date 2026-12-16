@@ -467,7 +467,8 @@ def main():
               all(x in panel for x in ["sidebar","view-dashboard","view-monitoring",
               "view-alarm","Monitoring ONU","Alarm Terbaru","Inventory Model",
               "Tren Inform","donutChart","rx-pill","Platform Monitoring",
-              "Sistem STB","OLT HSGQ","Fault tugas"]))
+              "Sistem STB","OLT HSGQ","Fault tugas","Peta ONU","Belum Dipetakan",
+              "Log Audit","Pengaturan","Panduan","Unconfigured","renderMap"]))
         check("panel mode terang chip terbaca + password menyatu tema + modal bagian",
               ".chip b{color:var(--text)}" in panel
               and "input[type=password]" in panel and "openSheet" in panel

@@ -1629,6 +1629,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
         return resp;
     }
     if req.method == "GET" && req.path == "/api/me" {
+        if !me.via_token { state.db.touch_last_login(&me.username); }
         return Response::json(200, &json!({
             "username": me.username, "role": me.role,
             "must_change": me.must_change, "areas": me.areas.join(","),
@@ -1802,6 +1803,33 @@ fn handle_api(state: &State, req: &Request) -> Response {
             return Response::json(400, &json!({
                 "error": "ambang RX harus -40..-10 dan kritis <= perhatian"}));
         }
+    }
+    if req.path == "/api/odp" {
+        if req.method == "GET" {
+            return Response::json(200, &json!(state.db.list_odp()));
+        }
+        if req.method == "POST" {
+            if !me.is_admin() { return forbidden("kelola ODP khusus admin"); }
+            let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+            let ok = state.db.upsert_odp(
+                body["name"].as_str().unwrap_or(""),
+                body["latitude"].as_f64(), body["longitude"].as_f64(),
+                body["tag"].as_str().unwrap_or(""));
+            if ok { state.db.audit(&actor, "odp_upsert", "", body["name"].as_str().unwrap_or("")); }
+            return Response::json(if ok {200} else {400},
+                &json!({"ok": ok, "error": if ok {Value::Null} else {json!("nama/koordinat ODP tidak valid")}}));
+        }
+        if req.method == "DELETE" {
+            if !me.is_admin() { return forbidden("kelola ODP khusus admin"); }
+            let name = query_param(&req.query, "name");
+            let ok = state.db.delete_odp(&name);
+            if ok { state.db.audit(&actor, "odp_delete", "", &name); }
+            return Response::json(200, &json!({"ok": ok}));
+        }
+    }
+    if req.method == "GET" && req.path == "/api/audit" {
+        if !me.is_admin() { return forbidden("log audit khusus admin"); }
+        return Response::json(200, &json!(state.db.audit_list(200)));
     }
     if req.method == "GET" && req.path == "/api/dashboard" {
         // Satu snapshot: angka header dan daftar dari data yang sama,
@@ -1982,11 +2010,17 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 return forbidden("edit nama/tag/pairing khusus admin");
             }
             let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
-            let ok = state.db.update_device_meta(
+            let coord = |k: &str| -> Option<Option<f64>> {
+                if body.get(k).is_none() { None }
+                else if body[k].is_null() { Some(None) }
+                else { body[k].as_f64().map(Some) }
+            };
+            let ok = state.db.update_device_meta_full(
                 &serial,
                 body["name"].as_str(),
                 body["tag"].as_str(),
                 body["billing_customer_id"].as_str(),
+                coord("latitude"), coord("longitude"), body["odp"].as_str(),
             );
             if ok {
                 state.db.audit(&actor, "update_meta", &serial, "");

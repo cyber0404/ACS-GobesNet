@@ -210,6 +210,20 @@ impl Db {
             let _ = conn.execute(
                 "ALTER TABLE wifi_associations ADD COLUMN ssid TEXT NOT NULL DEFAULT ''", []);
         }
+        for (col, ty) in [("latitude","REAL"),("longitude","REAL"),
+                          ("odp","TEXT NOT NULL DEFAULT ''")] {
+            let exists: bool = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1",
+                params![col], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+            if !exists {
+                let _ = conn.execute(
+                    &format!("ALTER TABLE devices ADD COLUMN {} {}", col, ty), []);
+            }
+        }
+        let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS odp (
+                name TEXT PRIMARY KEY, latitude REAL, longitude REAL,
+                tag TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0)", []);
         let has_enabled: bool = conn.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('wifi_associations') WHERE name='enabled'",
             [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
@@ -447,6 +461,17 @@ impl Db {
     pub fn create_summon_groups(&self, serial: &str, profile: &crate::vendor::Profile,
                                 product_class: &str, include_optical: bool,
                                 created_by: &str) -> i64 {
+        // Anti-duplikat: satu klik summon = satu set kelompok. Bila
+        // masih ada summon/get terbuka untuk modem ini, jangan antre
+        // set baru (bukti live: satu klik jadi 6 tugas #244-249).
+        {
+            let conn = self.0.lock().unwrap();
+            let open: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
+                 AND status IN ('pending','sent')",
+                params![serial], |r| r.get(0)).unwrap_or(0);
+            if open > 0 { return 0; }
+        }
         let key = Self::profile_key(profile.name, product_class);
         let rejected = self.rejected_paths_for(serial, &key);
         let mut made = 0i64;
@@ -755,7 +780,7 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let like = format!("%{}%", query);
         let mut stmt = match conn.prepare(
-            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial AND w.enabled!=0),pppoe_previous,pppoe_changed_at
+            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial AND w.enabled!=0),pppoe_previous,pppoe_changed_at,latitude,longitude,odp
              FROM devices
              WHERE ?1='' OR serial LIKE ?2 OR product_class LIKE ?2 OR pppoe_username LIKE ?2
                 OR ssid_24 LIKE ?2 OR ssid_5 LIKE ?2 OR name LIKE ?2 OR tag LIKE ?2
@@ -798,6 +823,9 @@ impl Db {
                 "wifi_clients_total": r.get::<_, i64>(24)?,
                 "pppoe_previous": r.get::<_, Option<String>>(25)?,
                 "pppoe_changed_at": r.get::<_, Option<i64>>(26)?,
+                "latitude": r.get::<_, Option<f64>>(27)?,
+                "longitude": r.get::<_, Option<f64>>(28)?,
+                "odp": r.get::<_, String>(29)?,
             }))
         });
         let mut devices: Vec<Value> = match rows {
@@ -817,6 +845,9 @@ impl Db {
                 .find(|x| x["band"] == "5").map(|x| x["ssid"].clone())
                 .unwrap_or(Value::Null);
             dev["ssids"] = json!(enabled_ssids);
+            dev["rx_power"] = json!(sanitize_optical("rx_power", dev["rx_power"].as_f64()));
+            dev["tx_power"] = json!(sanitize_optical("tx_power", dev["tx_power"].as_f64()));
+            dev["temperature"] = json!(sanitize_optical("temperature", dev["temperature"].as_f64()));
             let connected: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM connected_devices WHERE serial=?1",
                 params![serial], |r| r.get(0)).unwrap_or(0);
@@ -969,6 +1000,19 @@ impl Db {
         tag: Option<&str>,
         billing_customer_id: Option<&str>,
     ) -> bool {
+        self.update_device_meta_full(serial, name, tag, billing_customer_id, None, None, None)
+    }
+
+    pub fn update_device_meta_full(
+        &self,
+        serial: &str,
+        name: Option<&str>,
+        tag: Option<&str>,
+        billing_customer_id: Option<&str>,
+        latitude: Option<Option<f64>>,
+        longitude: Option<Option<f64>>,
+        odp: Option<&str>,
+    ) -> bool {
         let conn = self.0.lock().unwrap();
         let mut ok = false;
         if let Some(v) = name {
@@ -992,7 +1036,83 @@ impl Db {
                 .map(|n| n > 0)
                 .unwrap_or(false);
         }
+        if let Some(v) = latitude {
+            if v.map(|x| (-90.0..=90.0).contains(&x)).unwrap_or(true) {
+                ok |= conn.execute(
+                    "UPDATE devices SET latitude=?2 WHERE serial=?1",
+                    params![serial, v]).map(|n| n > 0).unwrap_or(false);
+            }
+        }
+        if let Some(v) = longitude {
+            if v.map(|x| (-180.0..=180.0).contains(&x)).unwrap_or(true) {
+                ok |= conn.execute(
+                    "UPDATE devices SET longitude=?2 WHERE serial=?1",
+                    params![serial, v]).map(|n| n > 0).unwrap_or(false);
+            }
+        }
+        if let Some(v) = odp {
+            ok |= conn.execute(
+                "UPDATE devices SET odp=?2 WHERE serial=?1",
+                params![serial, v]).map(|n| n > 0).unwrap_or(false);
+        }
         ok
+    }
+
+    pub fn list_odp(&self) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT o.name,o.latitude,o.longitude,o.tag,
+                    (SELECT COUNT(*) FROM devices d WHERE d.odp=o.name),
+                    (SELECT COUNT(*) FROM devices d WHERE d.odp=o.name AND d.last_inform>=?1)
+             FROM odp o ORDER BY o.name") {
+            if let Ok(rows) = stmt.query_map(params![now_unix() - ONLINE_WINDOW_SEC], |r| {
+                Ok(json!({"name": r.get::<_, String>(0)?,
+                          "latitude": r.get::<_, Option<f64>>(1)?,
+                          "longitude": r.get::<_, Option<f64>>(2)?,
+                          "tag": r.get::<_, String>(3)?,
+                          "modem_total": r.get::<_, i64>(4)?,
+                          "modem_online": r.get::<_, i64>(5)?}))
+            }) { out = rows.flatten().collect(); }
+        }
+        out
+    }
+
+    pub fn upsert_odp(&self, name: &str, latitude: Option<f64>,
+                      longitude: Option<f64>, tag: &str) -> bool {
+        if name.trim().is_empty() { return false; }
+        if latitude.map(|x| !(-90.0..=90.0).contains(&x)).unwrap_or(false) { return false; }
+        if longitude.map(|x| !(-180.0..=180.0).contains(&x)).unwrap_or(false) { return false; }
+        let conn = self.0.lock().unwrap();
+        conn.execute(
+            "INSERT INTO odp(name,latitude,longitude,tag,created_at) VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(name) DO UPDATE SET latitude=excluded.latitude,
+               longitude=excluded.longitude, tag=excluded.tag",
+            params![name.trim(), latitude, longitude, tag, now_unix()])
+            .map(|n| n > 0).unwrap_or(false)
+    }
+
+    pub fn delete_odp(&self, name: &str) -> bool {
+        let conn = self.0.lock().unwrap();
+        let _ = conn.execute("UPDATE devices SET odp='' WHERE odp=?1", params![name]);
+        conn.execute("DELETE FROM odp WHERE name=?1", params![name])
+            .map(|n| n > 0).unwrap_or(false)
+    }
+
+    pub fn audit_list(&self, limit: i64) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id,actor,action,serial,detail,created_at FROM audit_log
+             ORDER BY id DESC LIMIT ?1") {
+            if let Ok(rows) = stmt.query_map(params![limit.clamp(1, 500)], |r| {
+                Ok(json!({"id": r.get::<_, i64>(0)?, "actor": r.get::<_, String>(1)?,
+                          "action": r.get::<_, String>(2)?, "serial": r.get::<_, String>(3)?,
+                          "detail": r.get::<_, String>(4)?,
+                          "created_at": r.get::<_, i64>(5)?}))
+            }) { out = rows.flatten().collect(); }
+        }
+        out
     }
 
     pub fn rx_thresholds(&self) -> (f64, f64) {
@@ -1583,6 +1703,14 @@ impl Db {
         );
     }
 
+    pub fn touch_last_login(&self, username: &str) {
+        if let Ok(conn) = self.0.lock() {
+            let _ = conn.execute(
+                "UPDATE users SET last_login=?2 WHERE username=?1",
+                params![username, now_unix()]);
+        }
+    }
+
     pub fn device_tag(&self, serial: &str) -> Option<String> {
         let conn = self.0.lock().unwrap();
         conn.query_row(
@@ -1759,7 +1887,7 @@ fn apply_params_tx(
         if let Some(col) = profile.column_for(name) {
             match col {
                 "rx_power" | "tx_power" | "temperature" => {
-                    if let Ok(v) = parse_optical(value) {
+                    if let Some(v) = normalize_optical(col, value) {
                         let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                         tx.execute(&sql, params![serial, v])?;
                         if col == "rx_power" {
@@ -1915,6 +2043,56 @@ pub fn parse_optical(raw: &str) -> Result<f64, std::num::ParseFloatError> {
     }
 }
 
+/// Normalisasi optik per jenis dari nilai mentah modem asli, dengan
+/// pagar rentang wajar. Bukti live 2026-12-17: RX tampil positif
+/// 36/83/57/27/93 dB hijau, TX 17480 dBm, suhu 12727 C.
+/// - RX: redaman wajar -45..0 dB. Nilai positif <=45 = besaran
+///   redaman (tanda dibalik). Skala 0,01 dB (-2350 -> -23,5) dan
+///   unsigned 16-bit Huawei (63185 -> -23,5) dikenali. Di luar itu
+///   ditolak (None) agar tidak tampil angka karangan.
+/// - TX: wajar -10..+10 dBm; skala 0,01 dan 0,0001 (17480 -> 1,748).
+/// - Suhu: wajar 0..90 C; skala 0,1 dan 0,01. 12727 ditolak.
+pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
+    let v: f64 = raw.trim().parse().ok()?;
+    let in_range = |x: f64, lo: f64, hi: f64| (lo..=hi).contains(&x);
+    match col {
+        "rx_power" => {
+            if in_range(v, -45.0, 0.0) { return Some(v); }
+            if in_range(v, 0.0, 45.0) && v != 0.0 { return Some(-v); }
+            let c = v / 100.0;
+            if in_range(c, -45.0, -5.0) { return Some(c); }
+            if in_range(c, 5.0, 45.0) { return Some(-c); }
+            // Unsigned 16-bit satuan 0,01 dB: 65535 = 0 dB.
+            let u = (v - 65535.0) / 100.0;
+            if v > 10000.0 && in_range(u, -45.0, 0.0) { return Some(u); }
+            None
+        }
+        "tx_power" => {
+            if in_range(v, -10.0, 10.0) { return Some(v); }
+            for d in [100.0, 1000.0, 10000.0] {
+                if in_range(v / d, -10.0, 10.0) && (v / d).abs() >= 0.1 {
+                    return Some(v / d);
+                }
+            }
+            None
+        }
+        "temperature" => {
+            if in_range(v, 0.0, 90.0) { return Some(v); }
+            for d in [10.0, 100.0] {
+                if in_range(v / d, 5.0, 90.0) { return Some(v / d); }
+            }
+            None
+        }
+        _ => parse_optical(raw).ok(),
+    }
+}
+
+/// Saring nilai optik lama yang sudah tersimpan salah skala sebelum
+/// tampil di API/panel/Billing.
+pub fn sanitize_optical(col: &str, v: Option<f64>) -> Option<f64> {
+    v.and_then(|x| normalize_optical(col, &x.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1989,6 +2167,37 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+
+    #[test]
+    fn normalisasi_optik_nilai_live() {
+        // Bukti live: RX positif 36/83/57/27/93, TX 17480, suhu 12727.
+        assert_eq!(normalize_optical("rx_power", "36"), Some(-36.0));
+        assert_eq!(normalize_optical("rx_power", "27"), Some(-27.0));
+        assert_eq!(normalize_optical("rx_power", "83"), None);
+        assert_eq!(normalize_optical("rx_power", "93"), None);
+        assert_eq!(normalize_optical("rx_power", "57"), None);
+        assert_eq!(normalize_optical("rx_power", "-23.5"), Some(-23.5));
+        assert_eq!(normalize_optical("rx_power", "-2350"), Some(-23.5));
+        assert_eq!(normalize_optical("tx_power", "17480"), Some(1.748));
+        assert_eq!(normalize_optical("tx_power", "2.1"), Some(2.1));
+        assert_eq!(normalize_optical("temperature", "12727"), None);
+        assert_eq!(normalize_optical("temperature", "41.0"), Some(41.0));
+        assert_eq!(normalize_optical("temperature", "415"), Some(41.5));
+    }
+
+    #[test]
+    fn summon_tidak_dobel() {
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("HG8145V5", "Huawei");
+        db.upsert_inform("Huawei", "001E10", "HG8145V5", "HWTC003", profile.name,
+            &["2 PERIODIC".into()], "192.168.4.102", &[], profile).unwrap();
+        let first = db.create_summon_groups("HWTC003", profile, "HG8145V5", true, "admin");
+        assert!(first > 0);
+        // Klik kedua / auto saat set pertama masih terbuka: 0 tugas baru.
+        assert_eq!(db.create_summon_groups("HWTC003", profile, "HG8145V5", true, "admin"), 0);
+        assert_eq!(db.create_summon_groups("HWTC003", profile, "HG8145V5", true, "acs-auto"), 0);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn ssid_hanya_yang_enable_ditampilkan() {

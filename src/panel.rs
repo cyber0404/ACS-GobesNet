@@ -119,6 +119,8 @@ footer em,.created-by em{font-style:italic}
 .confirm-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
 td button{white-space:nowrap;margin:2px 0}
 .menu-btn{display:none}
+.map-svg{width:100%;height:min(62vh,560px);background:linear-gradient(rgba(18,181,229,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(18,181,229,.05) 1px,transparent 1px),var(--bg);background-size:36px 36px;border:1px solid var(--line);border-radius:14px}
+.pin{cursor:pointer}.pin text{fill:var(--text);font-size:11px}
 @media(max-width:1200px){.dash-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:1100px){.hide-m{display:none}th,td{padding:8px 7px;font-size:13px}}
 @media(max-width:860px){.sidebar{position:fixed;z-index:45;left:0;top:0;transform:translateX(-100%);transition:transform .2s}.sidebar.open{transform:none;box-shadow:0 0 60px rgba(0,0,0,.5)}.menu-btn{display:inline-block}.dash-grid{grid-template-columns:1fr}}
@@ -167,19 +169,28 @@ td button{white-space:nowrap;margin:2px 0}
   <div class="nav-group">Ringkasan</div>
   <button class="nav-item active" data-view="dashboard"><span class="ic">▦</span>Dashboard</button>
   <div class="nav-group">Jaringan</div>
+  <button class="nav-item" data-view="olt"><span class="ic">▥</span>OLT HSGQ</button>
+  <button class="nav-item" data-view="unconfigured"><span class="ic">?</span>Unconfigured</button>
   <button class="nav-item" data-view="monitoring"><span class="ic">◎</span>Monitoring ONU</button>
   <button class="nav-item" data-view="alarm"><span class="ic">⚠</span>Alarm<span class="chip bad" id="alarmCount" style="margin-left:auto;padding:1px 8px">0</span></button>
-  <div class="nav-group">Laporan</div>
+  <div class="nav-group">Lapangan</div>
+  <button class="nav-item" data-view="peta"><span class="ic">⌖</span>Peta ONU</button>
+  <button class="nav-item" data-view="odp"><span class="ic">⑂</span>ODP</button>
+  <div class="nav-group">Pantauan</div>
   <button class="nav-item" id="reportBtn"><span class="ic">▤</span>Laporan harian</button>
   <button class="nav-item" id="firmwareBtn"><span class="ic">▧</span>Ringkasan firmware</button>
   <button class="nav-item" id="areaBtn"><span class="ic">⌖</span>Ringkasan per area</button>
   <button class="nav-item" id="historyBtn"><span class="ic">☰</span>Riwayat tugas</button>
   <div class="nav-group">Administrasi</div>
   <button class="nav-item" id="usersBtn" style="display:none"><span class="ic">👥</span>Pengguna</button>
+  <button class="nav-item" data-view="audit" id="auditNav" style="display:none"><span class="ic">☷</span>Log Audit</button>
+  <button class="nav-item" data-view="pengaturan"><span class="ic">⚙</span>Pengaturan</button>
   <button class="nav-item" id="rxSettingsBtn" style="display:none"><span class="ic">⚙</span>Ambang RX</button>
   <button class="nav-item" id="updateBtn" style="display:none"><span class="ic">⬆</span>Update</button>
   <button class="nav-item" id="exportCsv"><span class="ic">⬇</span>Export CSV</button>
   <button class="nav-item" id="backupDb"><span class="ic">⛁</span>Unduh backup DB</button>
+  <div class="nav-group">Bantuan</div>
+  <button class="nav-item" data-view="panduan"><span class="ic">▤</span>Panduan</button>
   <div class="side-foot"><b>Sistem</b><br>ACS Gobes Net · TR-069<br><span id="sideStats">Memuat…</span><br><em>Created by Cyber004</em></div>
 </aside>
 <div class="content">
@@ -237,6 +248,65 @@ td button{white-space:nowrap;margin:2px 0}
     <div class="page-head"><div><h2>Alarm</h2><p>RX kritis/perhatian dan modem offline lama, dari data ACS asli.</p></div></div>
     <div class="cards" id="alarmCards"></div>
     <div class="panel-card"><h3>Alarm Aktif</h3><div id="alarmFull"></div></div>
+  </section>
+
+  <section class="view" id="view-olt">
+    <div class="page-head"><div><h2>OLT HSGQ</h2><p>Status OLT dari SNMP asli dan inventory modem per model.</p></div></div>
+    <div class="dash-grid"><div class="panel-card"><h3>Status OLT</h3><div id="oltCard"></div></div>
+    <div class="panel-card"><h3>Inventory Model ONU</h3><div id="oltInventory"></div></div>
+    <div class="panel-card"><h3>Sistem STB ACS</h3><div id="oltSystem"></div></div></div>
+  </section>
+  <section class="view" id="view-unconfigured">
+    <div class="page-head"><div><h2>Unconfigured</h2><p>Modem belum lengkap datanya atau belum pairing Billing.</p></div></div>
+    <div class="panel-card"><div id="unconfList"></div></div>
+  </section>
+  <section class="view" id="view-peta">
+    <div class="page-head"><div><h2>Peta ONU &amp; ODP</h2><p>Pin dari koordinat yang benar-benar tersimpan. Modem tanpa koordinat tidak dikarang posisinya.</p></div>
+    <div class="spacer"></div>
+    <select id="mapFilter"><option value="semua">Semua status</option><option value="online">Online</option>
+    <option value="offline">Offline</option><option value="rx">RX perhatian/kritis</option></select></div>
+    <div class="panel-card"><div id="mapBox"></div><div id="mapPopup" class="muted" style="margin-top:8px">Klik pin untuk ringkasan modem/ODP.</div></div>
+    <div class="panel-card" style="margin-top:14px"><h3>Belum Dipetakan</h3>
+    <div class="muted">Isi latitude/longitude + ODP lewat Detail modem.</div><div id="unmappedList"></div></div>
+  </section>
+  <section class="view" id="view-odp">
+    <div class="page-head"><div><h2>ODP</h2><p>Splitter/ODP, koordinat, dan modem yang terhubung.</p></div></div>
+    <div class="panel-card"><div id="odpList"></div>
+    <h3>Tambah / ubah ODP (admin)</h3>
+    <div class="editgrid">
+      <div><label>Nama ODP</label><input type="text" id="odpName" placeholder="mis. ODP-MDM-01"></div>
+      <div><label>Latitude</label><input type="text" id="odpLat" placeholder="-7.123456"></div>
+      <div><label>Longitude</label><input type="text" id="odpLng" placeholder="109.123456"></div>
+      <div><label>Area/tag</label><input type="text" id="odpTag" placeholder="mis. RT015"></div>
+    </div>
+    <button class="primary" id="odpSave">Simpan ODP</button></div>
+  </section>
+  <section class="view" id="view-audit">
+    <div class="page-head"><div><h2>Log Audit</h2><p>Aktivitas panel, tugas, dan perubahan data.</p></div></div>
+    <div class="panel-card"><div id="auditList"></div></div>
+  </section>
+  <section class="view" id="view-pengaturan">
+    <div class="page-head"><div><h2>Pengaturan</h2><p>Ambang RX, tema, OLT SNMP, dan update.</p></div></div>
+    <div class="panel-card"><div id="settingsBox"></div>
+    <div class="actions"><button id="settingsRx">Atur ambang RX</button>
+    <button id="settingsTheme">Mode terang/gelap</button></div>
+    <p class="muted">OLT HSGQ: atur ACS_OLT_HOST + ACS_OLT_COMMUNITY di
+    /etc/gobesnet-acs/gobesnet-acs.env lalu restart service. Tanpa itu
+    kartu OLT jujur menampilkan belum terhubung.</p></div>
+  </section>
+  <section class="view" id="view-panduan">
+    <div class="page-head"><div><h2>Panduan</h2><p>Cara memakai ACS Gobes Net.</p></div></div>
+    <div class="panel-card">
+    <p><b>Dashboard</b> ringkasan total/online/RX/alarm. <b>Monitoring ONU</b>
+    daftar modem: RX dB, PPPoE, SSID yang enable saja (rumahan+voucher),
+    device terhubung, Summon/Detail/Reboot/ganti SSID &amp; sandi WiFi.</p>
+    <p><b>Peta ONU</b> pin modem/ODP dari koordinat tersimpan; isi
+    latitude/longitude/ODP di Detail modem dan menu ODP.
+    <b>Alarm</b> RX kritis/perhatian, offline lama, fault tugas.</p>
+    <p><b>Pengguna</b> admin membuat akun teknisi (lihat, summon, reboot,
+    ganti WiFi) dan viewer (hanya lihat), bisa dibatasi area/tag.
+    <b>Billing</b> membaca ACS lewat NBI port 7557.</p>
+    <p class="muted">Created by Cyber004</p></div>
   </section>
   <section class="detail" id="users" style="display:none"></section>
   <section class="detail" id="history" style="display:none"></section>
@@ -304,6 +374,7 @@ function applyRole(){
   const admin = me && me.role === 'admin';
   const viewer = me && me.role === 'viewer';
   document.getElementById('usersBtn').style.display = admin ? '' : 'none';
+  document.getElementById('auditNav').style.display = admin ? '' : 'none';
   document.getElementById('rxSettingsBtn').style.display = admin ? '' : 'none';
   document.getElementById('updateBtn').style.display = admin ? '' : 'none';
   document.getElementById('exportCsv').style.display = admin ? '' : 'none';
@@ -452,7 +523,7 @@ document.getElementById('overlay').addEventListener('click',closeSheets);
 const fmtTime = t => t ? new Date(t*1000).toLocaleString('id-ID') : '-';
 // Redaman/RX dalam dB, koma desimal Indonesia, hijau baik / kuning
 // waspada (<= -25) / merah kritis (<= -28).
-const fmtRx = v => v===null||v===undefined ? '-' :
+const fmtRx = v => v===null||v===undefined || v>0 || v<-45 ? '-' :
   `<span class="rx-pill ${v<=-28?'bad':v<=-25?'warn':''}">${Number(v).toFixed(1).replace('.',',')} dB</span>`;
 const fmtSsids = d => (d.ssids||[]).length
   ? d.ssids.map(x=>`<div class="ssid-line"><span class="muted">${esc(x.label)}:</span> <b>${esc(x.ssid)}</b> <span class="muted">(${x.clients} device)</span></div>`).join('')
@@ -589,6 +660,120 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     .map(([l,v,c])=>`<div class="inv-row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${c};margin-right:7px"></i>${l}</span><b>${v}</b></div>`).join('')
     + `<div class="muted" style="margin-top:8px">${rx.length} dari ${stats.total} modem RX-nya terbaca</div>`
    : '<p class="muted">RX belum terbaca dari modem mana pun.</p>';
+  lastDevices = devices; lastDash = dash;
+  renderExtraViews(stats, devices, dash);
+}
+let lastDevices = [], lastDash = {}, lastOdp = [];
+async function renderExtraViews(stats, devices, dash){
+  const olt = dash.olt || {}, sys = dash.system || {};
+  document.getElementById('oltCard').innerHTML =
+    `<div class="inv-row"><span>Status</span><b>${olt.reachable?'Terhubung SNMP':olt.configured?'Tidak menjawab SNMP':'Belum terhubung'}</b></div>
+     <div class="inv-row"><span>Host</span><b>${esc(olt.host||'-')}</b></div>
+     <div class="inv-row"><span>Nama</span><b>${esc(olt.sys_name||'-')}</b></div>
+     ${olt.sys_descr?'<div class="muted">'+esc(olt.sys_descr)+'</div>':''}
+     ${olt.note?'<div class="muted">'+esc(olt.note)+'</div>':''}`;
+  document.getElementById('oltInventory').innerHTML =
+    document.getElementById('inventoryList').innerHTML;
+  document.getElementById('oltSystem').innerHTML =
+    document.getElementById('systemCard').innerHTML;
+  const unconf = devices.filter(d=>d.incomplete || !d.billing_customer_id);
+  document.getElementById('unconfList').innerHTML = unconf.length ?
+    unconf.slice(0,50).map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span>
+      <div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b>
+      <div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':'belum pairing Billing'} · inform ${fmtTime(d.last_inform)}</div></div>
+      <button onclick="showDetail('${esc(d.serial)}')">Detail</button></div>`).join('')
+    : '<p class="muted">Semua modem lengkap dan ter-pairing.</p>';
+  document.getElementById('settingsBox').innerHTML =
+    `<div class="inv-row"><span>Ambang Perhatian RX</span><b>${stats.rx_attention_db ?? -27} dB</b></div>
+     <div class="inv-row"><span>Ambang RX Kritis</span><b>${stats.rx_critical_db ?? -28} dB</b></div>
+     <div class="inv-row"><span>OLT HSGQ</span><b>${olt.reachable?'terhubung':olt.configured?'tidak menjawab':'belum terhubung'}</b></div>`;
+  try{ lastOdp = await api('/api/odp'); }catch(e){ lastOdp = []; }
+  renderOdp(); renderMap();
+  if(me && me.role==='admin'){
+    try{
+      const rows = await api('/api/audit');
+      document.getElementById('auditList').innerHTML = rows.length ?
+       `<table><thead><tr><th>Waktu</th><th>Pengguna</th><th>Aksi</th><th>Modem</th><th>Rincian</th></tr></thead><tbody>
+        ${rows.slice(0,100).map(r=>`<tr><td>${fmtTime(r.created_at)}</td><td>${esc(r.actor)}</td>
+        <td>${esc(r.action)}</td><td>${esc(r.serial||'-')}</td><td>${esc(r.detail||'-')}</td></tr>`).join('')}
+        </tbody></table>` : '<p class="muted">Belum ada log audit.</p>';
+    }catch(e){}
+  }
+}
+function renderOdp(){
+  document.getElementById('odpList').innerHTML = lastOdp.length ?
+   `<table><thead><tr><th>ODP</th><th>Area</th><th>Koordinat</th><th>Modem</th><th>Online</th><th></th></tr></thead><tbody>
+    ${lastOdp.map(o=>`<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.tag||'-')}</td>
+     <td>${o.latitude ?? '-'}, ${o.longitude ?? '-'}</td><td>${o.modem_total}</td><td>${o.modem_online}</td>
+     <td>${me&&me.role==='admin'?`<button class="danger" onclick="deleteOdp('${esc(o.name)}')">Hapus</button>`:''}</td></tr>`).join('')}
+    </tbody></table>` : '<p class="muted">Belum ada ODP tersimpan. Tambahkan di bawah (admin).</p>';
+}
+async function deleteOdp(name){
+  if(!await askConfirm('Hapus ODP '+name+'? Modemnya dilepas dari ODP ini.',{title:'Hapus ODP',ok:'Ya, hapus'})) return;
+  await api('/api/odp?name='+encodeURIComponent(name), {method:'DELETE'});
+  load();
+}
+document.getElementById('odpSave').addEventListener('click', async () => {
+  const num = id => { const v=document.getElementById(id).value.trim();
+    return v==='' ? null : parseFloat(v.replace(',','.')); };
+  await api('/api/odp', {method:'POST', body: JSON.stringify({
+    name: document.getElementById('odpName').value.trim(),
+    latitude: num('odpLat'), longitude: num('odpLng'),
+    tag: document.getElementById('odpTag').value.trim()})});
+  alert('ODP tersimpan.'); load();
+});
+document.getElementById('mapFilter').addEventListener('change', renderMap);
+document.getElementById('settingsRx').addEventListener('click', () =>
+  document.getElementById('rxSettingsBtn').click());
+document.getElementById('settingsTheme').addEventListener('click', () =>
+  document.getElementById('themeBtn').click());
+function mapPopup(html){ document.getElementById('mapPopup').innerHTML = html; }
+function renderMap(){
+  const f = document.getElementById('mapFilter').value;
+  const mapped = lastDevices.filter(d=>d.latitude!==null && d.latitude!==undefined
+    && d.longitude!==null && d.longitude!==undefined
+    && (f==='semua' || (f==='online'&&d.online) || (f==='offline'&&!d.online)
+        || (f==='rx'&&d.rx_power!==null&&d.rx_power<=-27)));
+  const unmapped = lastDevices.filter(d=>d.latitude===null || d.latitude===undefined
+    || d.longitude===null || d.longitude===undefined);
+  document.getElementById('unmappedList').innerHTML =
+    '<p class="muted">'+unmapped.length+' modem belum punya koordinat.</p>' +
+    unmapped.slice(0,30).map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span>
+      <div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b>
+      <div class="muted">${esc(d.serial)} · ODP ${esc(d.odp||'-')}</div></div>
+      <button onclick="showDetail('${esc(d.serial)}')">Isi koordinat</button></div>`).join('');
+  const pts = mapped.map(d=>({lat:d.latitude,lng:d.longitude,d}))
+    .concat(lastOdp.filter(o=>o.latitude!==null&&o.longitude!==null)
+      .map(o=>({lat:o.latitude,lng:o.longitude,odp:o})));
+  const box = document.getElementById('mapBox');
+  if(!pts.length){
+    box.innerHTML = '<p class="muted">Belum ada koordinat tersimpan, peta kosong. '
+      + 'Isi latitude/longitude modem lewat Detail dan ODP lewat menu ODP; '
+      + 'posisi tidak dikarang.</p>';
+    return;
+  }
+  let minLat=Math.min(...pts.map(p=>p.lat)), maxLat=Math.max(...pts.map(p=>p.lat));
+  let minLng=Math.min(...pts.map(p=>p.lng)), maxLng=Math.max(...pts.map(p=>p.lng));
+  if(maxLat-minLat<0.002){minLat-=0.001;maxLat+=0.001;}
+  if(maxLng-minLng<0.002){minLng-=0.001;maxLng+=0.001;}
+  const X=lng=>40+(lng-minLng)/(maxLng-minLng)*920;
+  const Y=lat=>520-(lat-minLat)/(maxLat-minLat)*480;
+  const odpByName={}; lastOdp.forEach(o=>{odpByName[o.name]=o;});
+  const lines = mapped.filter(d=>d.odp && odpByName[d.odp]
+      && odpByName[d.odp].latitude!==null)
+    .map(d=>`<line x1="${X(odpByName[d.odp].longitude)}" y1="${Y(odpByName[d.odp].latitude)}"
+      x2="${X(d.longitude)}" y2="${Y(d.latitude)}" stroke="var(--accent)" stroke-opacity=".45"/>`).join('');
+  const pins = pts.map(p=>{
+    if(p.odp) return `<g class="pin" onclick="mapPopup('<b>ODP ${esc(p.odp.name)}</b> · ${p.odp.modem_online}/${p.odp.modem_total} modem online · ${p.lat}, ${p.lng}')">
+      <rect x="${X(p.lng)-8}" y="${Y(p.lat)-8}" width="16" height="16" rx="4" fill="var(--warn)"/>
+      <text x="${X(p.lng)+12}" y="${Y(p.lat)+4}">${esc(p.odp.name)}</text></g>`;
+    const d=p.d, color=!d.online?'var(--danger)':(d.rx_power!==null&&d.rx_power<=-27)?'var(--warn)':'var(--green)';
+    return `<g class="pin" onclick="mapPopup('<b>${esc(d.name||d.product_class||'-')}</b> ${esc(d.serial)} · ${d.online?'Online':'Offline'} · RX ${d.rx_power===null?'-':Number(d.rx_power).toFixed(1).replace('.',',')+' dB'} · PPPoE ${esc(d.pppoe_username||'-')} · ODP ${esc(d.odp||'-')} <button onclick=&quot;showDetail(\'${esc(d.serial)}\')&quot;>Detail</button>')">
+      <circle cx="${X(p.lng)}" cy="${Y(p.lat)}" r="8" fill="${color}" stroke="white" stroke-width="2"/>
+      <text x="${X(p.lng)+12}" y="${Y(p.lat)+4}">${esc(d.name||d.serial)}</text></g>`;
+  }).join('');
+  box.innerHTML = `<svg class="map-svg" viewBox="0 0 1000 560">${lines}${pins}</svg>
+    <div class="muted">${mapped.length} modem terpetakan · ${lastOdp.length} ODP · garis = modem ke ODP-nya</div>`;
 }
 
 let loadRunning = false, loadAgain = false;
@@ -660,6 +845,9 @@ async function showDetail(serial){
       <div><label>Nama pelanggan</label><input type="text" id="editName" value="${esc(d.name||'')}"></div>
       <div><label>Tag / area</label><input type="text" id="editTag" value="${esc(d.tag||'')}"></div>
       <div><label>ID pelanggan Billing</label><input type="text" id="editBilling" value="${esc(d.billing_customer_id||'')}"></div>
+      <div><label>Latitude (peta)</label><input type="text" id="editLat" value="${d.latitude ?? ''}" placeholder="-7.123456"></div>
+      <div><label>Longitude (peta)</label><input type="text" id="editLng" value="${d.longitude ?? ''}" placeholder="109.123456"></div>
+      <div><label>ODP</label><input type="text" id="editOdp" value="${esc(d.odp||'')}" placeholder="mis. ODP-MDM-01"></div>
     </div>
     <button class="primary" onclick="saveMeta('${esc(d.serial)}')">Simpan nama/tag/pairing</button>
     <h3>Ganti SSID / sandi WiFi per SSID</h3>
@@ -682,7 +870,9 @@ async function showDetail(serial){
 async function task(serial, kind, extra){
   const body = Object.assign({kind}, extra||{});
   const r = await api('/api/devices/' + encodeURIComponent(serial) + '/tasks', {method:'POST', body: JSON.stringify(body)});
-  alert('Tugas #' + r.task_id + ' (' + kind + ') diantrekan, dieksekusi pada sesi modem berikutnya.');
+  alert(kind==='summon' && r.groups===0
+    ? 'Summon modem ini sudah antre, tidak didobelkan.'
+    : 'Tugas (' + kind + ') diantrekan, dieksekusi pada sesi modem berikutnya.');
   load();
 }
 async function confirmReboot(serial){
@@ -717,7 +907,12 @@ async function saveMeta(serial){
   await api('/api/devices/' + encodeURIComponent(serial), {method:'PATCH', body: JSON.stringify({
     name: document.getElementById('editName').value.trim(),
     tag: document.getElementById('editTag').value.trim(),
-    billing_customer_id: document.getElementById('editBilling').value.trim()
+    billing_customer_id: document.getElementById('editBilling').value.trim(),
+    latitude: document.getElementById('editLat').value.trim()==='' ? null
+      : parseFloat(document.getElementById('editLat').value.replace(',','.')),
+    longitude: document.getElementById('editLng').value.trim()==='' ? null
+      : parseFloat(document.getElementById('editLng').value.replace(',','.')),
+    odp: document.getElementById('editOdp').value.trim()
   })});
   alert('Nama/tag/pairing Billing tersimpan.');
   load(); showDetail(serial);
