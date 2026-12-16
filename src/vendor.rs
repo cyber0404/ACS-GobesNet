@@ -263,6 +263,11 @@ impl Profile {
             self.connection_request_url,
             "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
             "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations",
+            // Subtree perangkat terhubung (nama parsial berakhir titik =
+            // ambil seluruh isi tabel menurut TR-069).
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.",
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.AssociatedDevice.",
+            "InternetGatewayDevice.LANDevice.1.Hosts.Host.",
         ];
         if include_optical {
             v.push(self.rx_power);

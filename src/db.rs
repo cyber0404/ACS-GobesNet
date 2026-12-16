@@ -210,6 +210,58 @@ impl Db {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Antrekan summon otomatis bila data detail perangkat masih kosong
+    /// (perangkat baru, atau yang sudah inform sebelum fitur ini ada).
+    /// Tidak dobel: dilewati bila ada tugas summon/get yang masih terbuka,
+    /// dan diberi jeda 1 jam sesudah summon terakhir agar modem yang
+    /// me-fault jalur tertentu tidak di-summon tiap inform (10 menit).
+    /// Mengembalikan true bila tugas baru dibuat.
+    pub fn ensure_auto_summon(&self, serial: &str) -> bool {
+        let conn = self.0.lock().unwrap();
+        let now = now_unix();
+        let detail_empty: bool = conn
+            .query_row(
+                "SELECT rx_power IS NULL OR ssid_24 IS NULL OR pppoe_username IS NULL
+                        OR temperature IS NULL OR uptime_sec IS NULL
+                 FROM devices WHERE serial=?1",
+                params![serial],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !detail_empty {
+            return false;
+        }
+        let open: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
+                 AND status IN ('pending','sent')",
+                params![serial],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if open > 0 {
+            return false;
+        }
+        let recent: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
+                 AND created_at >= ?2",
+                params![serial, now - 3600],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if recent > 0 {
+            return false;
+        }
+        conn.execute(
+            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at)
+             VALUES(?1,'summon',?2,'pending','acs-auto',?3)",
+            params![serial, json!({"kind": "summon", "auto": true}).to_string(), now],
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false)
+    }
+
     /// Ambil tugas pending tertua untuk perangkat dan tandai sent.
     pub fn next_task(&self, serial: &str) -> Option<(i64, String, Value)> {
         let conn = self.0.lock().unwrap();
@@ -607,10 +659,13 @@ mod tests {
     use super::*;
 
     fn temp_db() -> (Db, String) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let path = format!(
-            "{}/gobesnet-acs-test-{}.db",
+            "{}/gobesnet-acs-test-{}-{}.db",
             std::env::temp_dir().display(),
-            std::process::id()
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
         );
         let _ = std::fs::remove_file(&path);
         (Db::open(&path).unwrap(), path)
@@ -662,6 +717,37 @@ mod tests {
         assert_eq!(db.sent_task("HWTC001").unwrap().0, id);
         db.finish_task(id, "done", "ok");
         assert!(db.sent_task("HWTC001").is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn auto_summon_once_until_detail_filled() {
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("AZV-63V9", "AZVG");
+        // Inform minim seperti modem asli Imam: detail kosong.
+        db.upsert_inform(
+            "AZVG", "000000", "AZV-63V9", "AZVGSIM001", profile.name,
+            &["2 PERIODIC".into()], "192.168.99.30",
+            &[("InternetGatewayDevice.DeviceInfo.SoftwareVersion".into(), "V9.0.10PT11".into())],
+            profile,
+        ).unwrap();
+        assert!(db.ensure_auto_summon("AZVGSIM001"), "summon pertama harus diantrekan");
+        assert!(!db.ensure_auto_summon("AZVGSIM001"), "tidak boleh dobel saat masih terbuka");
+        let (id, kind, payload) = db.next_task("AZVGSIM001").unwrap();
+        assert_eq!(kind, "summon");
+        assert_eq!(payload["auto"], true);
+        db.finish_task(id, "done", "ok");
+        // Detail masih kosong tapi jeda 1 jam mencegah summon tiap inform.
+        assert!(!db.ensure_auto_summon("AZVGSIM001"));
+        // Sesudah detail terisi, tidak ada summon otomatis lagi.
+        db.apply_params("AZVGSIM001", &[
+            (profile.rx_power.into(), "-21.0".into()),
+            (profile.ssid_24.into(), "GobesNet-Wifi".into()),
+            (profile.pppoe_username.into(), "pelanggan02".into()),
+            (profile.temperature.into(), "40.0".into()),
+            (profile.uptime.into(), "3600".into()),
+        ], profile).unwrap();
+        assert!(!db.ensure_auto_summon("AZVGSIM001"));
         let _ = std::fs::remove_file(path);
     }
 

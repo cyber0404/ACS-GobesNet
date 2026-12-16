@@ -346,6 +346,19 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 .lock()
                 .unwrap()
                 .insert(req.remote_ip.clone(), inform.serial.clone());
+            // Log ringkas agar journalctl terlihat hidup (tanpa kredensial).
+            println!(
+                "Inform {} {} dari {}",
+                inform.serial, inform.product_class, req.remote_ip
+            );
+            let _ = std::io::stdout().flush();
+            // Perangkat baru / data detail masih kosong: summon otomatis
+            // pada sesi CWMP ini juga (modem POST kosong sesudah
+            // InformResponse, tugas langsung dikirim sebagai RPC).
+            if state.db.ensure_auto_summon(&inform.serial) {
+                println!("Summon otomatis diantrekan untuk {}", inform.serial);
+                let _ = std::io::stdout().flush();
+            }
             let mut resp = Response::xml(cwmp::inform_response(&state.next_rpc_id()));
             resp.extra_headers.push((
                 "Set-Cookie".into(),

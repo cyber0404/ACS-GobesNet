@@ -49,6 +49,20 @@ tanpa setting ulang.
 Cara arsip manual (alternatif) dan rincian lengkap:
 **[`docs/CARA-INSTAL-STB.md`](docs/CARA-INSTAL-STB.md)**.
 
+### Update versi yang sudah terpasang
+
+Di folder clone yang sama di STB:
+
+```bash
+git pull
+sudo bash quick-install.sh
+```
+
+Database modem dan token yang sudah ada **tidak terhapus**; installer
+membuat backup pra-pasang lebih dulu. Modem yang data detailnya masih
+kosong (RX/SSID/PPPoE/suhu/uptime) akan di-summon otomatis pada inform
+berikutnya, jadi detailnya terisi sendiri tanpa perintah manual.
+
 ## Fungsi
 
 - **Monitoring modem**: online/offline, terakhir inform, RX/TX optik, suhu
@@ -74,8 +88,9 @@ kecil di belakang layar; Billing wajah utamanya.
 
 ## Status (jujur)
 
-- ✅ Lulus uji lokal dengan simulator modem: 13/13 tes unit, 63/63
-  pemeriksaan end-to-end dalam 3 putaran + regresi.
+- ✅ Lulus uji lokal dengan simulator modem: 14/14 tes unit, 67/67
+  pemeriksaan end-to-end dalam 3 putaran, termasuk summon otomatis
+  modem baru tanpa perintah manual.
 - ✅ Binary aarch64 untuk STB: ±1,6 MB; RAM saat uji simulator ±4,2 MB.
 - ⚠️ **Belum terbukti di modem asli.** Pemasangan pertama di STB adalah uji
   nyata pertama: pantau modem yang inform dan bandingkan RX/PPPoE/SSID
@@ -135,7 +150,7 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 ```
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
-SHA256: `94d52427a28e6a28ea719b41698b29324eede3d820ebd4e288c47c4f51869305`.
+SHA256: `a9cfe4098f96d2c51bb8d41346893692da9d3a35e7d1282d8371576d165828a7`.
 Arsip itu ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz` dan
 dipakai otomatis oleh `quick-install.sh` sesudah clone — lihat bagian
 [Cara Instal di STB](#-cara-instal-di-stb) di atas dan

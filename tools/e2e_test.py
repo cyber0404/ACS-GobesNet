@@ -81,6 +81,11 @@ def main():
             print(f"Putaran {round_no}:")
             out = simulator()
             check("Inform diterima + InformResponse", "InformResponse=True" in out)
+            if round_no == 1:
+                # Inform simulator minim seperti modem asli: data detail
+                # hanya bisa terisi bila ACS summon otomatis sendiri.
+                check("summon otomatis tanpa perintah manual",
+                      "GetParameterValues" in out)
 
             status, devices = api("GET", "/api/devices")
             check("API daftar modem", status == 200 and len(devices) == 1)
@@ -125,6 +130,11 @@ def main():
                   len(detail.get("connected_devices", [])) == 2
                   and detail.get("connected_devices_proven") is False)
             check("panel terlayani", urllib.request.urlopen(API + "/", timeout=5).status == 200)
+            auto = [t for t in detail.get("tasks", [])
+                    if t["kind"] == "summon" and t["created_by"] == "acs-auto"]
+            check("summon otomatis tepat satu, tidak dobel tiap inform",
+                  len(auto) == 1 and auto[0]["status"] == "done",
+                  f"({len(auto)} tugas acs-auto)")
 
         # RAM proses server
         with open(f"/proc/{proc.pid}/status") as f:

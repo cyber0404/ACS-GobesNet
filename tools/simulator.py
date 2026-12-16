@@ -49,11 +49,23 @@ ENVELOPE = """<?xml version="1.0" encoding="UTF-8"?>
 <soap:Body>{body}</soap:Body></soap:Envelope>"""
 
 
+# Inform modem asli hanya membawa identitas + sedikit parameter
+# (terbukti di STB Imam 2026-12-17: serial/model/firmware/WAN IP saja,
+# RX/SSID/PPPoE kosong). Data detail harus diambil ACS lewat summon.
+INFORM_PARAMS = [
+    "InternetGatewayDevice.DeviceInfo.Manufacturer",
+    "InternetGatewayDevice.DeviceInfo.ModelName",
+    "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
+]
+
+
 def inform_xml(serial):
     structs = "".join(
         f"<ParameterValueStruct><Name>{k}</Name>"
-        f'<Value xsi:type="xsd:string">{v}</Value></ParameterValueStruct>'
-        for k, v in PARAMS.items()
+        f'<Value xsi:type="xsd:string">{PARAMS[k]}</Value></ParameterValueStruct>'
+        for k in INFORM_PARAMS
     )
     body = f"""<cwmp:Inform>
 <DeviceId><Manufacturer>Huawei</Manufacturer><OUI>001E10</OUI>
@@ -95,10 +107,17 @@ def main():
             break
         if "GetParameterValues" in data and "GetParameterValuesResponse" not in data:
             names = re.findall(r"<string>([^<]+)</string>", data)
+            pairs = []
+            for n in names:
+                if n.endswith("."):
+                    # Nama parsial: kembalikan seluruh subtree yang cocok.
+                    pairs.extend((k, v) for k, v in PARAMS.items() if k.startswith(n))
+                else:
+                    pairs.append((n, PARAMS.get(n, "")))
             structs = "".join(
                 f"<ParameterValueStruct><Name>{n}</Name>"
-                f'<Value xsi:type="xsd:string">{PARAMS.get(n, "")}</Value></ParameterValueStruct>'
-                for n in names
+                f'<Value xsi:type="xsd:string">{v}</Value></ParameterValueStruct>'
+                for n, v in pairs
             )
             reply = ENVELOPE.format(
                 rid="sim-get",
