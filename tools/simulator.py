@@ -9,6 +9,7 @@ Pakai: python3 tools/simulator.py [url_cwmp] [serial]
 Default: http://127.0.0.1:7547/ HWTCSIM00001
 """
 import http.client
+import os
 import re
 import sys
 from urllib.parse import urlparse
@@ -73,6 +74,44 @@ INFORM_PARAMS = [
 ]
 
 
+# Model simulator: SIM_MODEL=huawei|zte|azv. Jalur yang ditolak 9005
+# seperti modem asli Imam: SIM_REJECT="path1,path2" (fault menyebut nama
+# parameter persis). SIM_NO_COOKIE=1: modem tidak mengembalikan cookie.
+MODEL = os.environ.get("SIM_MODEL", "huawei")
+REJECT = [x for x in os.environ.get("SIM_REJECT", "").split(",") if x]
+NO_COOKIE = os.environ.get("SIM_NO_COOKIE") == "1"
+MODELS = {
+    "huawei": ("Huawei", "HG8145V5", "001E10"),
+    "zte": ("ZTE", "F670L", "001E20"),
+    "azv": ("AZVG", "AZV-63V9", "001E30"),
+}
+if MODEL == "zte":
+    PARAMS["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower"] = "-24.0"
+    PARAMS["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower"] = "1.8"
+    PARAMS["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature"] = "42.0"
+    PARAMS["InternetGatewayDevice.DeviceInfo.SerialNumber"] = "ZTE-SIM"
+    PARAMS["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_BROADCOM_COM_VLANID"] = "200"
+    PARAMS["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType"] = "GPON"
+if MODEL == "azv":
+    PARAMS["Device.Optical.Interface.1.RXPower"] = "-22.0"
+    PARAMS["Device.Optical.Interface.1.TXPower"] = "2.0"
+    PARAMS["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature"] = "40.0"
+    PARAMS["InternetGatewayDevice.DeviceInfo.SerialNumber"] = "AZV-SIM"
+    PARAMS["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID"] = "300"
+    PARAMS["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType"] = "EPON"
+    # Jalur yang terbukti fault di modem asli Imam (RTEGC12271A6):
+    REJECT.append("InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.MACAddress")
+PARAMS["InternetGatewayDevice.DeviceInfo.AccessType"] = "GPON"
+PARAMS["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Uptime"] = "3600"
+
+
+def fault_xml(path):
+    body = f"""<soap:Fault><faultcode>Client</faultcode><faultstring>CWMP fault</faultstring>
+<detail><cwmp:Fault><FaultCode>9005</FaultCode>
+<FaultString>Invalid parameter name:{path}</FaultString></cwmp:Fault></detail></soap:Fault>"""
+    return ENVELOPE.format(rid="sim-fault", body=body)
+
+
 def inform_xml(serial):
     structs = "".join(
         f"<ParameterValueStruct><Name>{k}</Name>"
@@ -80,8 +119,8 @@ def inform_xml(serial):
         for k in INFORM_PARAMS
     )
     body = f"""<cwmp:Inform>
-<DeviceId><Manufacturer>Huawei</Manufacturer><OUI>001E10</OUI>
-<ProductClass>HG8145V5</ProductClass><SerialNumber>{serial}</SerialNumber></DeviceId>
+<DeviceId><Manufacturer>{MODELS[MODEL][0]}</Manufacturer><OUI>{MODELS[MODEL][2]}</OUI>
+<ProductClass>{MODELS[MODEL][1]}</ProductClass><SerialNumber>{serial}</SerialNumber></DeviceId>
 <Event><EventStruct><EventCode>2 PERIODIC</EventCode><CommandKey></CommandKey></EventStruct></Event>
 <MaxEnvelopes>1</MaxEnvelopes><CurrentTime>2026-12-17T00:30:00</CurrentTime><RetryCount>0</RetryCount>
 <ParameterList>{structs}</ParameterList></cwmp:Inform>"""
@@ -107,18 +146,24 @@ def main():
 
     status, data, set_cookie = post(conn, path, inform_xml(serial))
     print(f"Inform -> HTTP {status}, InformResponse={'InformResponse' in data}")
-    cookie = set_cookie.split(";")[0] if set_cookie else None
+    cookie = None if NO_COOKIE else (set_cookie.split(";")[0] if set_cookie else None)
 
     handled = []
     # data = RPC dari ACS yang menunggu ditangani (bisa datang sebagai
     # respons atas jawaban kita, bukan hanya atas POST kosong).
     status, data, _ = post(conn, path, "", cookie)
-    for _ in range(20):
+    for _ in range(60):
         if status == 204 or not data.strip():
             print("Sesi selesai (204, tidak ada tugas lagi).")
             break
         if "GetParameterValues" in data and "GetParameterValuesResponse" not in data:
             names = re.findall(r"<string>([^<]+)</string>", data)
+            bad = next((n for n in names
+                        if n in REJECT or (not n.endswith(".") and n not in PARAMS)), None)
+            if bad:
+                handled.append(f"Fault9005({bad})")
+                status, data, _ = post(conn, path, fault_xml(bad), cookie)
+                continue
             pairs = []
             for n in names:
                 if n.endswith("."):
@@ -140,6 +185,11 @@ def main():
             continue
         if "SetParameterValues" in data and "SetParameterValuesResponse" not in data:
             pairs = re.findall(r"<Name>([^<]+)</Name><Value[^>]*>([^<]*)</Value>", data)
+            bad = next((n for n, _ in pairs if n in REJECT), None)
+            if bad:
+                handled.append(f"Fault9005Set({bad})")
+                status, data, _ = post(conn, path, fault_xml(bad), cookie)
+                continue
             for name, value in pairs:
                 PARAMS[name] = value
             handled.append(f"SetParameterValues({', '.join(n + '=' + v for n, v in pairs)})")
@@ -148,6 +198,10 @@ def main():
                 body="<cwmp:SetParameterValuesResponse><Status>0</Status></cwmp:SetParameterValuesResponse>",
             )
             status, data, _ = post(conn, path, reply, cookie)
+            continue
+        if "FactoryReset" in data and "FactoryResetResponse" not in data:
+            handled.append("FactoryReset")
+            status, data, _ = post(conn, path, ENVELOPE.format(rid="sim-fr", body="<cwmp:FactoryResetResponse/>"), cookie)
             continue
         if "Reboot" in data and "RebootResponse" not in data:
             handled.append("Reboot")

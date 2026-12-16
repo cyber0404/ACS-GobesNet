@@ -28,6 +28,9 @@ struct Config {
     notify_webhook_url: String,
     notify_offline_minutes: i64,
     refresh_interval_min: i64,
+    nbi_no_auth: bool,
+    nbi_user: String,
+    nbi_pass: String,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -64,6 +67,9 @@ fn main() {
             .parse().unwrap_or(30),
         refresh_interval_min: env_or("ACS_REFRESH_INTERVAL_MIN", "60")
             .parse().unwrap_or(60),
+        nbi_no_auth: env_or("ACS_NBI_NO_AUTH", "0") == "1",
+        nbi_user: env_or("ACS_NBI_USER", ""),
+        nbi_pass: env_or("ACS_NBI_PASS", ""),
     };
 
     if args.len() > 1 && args[1] == "ensure-admin" {
@@ -408,12 +414,34 @@ fn serial_from_request(state: &State, req: &Request) -> Option<String> {
             }
         }
     }
-    state
-        .ip_serial
-        .lock()
-        .unwrap()
-        .get(&req.remote_ip)
-        .cloned()
+    // Cadangan 1: pemilik tugas sent dari IP ini (untuk respons/fault).
+    if let Some(s) = state.db.sent_serial_by_remote_ip(&req.remote_ip) {
+        return Some(s);
+    }
+    // Cadangan 2: peta IP->serial inform terakhir di memori.
+    if let Some(s) = state.ip_serial.lock().unwrap().get(&req.remote_ip).cloned() {
+        return Some(s);
+    }
+    // Cadangan 3: DB, inform paling baru dari IP ini (tahan restart ACS).
+    state.db.serial_by_remote_ip(&req.remote_ip, 900)
+}
+
+/// Ekstrak nama parameter dari fault string 9005 modem, mis.
+/// "Invalid parameter name:InternetGatewayDevice...MACAddress".
+fn fault_param_name(string: &str, requested: &[String]) -> Option<String> {
+    for path in requested {
+        if string.contains(path.as_str()) {
+            return Some(path.clone());
+        }
+    }
+    for token in string.split(|c: char| c.is_whitespace() || c == ':' || c == ',' || c == ';') {
+        let t = token.trim_matches(|c| c == '"' || c == '\'' || c == '(' || c == ')');
+        if (t.starts_with("InternetGatewayDevice.") || t.starts_with("Device."))
+            && requested.iter().any(|x| x == t) {
+            return Some(t.to_string());
+        }
+    }
+    None
 }
 
 fn handle_cwmp(state: &State, req: &Request) -> Response {
@@ -451,7 +479,12 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
             // Perangkat baru / data detail masih kosong: summon otomatis
             // pada sesi CWMP ini juga (modem POST kosong sesudah
             // InformResponse, tugas langsung dikirim sebagai RPC).
-            if state.db.ensure_auto_summon(&inform.serial) {
+            let requeued = state.db.requeue_stale_sent(&inform.serial);
+            if requeued > 0 {
+                println!("{} tugas macet diantrekan ulang untuk {}", requeued, inform.serial);
+                let _ = std::io::stdout().flush();
+            }
+            if state.db.ensure_auto_summon_optical(&inform.serial, state.cfg.summon_optical) {
                 println!("Summon otomatis diantrekan untuk {}", inform.serial);
                 let _ = std::io::stdout().flush();
             }
@@ -466,8 +499,14 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
             // Modem siap menerima RPC berikutnya.
             let serial = match serial_from_request(state, req) {
                 Some(s) => s,
-                None => return Response::no_content(),
+                None => {
+                    println!("POST kosong CWMP dari {} tanpa korelasi serial (cookie/IP)", req.remote_ip);
+                    let _ = std::io::stdout().flush();
+                    return Response::no_content();
+                }
             };
+            // Tugas lama pending / detail kosong: pastikan kelompok summon ada.
+            let _ = state.db.ensure_auto_summon_optical(&serial, state.cfg.summon_optical);
             dispatch_next_task(state, &serial)
         }
         cwmp::CwmpMessage::GetParameterValuesResponse(params) => {
@@ -478,6 +517,8 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 }
                 if let Some((id, _)) = state.db.sent_task(&serial) {
                     state.db.finish_task(id, "done", &format!("{} parameter diterima", params.len()));
+                    println!("Tugas #{} {} selesai: {} parameter diterima", id, serial, params.len());
+                    let _ = std::io::stdout().flush();
                 }
                 return dispatch_next_task(state, &serial);
             }
@@ -492,6 +533,14 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
             }
             Response::no_content()
         }
+        cwmp::CwmpMessage::FactoryResetResponse => {
+            if let Some(serial) = serial_from_request(state, req) {
+                if let Some((id, _)) = state.db.sent_task(&serial) {
+                    state.db.finish_task(id, "done", "modem menerima factory reset");
+                }
+            }
+            Response::no_content()
+        }
         cwmp::CwmpMessage::RebootResponse => {
             if let Some(serial) = serial_from_request(state, req) {
                 if let Some((id, _)) = state.db.sent_task(&serial) {
@@ -502,16 +551,90 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
         }
         cwmp::CwmpMessage::Fault { code, string } => {
             if let Some(serial) = serial_from_request(state, req) {
-                if let Some((id, kind)) = state.db.sent_task(&serial) {
-                    state.db.finish_task(
-                        id,
-                        "failed",
-                        &format!("fault {} {}: {}", kind, code, string),
-                    );
+                if let Some((id, kind, payload, created_by)) = state.db.sent_task_full(&serial) {
+                    println!("Fault {} {} tugas #{} {}: {}", code, kind, id, serial, string);
+                    let _ = std::io::stdout().flush();
                     state.db.audit("acs", "task_fault", &serial, &format!("{} {}", code, string));
+                    let requested: Vec<String> = payload.get("paths")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_str().map(|x| x.to_string())).collect())
+                        .unwrap_or_default();
+                    if code == "9005" && (kind == "summon" || kind == "get") && !requested.is_empty() {
+                        let group = payload.get("group").and_then(|v| v.as_str())
+                            .unwrap_or("summon").to_string();
+                        let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
+                        let profile = vendor::profile_for(&pc, &mf);
+                        let key = crate::db::Db::profile_key(profile.name, &pc);
+                        match fault_param_name(&string, &requested) {
+                            Some(bad) => {
+                                // Pelajari jalur ditolak (per serial + per profil/model),
+                                // buang, antrekan ulang sisanya prioritas tinggi.
+                                state.db.record_rejected_path(&serial, &key, &bad, &code, &string);
+                                let rest: Vec<String> = requested.into_iter()
+                                    .filter(|x| x != &bad).collect();
+                                let retried = state.db.create_summon_retry(
+                                    &serial, &group, &rest, &created_by);
+                                state.db.finish_task(id, "done",
+                                    &format!("fault 9005: jalur {} dibuang, {} jalur diantrekan ulang",
+                                             bad, rest.len()));
+                                println!("Anti-fault 9005 {}: buang {}, retry {} jalur (antre={})",
+                                         serial, bad, rest.len(), retried);
+                                let _ = std::io::stdout().flush();
+                            }
+                            None if requested.len() > 1 => {
+                                // Fault tanpa nama jalur: belah dua kelompok,
+                                // separuh sehat tetap terbaca, separuh sakit
+                                // terbelah lagi sampai jalur buruk terisolasi.
+                                let mid = requested.len() / 2;
+                                state.db.create_summon_retry(&serial, &group,
+                                    &requested[..mid], &created_by);
+                                state.db.create_summon_retry(&serial, &group,
+                                    &requested[mid..], &created_by);
+                                state.db.finish_task(id, "done",
+                                    "fault 9005 tanpa nama jalur: kelompok dibelah dua");
+                            }
+                            None => {
+                                // Satu jalur tersisa dan tetap ditolak: pelajari, selesai.
+                                state.db.record_rejected_path(&serial, &key,
+                                    &requested[0], &code, &string);
+                                state.db.finish_task(id, "done",
+                                    &format!("fault 9005: jalur {} dibuang", requested[0]));
+                            }
+                        }
+                    } else if code == "9005" && kind == "set" {
+                        // setParameterValues Billing mengirim jalur alternatif;
+                        // buang yang ditolak, antrekan ulang sisanya.
+                        let pairs: Vec<Value> = payload.get("pairs")
+                            .and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                        let names: Vec<String> = pairs.iter()
+                            .filter_map(|x| x["name"].as_str().map(|n| n.to_string())).collect();
+                        match fault_param_name(&string, &names) {
+                            Some(bad) => {
+                                let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
+                                let profile = vendor::profile_for(&pc, &mf);
+                                let key = crate::db::Db::profile_key(profile.name, &pc);
+                                state.db.record_rejected_path(&serial, &key, &bad, &code, &string);
+                                let rest: Vec<Value> = pairs.into_iter()
+                                    .filter(|x| x["name"].as_str() != Some(bad.as_str())).collect();
+                                if !rest.is_empty() {
+                                    let _ = state.db.create_task_priority(&serial, "set",
+                                        &json!({"pairs": rest}), &created_by, 10);
+                                }
+                                state.db.finish_task(id, "done",
+                                    &format!("fault 9005 set: jalur {} dibuang, sisa diantrekan ulang", bad));
+                            }
+                            None => state.db.finish_task(id, "failed",
+                                &format!("fault {} {}: {}", kind, code, string)),
+                        }
+                    } else {
+                        state.db.finish_task(id, "failed",
+                            &format!("fault {} {}: {}", kind, code, string));
+                    }
                 }
                 return dispatch_next_task(state, &serial);
             }
+            println!("Fault {} dari {} tanpa korelasi serial: {}", code, req.remote_ip, string);
+            let _ = std::io::stdout().flush();
             Response::no_content()
         }
         cwmp::CwmpMessage::Unknown(_) => Response::no_content(),
@@ -532,19 +655,41 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
     let xml = match kind.as_str() {
         "summon" | "get" => {
             let paths: Vec<String> = match payload.get("paths").and_then(|v| v.as_array()) {
-                Some(arr) => arr
+                Some(arr) if !arr.is_empty() => arr
                     .iter()
                     .filter_map(|v| v.as_str().map(|s| s.to_string()))
                     .collect(),
-                None => profile
-                    .summon_paths(state.cfg.summon_optical)
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
+                _ => {
+                    // Tugas summon lama (pending 81 di STB Imam) tanpa daftar
+                    // jalur: pecah jadi kelompok anti-fault, lalu kirim
+                    // kelompok pertama dalam sesi ini juga.
+                    let made = state.db.create_summon_groups(
+                        serial, profile, &pc, state.cfg.summon_optical, "acs-auto");
+                    state.db.finish_task(id, "done",
+                        &format!("summon lama dipecah jadi {} kelompok anti-fault", made));
+                    println!("Summon lama #{} {} dipecah jadi {} kelompok", id, serial, made);
+                    let _ = std::io::stdout().flush();
+                    return dispatch_next_task(state, serial);
+                }
             };
+            // Saring jalur yang sudah dipelajari ditolak sejak tugas dibuat.
+            let key = crate::db::Db::profile_key(profile.name, &pc);
+            let rejected = state.db.rejected_paths_for(serial, &key);
+            let paths: Vec<String> = paths.into_iter()
+                .filter(|x| !rejected.contains(x)).collect();
+            if paths.is_empty() {
+                state.db.finish_task(id, "done", "semua jalur kelompok ini sudah dipelajari ditolak");
+                return dispatch_next_task(state, serial);
+            }
+            println!("Eksekusi tugas #{} summon {} kelompok {} ({} jalur)",
+                     id, serial,
+                     payload.get("group").and_then(|v| v.as_str()).unwrap_or("-"),
+                     paths.len());
+            let _ = std::io::stdout().flush();
             cwmp::get_parameter_values(&rpc_id, &paths)
         }
         "reboot" => cwmp::reboot(&rpc_id),
+        "factory_reset" => cwmp::factory_reset(&rpc_id),
         "set_ssid" => {
             let ssid = payload["ssid"].as_str().unwrap_or("");
             let idx = payload["wlan_index"].as_i64().filter(|i| (1..=8).contains(i));
@@ -729,6 +874,362 @@ fn notify_loop(state: Arc<State>) {
     }
 }
 
+
+// ---------------- NBI kompatibel GenieACS (untuk Billing) ----------------
+// Billing Imam (config/genieacs.js, services/customerDeviceService.js)
+// memanggil: GET /devices?query={...}, GET /devices/{id},
+// POST /devices/{id}/tasks, POST /tasks, PUT /devices/{id} (tags),
+// dengan Basic Auth opsional. Format device GenieACS: _id, _tags,
+// _lastInform (ISO), _deviceId.{_SerialNumber,_Manufacturer,_ProductClass,_OUI},
+// parameter bersarang { _value, _type, _timestamp }, VirtualParameters.*.
+
+fn b64_decode(input: &str) -> Option<Vec<u8>> {
+    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut vals = Vec::new();
+    for c in input.bytes() {
+        if c == b'=' { break; }
+        vals.push(table.iter().position(|&x| x == c)? as u32);
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        let mut n: u32 = 0;
+        for (i, v) in chunk.iter().enumerate() { n |= v << (18 - 6 * i); }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 { out.push((n >> 8) as u8); }
+        if chunk.len() > 3 { out.push(n as u8); }
+    }
+    Some(out)
+}
+
+fn nbi_authorized(state: &State, req: &Request) -> bool {
+    if state.cfg.nbi_no_auth {
+        return true; // hanya LAN tepercaya; lihat README risiko
+    }
+    if let Some(token) = req.headers.get("x-api-token") {
+        if !state.cfg.api_token.is_empty() && token == &state.cfg.api_token {
+            return true;
+        }
+    }
+    if let Some(auth) = req.headers.get("authorization") {
+        if let Some(b64) = auth.strip_prefix("Basic ") {
+            if let Some(raw) = b64_decode(b64.trim()) {
+                let text = String::from_utf8_lossy(&raw).to_string();
+                if let Some((user, pass)) = text.split_once(':') {
+                    // Billing: username/password setting ACS. Terima token
+                    // API sebagai password, pasangan ACS_NBI_USER/PASS, atau
+                    // akun panel admin/teknisi.
+                    if !state.cfg.api_token.is_empty() && pass == state.cfg.api_token {
+                        return true;
+                    }
+                    if !state.cfg.nbi_user.is_empty()
+                        && user == state.cfg.nbi_user && pass == state.cfg.nbi_pass {
+                        return true;
+                    }
+                    if let Some(u) = state.db.verify_login(user, pass) {
+                        return matches!(u["role"].as_str(), Some("admin") | Some("teknisi"));
+                    }
+                }
+            }
+        }
+    }
+    // Sesi panel manusia juga boleh (uji dari browser).
+    principal(state, req).map(|p| !p.via_token).unwrap_or(false)
+}
+
+fn iso_time(unix: i64) -> String {
+    // Format ISO8601 UTC tanpa crate tanggal (algoritme civil-from-days).
+    let days = unix.div_euclid(86400);
+    let secs = unix.rem_euclid(86400);
+    let (h, m, sec) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z", year, month, d, h, m, sec)
+}
+
+fn inflate_param(root: &mut Value, path: &str, value: &str, ts: &str) {
+    let parts: Vec<&str> = path.split('.').collect();
+    let mut cur = root;
+    for (i, part) in parts.iter().enumerate() {
+        if !cur.is_object() { *cur = json!({}); }
+        if i == parts.len() - 1 {
+            cur[part] = json!({"_value": value, "_type": "xsd:string", "_timestamp": ts});
+        } else {
+            if !cur[part].is_object() { cur[part] = json!({}); }
+            cur = &mut cur[part];
+        }
+    }
+}
+
+/// Satu device format GenieACS dari detail + parameter mentah + virtual
+/// parameter yang Billing baca (redaman/RXPower, pppoeUsername, SSID...).
+fn nbi_device(state: &State, serial: &str) -> Option<Value> {
+    let d = state.db.device_detail(serial)?;
+    let ts = iso_time(d["last_inform"].as_i64().unwrap_or(0));
+    let mut dev = json!({});
+    for (name, value) in state.db.device_params(serial) {
+        if crate::db::is_secret_param(&name) { continue; }
+        inflate_param(&mut dev, &name, &value, &ts);
+    }
+    let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
+    // Sintesis dari kolom agar Billing tetap membaca walau parameter
+    // mentah jalur vendornya berbeda.
+    let mut synth: Vec<(String, String)> = vec![
+        ("InternetGatewayDevice.DeviceInfo.SerialNumber".into(), serial.into()),
+        ("InternetGatewayDevice.DeviceInfo.Manufacturer".into(), s("manufacturer")),
+        ("InternetGatewayDevice.DeviceInfo.ModelName".into(), s("product_class")),
+        ("InternetGatewayDevice.DeviceInfo.SoftwareVersion".into(), s("firmware")),
+        ("VirtualParameters.getSerialNumber".into(), serial.into()),
+        ("VirtualParameters.pppoeUsername".into(), s("pppoe_username")),
+        ("VirtualParameters.pppoeUsername2".into(), s("pppoe_username")),
+        ("VirtualParameters.pppUsername".into(), s("pppoe_username")),
+        ("VirtualParameters.pppoeIP".into(), s("wan_ip")),
+        ("VirtualParameters.pppIP".into(), s("wan_ip")),
+        ("VirtualParameters.WanIP".into(), s("wan_ip")),
+        ("VirtualParameters.WlanSSID".into(), s("ssid_24")),
+        ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID".into(), s("ssid_24")),
+        ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username".into(), s("pppoe_username")),
+        ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress".into(), s("wan_ip")),
+        ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus".into(), s("pppoe_status")),
+    ];
+    if let Some(rx) = d["rx_power"].as_f64() {
+        synth.push(("VirtualParameters.redaman".into(), rx.to_string()));
+        synth.push(("VirtualParameters.RXPower".into(), rx.to_string()));
+        synth.push(("InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower".into(), rx.to_string()));
+    }
+    if let Some(t) = d["temperature"].as_f64() {
+        synth.push(("VirtualParameters.gettemp".into(), t.to_string()));
+        synth.push(("VirtualParameters.temp".into(), t.to_string()));
+    }
+    if let Some(u) = d["uptime_sec"].as_i64() {
+        synth.push(("InternetGatewayDevice.DeviceInfo.UpTime".into(), u.to_string()));
+        synth.push(("VirtualParameters.uptimeDevice".into(), u.to_string()));
+        synth.push(("VirtualParameters.getdeviceuptime".into(), u.to_string()));
+    }
+    let clients = d["wifi_clients_total"].as_i64().unwrap_or(0);
+    synth.push(("VirtualParameters.activedevices".into(), clients.to_string()));
+    synth.push(("VirtualParameters.userconnected".into(), clients.to_string()));
+    synth.push(("VirtualParameters.getAssociation".into(), clients.to_string()));
+    for ssid in d["ssids"].as_array().cloned().unwrap_or_default() {
+        if let (Some(idx), Some(name)) = (ssid["wlan_index"].as_i64(), ssid["ssid"].as_str()) {
+            synth.push((format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", idx), name.into()));
+            synth.push((format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", idx),
+                        ssid["clients"].as_i64().unwrap_or(0).to_string()));
+        }
+    }
+    for (path, value) in synth {
+        if !value.is_empty() {
+            inflate_param(&mut dev, &path, &value, &ts);
+        }
+    }
+    let tag = s("tag");
+    let mut tags: Vec<Value> = tag.split(',')
+        .map(|t| t.trim()).filter(|t| !t.is_empty())
+        .map(|t| json!(t)).collect();
+    if !s("billing_customer_id").is_empty() {
+        tags.push(json!(s("billing_customer_id")));
+    }
+    if !s("name").is_empty() {
+        tags.push(json!(s("name")));
+    }
+    dev["_id"] = json!(serial);
+    dev["_tags"] = Value::Array(tags);
+    dev["_lastInform"] = json!(ts);
+    dev["_registered"] = json!(ts);
+    dev["_deviceId"] = json!({
+        "_SerialNumber": serial,
+        "_Manufacturer": s("manufacturer"),
+        "_ProductClass": s("product_class"),
+        "_OUI": "",
+    });
+    dev["DeviceID"] = json!({
+        "SerialNumber": serial,
+        "Manufacturer": s("manufacturer"),
+        "ProductClass": s("product_class"),
+        "OUI": "",
+    });
+    Some(dev)
+}
+
+fn nbi_flat(dev: &Value, key: &str) -> Option<String> {
+    let mut cur = dev;
+    for part in key.split('.') {
+        cur = &cur[part];
+        if cur.is_null() { return None; }
+    }
+    if let Some(v) = cur.get("_value") {
+        return v.as_str().map(|x| x.to_string())
+            .or_else(|| Some(v.to_string()));
+    }
+    cur.as_str().map(|x| x.to_string())
+}
+
+/// Filter query GenieACS subset yang Billing pakai: kesetaraan, _tags,
+/// $or/$and, $exists, $ne.
+fn nbi_matches(dev: &Value, query: &Value) -> bool {
+    let obj = match query.as_object() { Some(o) => o, None => return true };
+    for (key, cond) in obj {
+        match key.as_str() {
+            "$or" => {
+                let ok = cond.as_array()
+                    .map(|a| a.iter().any(|q| nbi_matches(dev, q))).unwrap_or(false);
+                if !ok { return false; }
+            }
+            "$and" => {
+                let ok = cond.as_array()
+                    .map(|a| a.iter().all(|q| nbi_matches(dev, q))).unwrap_or(false);
+                if !ok { return false; }
+            }
+            "_tags" => {
+                let want = cond.as_str().unwrap_or("");
+                let has = dev["_tags"].as_array()
+                    .map(|a| a.iter().any(|t| t.as_str() == Some(want))).unwrap_or(false);
+                if !has { return false; }
+            }
+            _ => {
+                let val = nbi_flat(dev, key);
+                if let Some(c) = cond.as_object() {
+                    if let Some(exists) = c.get("$exists").and_then(|v| v.as_bool()) {
+                        if exists != val.is_some() { return false; }
+                    }
+                    if let Some(ne) = c.get("$ne") {
+                        if val.as_deref() == ne.as_str() { return false; }
+                    }
+                } else if val.as_deref() != cond.as_str()
+                    && val.as_deref() != Some(cond.to_string().trim_matches('"')) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn nbi_create_task(state: &State, serial: &str, body: &Value) -> Response {
+    if !state.db.device_exists(serial) {
+        return Response::json(404, &json!({"error": "device tidak ditemukan"}));
+    }
+    let name = body["name"].as_str().unwrap_or("");
+    let (pc, mf, _) = state.db.device_profile_name(serial).unwrap_or_default();
+    let profile = vendor::profile_for(&pc, &mf);
+    let made: i64 = match name {
+        "reboot" => state.db.create_task(serial, "reboot", &json!({}), "billing-nbi")
+            .unwrap_or(0),
+        "factoryReset" => state.db.create_task(serial, "factory_reset", &json!({}), "billing-nbi")
+            .unwrap_or(0),
+        "refreshObject" | "getParameterValues" => {
+            // Summon per kelompok anti-fault (objectName/parameterNames
+            // Billing diterjemahkan jadi refresh penuh yang aman).
+            let n = state.db.create_summon_groups(
+                serial, profile, &pc, state.cfg.summon_optical, "billing-nbi");
+            if n == 0 {
+                // Antrean summon sudah terbuka: anggap terantre.
+                1
+            } else { n }
+        }
+        "setParameterValues" => {
+            let pairs: Vec<Value> = body["parameterValues"].as_array()
+                .cloned().unwrap_or_default().into_iter()
+                .filter_map(|pv| {
+                    let arr = pv.as_array()?;
+                    Some(json!({"name": arr.first()?.as_str()?,
+                                "value": arr.get(1).map(|v| match v {
+                                    Value::String(x) => x.clone(),
+                                    other => other.to_string(),
+                                }).unwrap_or_default()}))
+                }).collect();
+            if pairs.is_empty() {
+                return Response::json(400, &json!({"error": "parameterValues kosong"}));
+            }
+            state.db.create_task(serial, "set", &json!({"pairs": pairs}), "billing-nbi")
+                .unwrap_or(0)
+        }
+        _ => return Response::json(400, &json!({
+            "error": format!("nama tugas NBI tidak didukung: {}", name)})),
+    };
+    state.db.audit("billing-nbi", &format!("nbi_task_{}", name), serial,
+                   "tugas masuk antrean, dieksekusi pada sesi inform modem berikutnya");
+    println!("Tugas NBI {} untuk {} masuk antrean ({})", name, serial, made);
+    let _ = std::io::stdout().flush();
+    Response::json(202, &json!({"_id": made.to_string(), "name": name, "device": serial}))
+}
+
+fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
+    let is_nbi = req.path == "/devices" || req.path.starts_with("/devices/")
+        || req.path == "/tasks";
+    if !is_nbi {
+        return None;
+    }
+    if !nbi_authorized(state, req) {
+        let mut resp = Response::json(401, &json!({"error": "NBI: autentikasi gagal"}));
+        resp.extra_headers.push(("WWW-Authenticate".into(), "Basic realm=\"ACS Gobes Net NBI\"".into()));
+        return Some(resp);
+    }
+    let segments: Vec<&str> = req.path.trim_matches('/').split('/').collect();
+    // POST /tasks (bulk, dipakai getVirtualParameters Billing)
+    if req.method == "POST" && req.path == "/tasks" {
+        let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!([]));
+        let mut out = Vec::new();
+        if let Some(arr) = body.as_array() {
+            for task in arr {
+                let serial = task["device"].as_str().unwrap_or("");
+                let resp = nbi_create_task(state, serial, task);
+                out.push(json!({"device": serial, "status": resp.status}));
+            }
+        }
+        return Some(Response::json(202, &Value::Array(out)));
+    }
+    if req.method == "GET" && segments == ["devices"] {
+        let query_raw = query_param(&req.query, "query");
+        let query: Value = if query_raw.is_empty() { json!({}) }
+            else { serde_json::from_str(&query_raw).unwrap_or_else(|_| json!({})) };
+        let limit: usize = query_param(&req.query, "limit").parse().unwrap_or(5000);
+        let devices: Vec<Value> = state.db.all_serials().into_iter()
+            .filter_map(|serial| nbi_device(state, &serial))
+            .filter(|d| nbi_matches(d, &query))
+            .take(limit.clamp(1, 5000))
+            .collect();
+        return Some(Response::json(200, &Value::Array(devices)));
+    }
+    if segments.len() >= 2 && segments[0] == "devices" {
+        let serial = url_decode(segments[1]);
+        if req.method == "GET" && segments.len() == 2 {
+            return Some(match nbi_device(state, &serial) {
+                Some(d) => Response::json(200, &d),
+                None => Response::json(404, &json!({"error": "device tidak ditemukan"})),
+            });
+        }
+        if req.method == "POST" && segments.len() == 3 && segments[2] == "tasks" {
+            let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+            return Some(nbi_create_task(state, &serial, &body));
+        }
+        if req.method == "PUT" && segments.len() == 2 {
+            let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+            if let Some(tags) = body["_tags"].as_array() {
+                let joined = tags.iter().filter_map(|t| t.as_str())
+                    .collect::<Vec<_>>().join(",");
+                state.db.update_device_meta(&serial, None, Some(&joined), None);
+                state.db.audit("billing-nbi", "nbi_tags", &serial, &joined);
+            }
+            return Some(Response::json(200, &json!({"ok": true})));
+        }
+        if req.method == "DELETE" && segments.len() == 2 {
+            let ok = state.db.delete_device(&serial);
+            state.db.audit("billing-nbi", "nbi_delete_device", &serial, "");
+            return Some(Response::json(if ok { 200 } else { 404 },
+                                        &json!({"ok": ok})));
+        }
+    }
+    Some(Response::json(404, &json!({"error": "endpoint NBI tidak ditemukan"})))
+}
+
 fn handle_api(state: &State, req: &Request) -> Response {
     if req.method == "GET" && (req.path == "/" || req.path == "/panel") {
         let mut resp = Response::text(200, &panel::panel_html());
@@ -737,6 +1238,9 @@ fn handle_api(state: &State, req: &Request) -> Response {
     }
     if req.path == "/api/health" {
         return Response::json(200, &json!({"ok": true, "service": "gobesnet-acs"}));
+    }
+    if let Some(resp) = handle_nbi(state, req) {
+        return resp;
     }
     if !req.path.starts_with("/api/") {
         return Response::json(404, &json!({"error": "tidak ditemukan"}));
@@ -1105,6 +1609,16 @@ fn handle_api(state: &State, req: &Request) -> Response {
             }
             // Payload tugas menyimpan nilai yang akan dikirim ke modem
             // (termasuk sandi baru). Ia tidak pernah dikembalikan lewat API.
+            if kind == "summon" {
+                let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
+                let profile = vendor::profile_for(&pc, &mf);
+                let made = state.db.create_summon_groups(
+                    &serial, profile, &pc, state.cfg.summon_optical, &actor);
+                state.db.audit(&actor, "task_summon", &serial,
+                               &format!("{} kelompok summon", made));
+                return Response::json(201, &json!({
+                    "ok": true, "task_id": made, "kind": kind, "groups": made}));
+            }
             match state.db.create_task(&serial, kind, &body, &actor) {
                 Ok(id) => {
                     state.db.audit(&actor, &format!("task_{}", kind), &serial, &format!("tugas #{}", id));

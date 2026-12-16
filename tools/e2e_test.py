@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -184,8 +185,8 @@ def main():
                   and "setInterval(load, 30000)" in panel)
             auto = [t for t in detail.get("tasks", [])
                     if t["kind"] == "summon" and t["created_by"] == "acs-auto"]
-            check("summon otomatis tepat satu, tidak dobel tiap inform",
-                  len(auto) == 1 and auto[0]["status"] == "done",
+            check("summon otomatis per kelompok selesai, tidak dobel tiap inform",
+                  len(auto) >= 6 and all(t["status"] == "done" for t in auto),
                   f"({len(auto)} tugas acs-auto)")
 
         # Fitur panel/API tambahan (filter di panel, data dari API ini)
@@ -364,6 +365,80 @@ def main():
         check("logout teknisi berhasil", status == 200)
         status, _, _ = session_api("GET", "/api/me", cookie=tek_cookie)
         check("sesudah logout /api/me ditolak 401", status == 401)
+
+        # --- Anti-fault 9005 + model ZTE/AZV + tanpa cookie + NBI Billing ---
+        import base64 as _b64
+        def sim_env(model, serial, extra=None):
+            env = dict(os.environ); env["SIM_MODEL"] = model
+            env["SIM_NO_COOKIE"] = "1"
+            if extra: env.update(extra)
+            out = subprocess.run([sys.executable, os.path.join(APP_DIR, "tools/simulator.py"),
+                                  CWMP, serial], capture_output=True, text=True,
+                                 timeout=60, env=env)
+            print(f"   simulator {model}:", " | ".join(out.stdout.strip().splitlines()))
+            return out.stdout
+        out = sim_env("zte", "ZTESIM00001",
+                      {"SIM_REJECT": "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower"})
+        out = sim_env("azv", "AZVSIM00001")
+        check("ZTE/AZV fault 9005 terjadi lalu retry",
+              "Fault9005" in out)
+        status, devices = api("GET", "/api/devices")
+        by_serial = {d["serial"]: d for d in devices}
+        check("ZTE RX/PPPoE/SSID terisi sesudah anti-fault",
+              by_serial.get("ZTESIM00001", {}).get("rx_power") == -24.0
+              and by_serial.get("ZTESIM00001", {}).get("pppoe_username") == "pelanggan01"
+              and by_serial.get("ZTESIM00001", {}).get("ssid_24") == "GobesNet-Wifi",
+              f"(dapat {by_serial.get('ZTESIM00001')})")
+        check("AZV RX terisi walau MACAddress LANHost ditolak 9005",
+              by_serial.get("AZVSIM00001", {}).get("rx_power") == -22.0
+              and by_serial.get("AZVSIM00001", {}).get("mac_address") == "00:1E:10:AA:BB:CC")
+        # NBI seperti Billing: Basic Auth password = token API
+        def nbi(method, path, body=None, auth=True):
+            headers = {"Content-Type": "application/json"}
+            if auth:
+                headers["Authorization"] = "Basic " + _b64.b64encode(
+                    f"billing:{TOKEN}".encode()).decode()
+            req = urllib.request.Request(API + path, method=method,
+                data=json.dumps(body).encode() if body is not None else None,
+                headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.loads(r.read() or b"null")
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"null")
+        status, nbi_devices = nbi("GET", "/devices")
+        check("NBI GET /devices jumlah cocok database (bukan nol)",
+              status == 200 and len(nbi_devices) == 3,
+              f"(HTTP {status}, {len(nbi_devices) if isinstance(nbi_devices, list) else nbi_devices})")
+        hw = next((d for d in nbi_devices if d.get("_id") == SERIAL), {})
+        check("NBI format GenieACS: _deviceId/_lastInform/redaman/PPPoE/SSID",
+              hw.get("_deviceId", {}).get("_SerialNumber") == SERIAL
+              and "T" in hw.get("_lastInform", "")
+              and hw.get("VirtualParameters", {}).get("redaman", {}).get("_value") in ("-23.5", -23.5)
+              and hw.get("VirtualParameters", {}).get("pppoeUsername", {}).get("_value") == "pelanggan01"
+              and hw.get("VirtualParameters", {}).get("WlanSSID", {}).get("_value") == "GobesNet-Wifi",
+              f"(dapat _id={hw.get('_id')} vp={hw.get('VirtualParameters')})")
+        status, one = nbi("GET", f"/devices/{SERIAL}")
+        check("NBI GET /devices/{id}", status == 200 and one.get("_id") == SERIAL)
+        status, found = nbi("GET", "/devices?query=" + urllib.parse.quote(
+            json.dumps({"_deviceId._SerialNumber": "ZTESIM00001"})))
+        check("NBI query serial ketemu 1", status == 200 and len(found) == 1)
+        status, _ = nbi("GET", "/devices", auth=False)
+        check("NBI tanpa auth ditolak 401", status == 401)
+        status, resp = nbi("POST", f"/devices/{SERIAL}/tasks?connection_request",
+                           {"name": "refreshObject",
+                            "objectName": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1"})
+        check("NBI tugas refresh/summon masuk antrean 202", status == 202)
+        status, resp = nbi("POST", f"/devices/{SERIAL}/tasks", {"name": "reboot"})
+        check("NBI tugas reboot masuk antrean 202", status == 202)
+        out = simulator()
+        check("tugas NBI dieksekusi modem (Get + Reboot)",
+              "GetParameterValues" in out and "Reboot" in out)
+        status, stats = api("GET", "/api/stats")
+        check("stats total 3 sesudah ZTE/AZV masuk", stats.get("total") == 3)
+        panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
+        check("panel lebar penuh 1600px/96vw",
+              "max-width:min(1600px,96vw)" in panel)
 
         # RAM proses server
         with open(f"/proc/{proc.pid}/status") as f:

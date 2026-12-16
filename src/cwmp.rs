@@ -8,6 +8,7 @@ pub enum CwmpMessage {
     GetParameterValuesResponse(Vec<(String, String)>),
     SetParameterValuesResponse { status: String },
     RebootResponse,
+    FactoryResetResponse,
     Fault { code: String, string: String },
     Empty,
     Unknown(String),
@@ -164,6 +165,9 @@ pub fn parse_message(body: &str) -> CwmpMessage {
             status: tag_text(trimmed, "Status").unwrap_or_default(),
         };
     }
+    if find_open_tag(trimmed, "FactoryResetResponse").is_some() {
+        return CwmpMessage::FactoryResetResponse;
+    }
     if find_open_tag(trimmed, "RebootResponse").is_some() {
         return CwmpMessage::RebootResponse;
     }
@@ -247,6 +251,10 @@ pub fn set_parameter_values(id: &str, pairs: &[(String, String)]) -> String {
             structs
         ),
     )
+}
+
+pub fn factory_reset(id: &str) -> String {
+    envelope(id, "<cwmp:FactoryReset/>")
 }
 
 pub fn reboot(id: &str) -> String {

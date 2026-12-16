@@ -6,6 +6,11 @@ use std::sync::Mutex;
 
 pub struct Db(pub Mutex<Connection>);
 
+/// Ambang online: modem inform tiap 600 detik, jadi online = inform
+/// terakhir dalam 20 menit (2x interval + toleransi). Lebih pendek dari
+/// itu modem sehat terlihat offline bergantian.
+pub const ONLINE_WINDOW_SEC: i64 = 1200;
+
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -66,6 +71,16 @@ impl Db {
                 finished_at INTEGER
              );
              CREATE INDEX IF NOT EXISTS idx_tasks_serial_status ON tasks(serial, status);
+             CREATE TABLE IF NOT EXISTS rejected_paths (
+                serial TEXT NOT NULL,
+                profile_key TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL,
+                fault_code TEXT NOT NULL DEFAULT '',
+                fault_string TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (serial, path)
+             );
+             CREATE INDEX IF NOT EXISTS idx_rejected_profile ON rejected_paths(profile_key, path);
              CREATE TABLE IF NOT EXISTS audit_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 actor TEXT NOT NULL,
@@ -158,6 +173,14 @@ impl Db {
             if !exists {
                 let _ = conn.execute(&format!("ALTER TABLE users ADD COLUMN {} {}", col, ty), []);
             }
+        }
+        // Prioritas tugas: retry anti-fault 9005 didahulukan dalam sesi.
+        let has_priority: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='priority'",
+            [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+        if !has_priority {
+            let _ = conn.execute(
+                "ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0", []);
         }
         // Nama SSID per indeks WLAN (4 SSID Imam) menumpang tabel asosiasi.
         let has_ssid: bool = conn.query_row(
@@ -268,49 +291,171 @@ impl Db {
     /// me-fault jalur tertentu tidak di-summon tiap inform (10 menit).
     /// Mengembalikan true bila tugas baru dibuat.
     pub fn ensure_auto_summon(&self, serial: &str) -> bool {
-        let conn = self.0.lock().unwrap();
+        self.ensure_auto_summon_optical(serial, true)
+    }
+
+    pub fn ensure_auto_summon_optical(&self, serial: &str, include_optical: bool) -> bool {
         let now = now_unix();
-        let detail_empty: bool = conn
-            .query_row(
-                "SELECT rx_power IS NULL OR ssid_24 IS NULL OR pppoe_username IS NULL
-                        OR temperature IS NULL OR uptime_sec IS NULL
+        let (detail_empty, pc, mf) = {
+            let conn = self.0.lock().unwrap();
+            let row = conn.query_row(
+                "SELECT (rx_power IS NULL OR ssid_24 IS NULL OR pppoe_username IS NULL
+                        OR temperature IS NULL OR uptime_sec IS NULL),
+                        product_class, manufacturer
                  FROM devices WHERE serial=?1",
                 params![serial],
-                |r| r.get(0),
-            )
-            .unwrap_or(false);
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            );
+            match row { Ok(v) => v, Err(_) => return false }
+        };
         if !detail_empty {
             return false;
         }
-        let open: i64 = conn
-            .query_row(
+        {
+            let conn = self.0.lock().unwrap();
+            let open: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status IN ('pending','sent')",
-                params![serial],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if open > 0 {
-            return false;
-        }
-        let recent: i64 = conn
-            .query_row(
+                params![serial], |r| r.get(0)).unwrap_or(0);
+            if open > 0 {
+                return false;
+            }
+            // Jeda 1 jam hanya sesudah summon SELESAI tapi detail tetap
+            // kosong. Summon yang fault tidak menahan percobaan berikutnya:
+            // jalur ditolak sudah dipelajari dan dibuang.
+            let recent_done: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
-                 AND created_at >= ?2",
-                params![serial, now - 3600],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if recent > 0 {
-            return false;
+                 AND status='done' AND finished_at >= ?2",
+                params![serial, now - 3600], |r| r.get(0)).unwrap_or(0);
+            if recent_done > 0 {
+                return false;
+            }
         }
+        let profile = crate::vendor::profile_for(&pc, &mf);
+        self.create_summon_groups(serial, profile, &pc, include_optical, "acs-auto") > 0
+    }
+
+    /// Kunci profil per model untuk pembelajaran jalur ditolak.
+    pub fn profile_key(profile_name: &str, product_class: &str) -> String {
+        format!("{}|{}", profile_name, product_class.to_ascii_uppercase())
+    }
+
+    /// Jalur yang tidak boleh diminta lagi: ditolak perangkat ini sendiri,
+    /// atau ditolak >=2 perangkat berbeda model+profil yang sama
+    /// (pembelajaran per profil tanpa mengorbankan varian firmware lain).
+    pub fn rejected_paths_for(&self, serial: &str, profile_key: &str) -> std::collections::HashSet<String> {
+        let conn = self.0.lock().unwrap();
+        let mut out = std::collections::HashSet::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT path FROM rejected_paths WHERE serial=?1
+             UNION
+             SELECT path FROM rejected_paths WHERE profile_key=?2
+             GROUP BY path HAVING COUNT(DISTINCT serial) >= 2") {
+            if let Ok(rows) = stmt.query_map(params![serial, profile_key], |r| r.get::<_, String>(0)) {
+                for row in rows.flatten() { out.insert(row); }
+            }
+        }
+        out
+    }
+
+    pub fn record_rejected_path(&self, serial: &str, profile_key: &str, path: &str,
+                                code: &str, string: &str) {
+        if let Ok(conn) = self.0.lock() {
+            let _ = conn.execute(
+                "INSERT INTO rejected_paths(serial,profile_key,path,fault_code,fault_string,created_at)
+                 VALUES(?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(serial,path) DO UPDATE SET profile_key=excluded.profile_key,
+                   fault_code=excluded.fault_code, fault_string=excluded.fault_string,
+                   created_at=excluded.created_at",
+                params![serial, profile_key, path, code, string, now_unix()]);
+        }
+    }
+
+    /// Antrekan summon per kelompok (anti-fault 9005), membuang jalur yang
+    /// sudah dipelajari ditolak. Anti-dobel per kelompok yang masih terbuka
+    /// dengan isi jalur sama. Mengembalikan jumlah tugas dibuat.
+    pub fn create_summon_groups(&self, serial: &str, profile: &crate::vendor::Profile,
+                                product_class: &str, include_optical: bool,
+                                created_by: &str) -> i64 {
+        let key = Self::profile_key(profile.name, product_class);
+        let rejected = self.rejected_paths_for(serial, &key);
+        let mut made = 0i64;
+        for (group, paths) in profile.summon_groups(include_optical) {
+            let paths: Vec<String> = paths.into_iter()
+                .filter(|x| !rejected.contains(x)).collect();
+            if paths.is_empty() { continue; }
+            let payload = json!({"kind": "summon", "group": group, "paths": paths,
+                                 "auto": created_by == "acs-auto"});
+            let payload_s = payload.to_string();
+            let conn = self.0.lock().unwrap();
+            let open_same: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='summon'
+                 AND status IN ('pending','sent') AND payload=?2",
+                params![serial, payload_s], |r| r.get(0)).unwrap_or(0);
+            if open_same > 0 { continue; }
+            if conn.execute(
+                "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at)
+                 VALUES(?1,'summon',?2,'pending',?3,?4)",
+                params![serial, payload_s, created_by, now_unix()]).is_ok() {
+                made += 1;
+            }
+        }
+        made
+    }
+
+    /// Antrekan ulang sisa jalur kelompok sesudah fault 9005, prioritas
+    /// tinggi agar dieksekusi dalam sesi CWMP yang sama.
+    pub fn create_summon_retry(&self, serial: &str, group: &str, paths: &[String],
+                               created_by: &str) -> bool {
+        if paths.is_empty() { return false; }
+        let payload = json!({"kind": "summon", "group": group, "paths": paths,
+                             "retry": true, "auto": created_by == "acs-auto"});
+        let conn = self.0.lock().unwrap();
         conn.execute(
-            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at)
-             VALUES(?1,'summon',?2,'pending','acs-auto',?3)",
-            params![serial, json!({"kind": "summon", "auto": true}).to_string(), now],
-        )
-        .map(|n| n > 0)
-        .unwrap_or(false)
+            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
+             VALUES(?1,'summon',?2,'pending',?3,?4,10)",
+            params![serial, payload.to_string(), created_by, now_unix()])
+            .map(|n| n > 0).unwrap_or(false)
+    }
+
+    /// Tugas sent yang tidak dijawab modem pada sesi sebelumnya:
+    /// antrekan ulang yang aman (summon/get/set idempoten). Reboot tidak
+    /// diulang otomatis. Dipanggil saat Inform baru masuk.
+    pub fn requeue_stale_sent(&self, serial: &str) -> i64 {
+        let conn = self.0.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE tasks SET status='pending', sent_at=NULL
+             WHERE serial=?1 AND status='sent' AND kind IN ('summon','get','set','set_ssid','set_wifi_password','set_pppoe')",
+            params![serial]).unwrap_or(0);
+        let _ = conn.execute(
+            "UPDATE tasks SET status='failed', result='timeout: modem inform lagi tanpa menjawab reboot',
+             finished_at=?2 WHERE serial=?1 AND status='sent' AND kind='reboot'",
+            params![serial, now_unix()]);
+        n as i64
+    }
+
+    /// Korelasi cadangan tanpa cookie: perangkat dari IP sumber ini yang
+    /// paling baru inform (jendela pendek, sesi CWMP berjalan segera
+    /// sesudah Inform). IP bersama/NAT tetap berisiko; cookie tetap utama.
+    pub fn serial_by_remote_ip(&self, ip: &str, within_sec: i64) -> Option<String> {
+        let conn = self.0.lock().unwrap();
+        conn.query_row(
+            "SELECT serial FROM devices WHERE remote_ip=?1 AND last_inform >= ?2
+             ORDER BY last_inform DESC LIMIT 1",
+            params![ip, now_unix() - within_sec], |r| r.get(0))
+            .optional().ok().flatten()
+    }
+
+    /// Korelasi respons/fault tanpa cookie: pemilik tugas sent terbaru
+    /// dari IP sumber ini.
+    pub fn sent_serial_by_remote_ip(&self, ip: &str) -> Option<String> {
+        let conn = self.0.lock().unwrap();
+        conn.query_row(
+            "SELECT t.serial FROM tasks t JOIN devices d ON d.serial=t.serial
+             WHERE t.status='sent' AND d.remote_ip=?1
+             ORDER BY t.sent_at DESC, t.id DESC LIMIT 1",
+            params![ip], |r| r.get(0))
+            .optional().ok().flatten()
     }
 
     /// Ambil tugas pending tertua untuk perangkat dan tandai sent.
@@ -318,7 +463,7 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let row = conn
             .query_row(
-                "SELECT id,kind,payload FROM tasks WHERE serial=?1 AND status='pending' ORDER BY id LIMIT 1",
+                "SELECT id,kind,payload FROM tasks WHERE serial=?1 AND status='pending' ORDER BY priority DESC, id LIMIT 1",
                 params![serial],
                 |r| {
                     Ok((
@@ -341,15 +486,19 @@ impl Db {
 
     /// Tugas 'sent' tertua perangkat ini (untuk dicocokkan dengan respons).
     pub fn sent_task(&self, serial: &str) -> Option<(i64, String)> {
+        self.sent_task_full(serial).map(|(id, kind, _, _)| (id, kind))
+    }
+
+    pub fn sent_task_full(&self, serial: &str) -> Option<(i64, String, Value, String)> {
         let conn = self.0.lock().unwrap();
-        conn.query_row(
-            "SELECT id,kind FROM tasks WHERE serial=?1 AND status='sent' ORDER BY id LIMIT 1",
+        let row = conn.query_row(
+            "SELECT id,kind,payload,created_by FROM tasks WHERE serial=?1 AND status='sent' ORDER BY id LIMIT 1",
             params![serial],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .ok()
-        .flatten()
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+        ).optional().ok().flatten()?;
+        let payload: Value = serde_json::from_str(&row.2).unwrap_or_else(|_| json!({}));
+        Some((row.0, row.1, payload, row.3))
     }
 
     pub fn finish_task(&self, id: i64, status: &str, result: &str) {
@@ -359,6 +508,56 @@ impl Db {
                 params![id, status, result, now_unix()],
             );
         }
+    }
+
+    /// Semua serial (untuk NBI GenieACS Billing).
+    pub fn all_serials(&self) -> Vec<String> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT serial FROM devices ORDER BY last_inform DESC LIMIT 5000") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    /// Parameter mentah satu modem (untuk format NBI GenieACS).
+    pub fn device_params(&self, serial: &str) -> Vec<(String, String)> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT name,value FROM device_params WHERE serial=?1 ORDER BY name") {
+            if let Ok(rows) = stmt.query_map(params![serial], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    pub fn delete_device(&self, serial: &str) -> bool {
+        let conn = self.0.lock().unwrap();
+        for table in ["device_params", "wifi_associations", "connected_devices",
+                      "rx_history", "tasks", "rejected_paths"] {
+            let _ = conn.execute(
+                &format!("DELETE FROM {} WHERE serial=?1", table), params![serial]);
+        }
+        conn.execute("DELETE FROM devices WHERE serial=?1", params![serial])
+            .map(|n| n > 0).unwrap_or(false)
+    }
+
+    /// Tugas dengan prioritas (retry setParameterValues anti-fault).
+    pub fn create_task_priority(&self, serial: &str, kind: &str, payload: &Value,
+                                created_by: &str, priority: i64) -> rusqlite::Result<i64> {
+        let conn = self.0.lock().unwrap();
+        conn.execute(
+            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
+             VALUES(?1,?2,?3,'pending',?4,?5,?6)",
+            params![serial, kind, payload.to_string(), created_by, now_unix(), priority])?;
+        Ok(conn.last_insert_rowid())
     }
 
     pub fn list_devices(&self, query: &str) -> Vec<Value> {
@@ -386,7 +585,7 @@ impl Db {
                 "profile": r.get::<_, String>(3)?,
                 "firmware": r.get::<_, Option<String>>(4)?,
                 "last_inform": r.get::<_, i64>(5)?,
-                "online": now_unix() - r.get::<_, i64>(5)? <= 900,
+                "online": now_unix() - r.get::<_, i64>(5)? <= ONLINE_WINDOW_SEC,
                 "rx_power": r.get::<_, Option<f64>>(6)?,
                 "tx_power": r.get::<_, Option<f64>>(7)?,
                 "temperature": r.get::<_, Option<f64>>(8)?,
@@ -576,7 +775,7 @@ impl Db {
         let online: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM devices WHERE last_inform >= ?1",
-                params![now_unix() - 900],
+                params![now_unix() - ONLINE_WINDOW_SEC],
                 |r| r.get(0),
             )
             .unwrap_or(0);
@@ -599,9 +798,10 @@ impl Db {
         // berdekatan (rentang <=30 menit) -> dugaan gangguan area/OLT/listrik.
         let mut offline_times: Vec<i64> = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT last_inform FROM devices WHERE last_inform < ?1 ORDER BY last_inform",
+            "SELECT last_inform FROM devices WHERE last_inform < ?1
+             AND created_at < ?2 ORDER BY last_inform",
         ) {
-            if let Ok(rows) = stmt.query_map(params![now_unix() - 900], |r| r.get::<_, i64>(0)) {
+            if let Ok(rows) = stmt.query_map(params![now_unix() - ONLINE_WINDOW_SEC, now_unix() - 3600], |r| r.get::<_, i64>(0)) {
                 offline_times = rows.flatten().collect();
             }
         }
@@ -692,10 +892,13 @@ impl Db {
                      AND status IN ('pending','sent')",
                     params![serial], |r| r.get(0)).unwrap_or(0)
             };
-            if open == 0
-                && self.create_task(&serial, "summon",
-                    &json!({"kind": "summon", "bulk_incomplete": true}), actor).is_ok() {
-                made += 1;
+            if open == 0 {
+                if let Some((pc, mf, _)) = self.device_profile_name(&serial) {
+                    if self.create_summon_groups(&serial,
+                        crate::vendor::profile_for(&pc, &mf), &pc, true, actor) > 0 {
+                        made += 1;
+                    }
+                }
             }
         }
         made
@@ -764,7 +967,7 @@ impl Db {
                     SUM(CASE WHEN rx_power IS NOT NULL AND rx_power<=-28 THEN 1 ELSE 0 END)
              FROM devices GROUP BY tag ORDER BY tag",
         ) {
-            if let Ok(rows) = stmt.query_map(params![now_unix() - 900], |r| {
+            if let Ok(rows) = stmt.query_map(params![now_unix() - ONLINE_WINDOW_SEC], |r| {
                 let total: i64 = r.get(1)?;
                 let online: i64 = r.get(2)?;
                 Ok(json!({"tag": r.get::<_, String>(0)?, "total": total,
@@ -841,7 +1044,7 @@ impl Db {
                  ORDER BY last_inform LIMIT ?3",
             ) {
                 if let Ok(rows) = stmt.query_map(
-                    params![now - 900, now - interval_min * 60, limit.clamp(1, 100)],
+                    params![now - ONLINE_WINDOW_SEC, now - interval_min * 60, limit.clamp(1, 100)],
                     |r| r.get::<_, String>(0)) {
                     out = rows.flatten().collect();
                 }
@@ -850,9 +1053,11 @@ impl Db {
         };
         let mut made = 0;
         for serial in serials {
-            if self.create_task(&serial, "summon",
-                &json!({"kind": "summon", "periodic_refresh": true}), "acs-refresh").is_ok() {
-                made += 1;
+            if let Some((pc, mf, _)) = self.device_profile_name(&serial) {
+                if self.create_summon_groups(&serial,
+                    crate::vendor::profile_for(&pc, &mf), &pc, true, "acs-refresh") > 0 {
+                    made += 1;
+                }
             }
         }
         made
@@ -1221,6 +1426,16 @@ fn apply_params_tx(
                     }
                 }
                 _ => {
+                    if col == "pppoe_username"
+                        && matches!(value.trim(), "Connected" | "Disconnected" | "Connecting"
+                                    | "Unconfigured" | "Error") {
+                        // Nilai status PPPoE bukan username: simpan sebagai
+                        // status, jangan tampil di kolom PPPoE.
+                        let _ = tx.execute(
+                            "UPDATE devices SET pppoe_status=?2 WHERE serial=?1",
+                            params![serial, value]);
+                        continue;
+                    }
                     if col == "pppoe_username" && !value.trim().is_empty() {
                         // Deteksi modem ganti/pindah: serial sama, PPPoE berubah.
                         let old: Option<String> = tx.query_row(
@@ -1430,7 +1645,11 @@ mod tests {
         let (id, kind, payload) = db.next_task("AZVGSIM001").unwrap();
         assert_eq!(kind, "summon");
         assert_eq!(payload["auto"], true);
+        assert!(payload["group"].is_string(), "summon harus per kelompok");
         db.finish_task(id, "done", "ok");
+        while let Some((tid, _, _)) = db.next_task("AZVGSIM001") {
+            db.finish_task(tid, "done", "ok");
+        }
         // Detail masih kosong tapi jeda 1 jam mencegah summon tiap inform.
         assert!(!db.ensure_auto_summon("AZVGSIM001"));
         // Sesudah detail terisi, tidak ada summon otomatis lagi.
@@ -1459,6 +1678,13 @@ mod tests {
             let conn = db.0.lock().unwrap();
             conn.execute("UPDATE devices SET last_inform=?1",
                          params![now_unix() - 7200]).unwrap();
+        }
+        // Database baru (ACS baru hidup): banner cluster tidak boleh palsu.
+        assert_eq!(db.stats()["offline_cluster"], 0);
+        {
+            let conn = db.0.lock().unwrap();
+            conn.execute("UPDATE devices SET created_at=?1",
+                         params![now_unix() - 86400]).unwrap();
         }
         let st = db.stats();
         assert_eq!(st["offline_cluster"], 6);

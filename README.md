@@ -199,7 +199,7 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 ```
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
-SHA256: `5cfb8d4487b03ec53a502dbf27adbbe411cda10b5fcd45c9f0386ef8e61f02cd`.
+SHA256: `d171922c2ef98f2d191e8463b7ca6822cce5027975da3e3c31d95641401b5537`.
 Arsip itu ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz` dan
 dipakai otomatis oleh `quick-install.sh` sesudah clone — lihat bagian
 [Cara Instal di STB](#-cara-instal-di-stb) di atas dan
@@ -211,3 +211,30 @@ Uji lokal:
 cargo test
 python3 tools/e2e_test.py
 ```
+
+## Menghubungkan Billing ke ACS Gobes Net (NBI GenieACS)
+
+Billing membaca ACS lewat endpoint kompatibel GenieACS di port yang sama
+dengan panel, **7557**: `GET /devices`, `GET /devices/{serial}`,
+`POST /devices/{serial}/tasks`, `POST /tasks`, `PUT /devices/{serial}`
+(tags). Format device sama seperti ACS lama: `_id`, `_tags`,
+`_lastInform`, `_deviceId._SerialNumber`, parameter bersarang `_value`,
+dan `VirtualParameters.redaman` / `RXPower` / `pppoeUsername` / `WlanSSID`.
+
+Langkah sederhana di pengaturan ACS/GenieACS Billing:
+
+1. URL ACS: `http://192.168.4.52:7557` (LAN yang sama dengan Billing;
+   atau `http://10.243.176.236:7557` lewat ZeroTier).
+2. Username: bebas, misalnya `billing`.
+3. Password: **token API** ACS (nilai `ACS_API_TOKEN` di
+   `/etc/gobesnet-acs/gobesnet-acs.env` STB ACS). Token tidak dibagikan
+   ke chat/repo.
+4. Simpan, lalu buka daftar device ACS di Billing: jumlah device harus
+   sama dengan total modem di panel ACS, bukan nol.
+
+Tugas dari Billing (refresh/summon, reboot, ganti SSID/sandi lewat
+`setParameterValues`) masuk antrean dan dieksekusi pada sesi inform
+modem berikutnya (maksimal ±10 menit; connection request instan belum
+ada). `ACS_NBI_NO_AUTH=1` membuka NBI tanpa autentikasi — berbahaya,
+hanya bila Billing lama memang begitu dan port 7557 dibatasi LAN
+tepercaya dengan firewall. Bawaan mati.

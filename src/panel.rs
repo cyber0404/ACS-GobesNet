@@ -20,7 +20,7 @@ html[data-theme=light]{--bg:#f4f6fa;--card:#ffffff;--line:#d7dee9;--text:#16233a
 .banner{background:#4a2b12;border:1px solid var(--warn);color:#ffd9a0;border-radius:12px;padding:12px 14px;margin-bottom:12px;display:none}
 html[data-theme=light] .banner{background:#fff3df;color:#7a4a00}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
-header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header{display:flex;align-items:center;gap:12px;padding:14px max(18px,2vw);border-bottom:1px solid var(--line);flex-wrap:wrap}
 .brand-logo{background-color:#0b1220;background-image:url({{LOGO}});background-size:contain;background-repeat:no-repeat;background-position:center;border-radius:10px;border:1px solid var(--line)}
 header .brand-logo{width:150px;height:46px;flex:none}
 @media(max-width:720px){header .brand-logo{width:118px;height:37px}}
@@ -28,7 +28,7 @@ h1{font-size:19px;margin:0}h1 small{display:block;font-size:12px;color:var(--mut
 .stats{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 .chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px}
 .chip b{color:#fff}.chip.bad b{color:var(--danger)}
-main{padding:16px 18px;max-width:1200px;margin:0 auto}
+main{padding:16px 18px;max-width:min(1600px,96vw);margin:0 auto;width:100%}
 .toolbar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 input[type=search]{flex:1;min-width:200px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:15px}
 button{padding:9px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer;font-size:14px}
@@ -378,7 +378,7 @@ async function load(){
     rows.innerHTML = shown.map(d => `<tr>
       <td><span class="dot ${d.online?'on':'off'}"></span>${statusText(d)}${d.incomplete?'<div class="muted">belum lengkap</div>':''}</td>
       <td><b>${esc(d.name || d.product_class || '-')}</b><div class="muted">${esc(d.serial)} · ${esc(d.product_class)}</div></td>
-      <td class="hide-m">${esc(d.pppoe_username)}<div class="muted">${esc(d.pppoe_status)}</div></td>
+      <td class="hide-m">${esc(['Connected','Disconnected','Connecting'].includes(d.pppoe_username)?'':d.pppoe_username)}<div class="muted">${esc(d.pppoe_status)}</div></td>
       <td>${fmtRx(d.rx_power)}${d.rx_power!==null&&d.rx_power<=-27?'<div class="muted">perhatian</div>':''}</td>
       <td class="hide-m">${fmtSsids(d)}</td>
       <td><b>${d.wifi_clients_total ?? 0}</b><div class="muted">WiFi${d.connected_total?` · ${d.connected_total} terdaftar`:''}</div></td>

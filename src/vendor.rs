@@ -293,38 +293,65 @@ impl Profile {
     /// jalur tidak ada; jalur optik bisa dimatikan lewat ACS_SUMMON_OPTICAL=0
     /// sampai terbukti per model di modem asli.
     pub fn summon_paths(&self, include_optical: bool) -> Vec<String> {
-        let mut v: Vec<String> = [
-            self.uptime,
-            self.firmware,
-            self.serial,
-            self.pppoe_username,
-            self.pppoe_status,
-            self.wan_ip,
-            self.mac_address,
-            self.vlan_id,
-            self.pon_mode,
-            self.connection_request_url,
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        for i in 1..=8 {
-            v.push(format!(
-                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i));
-            v.push(format!(
-                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i));
-            // Subtree perangkat terhubung (nama parsial berakhir titik =
-            // ambil seluruh isi tabel menurut TR-069).
-            v.push(format!(
-                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i));
-        }
-        v.push("InternetGatewayDevice.LANDevice.1.Hosts.Host.".to_string());
+        self.summon_groups(include_optical)
+            .into_iter()
+            .flat_map(|(_, paths)| paths)
+            .collect()
+    }
+
+    /// Summon dipecah per kelompok: satu jalur tidak ada (fault 9005 di
+    /// modem asli Imam, mis. LANHostConfigManagement.MACAddress) hanya
+    /// menggagalkan kelompoknya, lalu jalur itu dibuang dan sisa kelompok
+    /// diantrekan ulang — kelompok lain tetap terbaca.
+    pub fn summon_groups(&self, include_optical: bool) -> Vec<(&'static str, Vec<String>)> {
+        let ppp = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1";
+        let mut groups: Vec<(&'static str, Vec<String>)> = vec![
+            ("identitas", vec![
+                self.uptime.into(), self.firmware.into(), self.serial.into(),
+                self.connection_request_url.into(),
+                "InternetGatewayDevice.DeviceInfo.AccessType".into(),
+            ]),
+            ("pppoe-wan", vec![
+                self.pppoe_username.into(), self.pppoe_status.into(),
+                self.wan_ip.into(), self.mac_address.into(),
+                format!("{}.MACAddress", ppp),
+                format!("{}.Uptime", ppp),
+                self.vlan_id.into(), self.pon_mode.into(),
+            ]),
+        ];
         if include_optical {
-            v.push(self.rx_power.to_string());
-            v.push(self.tx_power.to_string());
-            v.push(self.temperature.to_string());
+            // Kandidat optik: jalur utama profil + alternatif kamus.
+            // Yang ditolak modem dibuang otomatis (anti-fault 9005),
+            // yang benar mengisi RX/TX/suhu.
+            let mut opt = vec![self.rx_power.into(), self.tx_power.into(), self.temperature.into()];
+            for alt in [
+                "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.OpticalPower",
+                "Device.Optical.Interface.1.RXPower",
+                "Device.Optical.Interface.1.TXPower",
+                "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
+                "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
+                "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+            ] {
+                if !opt.iter().any(|x| x == alt) { opt.push(alt.into()); }
+            }
+            groups.push(("optik", opt));
         }
-        v
+        // 4 SSID Imam: semua indeks WLAN 1..8 dibaca; indeks yang tidak
+        // ada di modem ditolak 9005 lalu dibuang, sisanya tetap terbaca.
+        groups.push(("ssid", (1..=8).map(|i| format!(
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i)).collect()));
+        groups.push(("asosiasi", (1..=8).map(|i| format!(
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i)).collect()));
+        let mut connected: Vec<String> = (1..=8).map(|i| format!(
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)).collect();
+        connected.push("InternetGatewayDevice.LANDevice.1.Hosts.Host.".into());
+        groups.push(("perangkat-terhubung", connected));
+        // Buang duplikat dalam kelompok (mis. MAC utama = MAC PPPoE).
+        for (_, paths) in &mut groups {
+            let mut seen = std::collections::HashSet::new();
+            paths.retain(|x| seen.insert(x.clone()));
+        }
+        groups
     }
 
     /// Petakan nama parameter mentah -> kolom devices. Satu fungsi per data
@@ -441,7 +468,8 @@ mod tests {
     fn summon_paths_optical_toggle_and_associations() {
         let with = HUAWEI.summon_paths(true);
         let without = HUAWEI.summon_paths(false);
-        assert_eq!(with.len(), without.len() + 3);
+        assert!(with.len() > without.len());
+        assert!(HUAWEI.summon_groups(true).len() >= 6, "summon harus per kelompok");
         assert!(without.iter().all(|p| !p.contains("Power")));
         // Keempat SSID Imam: semua indeks WLAN 1..8 dibaca saat summon.
         for i in 1..=8 {
