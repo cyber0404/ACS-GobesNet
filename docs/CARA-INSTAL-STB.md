@@ -42,7 +42,7 @@ Yang dilakukan script:
 
 Quick install memakai arsip siap pasang
 `dist/gobesnet-acs-aarch64.tar.gz` di repo ini sesudah verifikasi SHA256
-`a9cfe4098f96d2c51bb8d41346893692da9d3a35e7d1282d8371576d165828a7` —
+`f7faa2c5ef51a7b315a0c0b7e6d786a59e86eac97155305c62c89cdccd8ae025` —
 tidak perlu cargo dan tidak perlu build. Bila arsip tidak ada (clone
 lama), script membangun dari source dengan cargo bila tersedia, atau
 berhenti dengan petunjuk cara manual di bawah.
@@ -72,7 +72,7 @@ sha256sum gobesnet-acs-aarch64.tar.gz
 ```
 
 Hasilnya harus persis
-`a9cfe4098f96d2c51bb8d41346893692da9d3a35e7d1282d8371576d165828a7`.
+`f7faa2c5ef51a7b315a0c0b7e6d786a59e86eac97155305c62c89cdccd8ae025`.
 Bila berbeda, **jangan dipasang** — salin ulang arsipnya.
 
 ## Langkah 3 — Ekstrak
@@ -132,7 +132,9 @@ Dalam ±10 menit modem-modem mulai inform ke
 - LAN: `http://192.168.4.52:7557/`
 - ZeroTier: `http://10.243.176.236:7557/`
 
-Masukkan token API saat diminta. Bandingkan RX, username PPPoE, dan SSID
+Masukkan token API saat diminta — cukup sekali, token tersimpan di
+peramban itu dan tidak diminta lagi sesudah tab/peramban ditutup.
+Tombol **Keluar** di panel menghapus token tersimpan. Bandingkan RX, username PPPoE, dan SSID
 beberapa modem dengan kenyataan sebelum percaya penuh — pemasangan pertama
 adalah uji nyata pertama, karena sebelumnya baru lulus uji simulator.
 

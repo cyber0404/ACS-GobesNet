@@ -1,5 +1,6 @@
 //! Panel admin sederhana, satu halaman HTML tertanam di binary.
-//! Token API diminta sekali lalu disimpan di sessionStorage peramban.
+//! Token API diminta sekali lalu disimpan persisten di localStorage peramban;
+//! token tidak pernah ditampilkan di UI.
 
 pub const PANEL_HTML: &str = r#"<!DOCTYPE html>
 <html lang="id">
@@ -51,6 +52,7 @@ footer em{font-size:11px}
   <div class="toolbar">
     <input type="search" id="q" placeholder="Cari serial, model, PPPoE, SSID, nama pelanggan..." autocomplete="off">
     <button id="refresh">Muat ulang</button>
+    <button id="logout" title="Hapus token tersimpan di peramban ini">Keluar</button>
   </div>
   <table>
     <thead><tr>
@@ -63,15 +65,45 @@ footer em{font-size:11px}
 </main>
 <footer><em>Created by Cyber 004</em></footer>
 <script>
-let token = sessionStorage.getItem('acs_token') || '';
+// Token disimpan persisten di localStorage: diminta sekali saja, tetap
+// tersimpan sesudah tab/peramban ditutup. Token lama di sessionStorage
+// (versi panel sebelumnya) dipindahkan sekali. Token tidak ditampilkan.
+let token = localStorage.getItem('acs_token') || sessionStorage.getItem('acs_token') || '';
+if(token) localStorage.setItem('acs_token', token);
+sessionStorage.removeItem('acs_token');
+let tokenPrompt = null;
+function askToken(message){
+  // Satu prompt bersama untuk semua permintaan yang berjalan paralel,
+  // supaya tidak muncul berulang-ulang.
+  if(!tokenPrompt){
+    tokenPrompt = Promise.resolve().then(() => {
+      const v = (prompt(message) || '').trim();
+      if(v){ token = v; localStorage.setItem('acs_token', token); }
+      return v;
+    }).finally(() => { tokenPrompt = null; });
+  }
+  return tokenPrompt;
+}
+function clearToken(usedToken){
+  // Hanya hapus bila token tersimpan masih yang ditolak server; permintaan
+  // paralel lain mungkin sudah menggantinya dengan token baru.
+  if(token === usedToken){ token = ''; localStorage.removeItem('acs_token'); }
+}
 async function api(path, opts){
-  opts = opts || {}; opts.headers = Object.assign({'X-Api-Token': token, 'Content-Type':'application/json'}, opts.headers||{});
-  let r = await fetch(path, opts);
+  opts = opts || {};
+  if(!token) await askToken('Masukkan token API ACS (cukup sekali, tersimpan di peramban ini):');
+  if(!token) throw new Error('token API belum dimasukkan');
+  const send = t => fetch(path, Object.assign({}, opts, {
+    headers: Object.assign({'X-Api-Token': t, 'Content-Type':'application/json'}, opts.headers||{})
+  }));
+  const usedToken = token;
+  let r = await send(usedToken);
   if(r.status === 401){
-    token = prompt('Masukkan token API ACS:') || '';
-    sessionStorage.setItem('acs_token', token);
-    opts.headers['X-Api-Token'] = token;
-    r = await fetch(path, opts);
+    clearToken(usedToken);
+    if(!token) await askToken('Token API salah atau sudah diganti. Masukkan token API ACS yang benar:');
+    if(!token) throw new Error('token API belum dimasukkan');
+    r = await send(token);
+    if(r.status === 401){ clearToken(token); throw new Error('token API salah'); }
   }
   if(!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
@@ -149,6 +181,14 @@ function setWifiPass(serial){ const v = prompt('Sandi WiFi baru (min. 8 karakter
 let timer;
 document.getElementById('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 250); });
 document.getElementById('refresh').addEventListener('click', load);
+document.getElementById('logout').addEventListener('click', () => {
+  token = '';
+  localStorage.removeItem('acs_token');
+  sessionStorage.removeItem('acs_token');
+  document.getElementById('stats').innerHTML = '';
+  document.getElementById('detail').style.display = 'none';
+  load();
+});
 load();
 setInterval(load, 30000);
 </script>
