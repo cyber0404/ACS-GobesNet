@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Simulator modem TR-069 untuk uji lokal ACS Gobes Net.
+
+Mengirim Inform, lalu membuka sesi (POST kosong) dan menjawab RPC dari ACS:
+GetParameterValues, SetParameterValues, Reboot. Nilai parameter contoh
+meniru Huawei HG8145V5. Ini BUKAN bukti perilaku modem asli.
+
+Pakai: python3 tools/simulator.py [url_cwmp] [serial]
+Default: http://127.0.0.1:7547/ HWTCSIM00001
+"""
+import http.client
+import re
+import sys
+from urllib.parse import urlparse
+
+PARAMS = {
+    "InternetGatewayDevice.DeviceInfo.Manufacturer": "Huawei",
+    "InternetGatewayDevice.DeviceInfo.ModelName": "HG8145V5",
+    "InternetGatewayDevice.DeviceInfo.SoftwareVersion": "V5R021C00S100",
+    "InternetGatewayDevice.DeviceInfo.UpTime": "86400",
+    "InternetGatewayDevice.ManagementServer.ConnectionRequestURL": "http://192.168.4.100:7547/",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower": "-23.5",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower": "2.1",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature": "41.0",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username": "pelanggan01",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus": "Connected",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress": "10.10.1.5",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID": "GobesNet-Wifi",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID": "GobesNet-Wifi-5G",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations": "3",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations": "2",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.MACAddress": "AA:BB:CC:DD:EE:01",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.IPAddress": "192.168.1.10",
+    "InternetGatewayDevice.LANDevice.1.Hosts.Host.1.HostName": "hp-pelanggan",
+    "InternetGatewayDevice.LANDevice.1.Hosts.Host.1.MACAddress": "AA:BB:CC:DD:EE:02",
+    "InternetGatewayDevice.LANDevice.1.Hosts.Host.1.IPAddress": "192.168.1.11",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress": "00:1E:10:AA:BB:CC",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN": "100",
+    "InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode": "GPON",
+    "InternetGatewayDevice.DeviceInfo.X_HW_SerialNumber": "HWTCSIM00001",
+}
+
+ENVELOPE = """<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+ xmlns:cwmp="urn:dslforum-org:cwmp-1-0">
+<soap:Header><cwmp:ID>{rid}</cwmp:ID></soap:Header>
+<soap:Body>{body}</soap:Body></soap:Envelope>"""
+
+
+def inform_xml(serial):
+    structs = "".join(
+        f"<ParameterValueStruct><Name>{k}</Name>"
+        f'<Value xsi:type="xsd:string">{v}</Value></ParameterValueStruct>'
+        for k, v in PARAMS.items()
+    )
+    body = f"""<cwmp:Inform>
+<DeviceId><Manufacturer>Huawei</Manufacturer><OUI>001E10</OUI>
+<ProductClass>HG8145V5</ProductClass><SerialNumber>{serial}</SerialNumber></DeviceId>
+<Event><EventStruct><EventCode>2 PERIODIC</EventCode><CommandKey></CommandKey></EventStruct></Event>
+<MaxEnvelopes>1</MaxEnvelopes><CurrentTime>2026-12-17T00:30:00</CurrentTime><RetryCount>0</RetryCount>
+<ParameterList>{structs}</ParameterList></cwmp:Inform>"""
+    return ENVELOPE.format(rid="sim-inform", body=body)
+
+
+def post(conn, path, body, cookie=None):
+    headers = {"Content-Type": "text/xml; charset=utf-8"}
+    if cookie:
+        headers["Cookie"] = cookie
+    conn.request("POST", path, body=body.encode(), headers=headers)
+    resp = conn.getresponse()
+    data = resp.read().decode(errors="replace")
+    set_cookie = resp.getheader("Set-Cookie")
+    return resp.status, data, set_cookie
+
+
+def main():
+    url = urlparse(sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:7547/")
+    serial = sys.argv[2] if len(sys.argv) > 2 else "HWTCSIM00001"
+    path = url.path or "/"
+    conn = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=10)
+
+    status, data, set_cookie = post(conn, path, inform_xml(serial))
+    print(f"Inform -> HTTP {status}, InformResponse={'InformResponse' in data}")
+    cookie = set_cookie.split(";")[0] if set_cookie else None
+
+    handled = []
+    # data = RPC dari ACS yang menunggu ditangani (bisa datang sebagai
+    # respons atas jawaban kita, bukan hanya atas POST kosong).
+    status, data, _ = post(conn, path, "", cookie)
+    for _ in range(20):
+        if status == 204 or not data.strip():
+            print("Sesi selesai (204, tidak ada tugas lagi).")
+            break
+        if "GetParameterValues" in data and "GetParameterValuesResponse" not in data:
+            names = re.findall(r"<string>([^<]+)</string>", data)
+            structs = "".join(
+                f"<ParameterValueStruct><Name>{n}</Name>"
+                f'<Value xsi:type="xsd:string">{PARAMS.get(n, "")}</Value></ParameterValueStruct>'
+                for n in names
+            )
+            reply = ENVELOPE.format(
+                rid="sim-get",
+                body=f"<cwmp:GetParameterValuesResponse><ParameterList>{structs}</ParameterList></cwmp:GetParameterValuesResponse>",
+            )
+            handled.append(f"GetParameterValues({len(names)} parameter)")
+            status, data, _ = post(conn, path, reply, cookie)
+            continue
+        if "SetParameterValues" in data and "SetParameterValuesResponse" not in data:
+            pairs = re.findall(r"<Name>([^<]+)</Name><Value[^>]*>([^<]*)</Value>", data)
+            for name, value in pairs:
+                PARAMS[name] = value
+            handled.append(f"SetParameterValues({', '.join(n + '=' + v for n, v in pairs)})")
+            reply = ENVELOPE.format(
+                rid="sim-set",
+                body="<cwmp:SetParameterValuesResponse><Status>0</Status></cwmp:SetParameterValuesResponse>",
+            )
+            status, data, _ = post(conn, path, reply, cookie)
+            continue
+        if "Reboot" in data and "RebootResponse" not in data:
+            handled.append("Reboot")
+            post(conn, path, ENVELOPE.format(rid="sim-reboot", body="<cwmp:RebootResponse/>"), cookie)
+            break
+        print("RPC tidak dikenal:", data[:200])
+        break
+
+    print("RPC ditangani simulator:", "; ".join(handled) if handled else "(tidak ada)")
+    print("SSID sekarang:", PARAMS["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"])
+
+
+if __name__ == "__main__":
+    main()

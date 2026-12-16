@@ -1,0 +1,17 @@
+[package]
+name = "gobesnet-acs"
+version = "0.1.0"
+edition = "2021"
+description = "ACS Gobes Net — monitoring dan remote modem TR-069/CWMP, Rust + SQLite. Created by Cyber 004."
+license = "MIT"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,26 @@
+[Unit]
+Description=ACS Gobes Net — monitoring dan remote modem TR-069/CWMP (Created by Cyber 004)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gobesnet
+Group=gobesnet
+WorkingDirectory=/opt/gobesnet-acs
+EnvironmentFile=/etc/gobesnet-acs/gobesnet-acs.env
+# CWMP 7547 dan API+panel 7557, keduanya bind 0.0.0.0 di dalam program
+# (modem menunjuk http://10.243.176.236:7547/ lewat ZeroTier).
+ExecStart=/opt/gobesnet-acs/gobesnet-acs
+Restart=always
+RestartSec=3
+# Batas sumber daya STB kecil; target RAM jauh di bawah ini.
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/gobesnet-acs/data /opt/gobesnet-acs/backups
+
+[Install]
+WantedBy=multi-user.target

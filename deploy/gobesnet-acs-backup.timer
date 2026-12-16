@@ -1,0 +1,11 @@
+[Unit]
+Description=Jadwal backup harian ACS Gobes Net (02.30)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=5m
+Unit=gobesnet-acs-backup.service
+
+[Install]
+WantedBy=timers.target
