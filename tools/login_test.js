@@ -110,6 +110,7 @@ async function submit(world, username, password) {
   let w = makeWorld(null);
   await tick(); await tick();
   check('belum login: layar login username+password tampil', w.el('loginScreen').classList.contains('show'));
+  check('belum login: kerangka panel tersembunyi total (tanpa kedip)', w.el('app').style.display === 'none');
   check('belum login: API antre, tidak spam fetch data',
     !w.fetchLog.some(x => x.startsWith('/api/devices')), JSON.stringify(w.fetchLog));
   await submit(w, 'admin', 'password-salah');
@@ -120,6 +121,7 @@ async function submit(world, username, password) {
   await submit(w, 'admin', 'password-benar');
   check('login benar: sesi terbentuk', w.store.session === 'admin');
   check('login benar: layar login tertutup', !w.el('loginScreen').classList.contains('show'));
+  check('login benar: panel baru tampil sesudah sesi terbukti', w.el('app').style.display === 'block');
   check('login benar: antrean paralel jalan (devices dimuat)',
     w.fetchLog.some(x => x.startsWith('/api/devices')), JSON.stringify(w.fetchLog));
   check('panel terisi + chip pengguna tampil',
@@ -133,11 +135,13 @@ async function submit(world, username, password) {
   await tick();
   check('Keluar: sesi dihapus', !w.store.session);
   check('Keluar: kembali ke layar login', w.el('loginScreen').classList.contains('show'));
+  check('Keluar: panel disembunyikan lagi', w.el('app').style.display === 'none');
 
   // Skenario 2: sesi lama masih valid -> langsung panel, tanpa login.
   w = makeWorld('admin');
   await tick(); await tick();
   check('sesi valid: panel langsung tampil', !w.el('loginScreen').classList.contains('show')
+    && w.el('app').style.display === 'block'
     && /Total/.test(w.el('stats').innerHTML));
 
   // Skenario 3: wajib ganti password awal.
@@ -146,6 +150,7 @@ async function submit(world, username, password) {
   await tick(); await tick();
   await submit(w, 'admin', 'password-benar');
   check('wajib ganti: layar ganti password tampil', w.el('changeScreen').classList.contains('show'));
+  check('wajib ganti: panel tetap tersembunyi', w.el('app').style.display === 'none');
   w.el('changeCurrent').value = 'password-benar';
   w.el('changeNew').value = 'password-baru-123';
   await w.el('changeForm').listeners.submit({ preventDefault() {} });

@@ -56,26 +56,29 @@ tr:last-child td{border-bottom:none}
 .kv{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
 .kv span{display:block;color:var(--muted);font-size:12px}.kv b{font-size:15px;word-break:break-all}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.login{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;padding:18px;z-index:50}
+.login{position:fixed;inset:0;background:#0b1220;display:none;align-items:center;justify-content:center;padding:18px;z-index:50}
+#app{display:none}
 .login.show{display:flex}
-.login-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 24px;width:100%;max-width:380px;text-align:center}
-.login-card .brand-logo{margin:0 auto 14px;width:min(280px,100%);height:86px;border-radius:14px}
-.login-card h1{font-size:22px}.login-card p{color:var(--muted);font-size:14px;margin:8px 0 18px}
-.login-card label{display:block;text-align:left;font-size:13px;color:var(--muted);margin-bottom:6px}
-.tokenrow{display:flex;gap:8px}.tokenrow input{flex:1;min-width:0;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:15px}
+.login-card{background:linear-gradient(160deg,#13203a,#0e1830);color:#e8eef8;border:1px solid #24365a;border-radius:18px;padding:36px 34px;width:100%;max-width:460px;text-align:center;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+.login-card .brand-logo{margin:0 auto 10px;width:min(320px,100%);height:98px;background-color:transparent;border:none;border-radius:0}
+.login-card h1{font-size:22px}.login-card p{color:#b8c6dd;font-size:14px;margin:8px 0 18px;line-height:1.5}
+.login-card label{display:block;text-align:left;font-size:13px;color:#c9d6ec;margin-bottom:6px}
+.tokenrow{display:flex;gap:8px}.tokenrow input{flex:1;min-width:0;padding:12px;border-radius:10px;border:1px solid #2b4066;background:#0b1220;color:#e8eef8;font-size:15px}
 .login-error{display:none;background:#4a1712;border:1px solid var(--danger);color:#ffb4ab;border-radius:10px;padding:10px 12px;font-size:14px;margin:12px 0;text-align:left}
 html[data-theme=light] .login-error{background:#fdecea;color:#8c1d18}
 .login-card button[type=submit]{width:100%;margin-top:14px;padding:12px;font-size:16px;font-weight:700}
 .login-card button[type=submit]:disabled{opacity:.6;cursor:wait}
 footer{padding:18px;text-align:center;color:var(--muted);font-size:12px}
 footer em{font-size:11px}
-.created-by{margin:14px 0 0;font-size:11px;color:var(--muted)}
+.created-by{margin:16px 0 0;font-size:12.5px;color:#c9d6ec}
+footer{color:#aebdd6}
+html[data-theme=light] footer{color:#43536c}
 .created-by em{font-style:italic}
 @media(max-width:720px){.hide-m{display:none}th,td{padding:8px}}
 </style>
 </head>
 <body>
-<div class="login" id="loginScreen">
+<div class="login show" id="loginScreen">
   <form class="login-card" id="loginForm">
     <div class="brand-logo" role="img" aria-label="Logo Gobes.Net"></div>
     <h1>ACS Gobes Net</h1>
@@ -108,6 +111,7 @@ footer em{font-size:11px}
     <p class="created-by"><em>Created by Cyber004</em></p>
   </form>
 </div>
+<div id="app" aria-hidden="true">
 <header>
   <div class="brand-logo" role="img" aria-label="Logo Gobes.Net"></div>
   <h1>ACS Gobes Net<small>Monitoring &amp; remote modem pelanggan</small></h1>
@@ -158,6 +162,7 @@ footer em{font-size:11px}
   <section class="detail" id="detail"></section>
 </main>
 <footer><em>Created by Cyber004</em></footer>
+</div>
 <script>
 // Masuk dengan username + password; sesi cookie HttpOnly dari server.
 // Token API hanya untuk Billing, tidak diminta ke manusia.
@@ -165,7 +170,13 @@ let me = null;          // {username, role, must_change, areas}
 let loginWait = null;   // janji bersama: permintaan paralel menunggu login yang sama
 let loginResolve = null;
 let loginWaiters = 0;
+function setPanelVisible(visible){
+  const app = document.getElementById('app');
+  app.style.display = visible ? 'block' : 'none';
+  if(app.setAttribute) app.setAttribute('aria-hidden', visible ? 'false' : 'true');
+}
 function showLogin(message){
+  setPanelVisible(false);
   const err = document.getElementById('loginError');
   if(message){ err.textContent = message; err.style.display = 'block'; }
   else { err.textContent = ''; err.style.display = 'none'; }
@@ -190,6 +201,7 @@ function ensureLogin(message){
 }
 function finishLogin(){
   hideLogin();
+  setPanelVisible(true);
   document.getElementById('changeScreen').classList.remove('show');
   const resolve = loginResolve;
   const hadWaiters = loginWaiters > 0;
@@ -209,6 +221,7 @@ function applyRole(){
   else chip.style.display = 'none';
 }
 function showChange(){
+  setPanelVisible(false);
   hideLogin();
   document.getElementById('changeScreen').classList.add('show');
   setTimeout(() => document.getElementById('changeCurrent').focus(), 50);
@@ -646,6 +659,7 @@ document.getElementById('logout').addEventListener('click', async () => {
   }catch(e){}
   if(!me) ensureLogin();
   else if(me.must_change) showChange();
+  else { hideLogin(); setPanelVisible(true); }
   load();
 })();
 setInterval(load, 30000);
