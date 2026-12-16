@@ -83,9 +83,11 @@ function makeWorld(storedToken) {
       if (url === '/api/me') return reply(200, { username: store.session, role: 'admin',
                                                  must_change: store.mustChange, areas: '' });
       if (store.mustChange) return reply(403, { error: 'wajib ganti password dulu', must_change: true });
-      const body = url.startsWith('/api/stats')
-        ? { total: 1, online: 1, offline: 0, rx_critical: 0, rx_attention: 0, offline_cluster: 0 }
-        : [];
+      const stats = { total: 1, online: 1, offline: 0, rx_critical: 0,
+                      rx_attention: 0, offline_cluster: 0, seen_24h: 1 };
+      const body = url.startsWith('/api/dashboard')
+        ? { stats, devices: [] }
+        : url.startsWith('/api/stats') ? stats : [];
       return reply(200, body);
     },
     setInterval: () => 0,
@@ -112,7 +114,7 @@ async function submit(world, username, password) {
   check('belum login: layar login username+password tampil', w.el('loginScreen').classList.contains('show'));
   check('belum login: kerangka panel tersembunyi total (tanpa kedip)', w.el('app').style.display === 'none');
   check('belum login: API antre, tidak spam fetch data',
-    !w.fetchLog.some(x => x.startsWith('/api/devices')), JSON.stringify(w.fetchLog));
+    !w.fetchLog.some(x => x.startsWith('/api/dashboard')), JSON.stringify(w.fetchLog));
   await submit(w, 'admin', 'password-salah');
   check('password salah: pesan di form, tidak loop',
     /Username atau password salah/.test(w.el('loginError').textContent)
@@ -123,7 +125,7 @@ async function submit(world, username, password) {
   check('login benar: layar login tertutup', !w.el('loginScreen').classList.contains('show'));
   check('login benar: panel baru tampil sesudah sesi terbukti', w.el('app').style.display === 'block');
   check('login benar: antrean paralel jalan (devices dimuat)',
-    w.fetchLog.some(x => x.startsWith('/api/devices')), JSON.stringify(w.fetchLog));
+    w.fetchLog.some(x => x.startsWith('/api/dashboard')), JSON.stringify(w.fetchLog));
   check('panel terisi + chip pengguna tampil',
     /Total/.test(w.el('stats').innerHTML) && /admin/.test(w.el('meChip').textContent));
   check('admin: tombol Pengguna tampil', w.el('usersBtn').style.display !== 'none');

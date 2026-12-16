@@ -44,6 +44,9 @@ struct State {
     /// bila modem tidak mengembalikan cookie).
     ip_serial: Mutex<HashMap<String, String>>,
     rpc_counter: Mutex<u64>,
+    /// Jumlah RPC terkirim per sesi serial; sesi ditutup rapi (204)
+    /// sesudah batas agar modem tidak menggantung karena antrean panjang.
+    session_rpc: Mutex<HashMap<String, u32>>,
 }
 
 impl State {
@@ -149,6 +152,7 @@ fn main() {
         cfg: cfg.clone(),
         ip_serial: Mutex::new(HashMap::new()),
         rpc_counter: Mutex::new(0),
+        session_rpc: Mutex::new(HashMap::new()),
     });
 
     let cwmp_listener =
@@ -248,10 +252,12 @@ impl Response {
             content_type: content_type.into(),
             body: String::new(),
             body_bytes: Some(bytes),
-            extra_headers: vec![(
-                "Content-Disposition".into(),
-                format!("attachment; filename=\"{}\"", filename),
-            )],
+            extra_headers: vec![
+                ("Content-Disposition".into(),
+                 format!("attachment; filename=\"{}\"", filename)),
+                ("Cache-Control".into(), "no-store".into()),
+                ("X-Content-Type-Options".into(), "nosniff".into()),
+            ],
         }
     }
     fn no_content() -> Response {
@@ -454,6 +460,11 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 return Response::text(400, "Inform tanpa SerialNumber");
             }
             let profile = vendor::profile_for(&inform.product_class, &inform.manufacturer);
+            // Catat Inform DULU, sebelum tugas apa pun: fault/pending
+            // tidak boleh membuat modem terlihat tidak pernah inform.
+            state.db.record_inform(&inform.serial, &inform.product_class,
+                                   &inform.events, &req.remote_ip);
+            state.session_rpc.lock().unwrap().insert(inform.serial.clone(), 0);
             let _ = state.db.upsert_inform(
                 &inform.manufacturer,
                 &inform.oui,
@@ -509,11 +520,52 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
             let _ = state.db.ensure_auto_summon_optical(&serial, state.cfg.summon_optical);
             dispatch_next_task(state, &serial)
         }
+        cwmp::CwmpMessage::GetParameterNamesResponse(names) => {
+            if let Some(serial) = serial_from_request(state, req) {
+                if let Some((id, _)) = state.db.sent_task(&serial) {
+                    state.db.finish_task(id, "done",
+                        &format!("discovery: {} nama parameter", names.len()));
+                }
+                let (get_paths, deeper) = state.db.record_param_names(&serial, &names);
+                println!("Discovery {}: {} nama, {} jalur optik, {} objek lebih dalam",
+                         serial, names.len(), get_paths.len(), deeper.len());
+                let _ = std::io::stdout().flush();
+                if !get_paths.is_empty() {
+                    state.db.create_summon_retry(&serial, "optik-discovery",
+                                                 &get_paths, "acs-auto");
+                }
+                for path in deeper.iter().take(12) {
+                    state.db.queue_discover(&serial, path);
+                }
+                return dispatch_next_task(state, &serial);
+            }
+            Response::no_content()
+        }
         cwmp::CwmpMessage::GetParameterValuesResponse(params) => {
             if let Some(serial) = serial_from_request(state, req) {
                 if let Some((pc, mf, _)) = state.db.device_profile_name(&serial) {
                     let profile = vendor::profile_for(&pc, &mf);
                     let _ = state.db.apply_params(&serial, &params, profile);
+                }
+                // Periodic inform mati/terlalu lama = modem hilang dari
+                // panel walau aslinya online. Betulkan seperti provision
+                // inform ACS lama: aktif, interval 600 detik.
+                let mut periodic_bad = false;
+                for (name, value) in &params {
+                    if name.ends_with("ManagementServer.PeriodicInformEnable")
+                        && matches!(value.trim(), "0" | "false" | "False") { periodic_bad = true; }
+                    if name.ends_with("ManagementServer.PeriodicInformInterval")
+                        && value.trim().parse::<i64>().map(|v| v > 900).unwrap_or(false) {
+                        periodic_bad = true;
+                    }
+                }
+                if periodic_bad {
+                    let _ = state.db.create_task_priority(&serial, "set", &json!({"pairs":[
+                        {"name":"InternetGatewayDevice.ManagementServer.PeriodicInformEnable","value":"1"},
+                        {"name":"InternetGatewayDevice.ManagementServer.PeriodicInformInterval","value":"600"}
+                    ]}), "acs-auto", 8);
+                    println!("Periodic inform {} dibetulkan ke aktif/600 detik", serial);
+                    let _ = std::io::stdout().flush();
                 }
                 if let Some((id, _)) = state.db.sent_task(&serial) {
                     state.db.finish_task(id, "done", &format!("{} parameter diterima", params.len()));
@@ -641,7 +693,131 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
     }
 }
 
+/// Connection Request instan: GET ke URL yang modem laporkan dengan
+/// kredensial CR modem (Digest/Basic). Gagal = tugas tetap antre dan
+/// dieksekusi pada inform berikutnya (fallback).
+fn spawn_connection_request(state: &State, serial: &str) {
+    let Some((url, user, pass)) = state.db.connection_request(serial) else {
+        println!("Connection request {}: URL belum dilaporkan modem, tugas menunggu inform", serial);
+        let _ = std::io::stdout().flush();
+        return;
+    };
+    let serial = serial.to_string();
+    std::thread::spawn(move || {
+        match connection_request(&url, &user, &pass) {
+            Ok(code) => println!("Connection request {} -> HTTP {}", serial, code),
+            Err(e) => println!("Connection request {} gagal ({}), tugas menunggu inform", serial, e),
+        }
+        let _ = std::io::stdout().flush();
+    });
+}
+
+fn cr_get(hostport: &str, path: &str, auth: Option<&str>) -> Result<(u16, String), String> {
+    let mut stream = TcpStream::connect(hostport).map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    let auth_line = auth.map(|a| format!("Authorization: {}\r\n", a)).unwrap_or_default();
+    let req = format!("GET {} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
+                      path, hostport, auth_line);
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    let code: u16 = resp.split_whitespace().nth(1)
+        .and_then(|c| c.parse().ok()).unwrap_or(0);
+    Ok((code, resp))
+}
+
+fn connection_request(url: &str, user: &str, pass: &str) -> Result<u16, String> {
+    let rest = url.strip_prefix("http://").ok_or("URL CR bukan http")?;
+    let (hostport, path) = match rest.split_once('/') {
+        Some((h, p)) => (h.to_string(), format!("/{}", p)),
+        None => (rest.to_string(), "/".to_string()),
+    };
+    let (code, resp) = cr_get(&hostport, &path, None)?;
+    if code != 401 || user.is_empty() {
+        return Ok(code);
+    }
+    let lower = resp.to_ascii_lowercase();
+    if lower.contains("digest") {
+        let grab = |key: &str| -> String {
+            for part in resp.split(',') {
+                let part = part.trim();
+                if let Some(v) = part.to_ascii_lowercase().strip_prefix(&format!("{}=", key)) {
+                    let _ = v;
+                }
+                if part.to_ascii_lowercase().starts_with(&format!("{}=", key)) {
+                    return part[key.len()+1..].trim().trim_matches('"').to_string();
+                }
+            }
+            String::new()
+        };
+        // Header WWW-Authenticate bisa satu baris; ambil realm/nonce/qop.
+        let line = resp.lines().find(|l| l.to_ascii_lowercase()
+            .starts_with("www-authenticate:")).unwrap_or("");
+        let grab2 = |key: &str| -> String {
+            for part in line.split(',') {
+                let part = part.trim().trim_start_matches("WWW-Authenticate:")
+                    .trim().trim_start_matches("Digest").trim();
+                if part.to_ascii_lowercase().starts_with(&format!("{}=", key)) {
+                    return part[key.len()+1..].trim().trim_matches('"').to_string();
+                }
+            }
+            String::new()
+        };
+        let realm = grab2("realm");
+        let nonce = grab2("nonce");
+        let qop = grab2("qop");
+        let _ = grab;
+        let ha1 = auth::md5_hex(format!("{}:{}:{}", user, realm, pass).as_bytes());
+        let ha2 = auth::md5_hex(format!("GET:{}", path).as_bytes());
+        let (nc, cnonce) = ("00000001", "gobesnet");
+        let response = if qop.is_empty() {
+            auth::md5_hex(format!("{}:{}:{}", ha1, nonce, ha2).as_bytes())
+        } else {
+            auth::md5_hex(format!("{}:{}:{}:{}:{}:{}", ha1, nonce, nc, cnonce, qop, ha2).as_bytes())
+        };
+        let mut authz = format!(
+            "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{}\", response=\"{}\"",
+            user, realm, nonce, path, response);
+        if !qop.is_empty() {
+            authz.push_str(&format!(", qop={}, nc={}, cnonce=\"{}\"", qop, nc, cnonce));
+        }
+        let (code2, _) = cr_get(&hostport, &path, Some(&authz))?;
+        return Ok(code2);
+    }
+    // Basic auth fallback.
+    let basic = base64_encode(format!("{}:{}", user, pass).as_bytes());
+    let (code2, _) = cr_get(&hostport, &path, Some(&format!("Basic {}", basic)))?;
+    Ok(code2)
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        out.push(T[(b[0] >> 2) as usize] as char);
+        out.push(T[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { T[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(b[2] & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 fn dispatch_next_task(state: &State, serial: &str) -> Response {
+    {
+        let mut counts = state.session_rpc.lock().unwrap();
+        let n = counts.entry(serial.to_string()).or_insert(0);
+        if *n >= 60 {
+            // Tutup sesi rapi; sisa tugas menunggu inform berikutnya.
+            // Sesi CWMP tanpa akhir membuat sebagian CPE berhenti inform.
+            println!("Sesi {} ditutup rapi sesudah {} RPC, sisa tugas menunggu inform berikutnya", serial, n);
+            let _ = std::io::stdout().flush();
+            *n = 0;
+            return Response::no_content();
+        }
+        *n += 1;
+    }
     let (id, kind, payload) = match state.db.next_task(serial) {
         Some(t) => t,
         None => return Response::no_content(),
@@ -675,8 +851,20 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
             // Saring jalur yang sudah dipelajari ditolak sejak tugas dibuat.
             let key = crate::db::Db::profile_key(profile.name, &pc);
             let rejected = state.db.rejected_paths_for(serial, &key);
+            let wlan = state.db.wlan_indices(serial);
             let paths: Vec<String> = paths.into_iter()
-                .filter(|x| !rejected.contains(x)).collect();
+                .filter(|x| !rejected.contains(x))
+                .filter(|x| {
+                    if wlan.is_empty() { return true; }
+                    let seg: Vec<&str> = x.split('.').collect();
+                    for w in seg.windows(2) {
+                        if w[0]=="WLANConfiguration" {
+                            return w[1].parse::<i64>()
+                                .map(|i| wlan.contains(&i)).unwrap_or(true);
+                        }
+                    }
+                    true
+                }).collect();
             if paths.is_empty() {
                 state.db.finish_task(id, "done", "semua jalur kelompok ini sudah dipelajari ditolak");
                 return dispatch_next_task(state, serial);
@@ -687,6 +875,12 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
                      paths.len());
             let _ = std::io::stdout().flush();
             cwmp::get_parameter_values(&rpc_id, &paths)
+        }
+        "discover" => {
+            let path = payload["path"].as_str().unwrap_or("");
+            println!("Eksekusi tugas #{} discover {} {}", id, serial, path);
+            let _ = std::io::stdout().flush();
+            cwmp::get_parameter_names(&rpc_id, path, true)
         }
         "reboot" => cwmp::reboot(&rpc_id),
         "factory_reset" => cwmp::factory_reset(&rpc_id),
@@ -1424,19 +1618,98 @@ fn handle_api(state: &State, req: &Request) -> Response {
         return Response::json(404, &json!({"error": "tidak ditemukan"}));
     }
 
+    if req.path == "/api/update" && req.method == "POST" {
+        if !me.is_admin() { return forbidden("update khusus admin"); }
+        state.db.audit(&actor, "update_satu_klik", "", "");
+        return match std::process::Command::new("sudo")
+            .args(["-n", "/opt/gobesnet-acs/update.sh"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()).spawn() {
+            Ok(_) => Response::json(202, &json!({"ok": true,
+                "message": "Update dimulai. Panel mungkin terputus sesaat saat service restart; muat ulang 1-2 menit lagi."})),
+            Err(e) => Response::json(500, &json!({"error":
+                format!("tidak bisa memulai update: {e}. Manual: git pull && sudo bash quick-install.sh")})),
+        };
+    }
+    if req.path == "/api/update/status" && req.method == "GET" {
+        if !me.is_admin() { return forbidden("update khusus admin"); }
+        let log = std::fs::read_to_string("/opt/gobesnet-acs/update.log").unwrap_or_default();
+        let tail: Vec<&str> = log.lines().rev().take(30).collect();
+        return Response::json(200, &json!({"log":
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")}));
+    }
+    if req.path == "/api/settings" {
+        if !me.is_admin() {
+            return forbidden("pengaturan khusus admin");
+        }
+        if req.method == "GET" {
+            let (att, crit) = state.db.rx_thresholds();
+            return Response::json(200, &json!({
+                "rx_attention_db": att, "rx_critical_db": crit}));
+        }
+        if req.method == "PATCH" {
+            let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+            let att = body["rx_attention_db"].as_f64().unwrap_or(-27.0);
+            let crit = body["rx_critical_db"].as_f64().unwrap_or(-28.0);
+            if state.db.set_rx_thresholds(att, crit) {
+                state.db.audit(&actor, "rx_thresholds", "",
+                               &format!("perhatian {} kritis {}", att, crit));
+                return Response::json(200, &json!({"ok": true,
+                    "rx_attention_db": att, "rx_critical_db": crit}));
+            }
+            return Response::json(400, &json!({
+                "error": "ambang RX harus -40..-10 dan kritis <= perhatian"}));
+        }
+    }
+    if req.method == "GET" && req.path == "/api/dashboard" {
+        // Satu snapshot: angka header dan daftar dari data yang sama,
+        // tidak sinkron-sesaat antar dua permintaan terpisah.
+        let q = query_param(&req.query, "q");
+        let devices: Vec<Value> = state.db.list_devices(&q).into_iter()
+            .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect();
+        let all: Vec<Value> = if q.is_empty() { devices.clone() } else {
+            state.db.list_devices("").into_iter()
+                .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect()
+        };
+        let online = all.iter().filter(|d| d["online"] == true).count();
+        let (rx_att, rx_crit) = state.db.rx_thresholds();
+        let now = crate::db::now_unix();
+        let seen_24h = all.iter().filter(|d|
+            now - d["last_inform"].as_i64().unwrap_or(0) <= 86400).count();
+        let rx_critical = all.iter()
+            .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_crit).unwrap_or(false)).count();
+        let rx_attention = all.iter()
+            .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_att).unwrap_or(false)).count();
+        let cluster = if me.restricted() { 0 }
+            else { state.db.stats()["offline_cluster"].as_i64().unwrap_or(0) };
+        return Response::json(200, &json!({
+            "stats": {"total": all.len(), "online": online,
+                      "offline": all.len() - online, "rx_critical": rx_critical,
+                      "rx_attention": rx_attention,
+                "rx_attention_db": rx_att, "rx_critical_db": rx_crit,
+                "seen_24h": seen_24h, "offline_cluster": cluster},
+            "devices": devices,
+        }));
+    }
     if req.method == "GET" && req.path == "/api/stats" {
         if me.restricted() {
             let devices: Vec<Value> = state.db.list_devices("").into_iter()
                 .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect();
             let online = devices.iter().filter(|d| d["online"] == true).count();
+            let (rx_att, rx_crit) = state.db.rx_thresholds();
+            let now = crate::db::now_unix();
+            let seen_24h = devices.iter().filter(|d|
+                now - d["last_inform"].as_i64().unwrap_or(0) <= 86400).count();
             let rx_critical = devices.iter()
-                .filter(|d| d["rx_power"].as_f64().map(|v| v <= -28.0).unwrap_or(false)).count();
+                .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_crit).unwrap_or(false)).count();
             let rx_attention = devices.iter()
-                .filter(|d| d["rx_power"].as_f64().map(|v| v <= -27.0).unwrap_or(false)).count();
+                .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_att).unwrap_or(false)).count();
             return Response::json(200, &json!({
                 "total": devices.len(), "online": online,
                 "offline": devices.len() - online, "rx_critical": rx_critical,
-                "rx_attention": rx_attention, "offline_cluster": 0, "tasks_open": 0,
+                "rx_attention": rx_attention,
+                "rx_attention_db": rx_att, "rx_critical_db": rx_crit,
+                "seen_24h": seen_24h, "offline_cluster": 0, "tasks_open": 0,
             }));
         }
         return Response::json(200, &state.db.stats());
@@ -1613,15 +1886,21 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
                 let profile = vendor::profile_for(&pc, &mf);
                 let made = state.db.create_summon_groups(
-                    &serial, profile, &pc, state.cfg.summon_optical, &actor);
+                    &serial, profile, &pc, state.cfg.summon_optical, &actor)
+                    + state.db.ensure_discover(&serial,
+                        "InternetGatewayDevice.WANDevice.1.")
+                    + state.db.ensure_discover(&serial,
+                        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.");
                 state.db.audit(&actor, "task_summon", &serial,
                                &format!("{} kelompok summon", made));
+                spawn_connection_request(state, &serial);
                 return Response::json(201, &json!({
                     "ok": true, "task_id": made, "kind": kind, "groups": made}));
             }
             match state.db.create_task(&serial, kind, &body, &actor) {
                 Ok(id) => {
                     state.db.audit(&actor, &format!("task_{}", kind), &serial, &format!("tugas #{}", id));
+                    spawn_connection_request(state, &serial);
                     return Response::json(201, &json!({"ok": true, "task_id": id, "kind": kind}));
                 }
                 Err(e) => {

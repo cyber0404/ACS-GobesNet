@@ -29,8 +29,8 @@ PARAMS = {
     # 4 SSID seperti modem Imam: indeks 1,2,5,6 (rumahan 2,4/5 lalu
     # voucher 2,4/5 menurut urutan indeks terisi).
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID": "GobesNet-Wifi",
-    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID": "GobesNet-Wifi-5G",
-    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID": "GobesNet-Voucher",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID": "GobesNet-Voucher",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID": "GobesNet-Wifi-5G",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.6.SSID": "GobesNet-Voucher-5G",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations": "3",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.TotalAssociations": "1",
@@ -40,10 +40,10 @@ PARAMS = {
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.IPAddress": "192.168.1.10",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceHostname": "hp-rumahan",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.SignalStrength": "-55",
-    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.AssociatedDevice.1.MACAddress": "AA:BB:CC:DD:EE:03",
-    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.AssociatedDevice.1.IPAddress": "10.5.50.7",
-    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.AssociatedDevice.1.AssociatedDeviceHostname": "hp-voucher",
-    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.AssociatedDevice.1.SignalStrength": "-70",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.AssociatedDevice.1.MACAddress": "AA:BB:CC:DD:EE:03",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.AssociatedDevice.1.IPAddress": "10.5.50.7",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.AssociatedDevice.1.AssociatedDeviceHostname": "hp-voucher",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.AssociatedDevice.1.SignalStrength": "-70",
     "InternetGatewayDevice.LANDevice.1.Hosts.Host.1.HostName": "hp-pelanggan",
     "InternetGatewayDevice.LANDevice.1.Hosts.Host.1.MACAddress": "AA:BB:CC:DD:EE:02",
     "InternetGatewayDevice.LANDevice.1.Hosts.Host.1.IPAddress": "192.168.1.11",
@@ -84,7 +84,12 @@ MODELS = {
     "huawei": ("Huawei", "HG8145V5", "001E10"),
     "zte": ("ZTE", "F670L", "001E20"),
     "azv": ("AZVG", "AZV-63V9", "001E30"),
+    "xp80": ("XP", "XP80DB", "001E40"),
+    "zl": ("ZL", "ZL-2113X", "001E50"),
 }
+if MODEL != "huawei":
+    for _k in [k for k in PARAMS if "X_GponInterafceConfig" in k]:
+        del PARAMS[_k]
 if MODEL == "zte":
     PARAMS["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower"] = "-24.0"
     PARAMS["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower"] = "1.8"
@@ -101,7 +106,29 @@ if MODEL == "azv":
     PARAMS["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType"] = "EPON"
     # Jalur yang terbukti fault di modem asli Imam (RTEGC12271A6):
     REJECT.append("InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.MACAddress")
+if MODEL in ("xp80", "zl"):
+    # Jalur optik segmen vendor tak dikenal kamus: hanya ketemu lewat
+    # discovery GetParameterNames. SSID 8 indeks ala XP80DB audit live:
+    # 1-4 band 2,4, 5-8 band 5, sebagian placeholder ".".
+    PARAMS["InternetGatewayDevice.WANDevice.1.X_XP_PONInterfaceConfig.RXPower"] = "-25.5"
+    PARAMS["InternetGatewayDevice.WANDevice.1.X_XP_PONInterfaceConfig.TXPower"] = "1.5"
+    PARAMS["InternetGatewayDevice.WANDevice.1.X_XP_PONInterfaceConfig.TransceiverTemperature"] = "43.0"
+    for i, name in [(1,"Rumah-2.4G"),(2,"Voucher-2.4G"),(3,"."),(4,"Cadangan-2.4G"),
+                    (5,"Rumah-5G"),(6,"Voucher-5G"),(7,"."),(8,"Cadangan-5G")]:
+        PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.SSID"] = name
+        PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.TotalAssociations"] = str(i)
+        PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.OperatingFrequencyBand"] = "5GHz" if i>=5 else "2.4GHz"
+        PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.Standard"] = "802.11ac" if i>=5 else "802.11n"
+        PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.Enable"] = "1"
 PARAMS["InternetGatewayDevice.DeviceInfo.AccessType"] = "GPON"
+PARAMS["InternetGatewayDevice.ManagementServer.ConnectionRequestUsername"] = "acs-cr"
+PARAMS["InternetGatewayDevice.ManagementServer.ConnectionRequestPassword"] = "cr-sim"
+for _i in (1,2,5,6):
+    PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.Standard"] = "802.11ac" if _i>=5 else "802.11n"
+    PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.OperatingFrequencyBand"] = "5GHz" if _i>=5 else "2.4GHz"
+    PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.Enable"] = "1"
+PARAMS["InternetGatewayDevice.ManagementServer.PeriodicInformEnable"] = "1"
+PARAMS["InternetGatewayDevice.ManagementServer.PeriodicInformInterval"] = "600"
 PARAMS["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Uptime"] = "3600"
 
 
@@ -146,16 +173,40 @@ def main():
 
     status, data, set_cookie = post(conn, path, inform_xml(serial))
     print(f"Inform -> HTTP {status}, InformResponse={'InformResponse' in data}")
+    if os.environ.get("SIM_INFORM_ONLY") == "1":
+        # Tutup sesi dengan POST kosong sekali (modem siap, ACS boleh
+        # mengirim RPC pertama; kita tidak menjawabnya di mode ini).
+        post(conn, path, "", set_cookie.split(";")[0] if set_cookie and not NO_COOKIE else None)
+        print("Mode inform saja selesai.")
+        return
     cookie = None if NO_COOKIE else (set_cookie.split(";")[0] if set_cookie else None)
 
     handled = []
     # data = RPC dari ACS yang menunggu ditangani (bisa datang sebagai
     # respons atas jawaban kita, bukan hanya atas POST kosong).
     status, data, _ = post(conn, path, "", cookie)
-    for _ in range(60):
+    for _ in range(120):
         if status == 204 or not data.strip():
             print("Sesi selesai (204, tidak ada tugas lagi).")
             break
+        if "GetParameterNames" in data and "GetParameterNamesResponse" not in data:
+            m = re.search(r"<ParameterPath>([^<]*)</ParameterPath>", data)
+            base = m.group(1) if m else ""
+            children = {}
+            for k in PARAMS:
+                if k.startswith(base) and k != base:
+                    rest = k[len(base):]
+                    seg = rest.split(".")[0]
+                    # Objek anak bila masih ada segmen sesudahnya.
+                    children[base + seg + ("." if "." in rest else "")] = "0"
+            structs = "".join(
+                f"<ParameterInfoStruct><Name>{n}</Name><Writable>{w}</Writable></ParameterInfoStruct>"
+                for n, w in sorted(children.items()))
+            reply = ENVELOPE.format(rid="sim-names",
+                body=f"<cwmp:GetParameterNamesResponse><ParameterList>{structs}</ParameterList></cwmp:GetParameterNamesResponse>")
+            handled.append(f"GetParameterNames({base} -> {len(children)})")
+            status, data, _ = post(conn, path, reply, cookie)
+            continue
         if "GetParameterValues" in data and "GetParameterValuesResponse" not in data:
             names = re.findall(r"<string>([^<]+)</string>", data)
             bad = next((n for n in names

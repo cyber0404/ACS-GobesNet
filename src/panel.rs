@@ -27,7 +27,7 @@ header .brand-logo{width:150px;height:46px;flex:none}
 h1{font-size:19px;margin:0}h1 small{display:block;font-size:12px;color:var(--muted);font-weight:400}
 .stats{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 .chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px}
-.chip b{color:#fff}.chip.bad b{color:var(--danger)}
+.chip b{color:var(--text)}.chip.bad b{color:var(--danger)}
 main{padding:16px 18px;max-width:min(1600px,96vw);margin:0 auto;width:100%}
 .toolbar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 input[type=search]{flex:1;min-width:200px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:15px}
@@ -35,7 +35,7 @@ button{padding:9px 14px;border-radius:10px;border:1px solid var(--line);backgrou
 button:hover{border-color:var(--accent)}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 button.danger{border-color:var(--danger);color:var(--danger)}
 button.active{background:var(--accent);border-color:var(--accent);color:#fff}
-select,input[type=text]{padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:14px}
+select,input[type=text],input[type=password]{padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:14px}
 .filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
 .editgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:10px 0}
 .editgrid label{font-size:12px;color:var(--muted);display:block}
@@ -74,7 +74,23 @@ footer em{font-size:11px}
 footer{color:#aebdd6}
 html[data-theme=light] footer{color:#43536c}
 .created-by em{font-style:italic}
-@media(max-width:720px){.hide-m{display:none}th,td{padding:8px}}
+@media(max-width:720px){th,td{padding:8px}}
+
+.overlay{position:fixed;inset:0;background:rgba(3,8,18,.62);display:none;z-index:40}
+.overlay.show{display:block}
+.detail.sheet{position:fixed;z-index:41;left:50%;top:4vh;transform:translateX(-50%);width:min(1100px,96vw);max-height:92vh;overflow:auto;margin:0;box-shadow:0 22px 60px rgba(0,0,0,.5)}
+.detail.sheet .close-x{position:sticky;float:right;top:0;z-index:2}
+.detail table{display:block;overflow-x:auto}
+.confirm{position:fixed;inset:0;background:rgba(3,8,18,.66);display:none;align-items:center;justify-content:center;z-index:60;padding:16px}
+.confirm.show{display:flex}
+.confirm-card{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:22px;width:100%;max-width:440px}
+.confirm-card h2{margin:0 0 8px;font-size:18px}
+.confirm-card p{color:var(--muted);line-height:1.5}
+.confirm-card input{width:100%;margin:8px 0}
+.confirm-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+td button{white-space:nowrap;margin:2px 0}
+@media(max-width:1100px){.hide-m{display:none}th,td{padding:8px 7px;font-size:13px}.toolbar button{padding:8px 10px;font-size:13px}input[type=search]{min-width:150px}}
+@media(max-width:640px){header{padding:10px}.stats{margin-left:0}.chip{padding:5px 9px;font-size:12px}main{padding:10px}.toolbar{display:grid;grid-template-columns:1fr 1fr}.toolbar input[type=search]{grid-column:1/-1;min-width:0}.filters button{padding:7px 9px;font-size:12px}}
 </style>
 </head>
 <body>
@@ -119,7 +135,7 @@ html[data-theme=light] footer{color:#43536c}
 </header>
 <main>
   <div class="toolbar">
-    <input type="search" id="q" placeholder="Cari serial, model, PPPoE, SSID, nama pelanggan..." autocomplete="off">
+    <input type="search" id="q" placeholder="Cari serial / PPPoE / SSID..." autocomplete="off">
     <button id="refresh">Muat ulang</button>
     <button id="exportCsv">Export CSV</button>
     <button id="backupDb">Unduh backup DB</button>
@@ -129,6 +145,8 @@ html[data-theme=light] footer{color:#43536c}
     <button id="reportBtn">Laporan harian</button>
     <button id="summonIncomplete">Summon semua belum lengkap</button>
     <button id="themeBtn">Mode terang/gelap</button>
+    <button id="rxSettingsBtn" style="display:none">Ambang RX</button>
+    <button id="updateBtn" style="display:none">Update</button>
     <button id="usersBtn" style="display:none">Pengguna</button>
     <span class="chip" id="meChip" style="display:none"></span>
     <button id="logout" title="Keluar dari sesi panel">Keluar</button>
@@ -163,6 +181,12 @@ html[data-theme=light] footer{color:#43536c}
 </main>
 <footer><em>Created by Cyber004</em></footer>
 </div>
+<div class="overlay" id="overlay"></div>
+<div class="confirm" id="confirmBox" role="dialog" aria-modal="true"><div class="confirm-card">
+<h2 id="confirmTitle">Konfirmasi</h2><p id="confirmText"></p>
+<input type="text" id="confirmInput" style="display:none" autocomplete="off">
+<div class="confirm-actions"><button id="confirmCancel">Batal</button>
+<button class="primary" id="confirmOk">Ya, lanjutkan</button></div></div></div>
 <script>
 // Masuk dengan username + password; sesi cookie HttpOnly dari server.
 // Token API hanya untuk Billing, tidak diminta ke manusia.
@@ -213,6 +237,8 @@ function applyRole(){
   const admin = me && me.role === 'admin';
   const viewer = me && me.role === 'viewer';
   document.getElementById('usersBtn').style.display = admin ? '' : 'none';
+  document.getElementById('rxSettingsBtn').style.display = admin ? '' : 'none';
+  document.getElementById('updateBtn').style.display = admin ? '' : 'none';
   document.getElementById('exportCsv').style.display = admin ? '' : 'none';
   document.getElementById('backupDb').style.display = admin ? '' : 'none';
   document.getElementById('summonIncomplete').style.display = viewer ? 'none' : '';
@@ -326,6 +352,36 @@ async function api(path, opts){
   return r.json();
 }
 const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let confirmResolve=null;
+function askConfirm(text,opts){opts=opts||{};
+ document.getElementById('confirmTitle').textContent=opts.title||'Konfirmasi';
+ document.getElementById('confirmText').textContent=text;
+ const input=document.getElementById('confirmInput');
+ input.style.display=opts.input?'':'none';input.type=opts.password?'password':'text';
+ input.value=opts.value||'';input.placeholder=opts.placeholder||'';
+ document.getElementById('confirmOk').textContent=opts.ok||'Ya, lanjutkan';
+ document.getElementById('confirmBox').classList.add('show');
+ setTimeout(()=>(opts.input?input:document.getElementById('confirmOk')).focus(),50);
+ return new Promise(r=>{confirmResolve=r;});}
+function closeConfirm(v){document.getElementById('confirmBox').classList.remove('show');
+ const r=confirmResolve;confirmResolve=null;if(r)r(v);}
+document.getElementById('confirmCancel').addEventListener('click',()=>closeConfirm(null));
+document.getElementById('confirmOk').addEventListener('click',()=>{
+ const i=document.getElementById('confirmInput');
+ closeConfirm(i.style.display==='none'?true:i.value);});
+document.getElementById('confirmInput').addEventListener('keydown',e=>{
+ if(e.key==='Enter')document.getElementById('confirmOk').click();});
+function openSheet(el){document.querySelectorAll('.detail.sheet').forEach(x=>{
+  if(x!==el){x.style.display='none';x.classList.remove('sheet');}});
+ el.classList.add('sheet');el.style.display='block';
+ document.getElementById('overlay').classList.add('show');
+ if(!el.querySelector('.close-x')){const b=document.createElement('button');
+  b.className='close-x';b.textContent='Tutup ✕';b.addEventListener('click',closeSheets);el.prepend(b);}
+ el.scrollTop=0;}
+function closeSheets(){ openDetailSerial = null;document.querySelectorAll('.detail.sheet').forEach(x=>{
+  x.style.display='none';x.classList.remove('sheet');});
+ document.getElementById('overlay').classList.remove('show');}
+document.getElementById('overlay').addEventListener('click',closeSheets);
 const fmtTime = t => t ? new Date(t*1000).toLocaleString('id-ID') : '-';
 // Redaman/RX dalam dB, koma desimal Indonesia, hijau baik / kuning
 // waspada (<= -25) / merah kritis (<= -28).
@@ -360,23 +416,26 @@ function applyFilterSort(devices){
 async function download(path, filename){
   const r = await fetchWithAuth(path, {});
   if(!r.ok) throw new Error('HTTP ' + r.status);
-  const url = URL.createObjectURL(await r.blob());
-  const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
-  URL.revokeObjectURL(url);
+  const blob = await r.blob();
+  if(!blob.size) throw new Error('file kosong dari server');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = filename;
+  a.style.display='none'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  alert('Unduhan ' + filename + ' dimulai (' + Math.round(blob.size/1024) + ' KB).');
 }
 let loadRunning = false, loadAgain = false;
 async function load(){
   if(loadRunning){ loadAgain = true; return; }
   loadRunning = true;
   try{
-    const [stats, devices] = await Promise.all([
-      api('/api/stats'),
-      api('/api/devices?q=' + encodeURIComponent(document.getElementById('q').value.trim()))
-    ]);
+    const dash = await api('/api/dashboard?q=' + encodeURIComponent(document.getElementById('q').value.trim()));
+    const stats = dash.stats, devices = dash.devices;
     document.getElementById('stats').innerHTML =
       `<span class="chip">Total <b>${stats.total}</b></span>
        <span class="chip">Online <b>${stats.online}</b></span>
        <span class="chip">Offline <b>${stats.offline}</b></span>
+       <span class="chip">Terlihat 24 jam <b>${stats.seen_24h ?? '-'}</b></span>
        <span class="chip bad">RX kritis <b>${stats.rx_critical}</b></span>
        <span class="chip">Perhatian RX ≤ -27 dB <b>${stats.rx_attention ?? 0}</b></span>`;
     const banner = document.getElementById('clusterBanner');
@@ -406,10 +465,12 @@ async function load(){
     if(loadAgain){ loadAgain = false; load(); }
   }
 }
+let openDetailSerial = null;
 async function showDetail(serial){
+  openDetailSerial = serial;
   const d = await api('/api/devices/' + encodeURIComponent(serial));
   const el = document.getElementById('detail');
-  el.style.display = 'block';
+  openSheet(el);
   const kv = (k,v) => `<div class="kv"><span>${k}</span><b>${esc(v ?? '-')}</b></div>`;
   const kvHtml = (k,v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
   el.innerHTML = `<h2>${esc(d.name || d.product_class)} <span class="muted">${esc(d.serial)}</span></h2>
@@ -426,6 +487,7 @@ async function showDetail(serial){
       ${kv('MAC', d.mac_address)}${kv('VLAN', d.vlan_id)}${kv('Mode PON', d.pon_mode)}
       ${kv('Total device WiFi terhubung', d.wifi_clients_total)}
     </div>
+    ${(d.ssids_other||[]).length ? '<div class="muted">SSID lain: ' + d.ssids_other.map(x=>esc(x.label)+': <b>'+esc(x.ssid)+'</b> ('+x.clients+' device)').join(' · ') + '</div>' : ''}
     ${(d.connected_devices||[]).length ? `<div class="muted">Perangkat terhubung (jalur AssociatedDevice/Hosts, belum terbukti di modem asli):</div>
     <table><thead><tr><th>Hostname</th><th>MAC</th><th>IP</th><th>Terhubung lewat</th><th>Sinyal WiFi</th></tr></thead><tbody>
     ${d.connected_devices.map(c=>`<tr><td>${esc(c.hostname||'-')}</td><td>${esc(c.mac||'-')}</td><td>${esc(c.ip||'-')}</td><td>${c.ssid?esc(c.ssid_label||'')+' · '+esc(c.ssid):esc(c.interface||'LAN')}</td><td>${esc(c.signal||'-')}</td></tr>`).join('')}
@@ -446,14 +508,15 @@ async function showDetail(serial){
     </div>
     <div class="actions">
       <button class="primary" onclick="task('${esc(d.serial)}','summon')">Summon / refresh</button>
-      <button class="danger" onclick="if(confirm('Reboot modem ${esc(d.serial)} sekarang? Pelanggan akan terputus sebentar.')) task('${esc(d.serial)}','reboot')">Reboot modem</button>
+      <button class="danger" onclick="confirmReboot('${esc(d.serial)}')">Reboot modem</button>
     </div>
+    <h3>Riwayat inform terakhir</h3>
+    ${(d.inform_history||[]).length ? d.inform_history.map(x=>'<div class="muted">'+fmtTime(x.created_at)+' · '+esc(x.event||'-')+' · '+esc(x.remote_ip)+'</div>').join('') : '<p class="muted">Belum ada catatan inform (fitur log baru).</p>'}
     <h3>Riwayat tugas modem ini</h3>
     ${(d.tasks||[]).length ? `<table><thead><tr><th>#</th><th>Tugas</th><th>Status</th><th>Oleh</th><th>Dibuat</th><th>Selesai</th><th>Hasil</th></tr></thead><tbody>
       ${d.tasks.map(t=>`<tr><td>${t.id}</td><td>${esc(t.kind)}</td><td>${esc(t.status)}</td><td>${esc(t.created_by)}</td><td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.finished_at)}</td><td>${esc(t.result||'-')}</td></tr>`).join('')}
       </tbody></table>` : '<p class="muted">Belum ada tugas untuk modem ini.</p>'}
     <p class="muted">Tugas dikirim saat modem membuka sesi CWMP berikutnya (inform berkala atau connection request).</p>`;
-  el.scrollIntoView({behavior:'smooth'});
 }
 async function task(serial, kind, extra){
   const body = Object.assign({kind}, extra||{});
@@ -461,16 +524,19 @@ async function task(serial, kind, extra){
   alert('Tugas #' + r.task_id + ' (' + kind + ') diantrekan, dieksekusi pada sesi modem berikutnya.');
   load();
 }
-function setSsid(serial, idx, label){
-  const v = prompt('Nama SSID baru untuk ' + (label||'SSID') + ':');
-  if(v && confirm('Ganti nama SSID ' + (label||'') + ' menjadi "' + v + '"?'))
-    task(serial,'set_ssid',{ssid:v, wlan_index:idx});
-}
-function setWifiPass(serial, idx, label){
-  const v = prompt('Sandi WiFi baru untuk ' + (label||'SSID') + ' (min. 8 karakter):');
-  if(v && confirm('Ganti sandi WiFi ' + (label||'') + '? Device pelanggan harus login ulang.'))
-    task(serial,'set_wifi_password',{password:v, wlan_index:idx});
-}
+async function confirmReboot(serial){
+  if(await askConfirm('Reboot modem '+serial+' sekarang? Pelanggan akan terputus sebentar.',
+      {title:'Reboot modem',ok:'Ya, reboot'})) task(serial,'reboot');}
+async function setSsid(serial, idx, label){
+  const v = await askConfirm('Nama SSID baru untuk '+(label||'SSID')+':',
+    {title:'Ganti nama SSID',input:true,ok:'Simpan SSID'});
+  if(v) task(serial,'set_ssid',{ssid:v, wlan_index:idx});}
+async function setWifiPass(serial, idx, label){
+  const v = await askConfirm('Sandi WiFi baru untuk '+(label||'SSID')+
+    ' (min. 8 karakter). Device pelanggan harus login ulang.',
+    {title:'Ganti sandi WiFi',input:true,password:true,ok:'Simpan sandi'});
+  if(v && v.length>=8) task(serial,'set_wifi_password',{password:v, wlan_index:idx});
+  else if(v) alert('Sandi minimal 8 karakter.');}
 function rxGraph(hist){
   if(hist.length < 2) return '<p class="muted">Sampel RX belum cukup untuk grafik (terkumpul tiap summon/inform detail).</p>';
   const vals = hist.map(h=>h.rx_power);
@@ -497,14 +563,13 @@ async function saveMeta(serial){
 }
 async function showHistory(){
   const el = document.getElementById('history');
-  const tasks = await api('/api/tasks?limit=100');
-  el.style.display = 'block';
-  el.innerHTML = '<h2>Riwayat tugas semua modem</h2>' + (tasks.length
+  const tasks = await api('/api/tasks?limit=30');
+  openSheet(el);
+  el.innerHTML = '<h2>Riwayat tugas semua modem</h2><div class="muted">30 tugas terbaru</div>' + (tasks.length
     ? `<table><thead><tr><th>#</th><th>Modem</th><th>Tugas</th><th>Status</th><th>Oleh</th><th>Dibuat</th><th>Selesai</th></tr></thead><tbody>
        ${tasks.map(t=>`<tr><td>${t.id}</td><td>${esc(t.name||t.product_class||t.serial)}<div class="muted">${esc(t.serial)}</div></td><td>${esc(t.kind)}</td><td>${esc(t.status)}</td><td>${esc(t.created_by)}</td><td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.finished_at)}</td></tr>`).join('')}
        </tbody></table>`
     : '<p class="muted">Belum ada tugas.</p>');
-  el.scrollIntoView({behavior:'smooth'});
 }
 let timer;
 document.getElementById('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 250); });
@@ -519,8 +584,8 @@ document.querySelectorAll('#filters [data-filter]').forEach(b =>
 document.getElementById('sort').addEventListener('change', load);
 document.getElementById('exportCsv').addEventListener('click', () =>
   download('/api/export.csv','acs-gobesnet-modem.csv').catch(e=>alert('Export gagal: '+e.message)));
-document.getElementById('backupDb').addEventListener('click', () => {
-  if(confirm('Unduh backup database ACS sekarang?'))
+document.getElementById('backupDb').addEventListener('click', async () => {
+  if(await askConfirm('Unduh backup database ACS sekarang?',{title:'Backup database',ok:'Unduh'}))
     download('/api/backup.db','gobesnet-acs-backup.db').catch(e=>alert('Backup gagal: '+e.message));
 });
 document.getElementById('themeBtn').addEventListener('click', () => {
@@ -529,7 +594,7 @@ document.getElementById('themeBtn').addEventListener('click', () => {
   localStorage.setItem('acs_theme', next);
 });
 document.getElementById('summonIncomplete').addEventListener('click', async () => {
-  if(!confirm('Summon semua modem yang datanya belum lengkap?')) return;
+  if(!await askConfirm('Summon semua modem yang datanya belum lengkap?',{title:'Summon massal',ok:'Ya, summon'})) return;
   const r = await api('/api/summon-incomplete', {method:'POST', body:'{}'});
   alert(r.queued + ' modem belum lengkap diantrekan summon, dieksekusi pada sesi modem berikutnya.');
   load();
@@ -537,22 +602,20 @@ document.getElementById('summonIncomplete').addEventListener('click', async () =
 document.getElementById('firmwareBtn').addEventListener('click', async () => {
   const rows = await api('/api/firmware-summary');
   const el = document.getElementById('firmware');
-  el.style.display = 'block';
+  openSheet(el);
   el.innerHTML = '<h2>Ringkasan firmware per model</h2>' + (rows.length
     ? `<table><thead><tr><th>Model</th><th>Firmware</th><th>Jumlah modem</th></tr></thead><tbody>
        ${rows.map(r=>`<tr><td>${esc(r.product_class)}</td><td>${esc(r.firmware)}</td><td>${r.count}</td></tr>`).join('')}
        </tbody></table>` : '<p class="muted">Belum ada modem.</p>');
-  el.scrollIntoView({behavior:'smooth'});
 });
 document.getElementById('areaBtn').addEventListener('click', async () => {
   const rows = await api('/api/area-summary');
   const el = document.getElementById('report');
-  el.style.display = 'block';
+  openSheet(el);
   el.innerHTML = '<h2>Ringkasan per area/tag</h2>' + (rows.length
     ? `<table><thead><tr><th>Area/tag</th><th>Total</th><th>Online</th><th>Offline</th><th>RX kritis</th></tr></thead><tbody>
        ${rows.map(r=>`<tr><td>${esc(r.tag)}</td><td>${r.total}</td><td>${r.online}</td><td>${r.offline}</td><td>${r.rx_critical}</td></tr>`).join('')}
        </tbody></table>` : '<p class="muted">Belum ada modem.</p>');
-  el.scrollIntoView({behavior:'smooth'});
 });
 document.getElementById('reportBtn').addEventListener('click', async () => {
   const r = await api('/api/daily-report');
@@ -560,14 +623,13 @@ document.getElementById('reportBtn').addEventListener('click', async () => {
   el.style.display = 'block';
   const list = (title, arr) => '<h3>' + title + ' (' + arr.length + ')</h3>' + (arr.length
     ? `<table><thead><tr><th>Modem</th><th>Area</th><th>RX</th><th>Terakhir inform</th></tr></thead><tbody>
-       ${arr.map(d=>`<tr><td>${esc(d.name||d.product_class)}<div class="muted">${esc(d.serial)}</div></td><td>${esc(d.tag||'-')}</td><td>${fmtRx(d.rx_power)}</td><td>${fmtTime(d.last_inform)}</td></tr>`).join('')}
+       ${arr.slice(0,20).map(d=>`<tr><td>${esc(d.name||d.product_class)}<div class="muted">${esc(d.serial)}</div></td><td>${esc(d.tag||'-')}</td><td>${fmtRx(d.rx_power)}</td><td>${fmtTime(d.last_inform)}</td></tr>`).join('')}
        </tbody></table>` : '<p class="muted">Tidak ada.</p>');
   el.innerHTML = '<h2>Laporan harian</h2><div class="muted">Dibuat ' + fmtTime(r.generated_at) +
     ' · total ' + r.stats.total + ' · online ' + r.stats.online + ' · offline ' + r.stats.offline + '</div>' +
     list('Offline lama (≥ 1 jam)', r.offline_lama) +
     list('RX kritis', r.rx_kritis) +
     list('Modem baru 24 jam', r.modem_baru_24jam);
-  el.scrollIntoView({behavior:'smooth'});
 });
 document.getElementById('historyBtn').addEventListener('click', () =>
   showHistory().catch(e=>alert('Riwayat gagal dimuat: '+e.message)));
@@ -576,7 +638,7 @@ document.getElementById('historyBtn').addEventListener('click', () =>
 async function showUsers(){
   const el = document.getElementById('users');
   const users = await api('/api/users');
-  el.style.display = 'block';
+  openSheet(el);
   el.innerHTML = `<h2>Pengguna panel</h2>
   <div class="muted">Admin: semua. Teknisi: lihat, summon, reboot, ganti SSID/sandi WiFi
   (tanpa pengguna, backup, export, kredensial PPPoE). Viewer: hanya lihat.
@@ -606,7 +668,6 @@ async function showUsers(){
     <div><label>Area/tag (opsional)</label><input type="text" id="newAreas" placeholder="mis. RT015"></div>
   </div>
   <button class="primary" onclick="addUser()">Tambah pengguna</button>`;
-  el.scrollIntoView({behavior:'smooth'});
 }
 async function addUser(){
   const username = document.getElementById('newUser').value.trim();
@@ -628,7 +689,7 @@ async function saveUser(username){
   showUsers();
 }
 async function resetUser(username){
-  const password = prompt('Password baru untuk ' + username + ' (min. 8 karakter). Ia wajib ganti saat login berikutnya:');
+  const password = await askConfirm('Password baru untuk ' + username + ' (min. 8 karakter). Ia wajib ganti saat login berikutnya:',{title:'Reset password',input:true,password:true,ok:'Reset'});
   if(!password) return;
   if(password.length < 8){ alert('Password minimal 8 karakter.'); return; }
   await api('/api/users/' + encodeURIComponent(username) + '/reset-password',
@@ -637,10 +698,30 @@ async function resetUser(username){
   showUsers();
 }
 async function deleteUser(username){
-  if(!confirm('Hapus pengguna ' + username + '? Sesi loginnya langsung berakhir.')) return;
+  if(!await askConfirm('Hapus pengguna ' + username + '? Sesi loginnya langsung berakhir.',{title:'Hapus pengguna',ok:'Ya, hapus'})) return;
   await api('/api/users/' + encodeURIComponent(username), {method:'DELETE'});
   showUsers();
 }
+document.getElementById('updateBtn').addEventListener('click', async () => {
+  const ok = await askConfirm('Update ACS dari GitHub sekarang? Arsip diverifikasi SHA256, binary & database dibackup dulu, rollback otomatis bila health gagal. Panel terputus sesaat saat restart.', {title:'Update satu klik', ok:'Update sekarang'});
+  if (!ok) return;
+  try { const r = await api('/api/update', {method:'POST'}); alert(r.message || 'Update dimulai.'); }
+  catch (e) { alert('Gagal memulai update: ' + e.message); }
+});
+document.getElementById('rxSettingsBtn').addEventListener('click', async () => {
+  const cur = await api('/api/settings');
+  const att = await askConfirm('Ambang Perhatian RX dalam dB (mis. -27):',
+    {title:'Ambang RX', input:true, value:String(cur.rx_attention_db), ok:'Lanjut'});
+  if(att === null) return;
+  const crit = await askConfirm('Ambang RX Kritis dalam dB (mis. -28):',
+    {title:'Ambang RX', input:true, value:String(cur.rx_critical_db), ok:'Simpan'});
+  if(crit === null) return;
+  await api('/api/settings', {method:'PATCH', body: JSON.stringify({
+    rx_attention_db: parseFloat(att.replace(',','.')),
+    rx_critical_db: parseFloat(crit.replace(',','.'))})});
+  alert('Ambang RX tersimpan.');
+  load();
+});
 document.getElementById('usersBtn').addEventListener('click', () =>
   showUsers().catch(e=>alert('Pengguna gagal dimuat: '+e.message)));
 document.getElementById('logout').addEventListener('click', async () => {
@@ -649,7 +730,7 @@ document.getElementById('logout').addEventListener('click', async () => {
   document.getElementById('stats').innerHTML = '';
   document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Sudah keluar.</td></tr>';
   document.getElementById('detail').style.display = 'none';
-  document.getElementById('users').style.display = 'none';
+  document.getElementById('users').style.display = 'none'; closeSheets();
   showLogin('Sudah keluar. Masuk lagi untuk melanjutkan.');
 });
 (async () => {
@@ -662,7 +743,16 @@ document.getElementById('logout').addEventListener('click', async () => {
   else { hideLogin(); setPanelVisible(true); }
   load();
 })();
-setInterval(load, 30000);
+setInterval(async () => {
+  await load();
+  // Detail terbuka ikut refresh: status Online/Offline tidak boleh basi
+  // (bukti live Gobes Cell inform lagi tapi detail masih Offline lama).
+  const el = document.getElementById('detail');
+  const editing = el.contains(document.activeElement) &&
+    ['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName);
+  if(openDetailSerial && el.classList.contains('sheet') && !editing)
+    showDetail(openDetailSerial).catch(()=>{});
+}, 30000);
 </script>
 </body>
 </html>

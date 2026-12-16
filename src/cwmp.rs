@@ -6,6 +6,7 @@
 pub enum CwmpMessage {
     Inform(Inform),
     GetParameterValuesResponse(Vec<(String, String)>),
+    GetParameterNamesResponse(Vec<String>),
     SetParameterValuesResponse { status: String },
     RebootResponse,
     FactoryResetResponse,
@@ -157,6 +158,10 @@ pub fn parse_message(body: &str) -> CwmpMessage {
         };
         return CwmpMessage::Inform(inform);
     }
+    if find_open_tag(trimmed, "GetParameterNamesResponse").is_some() {
+        return CwmpMessage::GetParameterNamesResponse(
+            name_value_pairs(trimmed).into_iter().map(|(n, _)| n).collect());
+    }
     if find_open_tag(trimmed, "GetParameterValuesResponse").is_some() {
         return CwmpMessage::GetParameterValuesResponse(name_value_pairs(trimmed));
     }
@@ -232,6 +237,12 @@ pub fn get_parameter_values(id: &str, paths: &[String]) -> String {
             names
         ),
     )
+}
+
+pub fn get_parameter_names(id: &str, path: &str, next_level: bool) -> String {
+    envelope(id, &format!(
+        "<cwmp:GetParameterNames><ParameterPath>{}</ParameterPath><NextLevel>{}</NextLevel></cwmp:GetParameterNames>",
+        xml_escape(path), if next_level { 1 } else { 0 }))
 }
 
 pub fn set_parameter_values(id: &str, pairs: &[(String, String)]) -> String {
@@ -331,6 +342,11 @@ mod tests {
         assert!(g.contains("xsd:string[2]"));
         assert!(inform_response("9").contains("MaxEnvelopes"));
         assert!(reboot("10").contains("cwmp:Reboot"));
+        let d = get_parameter_names("11", "InternetGatewayDevice.WANDevice.1.", true);
+        assert!(d.contains("cwmp:GetParameterNames") && d.contains("<NextLevel>1</NextLevel>"));
+        let r = "<cwmp:GetParameterNamesResponse><ParameterList><ParameterInfoStruct><Name>InternetGatewayDevice.WANDevice.1.X_PON.</Name><Writable>0</Writable></ParameterInfoStruct></ParameterList></cwmp:GetParameterNamesResponse>";
+        assert_eq!(parse_message(r), CwmpMessage::GetParameterNamesResponse(
+            vec!["InternetGatewayDevice.WANDevice.1.X_PON.".into()]));
     }
 
     #[test]

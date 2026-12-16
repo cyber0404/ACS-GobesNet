@@ -117,11 +117,30 @@ impl Db {
              );
              CREATE INDEX IF NOT EXISTS idx_rx_history_serial_time
                 ON rx_history(serial, created_at);
+             CREATE TABLE IF NOT EXISTS inform_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                serial TEXT NOT NULL,
+                event TEXT NOT NULL DEFAULT '',
+                remote_ip TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_inform_serial_time
+                ON inform_log(serial, created_at);
+             CREATE TABLE IF NOT EXISTS param_names (
+                serial TEXT NOT NULL,
+                name TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (serial, name)
+             );
              CREATE TABLE IF NOT EXISTS notifications (
                 serial TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 last_sent INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (serial, kind)
+             );
+             CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT ''
              );
              CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,6 +170,7 @@ impl Db {
             ("vlan_id", "TEXT"), ("pon_mode", "TEXT"),
             ("access_type", "TEXT"), ("pppoe_uptime_sec", "INTEGER"),
             ("pppoe_previous", "TEXT"), ("pppoe_changed_at", "INTEGER"),
+            ("cr_username", "TEXT"), ("cr_password", "TEXT"),
         ] {
             let exists: bool = conn.query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1",
@@ -189,6 +209,13 @@ impl Db {
         if !has_ssid {
             let _ = conn.execute(
                 "ALTER TABLE wifi_associations ADD COLUMN ssid TEXT NOT NULL DEFAULT ''", []);
+        }
+        let has_band: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('wifi_associations') WHERE name='band'",
+            [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+        if !has_band {
+            let _ = conn.execute(
+                "ALTER TABLE wifi_associations ADD COLUMN band TEXT NOT NULL DEFAULT ''", []);
         }
         Ok(Db(Mutex::new(conn)))
     }
@@ -230,6 +257,34 @@ impl Db {
         )?;
         apply_params_tx(&tx, serial, params_list, profile, now)?;
         tx.commit()
+    }
+
+    /// Catat Inform apa pun yang terjadi sesudahnya (tugas fault/pending
+    /// tidak boleh menghapus bukti modem pernah inform). Sekalian pastikan
+    /// last_inform terbarui walau upsert parameter gagal.
+    pub fn record_inform(&self, serial: &str, product_class: &str,
+                         events: &[String], remote_ip: &str) {
+        let now = now_unix();
+        if let Ok(conn) = self.0.lock() {
+            let _ = conn.execute(
+                "INSERT INTO devices(serial,product_class,last_inform,last_event,remote_ip,created_at,updated_at)
+                 VALUES(?1,?2,?3,?4,?5,?3,?3)
+                 ON CONFLICT(serial) DO UPDATE SET last_inform=excluded.last_inform,
+                   last_event=excluded.last_event, remote_ip=excluded.remote_ip,
+                   updated_at=excluded.updated_at",
+                params![serial, product_class, now, events.join(","), remote_ip]);
+            let _ = conn.execute(
+                "INSERT INTO inform_log(serial,event,remote_ip,created_at) VALUES(?1,?2,?3,?4)",
+                params![serial, events.join(","), remote_ip, now]);
+            let _ = conn.execute(
+                "DELETE FROM inform_log WHERE created_at < ?1", params![now - 7*86400]);
+        }
+    }
+
+    pub fn inform_count_24h(&self) -> i64 {
+        let conn = self.0.lock().unwrap();
+        conn.query_row("SELECT COUNT(DISTINCT serial) FROM inform_log WHERE created_at>=?1",
+            params![now_unix()-86400], |r| r.get(0)).unwrap_or(0)
     }
 
     pub fn apply_params(
@@ -311,28 +366,34 @@ impl Db {
         if !detail_empty {
             return false;
         }
-        {
+        let (open, recent_done, rx_missing) = {
             let conn = self.0.lock().unwrap();
             let open: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status IN ('pending','sent')",
                 params![serial], |r| r.get(0)).unwrap_or(0);
-            if open > 0 {
-                return false;
-            }
-            // Jeda 1 jam hanya sesudah summon SELESAI tapi detail tetap
-            // kosong. Summon yang fault tidak menahan percobaan berikutnya:
-            // jalur ditolak sudah dipelajari dan dibuang.
             let recent_done: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status='done' AND finished_at >= ?2",
                 params![serial, now - 3600], |r| r.get(0)).unwrap_or(0);
-            if recent_done > 0 {
-                return false;
-            }
+            let rx_missing: bool = conn.query_row(
+                "SELECT rx_power IS NULL FROM devices WHERE serial=?1",
+                params![serial], |r| r.get::<_, bool>(0)).unwrap_or(true);
+            (open, recent_done, rx_missing)
+        };
+        let mut made = 0;
+        if open == 0 && recent_done == 0 {
+            let profile = crate::vendor::profile_for(&pc, &mf);
+            made += self.create_summon_groups(serial, profile, &pc, include_optical, "acs-auto");
         }
-        let profile = crate::vendor::profile_for(&pc, &mf);
-        self.create_summon_groups(serial, profile, &pc, include_optical, "acs-auto") > 0
+        // RX belum terbaca: temukan jalur optik asli modem lewat
+        // GetParameterNames (segmen vendor tiap model beda dan kamus lama
+        // hanya wildcard). Anti-dobel + jeda 1 jam sesudah discovery selesai.
+        if include_optical && rx_missing {
+            made += self.ensure_discover(serial, "InternetGatewayDevice.WANDevice.1.");
+            made += self.ensure_discover(serial, "InternetGatewayDevice.LANDevice.1.WLANConfiguration.");
+        }
+        made > 0
     }
 
     /// Kunci profil per model untuk pembelajaran jalur ditolak.
@@ -380,9 +441,40 @@ impl Db {
         let key = Self::profile_key(profile.name, product_class);
         let rejected = self.rejected_paths_for(serial, &key);
         let mut made = 0i64;
+        // Indeks WLAN hasil discovery: hanya minta indeks yang ada,
+        // hindari fault 9005 beruntun indeks kosong menghabiskan sesi.
+        let wlan_indices: std::collections::HashSet<i64> = {
+            let conn = self.0.lock().unwrap();
+            let mut out = std::collections::HashSet::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT name FROM param_names WHERE serial=?1 AND name LIKE '%WLANConfiguration.%'") {
+                if let Ok(rows) = stmt.query_map(params![serial], |r| r.get::<_,String>(0)) {
+                    for n in rows.flatten() {
+                        let seg: Vec<&str> = n.split('.').collect();
+                        for w in seg.windows(2) {
+                            if w[0]=="WLANConfiguration" {
+                                if let Ok(i)=w[1].parse::<i64>() { out.insert(i); }
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
         for (group, paths) in profile.summon_groups(include_optical) {
             let paths: Vec<String> = paths.into_iter()
-                .filter(|x| !rejected.contains(x)).collect();
+                .filter(|x| !rejected.contains(x))
+                .filter(|x| {
+                    if wlan_indices.is_empty() { return true; }
+                    let seg: Vec<&str> = x.split('.').collect();
+                    for w in seg.windows(2) {
+                        if w[0]=="WLANConfiguration" {
+                            return w[1].parse::<i64>()
+                                .map(|i| wlan_indices.contains(&i)).unwrap_or(true);
+                        }
+                    }
+                    true
+                }).collect();
             if paths.is_empty() { continue; }
             let payload = json!({"kind": "summon", "group": group, "paths": paths,
                                  "auto": created_by == "acs-auto"});
@@ -418,6 +510,96 @@ impl Db {
             .map(|n| n > 0).unwrap_or(false)
     }
 
+    /// Antrekan GetParameterNames satu jalur parsial, anti-dobel dan
+    /// jeda 1 jam sesudah discovery jalur sama selesai/gagal.
+    pub fn ensure_discover(&self, serial: &str, path: &str) -> i64 {
+        let payload = json!({"path": path, "next_level": true});
+        let conn = self.0.lock().unwrap();
+        let open: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='discover'
+             AND status IN ('pending','sent') AND payload=?2",
+            params![serial, payload.to_string()], |r| r.get(0)).unwrap_or(0);
+        if open > 0 { return 0; }
+        let recent: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='discover'
+             AND payload=?2 AND finished_at >= ?3",
+            params![serial, payload.to_string(), now_unix() - 3600], |r| r.get(0)).unwrap_or(0);
+        if recent > 0 { return 0; }
+        conn.execute(
+            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,10)",
+            params![serial, payload.to_string(), now_unix()])
+            .map(|n| n as i64).unwrap_or(0)
+    }
+
+    pub fn wlan_indices(&self, serial: &str) -> std::collections::HashSet<i64> {
+        let conn = self.0.lock().unwrap();
+        let mut out = std::collections::HashSet::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT name FROM param_names WHERE serial=?1 AND name LIKE '%WLANConfiguration.%'") {
+            if let Ok(rows) = stmt.query_map(params![serial], |r| r.get::<_,String>(0)) {
+                for n in rows.flatten() {
+                    let seg: Vec<&str> = n.split('.').collect();
+                    for w in seg.windows(2) {
+                        if w[0]=="WLANConfiguration" {
+                            if let Ok(i)=w[1].parse::<i64>() { out.insert(i); }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn queue_discover(&self, serial: &str, path: &str) -> bool {
+        let payload = json!({"path": path, "next_level": true});
+        let conn = self.0.lock().unwrap();
+        let open: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='discover'
+             AND status IN ('pending','sent') AND payload=?2",
+            params![serial, payload.to_string()], |r| r.get(0)).unwrap_or(0);
+        if open > 0 { return false; }
+        conn.execute(
+            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,10)",
+            params![serial, payload.to_string(), now_unix()]).map(|n| n > 0).unwrap_or(false)
+    }
+
+    /// Simpan nama parameter hasil discovery; kembalikan jalur daun
+    /// optik/SSID yang layak langsung di-Get dan objek anak yang layak
+    /// di-discovery lebih dalam.
+    pub fn record_param_names(&self, serial: &str, names: &[String]) -> (Vec<String>, Vec<String>) {
+        let now = now_unix();
+        {
+            let conn = self.0.lock().unwrap();
+            for n in names {
+                let _ = conn.execute(
+                    "INSERT INTO param_names(serial,name,updated_at) VALUES(?1,?2,?3)
+                     ON CONFLICT(serial,name) DO UPDATE SET updated_at=excluded.updated_at",
+                    params![serial, n, now]);
+            }
+        }
+        let mut get_paths: Vec<String> = Vec::new();
+        let mut deeper: Vec<String> = Vec::new();
+        for n in names {
+            let last = n.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+            if matches!(last, "RXPower" | "RxPower" | "TXPower" | "TxPower"
+                        | "TransceiverTemperature" | "OpticalPower") {
+                get_paths.push(n.clone());
+            } else if n.ends_with('.') {
+                let seg = n.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+                let up = seg.to_ascii_uppercase();
+                if up.contains("PON") || up.contains("OPTIC") || up.starts_with("X_")
+                    || seg.parse::<i64>().is_ok() && n.contains("WLANConfiguration") {
+                    deeper.push(n.clone());
+                }
+            }
+        }
+        get_paths.sort(); get_paths.dedup();
+        deeper.sort(); deeper.dedup();
+        (get_paths, deeper)
+    }
+
     /// Tugas sent yang tidak dijawab modem pada sesi sebelumnya:
     /// antrekan ulang yang aman (summon/get/set idempoten). Reboot tidak
     /// diulang otomatis. Dipanggil saat Inform baru masuk.
@@ -425,7 +607,7 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let n = conn.execute(
             "UPDATE tasks SET status='pending', sent_at=NULL
-             WHERE serial=?1 AND status='sent' AND kind IN ('summon','get','set','set_ssid','set_wifi_password','set_pppoe')",
+             WHERE serial=?1 AND status='sent' AND kind IN ('summon','get','discover','set','set_ssid','set_wifi_password','set_pppoe')",
             params![serial]).unwrap_or(0);
         let _ = conn.execute(
             "UPDATE tasks SET status='failed', result='timeout: modem inform lagi tanpa menjawab reboot',
@@ -541,7 +723,7 @@ impl Db {
     pub fn delete_device(&self, serial: &str) -> bool {
         let conn = self.0.lock().unwrap();
         for table in ["device_params", "wifi_associations", "connected_devices",
-                      "rx_history", "tasks", "rejected_paths"] {
+                      "rx_history", "tasks", "rejected_paths", "param_names"] {
             let _ = conn.execute(
                 &format!("DELETE FROM {} WHERE serial=?1", table), params![serial]);
         }
@@ -691,6 +873,7 @@ impl Db {
         dev["wifi_associations"] = json!(assoc_out);
         let ssids = ssids_for(&conn, serial);
         dev["ssids"] = json!(ssids.clone());
+        dev["ssids_other"] = json!(ssids_other_for(&conn, serial));
         // Daftar per perangkat: struktur siap, jalur AssociatedDevice/Hosts
         // BELUM terbukti di modem asli (kamus lama hanya menghitung jumlah).
         let mut conn_out = Vec::new();
@@ -709,7 +892,9 @@ impl Db {
         // Sebut nama + label SSID asal tiap device terhubung.
         for c in conn_out.iter_mut() {
             if let Some(idx) = c["ssid_index"].as_i64() {
-                if let Some(s) = ssids.iter().find(|s| s["wlan_index"].as_i64() == Some(idx)) {
+                let all_ssids: Vec<Value> = ssids.iter().cloned()
+                    .chain(ssids_other_for(&conn, serial)).collect();
+                if let Some(s) = all_ssids.iter().find(|s| s["wlan_index"].as_i64() == Some(idx)) {
                     c["ssid"] = s["ssid"].clone();
                     c["ssid_label"] = s["label"].clone();
                 }
@@ -729,6 +914,16 @@ impl Db {
         }
         dev["rx_history"] = json!(rx_out);
         dev["connected_devices_proven"] = json!(false);
+        let mut inform_out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT event,remote_ip,created_at FROM inform_log WHERE serial=?1 ORDER BY id DESC LIMIT 20") {
+            if let Ok(rows) = stmt.query_map(params![serial], |r| {
+                Ok(json!({"event": r.get::<_,String>(0)?,
+                          "remote_ip": r.get::<_,String>(1)?,
+                          "created_at": r.get::<_,i64>(2)?}))
+            }) { inform_out = rows.flatten().collect(); }
+        }
+        dev["inform_history"] = json!(inform_out);
         dev["params"] = json!(params_out);
         dev["tasks"] = json!(tasks_out);
         Some(dev)
@@ -767,7 +962,40 @@ impl Db {
         ok
     }
 
+    pub fn rx_thresholds(&self) -> (f64, f64) {
+        let conn = self.0.lock().unwrap();
+        let get = |k: &str, d: f64| conn.query_row(
+            "SELECT value FROM settings WHERE key=?1", params![k],
+            |r| r.get::<_, String>(0)).ok()
+            .and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+        (get("rx_attention_db", -27.0), get("rx_critical_db", -28.0))
+    }
+
+    pub fn set_rx_thresholds(&self, attention: f64, critical: f64) -> bool {
+        if !(-40.0..=-10.0).contains(&attention) || !(-40.0..=-10.0).contains(&critical)
+            || critical > attention { return false; }
+        let conn = self.0.lock().unwrap();
+        for (k, v) in [("rx_attention_db", attention), ("rx_critical_db", critical)] {
+            let _ = conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![k, v.to_string()]);
+        }
+        true
+    }
+
+    pub fn connection_request(&self, serial: &str) -> Option<(String, String, String)> {
+        let conn = self.0.lock().unwrap();
+        conn.query_row(
+            "SELECT COALESCE(connection_request_url,''),COALESCE(cr_username,''),
+                    COALESCE(cr_password,'') FROM devices WHERE serial=?1",
+            params![serial], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .optional().ok().flatten()
+            .filter(|(url, _, _)| url.starts_with("http://"))
+    }
+
     pub fn stats(&self) -> Value {
+        let (rx_attention_db, rx_critical_db) = self.rx_thresholds();
         let conn = self.0.lock().unwrap();
         let total: i64 = conn
             .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
@@ -781,8 +1009,8 @@ impl Db {
             .unwrap_or(0);
         let rx_critical: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM devices WHERE rx_power IS NOT NULL AND rx_power <= -28",
-                [],
+                "SELECT COUNT(*) FROM devices WHERE rx_power IS NOT NULL AND rx_power <= ?1",
+                params![rx_critical_db],
                 |r| r.get(0),
             )
             .unwrap_or(0);
@@ -792,8 +1020,8 @@ impl Db {
             })
             .unwrap_or(0);
         let rx_attention: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM devices WHERE rx_power IS NOT NULL AND rx_power <= -27",
-            [], |r| r.get(0)).unwrap_or(0);
+            "SELECT COUNT(*) FROM devices WHERE rx_power IS NOT NULL AND rx_power <= ?1",
+            params![rx_attention_db], |r| r.get(0)).unwrap_or(0);
         // Offline bergerombol: >=5 modem offline yang terakhir informnya
         // berdekatan (rentang <=30 menit) -> dugaan gangguan area/OLT/listrik.
         let mut offline_times: Vec<i64> = Vec::new();
@@ -813,7 +1041,11 @@ impl Db {
         json!({"total": total, "online": online, "offline": total - online,
                "rx_critical": rx_critical, "rx_attention": rx_attention,
                "offline_cluster": if cluster >= 5 { cluster } else { 0 },
-               "tasks_open": pending})
+               "seen_24h": conn.query_row(
+                   "SELECT COUNT(*) FROM devices WHERE last_inform>=?1",
+                   params![now_unix()-86400], |r| r.get::<_,i64>(0)).unwrap_or(0),
+               "tasks_open": pending,
+               "rx_attention_db": rx_attention_db, "rx_critical_db": rx_critical_db})
     }
 
     /// Riwayat tugas global (semua modem): berhasil/gagal, siapa, kapan.
@@ -845,14 +1077,18 @@ impl Db {
     /// Salinan database utuh (VACUUM INTO berkas sementara) untuk unduhan
     /// backup dari panel. Token diperiksa pemanggil.
     pub fn backup_bytes(&self) -> Option<Vec<u8>> {
-        let path = format!("{}/gobesnet-acs-backup-{}.db",
-            std::env::temp_dir().display(), now_unix());
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos()).unwrap_or(0);
+        let path = format!("{}/gobesnet-acs-backup-{}-{}.db",
+            std::env::temp_dir().display(), std::process::id(), uniq);
         let _ = std::fs::remove_file(&path);
         {
             let conn = self.0.lock().unwrap();
             conn.execute("VACUUM INTO ?1", params![path]).ok()?;
         }
-        let bytes = std::fs::read(&path).ok();
+        let bytes = std::fs::read(&path).ok()
+            .filter(|b| b.starts_with(b"SQLite format 3\0"));
         let _ = std::fs::remove_file(&path);
         bytes
     }
@@ -1326,26 +1562,76 @@ impl Db {
 /// SSID terisi per modem, urut indeks WLAN, berlabel rumahan/voucher
 /// menurut urutan terisi (lihat vendor::SSID_LABELS) + jumlah device
 /// terhubung per SSID.
-fn ssids_for(conn: &Connection, serial: &str) -> Vec<Value> {
+fn ssid_rows(conn: &Connection, serial: &str) -> Vec<(i64, String, i64, String)> {
     let mut out = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT wlan_index,ssid,count FROM wifi_associations
-         WHERE serial=?1 AND ssid<>'' ORDER BY wlan_index",
+        "SELECT wlan_index,ssid,count,band FROM wifi_associations
+         WHERE serial=?1 ORDER BY wlan_index",
     ) {
         if let Ok(rows) = stmt.query_map(params![serial], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
         }) {
-            for (rank, row) in rows.flatten().enumerate() {
-                out.push(json!({
-                    "wlan_index": row.0,
-                    "ssid": row.1,
-                    "label": crate::vendor::ssid_label(rank),
-                    "clients": row.2,
-                }));
+            for row in rows.flatten() {
+                let name = row.1.trim().to_string();
+                // Saring SSID kosong/placeholder modem (".", "-").
+                if name.is_empty() || name == "." || name == "-" { continue; }
+                out.push((row.0, name, row.2, row.3));
             }
         }
     }
     out
+}
+
+/// Band satu SSID: laporan modem (band tersimpan) > petunjuk nama >
+/// pola indeks 8 SSID (1-4 = 2,4 GHz, 5-8 = 5 GHz).
+fn ssid_band(idx: i64, name: &str, stored: &str) -> &'static str {
+    if stored == "5" { return "5"; }
+    if stored == "2.4" { return "2.4"; }
+    if let Some(b) = crate::vendor::wifi_band(name) { return b; }
+    if idx >= 5 { "5" } else { "2.4" }
+}
+
+/// Maksimal 4 SSID utama Imam: per band urut indeks, pertama Rumahan,
+/// kedua Voucher. Sisanya masuk ssids_other (detail saja).
+fn classify_ssids(conn: &Connection, serial: &str) -> (Vec<Value>, Vec<Value>) {
+    let rows = ssid_rows(conn, serial);
+    let mut primary: Vec<Value> = Vec::new();
+    let mut other: Vec<Value> = Vec::new();
+    for band in ["2.4", "5"] {
+        let mut rank = 0usize;
+        for (idx, name, count, stored) in &rows {
+            if ssid_band(*idx, name, stored) != band { continue; }
+            let label = match (band, rank) {
+                ("2.4", 0) => "2,4 GHz Rumahan",
+                ("5", 0) => "5 GHz Rumahan",
+                ("2.4", 1) => "2,4 GHz Voucher",
+                ("5", 1) => "5 GHz Voucher",
+                _ => "",
+            };
+            let v = json!({"wlan_index": idx, "ssid": name,
+                           "label": if label.is_empty() {
+                               format!("SSID lain ({} GHz, indeks {})",
+                                       band.replace('.', ","), idx)
+                           } else { label.to_string() },
+                           "band": band, "clients": count});
+            if rank < 2 { primary.push(v); } else { other.push(v); }
+            rank += 1;
+        }
+    }
+    // Urutan tampil label Imam: 2,4 Rumahan, 5 Rumahan, 2,4 Voucher, 5 Voucher.
+    let order = ["2,4 GHz Rumahan", "5 GHz Rumahan", "2,4 GHz Voucher", "5 GHz Voucher"];
+    primary.sort_by_key(|v| order.iter()
+        .position(|l| *l == v["label"].as_str().unwrap_or("")).unwrap_or(9));
+    (primary, other)
+}
+
+fn ssids_for(conn: &Connection, serial: &str) -> Vec<Value> {
+    classify_ssids(conn, serial).0
+}
+
+fn ssids_other_for(conn: &Connection, serial: &str) -> Vec<Value> {
+    classify_ssids(conn, serial).1
 }
 
 pub fn is_secret_param(name: &str) -> bool {
@@ -1373,7 +1659,7 @@ fn apply_params_tx(
         // 2,4+5 GHz). Yang kosong tidak disimpan agar label urutan hanya
         // menghitung SSID yang benar-benar terisi.
         if let Some(idx) = crate::vendor::ssid_index(name) {
-            if !value.trim().is_empty() {
+            if !matches!(value.trim(), "" | "." | "-") {
                 tx.execute(
                     "INSERT INTO wifi_associations(serial,wlan_index,count,ssid,source,updated_at)
                      VALUES(?1,?2,0,?3,?4,?5)
@@ -1381,6 +1667,25 @@ fn apply_params_tx(
                        ssid=excluded.ssid, updated_at=excluded.updated_at",
                     params![serial, idx, value, name, now],
                 )?;
+            }
+        }
+        // Band per indeks WLAN dari laporan modem.
+        {
+            let seg: Vec<&str> = name.split('.').collect();
+            let last = seg.last().copied().unwrap_or("");
+            if matches!(last, "Standard" | "OperatingFrequencyBand") {
+                if let Some(idx) = seg.windows(2).find_map(|w| {
+                    if w[0] == "WLANConfiguration" { w[1].parse::<i64>().ok() } else { None }
+                }) {
+                    if let Some(band) = crate::vendor::wifi_band(value) {
+                        tx.execute(
+                            "INSERT INTO wifi_associations(serial,wlan_index,count,ssid,band,source,updated_at)
+                             VALUES(?1,?2,0,'',?3,?4,?5)
+                             ON CONFLICT(serial,wlan_index) DO UPDATE SET
+                               band=excluded.band, updated_at=excluded.updated_at",
+                            params![serial, idx, band, name, now])?;
+                    }
+                }
             }
         }
         // Jumlah asosiasi WiFi per SSID (kamus: TotalAssociations WLAN
@@ -1585,8 +1890,8 @@ mod tests {
                 (profile.ssid_24.into(), "GobesNet-Wifi".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations".into(), "3".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations".into(), "2".into()),
-                ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID".into(), "GobesNet-Wifi-5G".into()),
-                ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID".into(), "GobesNet-Voucher".into()),
+                ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID".into(), "GobesNet-Voucher".into()),
+                ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID".into(), "GobesNet-Wifi-5G".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.6.SSID".into(), "GobesNet-Voucher-5G".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.MACAddress".into(), "AA:BB:CC:DD:EE:01".into()),
                 ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.IPAddress".into(), "192.168.1.10".into()),
@@ -1642,7 +1947,12 @@ mod tests {
         ).unwrap();
         assert!(db.ensure_auto_summon("AZVGSIM001"), "summon pertama harus diantrekan");
         assert!(!db.ensure_auto_summon("AZVGSIM001"), "tidak boleh dobel saat masih terbuka");
-        let (id, kind, payload) = db.next_task("AZVGSIM001").unwrap();
+        // Discovery didahulukan; lewati sampai tugas summon pertama.
+        let (id, kind, payload) = loop {
+            let t = db.next_task("AZVGSIM001").unwrap();
+            if t.1 == "summon" { break t; }
+            db.finish_task(t.0, "done", "ok");
+        };
         assert_eq!(kind, "summon");
         assert_eq!(payload["auto"], true);
         assert!(payload["group"].is_string(), "summon harus per kelompok");

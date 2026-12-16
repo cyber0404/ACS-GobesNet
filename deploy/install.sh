@@ -68,6 +68,14 @@ log "backup pra-pasang: $pre"
 
 install -m 0755 "$SRC_DIR/gobesnet-acs" "$PREFIX/gobesnet-acs"
 install -m 0755 "$SRC_DIR/gobesnet-acs-backup.sh" "$PREFIX/gobesnet-acs-backup.sh"
+[ -f "$SRC_DIR/update.sh" ] && install -m 0755 -o root -g root "$SRC_DIR/update.sh" "$PREFIX/update.sh" || true
+# Update satu klik panel: pengguna service hanya boleh menjalankan
+# script update tetap ini sebagai root, tanpa argumen bebas.
+if command -v sudo >/dev/null 2>&1 && [ -f "$PREFIX/update.sh" ]; then
+  printf '%s ALL=(root) NOPASSWD: %s/update.sh\n' "$SERVICE_USER" "$PREFIX" > /etc/sudoers.d/gobesnet-acs-update
+  chmod 440 /etc/sudoers.d/gobesnet-acs-update
+  visudo -cf /etc/sudoers.d/gobesnet-acs-update >/dev/null 2>&1 || rm -f /etc/sudoers.d/gobesnet-acs-update
+fi
 install -m 0644 "$SRC_DIR/gobesnet-acs.service" /etc/systemd/system/gobesnet-acs.service
 install -m 0644 "$SRC_DIR/gobesnet-acs-backup.service" /etc/systemd/system/gobesnet-acs-backup.service
 install -m 0644 "$SRC_DIR/gobesnet-acs-backup.timer" /etc/systemd/system/gobesnet-acs-backup.timer

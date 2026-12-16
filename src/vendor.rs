@@ -262,6 +262,21 @@ pub fn ssid_label(rank: usize) -> String {
         .unwrap_or_else(|| format!("SSID {}", rank + 1))
 }
 
+/// Band WiFi dari nilai parameter modem: "5" / "2.4" / None.
+/// OperatingFrequencyBand TR-181 ("5GHz"/"2.4GHz"), Standard 802.11ac/ax
+/// pasti 5 GHz, nama SSID mengandung 5G/5GHz juga petunjuk.
+pub fn wifi_band(value: &str) -> Option<&'static str> {
+    let v = value.to_ascii_lowercase().replace(' ', "");
+    if v.contains("5ghz") || v.contains("5g") || v == "5" || v.contains("802.11ac")
+        || v.contains("802.11ax") || v.ends_with("ac") && v.contains("802") {
+        Some("5")
+    } else if v.contains("2.4") || v.contains("2,4") || v.contains("24ghz") || v == "2.4" {
+        Some("2.4")
+    } else {
+        None
+    }
+}
+
 /// Indeks SSID dari jalur nama SSID:
 /// InternetGatewayDevice.LANDevice.1.WLANConfiguration.{1..8}.SSID dan
 /// Device.WiFi.SSID.{1..8}.SSID (TR-181).
@@ -310,6 +325,10 @@ impl Profile {
                 self.uptime.into(), self.firmware.into(), self.serial.into(),
                 self.connection_request_url.into(),
                 "InternetGatewayDevice.DeviceInfo.AccessType".into(),
+                "InternetGatewayDevice.ManagementServer.PeriodicInformEnable".into(),
+                "InternetGatewayDevice.ManagementServer.PeriodicInformInterval".into(),
+                "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername".into(),
+                "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword".into(),
             ]),
             ("pppoe-wan", vec![
                 self.pppoe_username.into(), self.pppoe_status.into(),
@@ -319,6 +338,7 @@ impl Profile {
                 self.vlan_id.into(), self.pon_mode.into(),
             ]),
         ];
+        let mut optik_group = ("optik", Vec::new());
         if include_optical {
             // Kandidat optik: jalur utama profil + alternatif kamus.
             // Yang ditolak modem dibuang otomatis (anti-fault 9005),
@@ -331,21 +351,31 @@ impl Profile {
                 "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
                 "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
                 "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+                "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
+                "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
+                "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
             ] {
                 if !opt.iter().any(|x| x == alt) { opt.push(alt.into()); }
             }
-            groups.push(("optik", opt));
+            optik_group = ("optik", opt);
         }
         // 4 SSID Imam: semua indeks WLAN 1..8 dibaca; indeks yang tidak
         // ada di modem ditolak 9005 lalu dibuang, sisanya tetap terbaca.
-        groups.push(("ssid", (1..=8).map(|i| format!(
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i)).collect()));
+        let mut ssid_paths: Vec<String> = Vec::new();
+        for i in 1..=8 {
+            for leaf in ["SSID", "Standard", "OperatingFrequencyBand", "Enable"] {
+                ssid_paths.push(format!(
+                    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}", i, leaf));
+            }
+        }
+        groups.push(("ssid", ssid_paths));
         groups.push(("asosiasi", (1..=8).map(|i| format!(
             "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i)).collect()));
         let mut connected: Vec<String> = (1..=8).map(|i| format!(
             "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)).collect();
         connected.push("InternetGatewayDevice.LANDevice.1.Hosts.Host.".into());
         groups.push(("perangkat-terhubung", connected));
+        if include_optical { groups.push(optik_group); }
         // Buang duplikat dalam kelompok (mis. MAC utama = MAC PPPoE).
         for (_, paths) in &mut groups {
             let mut seen = std::collections::HashSet::new();
@@ -441,6 +471,12 @@ impl Profile {
         }
         if last == "ConnectionRequestURL" {
             return Some("connection_request_url");
+        }
+        if last == "ConnectionRequestUsername" {
+            return Some("cr_username");
+        }
+        if last == "ConnectionRequestPassword" {
+            return Some("cr_password");
         }
         None
     }

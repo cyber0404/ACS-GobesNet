@@ -199,7 +199,7 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 ```
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
-SHA256: `c201b8cca5db61069c4182a0cf1c32bb6118da4a4908e3dc32e12c89bb5f5bb9`.
+SHA256: `2de7b5ef857624920d37e416ce88d364531ab31f5071344b2a9ec0efef1a6dfb`.
 Arsip itu ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz` dan
 dipakai otomatis oleh `quick-install.sh` sesudah clone — lihat bagian
 [Cara Instal di STB](#-cara-instal-di-stb) di atas dan
@@ -238,3 +238,25 @@ modem berikutnya (maksimal ±10 menit; connection request instan belum
 ada). `ACS_NBI_NO_AUTH=1` membuka NBI tanpa autentikasi — berbahaya,
 hanya bila Billing lama memang begitu dan port 7557 dibatasi LAN
 tepercaya dengan firewall. Bawaan mati.
+
+## Pembaruan 2026-12-17
+
+- Discovery `GetParameterNames`: ACS menelusuri sendiri jalur optik/SSID
+  modem yang segmen vendornya tidak dikenal kamus, lalu membaca RX/TX/suhu
+  dari jalur yang modem laporkan. SSID dipetakan per band yang modem
+  laporkan (2,4/5 GHz), SSID kosong/`"."` disaring, tampil maksimal
+  4 label (Rumahan/Voucher) + SSID lain di detail.
+- Inform selalu dicatat dulu sebelum tugas apa pun (`inform_log` per
+  serial, tampil di detail), koreksi otomatis PeriodicInform 600 detik,
+  chip "Terlihat 24 jam".
+- Connection request instan ke modem (Digest/Basic dari kredensial CR
+  yang modem laporkan) untuk summon/reboot/ganti WiFi; gagal = tetap
+  antre sampai inform berikutnya.
+- Modal konfirmasi panel sendiri (reboot/ganti SSID/sandi/hapus pengguna),
+  detail terbuka ikut refresh 30 detik, panel Pengguna/Riwayat/Ringkasan
+  sebagai modal, mode terang terbaca, responsif jendela sempit/HP,
+  satu snapshot dashboard (angka sinkron), ambang RX bisa diatur admin.
+- Tombol **Update** khusus admin di panel: cek GitHub, verifikasi SHA256
+  arsip, backup binary+database, pasang, cek health, rollback otomatis
+  bila health gagal. Log di `/opt/gobesnet-acs/update.log`.
+- Binary aarch64 statis (static-pie): tidak menuntut versi glibc STB.

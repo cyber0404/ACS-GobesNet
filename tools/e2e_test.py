@@ -154,8 +154,8 @@ def main():
                   == {1: 3, 2: 1, 5: 2, 6: 4})
             check("4 SSID berlabel rumahan/voucher + device per SSID",
                   [(x["label"], x["clients"]) for x in detail.get("ssids", [])] == [
-                      ("2,4 GHz Rumahan", 3), ("5 GHz Rumahan", 1),
-                      ("2,4 GHz Voucher", 2), ("5 GHz Voucher", 4)],
+                      ("2,4 GHz Rumahan", 3), ("5 GHz Rumahan", 2),
+                      ("2,4 GHz Voucher", 1), ("5 GHz Voucher", 4)],
                   f"(dapat {detail.get('ssids')})")
             check("RX tampil dB koma desimal", dev.get("rx_display") == "-23,5 dB",
                   f"(dapat {dev.get('rx_display')})")
@@ -182,7 +182,7 @@ def main():
                   and "RX terburuk" in panel and "Export CSV" in panel
                   and "Unduh backup DB" in panel and "Riwayat tugas" in panel
                   and "pairing Billing" in panel
-                  and "setInterval(load, 30000)" in panel)
+                  and "openDetailSerial" in panel)
             auto = [t for t in detail.get("tasks", [])
                     if t["kind"] == "summon" and t["created_by"] == "acs-auto"]
             check("summon otomatis per kelompok selesai, tidak dobel tiap inform",
@@ -391,7 +391,28 @@ def main():
               f"(dapat {by_serial.get('ZTESIM00001')})")
         check("AZV RX terisi walau MACAddress LANHost ditolak 9005",
               by_serial.get("AZVSIM00001", {}).get("rx_power") == -22.0
-              and by_serial.get("AZVSIM00001", {}).get("mac_address") == "00:1E:10:AA:BB:CC")
+              and by_serial.get("AZVSIM00001", {}).get("mac_address") == "00:1E:10:AA:BB:CC",
+              f"(dapat {by_serial.get('AZVSIM00001')})")
+        out = sim_env("xp80", "XP80SIM0001")
+        status, devices = api("GET", "/api/devices")
+        xp = next((d for d in devices if d["serial"]=="XP80SIM0001"), {})
+        check("XP80 discovery GetParameterNames menemukan RX segmen tak dikenal",
+              "GetParameterNames" in out and xp.get("rx_power") == -25.5,
+              f"(rx={xp.get('rx_power')})")
+        status, xp_detail = api("GET", "/api/devices/XP80SIM0001")
+        check("XP80 4 SSID utama per band, placeholder disaring, sisanya SSID lain",
+              [(x["label"],x["ssid"]) for x in xp_detail.get("ssids",[])] == [
+                  ("2,4 GHz Rumahan","Rumah-2.4G"),("5 GHz Rumahan","Rumah-5G"),
+                  ("2,4 GHz Voucher","Voucher-2.4G"),("5 GHz Voucher","Voucher-5G")]
+              and len(xp_detail.get("ssids_other",[])) == 2
+              and all(x["ssid"] != "." for x in xp_detail.get("ssids",[])),
+              f"(ssids={xp_detail.get('ssids')} other={xp_detail.get('ssids_other')})")
+        check("riwayat inform per serial tercatat",
+              len(xp_detail.get("inform_history",[])) >= 1)
+        status, dash = api("GET", "/api/dashboard")
+        check("dashboard satu snapshot angka sinkron dengan daftar",
+              status == 200 and dash["stats"]["total"] == len(dash["devices"]) == 4
+              and dash["stats"]["online"] == sum(1 for d in dash["devices"] if d["online"]))
         # NBI seperti Billing: Basic Auth password = token API
         def nbi(method, path, body=None, auth=True):
             headers = {"Content-Type": "application/json"}
@@ -408,7 +429,7 @@ def main():
                 return e.code, json.loads(e.read() or b"null")
         status, nbi_devices = nbi("GET", "/devices")
         check("NBI GET /devices jumlah cocok database (bukan nol)",
-              status == 200 and len(nbi_devices) == 3,
+              status == 200 and len(nbi_devices) == 4,
               f"(HTTP {status}, {len(nbi_devices) if isinstance(nbi_devices, list) else nbi_devices})")
         hw = next((d for d in nbi_devices if d.get("_id") == SERIAL), {})
         check("NBI format GenieACS: _deviceId/_lastInform/redaman/PPPoE/SSID",
@@ -435,10 +456,17 @@ def main():
         check("tugas NBI dieksekusi modem (Get + Reboot)",
               "GetParameterValues" in out and "Reboot" in out)
         status, stats = api("GET", "/api/stats")
-        check("stats total 3 sesudah ZTE/AZV masuk", stats.get("total") == 3)
+        check("stats total 4 sesudah ZTE/AZV/XP80 masuk", stats.get("total") == 4)
         panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
         check("panel lebar penuh 1600px/96vw",
               "max-width:min(1600px,96vw)" in panel)
+        check("panel modal konfirmasi sendiri, tanpa confirm/prompt browser",
+              "askConfirm" in panel and "confirmReboot" in panel
+              and "if(confirm(" not in panel and "= prompt(" not in panel)
+        check("panel mode terang chip terbaca + password menyatu tema + modal bagian",
+              ".chip b{color:var(--text)}" in panel
+              and "input[type=password]" in panel and "openSheet" in panel
+              and "@media(max-width:1100px)" in panel)
 
         # RAM proses server
         with open(f"/proc/{proc.pid}/status") as f:
