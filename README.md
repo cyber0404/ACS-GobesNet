@@ -199,7 +199,7 @@ docs/     panduan instal, rancangan, kamus, troubleshooting
 ```
 
 Arsip siap pasang `gobesnet-acs-aarch64.tar.gz` (binary STB + installer)
-SHA256: `6cf2ad7fd4016186e4404453f8fb0ea0c9151cbe4ee42385ef63605659522d53`.
+SHA256: `29201921f72bea6c04109dd6dc403693c205eda7ac1e4994e3d83b583a167116`.
 Arsip itu ada di repo pada `dist/gobesnet-acs-aarch64.tar.gz` dan
 dipakai otomatis oleh `quick-install.sh` sesudah clone — lihat bagian
 [Cara Instal di STB](#-cara-instal-di-stb) di atas dan

@@ -460,6 +460,19 @@ fn fault_drops(requested: &[String], bad: &str) -> Vec<String> {
     }).cloned().collect()
 }
 
+fn payload_paths(payload: &Value, key: &str) -> Vec<String> {
+    payload.get(key).and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(|x| x.to_string())).collect())
+        .unwrap_or_default()
+}
+/// Selesaikan modul ini, lanjutkan tugas yang sama ke modul sisa.
+/// true = tugas dilanjutkan (belum selesai), riwayat tetap satu baris.
+fn continue_summon(state: &State, id: i64, payload: &Value, next: Vec<String>) -> bool {
+    if next.is_empty() { return false; }
+    state.db.requeue_task_paths(id, payload, &next);
+    true
+}
+
 fn handle_cwmp(state: &State, req: &Request) -> Response {
     if req.method != "POST" {
         return Response::text(200, "ACS Gobes Net — CWMP endpoint. Created by Cyber 004.");
@@ -538,13 +551,9 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 println!("Discovery {}: {} nama, {} jalur optik, {} objek lebih dalam",
                          serial, names.len(), get_paths.len(), deeper.len());
                 let _ = std::io::stdout().flush();
-                if !get_paths.is_empty() {
-                    state.db.create_summon_retry(&serial, "optik-discovery",
-                                                 &get_paths, "acs-auto");
-                }
-                for path in deeper.iter().take(12) {
-                    state.db.queue_discover(&serial, path);
-                }
+                // Subtree modul summon sudah mencakup jalur ini;
+                // tugas discovery tambahan = acs-auto dobel di riwayat.
+                let _ = (&get_paths, &deeper);
                 return dispatch_next_task(state, &serial);
             }
             Response::no_content()
@@ -575,9 +584,14 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                     println!("Periodic inform {} dibetulkan ke aktif/600 detik", serial);
                     let _ = std::io::stdout().flush();
                 }
-                if let Some((id, _)) = state.db.sent_task(&serial) {
-                    state.db.finish_task(id, "done", &format!("{} parameter diterima", params.len()));
-                    println!("Tugas #{} {} selesai: {} parameter diterima", id, serial, params.len());
+                if let Some((id, _kind, payload, _by)) = state.db.sent_task_full(&serial) {
+                    let remaining = payload_paths(&payload, "remaining");
+                    if continue_summon(state, id, &payload, remaining) {
+                        println!("Tugas #{} {} modul selesai ({} parameter), lanjut modul berikutnya", id, serial, params.len());
+                    } else {
+                        state.db.finish_task(id, "done", &format!("{} parameter diterima", params.len()));
+                        println!("Tugas #{} {} selesai: {} parameter diterima", id, serial, params.len());
+                    }
                     let _ = std::io::stdout().flush();
                 }
                 return dispatch_next_task(state, &serial);
@@ -620,13 +634,11 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                         .map(|a| a.iter().filter_map(|v| v.as_str().map(|x| x.to_string())).collect())
                         .unwrap_or_default();
                     if code == "9005" && (kind == "summon" || kind == "get") && !requested.is_empty() {
-                        let group = payload.get("group").and_then(|v| v.as_str())
-                            .unwrap_or("summon").to_string();
                         let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
                         let profile = vendor::profile_for(&pc, &mf);
                         let key = crate::db::Db::profile_key(profile.name, &pc);
-                        // Fallback subtree WLAN (cara TR069-RUST): parent
-                        // ditolak -> coba .1. -> .1.SSID dalam sesi sama.
+                        let remaining = payload_paths(&payload, "remaining");
+                        // Fallback subtree WLAN (cara TR069-RUST).
                         let wlan_fb: Option<&str> = match requested.first().map(|x| x.as_str()) {
                             Some("InternetGatewayDevice.LANDevice.1.WLANConfiguration.") =>
                                 Some("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1."),
@@ -634,46 +646,42 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                                 Some("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"),
                             _ => None,
                         };
+                        let mut next: Vec<String> = Vec::new();
+                        let mut note = String::new();
                         if let Some(fb) = wlan_fb {
-                            state.db.create_summon_retry(&serial, &group,
-                                &[fb.to_string()], &created_by);
-                            state.db.finish_task(id, "done",
-                                &format!("subtree WLAN ditolak, fallback {}", fb));
-                        } else { match fault_param_name(&string, &requested) {
-                            Some(bad) => {
-                                // Pelajari jalur ditolak (per serial + per profil/model),
-                                // buang, antrekan ulang sisanya prioritas tinggi.
-                                state.db.record_rejected_path(&serial, &key, &bad, &code, &string);
-                                let rest: Vec<String> = fault_drops(&requested, &bad);
-                                let retried = state.db.create_summon_retry(
-                                    &serial, &group, &rest, &created_by);
-                                state.db.finish_task(id, "done",
-                                    &format!("fault 9005: jalur {} dibuang, {} jalur diantrekan ulang",
-                                             bad, rest.len()));
-                                println!("Anti-fault 9005 {}: buang {}, retry {} jalur (antre={})",
-                                         serial, bad, rest.len(), retried);
-                                let _ = std::io::stdout().flush();
-                            }
-                            None if requested.len() > 1 => {
-                                // Fault tanpa nama jalur: belah dua kelompok,
-                                // separuh sehat tetap terbaca, separuh sakit
-                                // terbelah lagi sampai jalur buruk terisolasi.
-                                let mid = requested.len() / 2;
-                                state.db.create_summon_retry(&serial, &group,
-                                    &requested[..mid], &created_by);
-                                state.db.create_summon_retry(&serial, &group,
-                                    &requested[mid..], &created_by);
-                                state.db.finish_task(id, "done",
-                                    "fault 9005 tanpa nama jalur: kelompok dibelah dua");
-                            }
-                            None => {
-                                // Satu jalur tersisa dan tetap ditolak: pelajari, selesai.
-                                state.db.record_rejected_path(&serial, &key,
-                                    &requested[0], &code, &string);
-                                state.db.finish_task(id, "done",
-                                    &format!("fault 9005: jalur {} dibuang", requested[0]));
-                            }
-                        } }
+                            next.push(fb.to_string());
+                            note = format!("subtree WLAN ditolak, fallback {}", fb);
+                        } else if let Some(bad) = fault_param_name(&string, &requested) {
+                            state.db.record_rejected_path(&serial, &key, &bad, &code, &string);
+                            let rest = fault_drops(&requested, &bad);
+                            // Subtree ditolak karena daun di dalamnya:
+                            // buang modul itu, modul lain tetap jalan.
+                            next = if rest.len() == requested.len() { Vec::new() } else { rest };
+                            note = format!("fault 9005: jalur {} dibuang", bad);
+                        } else if requested.len() > 1 {
+                            // Belah dua berurutan dalam tugas yang sama.
+                            let mid = requested.len() / 2;
+                            next = requested[..mid].to_vec();
+                            let mut tail = requested[mid..].to_vec();
+                            tail.extend(remaining.iter().cloned());
+                            next.extend(tail);
+                            note = "fault 9005 tanpa nama jalur: dibelah dua".into();
+                            // next sudah memuat remaining; jangan dobel di bawah
+                            let _ = continue_summon(state, id, &payload, next);
+                            println!("Anti-fault 9005 {}: {}", serial, note);
+                            let _ = std::io::stdout().flush();
+                            return dispatch_next_task(state, &serial);
+                        } else {
+                            state.db.record_rejected_path(&serial, &key,
+                                &requested[0], &code, &string);
+                            note = format!("fault 9005: jalur {} dibuang", requested[0]);
+                        }
+                        next.extend(remaining);
+                        if !continue_summon(state, id, &payload, next) {
+                            state.db.finish_task(id, "done", &note);
+                        }
+                        println!("Anti-fault 9005 {}: {}", serial, note);
+                        let _ = std::io::stdout().flush();
                     } else if code == "9005" && kind == "set" {
                         // setParameterValues Billing mengirim jalur alternatif;
                         // buang yang ditolak, antrekan ulang sisanya.
@@ -890,12 +898,20 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
                 state.db.finish_task(id, "done", "semua jalur kelompok ini sudah dipelajari ditolak");
                 return dispatch_next_task(state, serial);
             }
-            println!("Eksekusi tugas #{} summon {} kelompok {} ({} jalur)",
-                     id, serial,
-                     payload.get("group").and_then(|v| v.as_str()).unwrap_or("-"),
-                     paths.len());
+            // Multi-RPC per modul (TR069-RUST): satu subtree per RPC,
+            // jalur daun maks 20 per RPC. Sisa modul disimpan di
+            // payload tugas yang sama (remaining).
+            let chunk_len = if paths[0].ends_with('.') { 1 }
+                else { paths.iter().take_while(|x| !x.ends_with('.')).count().min(20) };
+            let (chunk, rest) = paths.split_at(chunk_len);
+            let mut p2 = payload.clone();
+            p2["paths"] = json!(chunk);
+            p2["remaining"] = json!(rest);
+            state.db.update_task_payload(id, &p2);
+            println!("Eksekusi tugas #{} summon {} modul {} ({} jalur, sisa {})",
+                     id, serial, chunk[0], chunk.len(), rest.len());
             let _ = std::io::stdout().flush();
-            cwmp::get_parameter_values(&rpc_id, &paths)
+            cwmp::get_parameter_values(&rpc_id, chunk)
         }
         "discover" => {
             let path = payload["path"].as_str().unwrap_or("");
@@ -1752,6 +1768,31 @@ fn snmp_walk(host: &str, port: u16, community: &str, base: &str)
     if out.is_empty() { Err(format!("walk {} kosong", base)) } else { Ok(out) }
 }
 
+/// Ringkasan area dari snapshot daftar yang sama dengan dashboard,
+/// agar online area tidak beda dari angka dashboard.
+fn area_summary_of(all: &[Value], crit: f64) -> Vec<Value> {
+    let mut map: std::collections::BTreeMap<String,(i64,i64,i64)> = Default::default();
+    for d in all {
+        let tag = d["tag"].as_str().unwrap_or("");
+        let area = if !tag.trim().is_empty() { tag.to_string() } else {
+            let u = d["pppoe_username"].as_str().unwrap_or("").trim().trim_start_matches('@');
+            match u.split('-').next() {
+                Some(a) if a.len()>=2 && a.len()<=8
+                    && a.chars().all(|c| c.is_ascii_alphanumeric()) && u.contains('-')
+                    => format!("PPPoE {}", a.to_ascii_uppercase()),
+                _ => "(belum ditag)".to_string(),
+            }
+        };
+        let e = map.entry(area).or_default();
+        e.0 += 1;
+        if d["online"] == true { e.1 += 1; }
+        if d["rx_power"].as_f64().map(|v| v <= crit).unwrap_or(false) { e.2 += 1; }
+    }
+    map.into_iter().map(|(tag,(total,online,rx_critical))| json!({
+        "tag": tag, "total": total, "online": online,
+        "offline": total-online, "rx_critical": rx_critical})).collect()
+}
+
 fn handle_api(state: &State, req: &Request) -> Response {
     if req.method == "GET" && (req.path == "/" || req.path == "/panel") {
         let mut resp = Response::text(200, &panel::panel_html());
@@ -2093,6 +2134,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
                       "rx_attention": rx_attention,
                 "rx_attention_db": rx_att, "rx_critical_db": rx_crit,
                 "seen_24h": seen_24h, "offline_cluster": cluster},
+            "area_summary": area_summary_of(&all, rx_crit),
             "devices": devices, "all_devices": all,
         }));
     }

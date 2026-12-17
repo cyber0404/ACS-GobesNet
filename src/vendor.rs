@@ -243,8 +243,8 @@ pub const CIOT_XPON: Profile = Profile {
     wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", wifi_password_candidates: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase"],
     pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark", pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
     connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
-    match_manufacturers: &["CIOT", "ZICG", "RTEG", "CMCC", "VSOL", "CDATA", "Raisecom", "BDCOM"],
-    match_models: &["GM220", "GM630", "F609V9", "F650", "FF663", "M63X", "V280", "FD5", "ONT", "XPON"],
+    match_manufacturers: &["CIOT", "ZICG", "RTEG", "CMCC", "VSOL", "CDATA", "Raisecom", "BDCOM", "AZVG"],
+    match_models: &["GM220", "GM630", "F609V9", "F650", "FF663", "M63X", "V280", "FD5", "ONT", "XPON", "AZV"],
     match_ouis: &["1C25E1", "442295", "14ADCA", "D47EE4", "FCF29F", "A09B12", "2C3341", "44E6B0", "C0D0FF", "94FF61", "B4E46B", "68D482", "84C9C6", "082E27"],
     rx_paths: &["InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower"],
     tx_paths: &["InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower"],
@@ -424,21 +424,41 @@ impl Profile {
     /// menggagalkan kelompoknya, lalu jalur itu dibuang dan sisa kelompok
     /// diantrekan ulang — kelompok lain tetap terbaca.
     pub fn summon_groups(&self, include_optical: bool) -> Vec<(&'static str, Vec<String>)> {
-        // Cara TR069-RUST (AliJaya) + GenieACS: minta SUBTREE parsial
-        // (nama berakhir '.'). Modem mengembalikan semua parameter yang
-        // didukung di bawahnya — RX vendor apa pun, PPPoE, SSID semua
-        // index, AssociatedDevice — tanpa fault 9005 jalur daun yang
-        // tidak ada. Ini akar RX kosong sebelumnya: jalur daun persis
-        // per vendor ditolak satu-satu.
-        let _ = include_optical;
+        // Cara TR069-RUST: multi-RPC partial subtree per modul
+        // (WAN & Optik, WLAN, Hosts, DeviceInfo), BUKAN satu
+        // GetParameterValues raksasa WANDevice.1.+WLAN+Hosts+...
+        // Huawei HG8145V5/AZV me-fault/timeout subtree raksasa itu
+        // sehingga semua data kosong. Modul sempit + jalur daun
+        // vendor Imam: fault satu modul tidak membunuh modul lain.
+        let mut wan: Vec<String> = vec![
+            "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.".into(),
+            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.".into(),
+            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.".into(),
+            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.".into(),
+        ];
+        if include_optical {
+            // Subtree parent optik vendor (sempit): RX/TX/suhu sekaligus,
+            // daun yang tidak ada tidak me-fault seluruh modul.
+            for x in self.rx_paths.iter().chain(self.tx_paths.iter())
+                .chain(self.temperature_paths.iter()) {
+                if let Some((parent, _)) = x.rsplit_once('.') {
+                    wan.push(format!("{}.", parent));
+                }
+            }
+            if matches!(self.name, "ciot-xpon" | "generic") {
+                wan.push("Device.Optical.".into());
+            }
+        }
+        wan.extend(self.pppoe_user_paths.iter().map(|x| x.to_string()));
+        wan.extend(self.vlan_paths.iter().map(|x| x.to_string()));
+        wan.sort(); wan.dedup();
         let mut groups: Vec<(&'static str, Vec<String>)> = vec![
-            ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into()]),
+            ("wan", wan),
             ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
             ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
             ("identitas", vec![
                 "InternetGatewayDevice.DeviceInfo.".into(),
                 "InternetGatewayDevice.ManagementServer.".into(),
-                "InternetGatewayDevice.UserInterface.".into(),
             ]),
         ];
         if self.wlan_ssid_paths.iter().chain(self.rx_paths.iter())
@@ -566,7 +586,7 @@ mod tests {
     fn profile_selection_five_main_models() {
         assert_eq!(profile_for("HG8145V5", "Huawei").name, "huawei");
         assert_eq!(profile_for("GM220-S", "FiberHome").name, "fiberhome");
-        assert_eq!(profile_for("AZV-63V9", "").name, "generic");
+        assert_eq!(profile_for("AZV-63V9", "AZVG").name, "ciot-xpon");
         assert_eq!(profile_for("F670L", "ZTE").name, "zte");
         assert_eq!(profile_for("GM630", "ZICG").name, "ciot-xpon");
         assert_eq!(profile_for("GM220-S", "ZICG").name, "ciot-xpon");
@@ -581,13 +601,15 @@ mod tests {
         // didukung, tanpa fault jalur daun.
         let groups = HUAWEI.summon_groups(true);
         let paths: Vec<&String> = groups.iter().flat_map(|(_, v)| v).collect();
-        for want in ["InternetGatewayDevice.WANDevice.1.",
+        for want in ["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.",
                      "InternetGatewayDevice.LANDevice.1.WLANConfiguration.",
                      "InternetGatewayDevice.LANDevice.1.Hosts.",
-                     "InternetGatewayDevice.DeviceInfo."] {
-            assert!(paths.iter().any(|p| *p == want), "subtree {}", want);
+                     "InternetGatewayDevice.DeviceInfo.",
+                     "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig."] {
+            assert!(paths.iter().any(|p| *p == want), "modul {}", want);
         }
-        assert!(paths.iter().all(|p| p.ends_with('.')));
+        // Bukan subtree raksasa WANDevice.1. (Huawei/AZV kosong karenanya)
+        assert!(!paths.iter().any(|p| *p == "InternetGatewayDevice.WANDevice.1."));
     }
 
     #[test]

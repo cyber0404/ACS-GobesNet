@@ -40,7 +40,7 @@ Yang dilakukan script:
 
 Quick install memakai arsip siap pasang
 `dist/gobesnet-acs-aarch64.tar.gz` di repo ini sesudah verifikasi SHA256
-`6cf2ad7fd4016186e4404453f8fb0ea0c9151cbe4ee42385ef63605659522d53` —
+`29201921f72bea6c04109dd6dc403693c205eda7ac1e4994e3d83b583a167116` —
 tidak perlu cargo dan tidak perlu build. Bila arsip tidak ada (clone
 lama), script membangun dari source dengan cargo bila tersedia, atau
 berhenti dengan petunjuk cara manual di bawah.
@@ -70,7 +70,7 @@ sha256sum gobesnet-acs-aarch64.tar.gz
 ```
 
 Hasilnya harus persis
-`6cf2ad7fd4016186e4404453f8fb0ea0c9151cbe4ee42385ef63605659522d53`.
+`29201921f72bea6c04109dd6dc403693c205eda7ac1e4994e3d83b583a167116`.
 Bila berbeda, **jangan dipasang** — salin ulang arsipnya.
 
 ## Langkah 3 — Ekstrak

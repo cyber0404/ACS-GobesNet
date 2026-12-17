@@ -605,7 +605,7 @@ const alarmRow = a => `<div class="alarm-row"><span class="sev ${a.sev}">${a.sev
   <div class="muted">${esc(a.d.serial)} · ${esc(a.msg)} · inform ${fmtTime(a.d.last_inform)}</div></div>
   <button onclick="showDetail('${esc(a.d.serial)}')">Detail</button></div>`;
 function renderDashboard(stats, devices, dash){ dash = dash || {};
-  rxAtt = stats.rx_attention_db ?? -27; rxCrit = stats.rx_critical_db ?? -28;
+  rxAtt = Math.min(-20, Math.max(-30, stats.rx_attention_db ?? -27)); rxCrit = Math.min(-25, Math.max(-32, stats.rx_critical_db ?? -28)); if(rxCrit>=rxAtt) rxCrit=rxAtt-1;
   const alarmsAll = alarmsOf(devices).concat((dash.failed_tasks||[]).map(t=>({
     sev:'major', label:'Fault tugas '+t.kind,
     d:{name:t.name||t.product_class, serial:t.serial, last_inform:t.finished_at||t.created_at},
@@ -814,7 +814,7 @@ async function load(){
   try{
     const dash = await api('/api/dashboard?q=' + encodeURIComponent(q));
     if(seq !== loadSeq) return; // hasil basi, pencarian lebih baru menang
-    const stats = dash.stats, devices = dash.devices;
+    lastDash = dash; const stats = dash.stats, devices = dash.devices;
     // Dashboard/alarm/peta dari SEMUA modem; search hanya Monitoring.
     renderDashboard(stats, dash.all_devices || devices, dash);
     const banner = document.getElementById('clusterBanner');
@@ -1023,7 +1023,7 @@ document.getElementById('firmwareBtn').addEventListener('click', async () => {
        </tbody></table>` : '<p class="muted">Belum ada modem.</p>');
 });
 document.getElementById('areaBtn').addEventListener('click', async () => {
-  const rows = await api('/api/area-summary');
+  const rows = (lastDash && lastDash.area_summary) || await api('/api/area-summary');
   const el = document.getElementById('report');
   openSheet(el);
   el.innerHTML = '<h2>Ringkasan per area/tag</h2>' + (rows.length

@@ -809,6 +809,26 @@ impl Db {
         }
     }
 
+    /// Lanjutkan tugas summon yang sama ke modul berikutnya
+    /// (multi-RPC TR069-RUST): riwayat tetap SATU baris, bukan
+    /// acs-auto 4x per modem.
+    pub fn requeue_task_paths(&self, id: i64, payload: &Value, paths: &[String]) {
+        let mut p = payload.clone();
+        p["paths"] = json!(paths);
+        if let Some(o) = p.as_object_mut() { o.remove("remaining"); }
+        if let Ok(conn) = self.0.lock() {
+            let _ = conn.execute(
+                "UPDATE tasks SET status='pending', payload=?2, priority=10, sent_at=NULL WHERE id=?1",
+                params![id, p.to_string()]);
+        }
+    }
+    pub fn update_task_payload(&self, id: i64, payload: &Value) {
+        if let Ok(conn) = self.0.lock() {
+            let _ = conn.execute("UPDATE tasks SET payload=?2 WHERE id=?1",
+                params![id, payload.to_string()]);
+        }
+    }
+
     /// Semua serial (untuk NBI GenieACS Billing).
     pub fn all_serials(&self) -> Vec<String> {
         let conn = self.0.lock().unwrap();
@@ -1219,7 +1239,12 @@ impl Db {
             "SELECT value FROM settings WHERE key=?1", params![k],
             |r| r.get::<_, String>(0)).ok()
             .and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
-        (get("rx_attention_db", -27.0), get("rx_critical_db", -28.0))
+        // Kunci waras: ambang kritis tersimpan -45 membuat RX -31..-45
+        // tampil "perhatian" padahal harus kritis (bukti live Imam).
+        let att = get("rx_attention_db", -27.0).clamp(-30.0, -20.0);
+        let mut crit = get("rx_critical_db", -28.0).clamp(-32.0, -25.0);
+        if crit >= att { crit = att - 1.0; }
+        (att, crit)
     }
 
     pub fn set_rx_thresholds(&self, attention: f64, critical: f64) -> bool {
@@ -1445,6 +1470,7 @@ impl Db {
     /// persis dashboard (settings + nilai tersanitasi).
     pub fn area_summary(&self) -> Vec<Value> {
         let (_, crit) = self.rx_thresholds();
+        let now = now_unix(); // satu snapshot waktu, sama dashboard
         let conn = self.0.lock().unwrap();
         let mut map: std::collections::BTreeMap<String,(i64,i64,i64)> = Default::default();
         if let Ok(mut stmt) = conn.prepare(
@@ -1465,7 +1491,7 @@ impl Db {
                         };
                     let e = map.entry(area).or_default();
                     e.0 += 1;
-                    if last >= now_unix() - ONLINE_WINDOW_SEC { e.1 += 1; }
+                    if last >= now - ONLINE_WINDOW_SEC { e.1 += 1; }
                     if sanitize_optical("rx_power", rx).map(|v| v <= crit).unwrap_or(false) { e.2 += 1; }
                 }
             }
@@ -2447,8 +2473,9 @@ mod tests {
         assert_eq!(payload["auto"], true);
         assert_eq!(payload["group"], "summon");
         let paths=payload["paths"].as_array().unwrap();
-        assert!(paths.iter().any(|x|x=="InternetGatewayDevice.WANDevice.1."));
-        assert!(paths.iter().any(|x|x=="Device.Optical."), "AZV generic perlu subtree Device.Optical");
+        assert!(paths.iter().any(|x|x=="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection."));
+        assert!(!paths.iter().any(|x|x=="InternetGatewayDevice.WANDevice.1."), "bukan subtree raksasa");
+        assert!(paths.iter().any(|x|x.as_str().unwrap_or("").contains("InterfaceConfig.")), "AZV jalur RX vendor");
         db.finish_task(id, "done", "ok");
         while let Some((tid, _, _)) = db.next_task("AZVGSIM001") {
             db.finish_task(tid, "done", "ok");
