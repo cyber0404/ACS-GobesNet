@@ -579,9 +579,16 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 println!("Discovery {}: {} nama, {} jalur optik, {} objek lebih dalam",
                          serial, names.len(), get_paths.len(), deeper.len());
                 let _ = std::io::stdout().flush();
-                // Subtree modul summon sudah mencakup jalur ini;
-                // tugas discovery tambahan = acs-auto dobel di riwayat.
-                let _ = (&get_paths, &deeper);
+                // Hasil discovery WAJIB di-Get: daun SSID indeks asli
+                // modem (HG 4/8 voucher) hanya diketahui dari sini.
+                // Dulu get_paths/deeper dibuang -> SSID HG hilang.
+                if !get_paths.is_empty() {
+                    let _ = state.db.create_task_priority(&serial, "get",
+                        &json!({"paths": get_paths}), "acs-auto", 9);
+                }
+                for d in deeper.iter().take(8) {
+                    state.db.queue_discover(&serial, d);
+                }
                 return dispatch_next_task(state, &serial);
             }
             Response::no_content()
@@ -1329,7 +1336,11 @@ fn nbi_device_proj(state: &State, serial: &str, projection: &[String]) -> Option
     let synth_roots = ["VirtualParameters", "InternetGatewayDevice.DeviceInfo",
         "InternetGatewayDevice.WANDevice.1.WANConnectionDevice",
         "InternetGatewayDevice.LANDevice.1.WLANConfiguration"];
-    let need_raw = projection.is_empty() || projection.iter().any(|p|
+    // Adopsi NBI TR069-RUST src/nbi/mod.rs: daftar ringkas dari kolom
+    // + VirtualParameters; parameter mentah hanya bila projection
+    // eksplisit memintanya. Tanpa ini /devices?limit=226 membangun
+    // semua parameter mentah 226 modem -> timeout 524.
+    let need_raw = !projection.is_empty() && projection.iter().any(|p|
         !synth_roots.iter().any(|r| p.starts_with(r)) && !p.starts_with('_'));
     let raw_params = if need_raw { state.db.device_params(serial) } else { Vec::new() };
     for (name, value) in raw_params {
@@ -1605,6 +1616,7 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
         if let Some(id) = query.get("_id").and_then(|v| v.as_str()) {
             serials.retain(|x| x == id);
         }
+        let serials_total = serials.len();
         let simple = query.as_object().map(|o| o.keys().all(|k| k == "_id")).unwrap_or(true);
         let devices: Vec<Value> = if simple {
             serials.into_iter().skip(skip).take(limit)
@@ -1616,7 +1628,10 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
                 .filter(|d| nbi_matches(d, &query))
                 .skip(skip).take(limit).collect()
         };
-        return Some(Response::json(200, &Value::Array(devices)));
+        let mut resp = Response::json(200, &Value::Array(devices));
+        resp.extra_headers.push(("Total".into(), serials_total.to_string()));
+        resp.extra_headers.push(("X-Total-Count".into(), serials_total.to_string()));
+        return Some(resp);
     }
     if segments.len() >= 2 && segments[0] == "devices" {
         let serial = url_decode(segments[1]);
