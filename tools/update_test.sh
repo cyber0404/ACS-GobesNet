@@ -42,7 +42,7 @@ run_case() { # dir
   ACS_UPDATE_SKIP_ROOT_CHECK=1 \
   ACS_UPDATE_PREFIX="$dir/prefix" \
   ACS_UPDATE_REPO_URL="$dir/repo" \
-  ACS_UPDATE_SYSTEMCTL="$dir/bin/systemctl" \
+  ACS_UPDATE_SYSTEMCTL="$dir/bin/systemctl" ACS_UPDATE_HEALTH_TRIES=3 \
     bash "$APP/deploy/update.sh" >/dev/null 2>&1
   echo $?
 }

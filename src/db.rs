@@ -1360,19 +1360,56 @@ impl Db {
     pub fn prune(&self)->Value{
         let (audit_days,task_days,stale_hours)=self.retention_settings();
         let now=now_unix(); let c=self.0.lock().unwrap(); let mut deleted=json!({});
-        let mut run=|name:&str,sql:&str,arg:i64|{deleted[name]=json!(c.execute(sql,params![arg]).unwrap_or(0));};
+        let mut total_deleted: i64 = 0;
+        // 1) PURGE FAULT DULU, tanpa peduli umur: spam fault hari ini
+        //    (638 ribu baris, DB 103 MB) tidak boleh menunggu retensi
+        //    7/90 hari. Sisakan 2.000 fault TERBARU saja. Ambang id
+        //    (fault ke-2000 dari belakang) jauh lebih murah daripada
+        //    NOT IN (...) di tabel raksasa.
+        let fault_keep_from: Option<i64> = c.query_row(
+            "SELECT id FROM audit_log WHERE action LIKE '%fault%' ORDER BY id DESC LIMIT 1 OFFSET 1999",
+            [], |r| r.get(0)).ok();
+        let fault_deleted = match fault_keep_from {
+            Some(keep_from) => c.execute(
+                "DELETE FROM audit_log WHERE action LIKE '%fault%' AND id<?1",
+                params![keep_from]).unwrap_or(0) as i64,
+            None => 0,
+        };
+        deleted["audit_fault_cap"]=json!(fault_deleted); total_deleted+=fault_deleted;
+        let mut run=|name:&str,sql:&str,arg:i64|{
+            let n=c.execute(sql,params![arg]).unwrap_or(0) as i64;
+            deleted[name]=json!(n); total_deleted+=n;};
         run("audit","DELETE FROM audit_log WHERE created_at<?1",now-audit_days*86400);
         run("audit_cap","DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 20000)",0);
-        run("audit_fault_cap","DELETE FROM audit_log WHERE action LIKE '%fault%' AND id NOT IN (SELECT id FROM audit_log WHERE action LIKE '%fault%' ORDER BY id DESC LIMIT 2000)",0);
-        run("audit_fault_old","DELETE FROM audit_log WHERE action LIKE '%fault%' AND created_at<?1",now-7*86400);
         run("tasks","DELETE FROM tasks WHERE status IN ('done','failed') AND COALESCE(finished_at,created_at)<?1",now-task_days*86400);
         run("tasks_cap","DELETE FROM tasks WHERE status IN ('done','failed') AND id NOT IN (SELECT id FROM tasks WHERE status IN ('done','failed') ORDER BY id DESC LIMIT 10000)",0);
         run("inform_log","DELETE FROM inform_log WHERE created_at<?1",now-30*86400);
         run("rx_history","DELETE FROM rx_history WHERE created_at<?1",now-30*86400);
         run("connected_stale","DELETE FROM connected_devices WHERE updated_at<?1",now-(stale_hours.max(24)*7)*3600);
         run("sessions","DELETE FROM sessions WHERE last_seen<?1",now-30*86400);
-        let _=c.execute_batch("PRAGMA optimize; PRAGMA incremental_vacuum(2000); PRAGMA wal_checkpoint(TRUNCATE);");
-        json!({"ok":true,"deleted":deleted})
+        // Indeks dedupe fault dibuat SESUDAH purge (murah di tabel kecil;
+        // di tabel 638 ribu saat startup ia menunda health update).
+        let _=c.execute("CREATE INDEX IF NOT EXISTS idx_audit_action_serial_time ON audit_log(action,serial,created_at)",[]);
+        // 2) VACUUM PENUH bila freelist besar. Akar DB tidak menyusut:
+        //    auto_vacuum bawaan NONE sehingga incremental_vacuum(2000)
+        //    tidak melakukan apa-apa; halaman bebas tetap di file.
+        //    Set auto_vacuum=INCREMENTAL lalu VACUUM sekali agar file
+        //    benar-benar menyusut dan incremental berikutnya bekerja.
+        let freelist:i64=c.query_row("PRAGMA freelist_count",[],|r|r.get(0)).unwrap_or(0);
+        let vacuumed = if freelist>1000 || total_deleted>10000 {
+            c.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;").is_ok()
+        } else {
+            let _=c.execute_batch("PRAGMA incremental_vacuum(2000);");
+            false
+        };
+        let _=c.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
+        let pages:i64=c.query_row("PRAGMA page_count",[],|r|r.get(0)).unwrap_or(0);
+        let size:i64=c.query_row("PRAGMA page_size",[],|r|r.get(0)).unwrap_or(0);
+        let audit_rows:i64=c.query_row("SELECT COUNT(*) FROM audit_log",[],|r|r.get(0)).unwrap_or(0);
+        let fault_rows:i64=c.query_row("SELECT COUNT(*) FROM audit_log WHERE action LIKE '%fault%'",[],|r|r.get(0)).unwrap_or(0);
+        json!({"ok":true,"deleted":deleted,"vacuum":vacuumed,
+               "audit_rows":audit_rows,"fault_rows":fault_rows,
+               "db_size_mb":((pages*size) as f64/1048576.0*10.0).round()/10.0})
     }
     pub fn rx_thresholds(&self) -> (f64, f64) {
         let conn = self.0.lock().unwrap();
@@ -2778,4 +2815,28 @@ mod tests {
         let _=std::fs::remove_file(path);
     }
 
+    #[test]
+    fn prune_purge_fault_hari_ini_cap2000_dan_db_menyusut() {
+        // Regresi live: 638 ribu fault HARI INI, DB 103 MB tidak
+        // menyusut karena retensi umur + incremental_vacuum no-op.
+        let (db,path)=temp_db();
+        { let mut conn=db.0.lock().unwrap();
+          let tx=conn.transaction().unwrap();
+          { let mut stmt=tx.prepare(
+              "INSERT INTO audit_log(actor,action,serial,detail,created_at) VALUES('acs','task_fault',?1,?2,?3)").unwrap();
+            for i in 0..60000 {
+                stmt.execute(params![format!("SN{:04}",i%226),
+                    format!("9005 Invalid parameter name jalur-{}",i), now_unix()]).unwrap();
+            } }
+          tx.commit().unwrap(); }
+        let before=std::fs::metadata(&path).unwrap().len();
+        let r=db.prune();
+        assert_eq!(r["fault_rows"],2000,"fault hari ini tetap cap 2000");
+        assert_eq!(r["vacuum"],true);
+        let after=std::fs::metadata(&path).unwrap().len();
+        assert!(after<before/2,"DB harus menyusut: {before} -> {after}");
+        // Prune kedua idempoten.
+        assert_eq!(db.prune()["fault_rows"],2000);
+        let _=std::fs::remove_file(path);
+    }
 }

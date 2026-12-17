@@ -155,8 +155,9 @@ fn main() {
         session_rpc: Mutex::new(HashMap::new()),
     });
 
-    state.db.cleanup_all_duplicate_tasks();
-    let _ = state.db.prune();
+    // Prune/cleanup di latar SESUDAH port bind: purge ratusan ribu
+    // baris fault + VACUUM tidak boleh menunda health update
+    // (health tidak menyentuh DB, panel menunggu mutex sesaat).
     let cwmp_listener =
         TcpListener::bind(("0.0.0.0", cfg.cwmp_port)).expect("bind port CWMP");
     let api_listener =
@@ -182,7 +183,13 @@ fn main() {
         println!("Refresh data modem berkala tiap {} menit (bertahap).",
                  cfg.refresh_interval_min);
     }
-    { let st = state.clone(); std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(3600)); st.db.cleanup_all_duplicate_tasks(); let _=st.db.prune(); }); }
+    { let st = state.clone(); std::thread::spawn(move || loop {
+        st.db.cleanup_all_duplicate_tasks();
+        let r=st.db.prune();
+        println!("Prune DB: fault tersisa {} baris, audit {} baris, DB {} MB, vacuum={}",
+                 r["fault_rows"], r["audit_rows"], r["db_size_mb"], r["vacuum"]);
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+      }); }
     { let st = state.clone();
       std::thread::spawn(move || olt_poll_loop(st)); }
     let st = state.clone();

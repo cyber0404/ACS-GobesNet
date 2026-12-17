@@ -178,7 +178,8 @@ run_to 30 systemctl restart gobesnet-acs-update.path || run_to 30 systemctl star
 
 # Verifikasi port mendengarkan + panel/health menjawab.
 ok=1
-for i in 1 2 3 4 5 6 7 8 9 10; do
+# 60 detik: startup pertama sesudah update bisa purge fault+VACUUM di latar.
+for i in $(seq 1 60); do
   if (exec 3<>"/dev/tcp/127.0.0.1/$CWMP_PORT") 2>/dev/null && \
      (exec 4<>"/dev/tcp/127.0.0.1/$API_PORT") 2>/dev/null; then
     ok=0; break
@@ -190,8 +191,15 @@ done
 log "port $CWMP_PORT (CWMP) dan $API_PORT (API+panel) mendengarkan"
 
 if command -v curl >/dev/null 2>&1; then
-  health="$(curl -s -m 5 "http://127.0.0.1:$API_PORT/api/health" || true)"
-  panel_code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:$API_PORT/" || true)"
+  # Ulangi health s.d. ~90 detik, bukan sekali tembak: service baru
+  # bisa sibuk purge/VACUUM sesudah update (health timeout palsu).
+  health=""; panel_code=""
+  for i in $(seq 1 30); do
+    health="$(curl -s -m 5 "http://127.0.0.1:$API_PORT/api/health" || true)"
+    panel_code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:$API_PORT/" || true)"
+    case "$health" in *'"ok":true'*|*'"ok": true'*) [ "$panel_code" = "200" ] && break ;; esac
+    sleep 2
+  done
   log "health: $health"
   log "panel HTTP: $panel_code"
   case "$health" in *'"ok":true'*|*'"ok": true'*) ;; *) die "health API tidak menjawab ok" ;; esac

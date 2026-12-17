@@ -113,7 +113,8 @@ echo "SHA256 arsip: $got (diharapkan $want)"
 
 set_status berjalan "memasang arsip $got"
 if bash "$SRC/quick-install.sh"; then
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  # ~3,5 menit: startup bisa purge fault+VACUUM, jangan rollback palsu.
+  for i in $(seq 1 "${ACS_UPDATE_HEALTH_TRIES:-30}"); do
     if curl -s -m 5 "$HEALTH_URL" | grep -q '"ok":true'; then
       set_status berhasil "health ok, arsip $got terpasang"
       exit 0
