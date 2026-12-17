@@ -36,6 +36,7 @@ PARAMS = {
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.TotalAssociations": "1",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations": "2",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.6.TotalAssociations": "4",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Status": "Up",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.MACAddress": "AA:BB:CC:DD:EE:01",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.IPAddress": "192.168.1.10",
     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceHostname": "hp-rumahan",
@@ -176,6 +177,10 @@ for _i in (1,2,5,6):
     PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.Enable"] = "1"
 for _i in [x for x in os.environ.get("SIM_SSID_DISABLED","").split(",") if x]:
     PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.Enable"] = "0"
+# Enable bersarang ala subtree Huawei datang SESUDAH Enable langsung:
+# WPS mati bukan SSID mati, tidak boleh menyaring SSID HG8145V5.
+for _i in (1,2,5,6):
+    PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{_i}.WPS.Enable"] = "0"
 PARAMS["InternetGatewayDevice.ManagementServer.PeriodicInformEnable"] = "1"
 PARAMS["InternetGatewayDevice.ManagementServer.PeriodicInformInterval"] = "600"
 PARAMS["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Uptime"] = "3600"

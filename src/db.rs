@@ -18,6 +18,45 @@ pub fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// Indeks WLAN hanya dari daun Enable/Status ANAK LANGSUNG
+/// WLANConfiguration.{i} (TR-098) atau Device.WiFi.SSID/AccessPoint.{i}
+/// (TR-181). Subtree WLAN Huawei juga memuat daun Enable bersarang
+/// (mis. WLANConfiguration.1.WPS.Enable=0); daun itu BUKAN status SSID
+/// dan sebelumnya menimpa enabled=0 sehingga semua SSID HG8145V5
+/// tersaring kosong. Virtual WlanSSID GenieACS lama juga persis
+/// WLANConfiguration.1.SSID tanpa gerbang Enable bersarang.
+fn wlan_direct_index(name: &str) -> Option<i64> {
+    let seg: Vec<&str> = name.split('.').collect();
+    let idx = match seg.as_slice() {
+        ["InternetGatewayDevice", "LANDevice", _, "WLANConfiguration", i, leaf]
+            if matches!(*leaf, "Enable" | "Status") => i.parse::<i64>().ok(),
+        ["Device", "WiFi", kind, i, leaf]
+            if matches!(*kind, "SSID" | "AccessPoint")
+                && matches!(*leaf, "Enable" | "Status") => i.parse::<i64>().ok(),
+        _ => None,
+    }?;
+    (1..=8).contains(&idx).then_some(idx)
+}
+
+/// Nilai Enable/Status modem -> 1 aktif, 0 nonaktif, -1 belum jelas.
+/// Format tidak dikenal TIDAK boleh menyaring SSID (tampil sebagai
+/// belum diketahui), sesuai WlanSSID lama yang membaca SSID langsung.
+fn wlan_enabled_value(name: &str, value: &str) -> i64 {
+    let v = value.trim().to_ascii_lowercase();
+    if name.ends_with(".Status") {
+        return match v.as_str() {
+            "up" | "enabled" | "enable" | "1" | "true" => 1,
+            "disabled" | "disable" | "0" | "false" => 0,
+            _ => -1,
+        };
+    }
+    match v.as_str() {
+        "1" | "true" | "enable" | "enabled" | "on" | "up" | "yes" => 1,
+        "0" | "false" | "disable" | "disabled" | "off" | "down" | "no" => 0,
+        _ => -1,
+    }
+}
+
 impl Db {
     pub fn open(path: &str) -> rusqlite::Result<Db> {
         let conn = Connection::open(path)?;
@@ -241,6 +280,40 @@ impl Db {
         if !has_band {
             let _ = conn.execute(
                 "ALTER TABLE wifi_associations ADD COLUMN band TEXT NOT NULL DEFAULT ''", []);
+        }
+        // Pulihkan baris SSID lama yang teracuni Enable bersarang:
+        // tentukan ulang enabled HANYA dari daun langsung yang tersimpan
+        // di device_params; tanpa daun langsung, enabled=-1 (tampil).
+        {
+            let mut verdicts: std::collections::HashMap<(String,i64),i64> =
+                std::collections::HashMap::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT serial,name,value FROM device_params
+                 WHERE name LIKE '%WLANConfiguration.%.Enable'
+                    OR name LIKE '%WLANConfiguration.%.Status'
+                    OR name LIKE 'Device.WiFi.%.Enable'
+                    OR name LIKE 'Device.WiFi.%.Status'") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok((
+                    r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+                    r.get::<_,String>(2)?))) {
+                    for (serial,name,value) in rows.flatten() {
+                        if let Some(idx) = wlan_direct_index(&name) {
+                            let v = wlan_enabled_value(&name,&value);
+                            // Enable langsung menang atas Status.
+                            let e = verdicts.entry((serial,idx)).or_insert(v);
+                            if name.ends_with(".Enable") { *e = v; }
+                        }
+                    }
+                }
+            }
+            let _ = conn.execute(
+                "UPDATE wifi_associations SET enabled=-1 WHERE ssid!=''", []);
+            for ((serial,idx),v) in verdicts {
+                let _ = conn.execute(
+                    "UPDATE wifi_associations SET enabled=?3
+                     WHERE serial=?1 AND wlan_index=?2",
+                    params![serial,idx,v]);
+            }
         }
         Ok(Db(Mutex::new(conn)))
     }
@@ -2032,25 +2105,17 @@ fn apply_params_tx(
         }
         // Status Enable SSID (koreksi Imam: hanya SSID enable yang
         // ditampilkan/dibaca; enable 2 tampil 2, enable 4 tampil 4).
-        {
-            let seg: Vec<&str> = name.split('.').collect();
-            if seg.last().copied() == Some("Enable") {
-                if let Some(idx) = seg.windows(2).find_map(|w| {
-                    if w[0] == "WLANConfiguration" || w[0] == "AccessPoint"
-                        || (w[0] == "SSID" && seg.contains(&"WiFi")) {
-                        w[1].parse::<i64>().ok().filter(|i| (1..=8).contains(i))
-                    } else { None }
-                }) {
-                    let on = matches!(value.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "enable" | "enabled" | "on");
-                    tx.execute(
-                        "INSERT INTO wifi_associations(serial,wlan_index,count,ssid,enabled,source,updated_at)
-                         VALUES(?1,?2,0,'',?3,?4,?5)
-                         ON CONFLICT(serial,wlan_index) DO UPDATE SET
-                           enabled=excluded.enabled, updated_at=excluded.updated_at",
-                        params![serial, idx, if on {1} else {0}, name, now])?;
-                }
-            }
+        // HANYA daun langsung WLANConfiguration.{i}.Enable/Status:
+        // Enable bersarang (WPS dll) di subtree Huawei bukan status
+        // SSID dan tidak boleh menyaring semua SSID HG8145V5.
+        if let Some(idx) = wlan_direct_index(name) {
+            let enabled = wlan_enabled_value(name, value);
+            tx.execute(
+                "INSERT INTO wifi_associations(serial,wlan_index,count,ssid,enabled,source,updated_at)
+                 VALUES(?1,?2,0,'',?3,?4,?5)
+                 ON CONFLICT(serial,wlan_index) DO UPDATE SET
+                   enabled=excluded.enabled, updated_at=excluded.updated_at",
+                params![serial, idx, enabled, name, now])?;
         }
         // Band per indeks WLAN dari laporan modem.
         {
@@ -2440,7 +2505,12 @@ mod tests {
               (w(2,"SSID"), "VoucherMati".into()), (w(2,"Enable"), "0".into()),
               (w(2,"TotalAssociations"), "9".into()),
               (w(5,"SSID"), "Rumah-5G".into()), (w(5,"Enable"), "true".into()),
-              (w(6,"SSID"), "Voucher-5G-Mati".into()), (w(6,"Enable"), "false".into())],
+              (w(6,"SSID"), "Voucher-5G-Mati".into()), (w(6,"Enable"), "false".into()),
+              // Enable bersarang subtree Huawei (WPS mati) bukan status
+              // SSID: tidak boleh menyembunyikan Rumah/Rumah-5G.
+              (w(1,"WPS.Enable"), "0".into()),
+              (w(5,"WPS.Enable"), "0".into()),
+              (w(2,"WPS.Enable"), "1".into())],
             profile).unwrap();
         let d = db.device_detail("HWTC002").unwrap();
         let names: Vec<&str> = d["ssids"].as_array().unwrap().iter()
