@@ -198,19 +198,21 @@ fn main() {
         let mut made = 0;
         for (i, serial) in cands.iter().enumerate() {
             // force: throttle auto_check balapan sweep+Inform.
-            if st.db.ensure_auto_summon_force(serial, st.cfg.summon_optical, true) {
-                made += 1;
-                let st2 = st.clone(); let serial2 = serial.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(i as u64 * 2));
-                    spawn_connection_request(&st2, &serial2);
-                });
-            }
+            if st.db.ensure_auto_summon_force(serial, st.cfg.summon_optical, true) { made += 1; }
+            // CR selalu: kandidat yang summon-nya gagal dibuat pun
+            // harus dibangunkan, bukan mentok tiap menit.
+            let st2 = st.clone(); let serial2 = serial.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(i as u64 * 2));
+                spawn_connection_request(&st2, &serial2);
+            });
         }
         // Summon pending macet >3 menit (sesi Inform tidak dispatch):
         // CR agar modem membuka sesi baru, jangan menunggu selamanya.
         let stale = st.db.stale_pending_summon(30);
         for (i, serial) in stale.iter().enumerate() {
+            // sent macet diantrekan ulang dulu, baru CR.
+            let _ = st.db.requeue_stale_sent(serial);
             if cands.contains(serial) { continue; }
             let st2 = st.clone(); let serial2 = serial.clone();
             std::thread::spawn(move || {
@@ -657,7 +659,7 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 // Dulu get_paths/deeper dibuang -> SSID HG hilang.
                 if !get_paths.is_empty() {
                     let _ = state.db.create_task_priority(&serial, "get",
-                        &json!({"paths": get_paths}), "acs-auto", 9);
+                        &json!({"paths": get_paths}), "acs-auto", 68);
                 }
                 for d in deeper.iter().take(8) {
                     state.db.queue_discover(&serial, d);
@@ -720,7 +722,7 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                         // bukan menunggu summon berkala berikutnya.
                         let _ = state.db.create_task_priority(&serial, "get",
                             &json!({"paths": ["InternetGatewayDevice.LANDevice.1.WLANConfiguration."]}),
-                            "acs-auto", 9);
+                            "acs-auto", 68);
                     }
                 }
                 return dispatch_next_task(state, &serial);
@@ -784,7 +786,13 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                         };
                         let mut next: Vec<String> = Vec::new();
                         let mut note = String::new();
-                        if let Some(fb) = wlan_fb {
+                        if wlan_fb.is_none() && requested.len()==1 && requested[0].ends_with('.') {
+                            // Subtree fault utuh: jangan ulang subtree
+                            // sama selamanya. Discovery nama asli lalu
+                            // Get daunnya (prioritas 68).
+                            state.db.queue_discover(&serial, &requested[0]);
+                            note = format!("subtree {} fault, discovery daun asli", requested[0]);
+                        } else if let Some(fb) = wlan_fb {
                             next.push(fb.to_string());
                             // Modul lain (WAN/Hosts/DeviceInfo) tetap
                             // dicoba, tidak ikut terbuang fallback WLAN.

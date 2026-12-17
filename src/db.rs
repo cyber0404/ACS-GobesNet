@@ -399,7 +399,7 @@ impl Db {
                 let mut rows: Vec<(i64, String)> = Vec::new();
                 if let Ok(mut st) = conn.prepare(
                     "SELECT rowid,name FROM device_params
-                     WHERE leaf='' OR instr(leaf,'.')>0 LIMIT 5000") {
+                     WHERE (leaf='' OR instr(leaf,'.')>0) AND name NOT LIKE '%.\' LIMIT 5000") {
                     if let Ok(q) = st.query_map([], |r| Ok((
                         r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
                         rows = q.flatten().collect();
@@ -887,7 +887,7 @@ impl Db {
                 params![serial], |r| r.get(0)).unwrap_or(0);
             let recent_done: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
-                 AND status='done' AND finished_at >= ?2",
+                 AND status='done' AND result NOT LIKE '%fault%' AND result NOT LIKE '%ditolak%' AND result NOT LIKE '%0 parameter%' AND finished_at >= ?2",
                 params![serial, now - 120], |r| r.get(0)).unwrap_or(0);
             let rx_missing: bool = conn.query_row(
                 "SELECT rx_power IS NULL FROM devices WHERE serial=?1",
@@ -1050,11 +1050,11 @@ impl Db {
         let recent: i64 = conn.query_row(
             "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='discover'
              AND payload=?2 AND finished_at >= ?3",
-            params![serial, payload.to_string(), now_unix() - 3600], |r| r.get(0)).unwrap_or(0);
+            params![serial, payload.to_string(), now_unix() - 600], |r| r.get(0)).unwrap_or(0);
         if recent > 0 { return 0; }
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'discover',?2,'pending','acs-auto',?3,1)",
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,68)",
             params![serial, payload.to_string(), now_unix()])
             .map(|n| n as i64).unwrap_or(0)
     }
@@ -1088,7 +1088,7 @@ impl Db {
         if open > 0 { return false; }
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'discover',?2,'pending','acs-auto',?3,1)",
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,68)",
             params![serial, payload.to_string(), now_unix()]).map(|n| n > 0).unwrap_or(false)
     }
 
@@ -1228,15 +1228,15 @@ impl Db {
                     }
                 }
             }
-            paths.sort(); paths.dedup();
+            let mut seen=std::collections::HashSet::new(); paths.retain(|x| seen.insert(x.clone()));
             let keep=rows.iter().find(|(_,k,_)|k!="discover").map(|x|x.0).unwrap_or(rows[0].0);
             if !paths.is_empty() {
                 let payload=json!({"kind":"summon","group":"summon","paths":paths,"merged":true});
-                let _=conn.execute("UPDATE tasks SET kind='summon',payload=?2 WHERE id=?1",
+                let _=conn.execute("UPDATE tasks SET kind='summon',payload=?2,priority=70 WHERE id=?1",
                     params![keep,payload.to_string()]);
             }
-            for (id,_,_) in &rows {
-                if *id!=keep {
+            for (id,kind,_) in &rows {
+                if *id!=keep && kind!="discover" {
                     n += conn.execute("DELETE FROM tasks WHERE id=?1",params![id]).unwrap_or(0);
                 }
             }
@@ -1318,7 +1318,7 @@ impl Db {
         if let Some(o) = p.as_object_mut() { o.remove("remaining"); }
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
-                "UPDATE tasks SET status='pending', payload=?2, priority=10, sent_at=NULL WHERE id=?1",
+                "UPDATE tasks SET status='pending', payload=?2, priority=69, sent_at=NULL WHERE id=?1",
                 params![id, p.to_string()]);
         }
     }
@@ -1563,7 +1563,7 @@ impl Db {
                     AND t.kind IN ('summon','get') AND t.status IN ('pending','sent'))
                AND ((rx_power IS NULL AND pppoe_username IS NULL AND ssid_24 IS NULL)
                     OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.serial=devices.serial
-                        AND t.kind IN ('summon','get') AND t.status='done'
+                        AND t.kind IN ('summon','get') AND t.status='done' AND t.result NOT LIKE '%fault%' AND result NOT LIKE '%ditolak%' AND result NOT LIKE '%0 parameter%'
                         AND t.finished_at >= ?3))
              ORDER BY (rx_power IS NULL) DESC, (pppoe_username IS NULL) DESC,
                       last_inform ASC LIMIT ?2") {
@@ -1588,8 +1588,7 @@ impl Db {
         if let Ok(mut st) = conn.prepare(
             "SELECT DISTINCT t.serial FROM tasks t
              JOIN devices d ON d.serial=t.serial
-             WHERE t.kind IN ('summon','get') AND t.status='pending'
-               AND t.created_at < ?1 AND d.last_inform >= ?2
+             WHERE t.kind IN ('summon','get') AND ((t.status='pending' AND t.created_at < ?1) OR (t.status='sent' AND COALESCE(t.sent_at,t.created_at) < ?1)) AND d.last_inform >= ?2
              ORDER BY t.created_at ASC LIMIT ?3") {
             if let Ok(rows) = st.query_map(
                 params![now_unix() - 180, now_unix() - ONLINE_WINDOW_SEC,
