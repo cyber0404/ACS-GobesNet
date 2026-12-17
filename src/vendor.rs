@@ -432,7 +432,7 @@ impl Profile {
         // per vendor ditolak satu-satu.
         let _ = include_optical;
         let mut groups: Vec<(&'static str, Vec<String>)> = vec![
-            ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into(), "Device.Optical.".into()]),
+            ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into()]),
             ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
             ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
             ("identitas", vec![
@@ -441,7 +441,8 @@ impl Profile {
                 "InternetGatewayDevice.UserInterface.".into(),
             ]),
         ];
-        if self.wlan_ssid_paths.iter().any(|x| x.starts_with("Device.WiFi.")) {
+        if self.wlan_ssid_paths.iter().chain(self.rx_paths.iter())
+            .chain(self.pppoe_user_paths.iter()).any(|x| x.starts_with("Device.")) {
             groups.push(("tr181", vec![
                 "Device.Optical.".into(), "Device.WiFi.".into(),
                 "Device.PPP.".into(), "Device.IP.".into(),

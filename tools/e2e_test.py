@@ -139,6 +139,10 @@ def main():
             ]:
                 status, resp = api("POST", f"/api/devices/{SERIAL}/tasks", body)
                 check(f"tugas {kind} dibuat", status == 201, f"(task {resp.get('task_id')})")
+                if kind == "summon":
+                    check("summon satu klik tepat satu tugas", resp.get("groups") == 1 and resp.get("pending") == 1)
+                    status2, resp2 = api("POST", f"/api/devices/{SERIAL}/tasks", body)
+                    check("summon klik kedua tidak dobel", status2 == 201 and resp2.get("groups") == 0 and resp2.get("pending") == 1)
 
             out = simulator()
             check("summon dieksekusi modem", "GetParameterValues" in out)
@@ -185,8 +189,8 @@ def main():
                   and "openDetailSerial" in panel)
             auto = [t for t in detail.get("tasks", [])
                     if t["kind"] == "summon" and t["created_by"] == "acs-auto"]
-            check("summon otomatis per kelompok selesai, tidak dobel tiap inform",
-                  len(auto) >= 6 and all(t["status"] == "done" for t in auto),
+            check("summon otomatis satu tugas selesai, tidak dobel tiap inform",
+                  len(auto) >= 1 and all(t["status"] == "done" for t in auto),
                   f"({len(auto)} tugas acs-auto)")
 
         # Fitur panel/API tambahan (filter di panel, data dari API ini)
@@ -409,10 +413,12 @@ def main():
               f"(ssids={xp_detail.get('ssids')} other={xp_detail.get('ssids_other')})")
         check("riwayat inform per serial tercatat",
               len(xp_detail.get("inform_history",[])) >= 1)
-        status, dash = api("GET", "/api/dashboard")
-        check("dashboard satu snapshot angka sinkron dengan daftar",
-              status == 200 and dash["stats"]["total"] == len(dash["devices"]) == 4
-              and dash["stats"]["online"] == sum(1 for d in dash["devices"] if d["online"]))
+        status, dash = api("GET", "/api/dashboard?q=HG8145V5")
+        check("search Enter tidak bocor dashboard: stats/all tetap 4, monitoring terfilter",
+              status == 200 and dash["stats"]["total"] == len(dash["all_devices"]) == 4
+              and len(dash["devices"]) == 1
+              and dash["stats"]["online"] == sum(1 for d in dash["all_devices"] if d["online"])
+              and dash["stats"]["offline"] == dash["stats"]["total"] - dash["stats"]["online"])
         # NBI seperti Billing: Basic Auth password = token API
         def nbi(method, path, body=None, auth=True):
             headers = {"Content-Type": "application/json"}
@@ -472,7 +478,13 @@ def main():
         check("panel mode terang chip terbaca + password menyatu tema + modal bagian",
               ".chip b{color:var(--text)}" in panel
               and "input[type=password]" in panel and "openSheet" in panel
-              and "@media(max-width:1100px)" in panel)
+              and "@media(max-width:1100px)" in panel
+              and 'id="toast"' in panel and "taskInFlight" in panel
+              and "data-summon" in panel and "monPrev" in panel and "monNext" in panel
+              and "Menampilkan ' + arr.length + ' dari ' + arr.length + ' baris" in panel
+              and 'id="newPass" autocomplete="new-password"' in panel
+              and "np.type='password'" in panel
+              and "invTotal" in panel and "alarmsAll.length" in panel)
 
         # RAM proses server
         with open(f"/proc/{proc.pid}/status") as f:

@@ -2070,8 +2070,18 @@ fn handle_api(state: &State, req: &Request) -> Response {
             .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_crit).unwrap_or(false)).count();
         let rx_attention = all.iter()
             .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_att).unwrap_or(false)).count();
-        let cluster = if me.restricted() { 0 }
-            else { state.db.stats()["offline_cluster"].as_i64().unwrap_or(0) };
+        let cluster = if me.restricted() { 0 } else {
+            let mut times: Vec<i64> = all.iter()
+                .filter(|d| d["online"] != true
+                    && d["created_at"].as_i64().unwrap_or(0) < now - 3600)
+                .filter_map(|d| d["last_inform"].as_i64()).collect();
+            times.sort();
+            let mut best = 0usize;
+            for (i,t) in times.iter().enumerate() {
+                best = best.max(times[i..].iter().take_while(|x| **x - t <= 1800).count());
+            }
+            if best >= 5 { best as i64 } else { 0 }
+        };
         let failed_tasks: Vec<Value> = state.db.tasks_global(30).into_iter()
             .filter(|t| t["status"] == "failed").take(10).collect();
         return Response::json(200, &json!({
@@ -2288,15 +2298,11 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
                 let profile = vendor::profile_for(&pc, &mf);
                 let made = state.db.create_summon_groups(
-                    &serial, profile, &pc, state.cfg.summon_optical, &actor)
-                    + state.db.ensure_discover(&serial,
-                        "InternetGatewayDevice.WANDevice.1.")
-                    + state.db.ensure_discover(&serial,
-                        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.");
+                    &serial, profile, &pc, state.cfg.summon_optical, &actor);
                 state.db.audit(&actor, "task_summon", &serial,
                                &format!("{} kelompok summon", made));
                 spawn_connection_request(state, &serial);
-                let pending = state.db.open_task_count(&serial);
+                let pending = state.db.open_summon_count(&serial);
                 return Response::json(201, &json!({
                     "ok": true, "task_id": made, "kind": kind, "groups": made,
                     "pending": pending}));

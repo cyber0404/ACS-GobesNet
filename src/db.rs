@@ -494,64 +494,32 @@ impl Db {
     pub fn create_summon_groups(&self, serial: &str, profile: &crate::vendor::Profile,
                                 product_class: &str, include_optical: bool,
                                 created_by: &str) -> i64 {
-        // Anti-duplikat: satu klik summon = satu set kelompok. Bila
-        // masih ada summon/get terbuka untuk modem ini, jangan antre
-        // set baru (bukti live: satu klik jadi 6 tugas #244-249).
+        // Satu klik/auto = tepat SATU tugas summon per modem. Semua
+        // subtree dalam satu payload; fault 9005 membelahnya saat
+        // eksekusi. Cara lama 4 kelompok + 2 discovery tampil dobel
+        // di riwayat (manual 2, acs-auto 4) dan mengunci antrean.
         {
             let conn = self.0.lock().unwrap();
             let open: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get','discover')
                  AND status IN ('pending','sent')",
                 params![serial], |r| r.get(0)).unwrap_or(0);
             if open > 0 { return 0; }
         }
         let key = Self::profile_key(profile.name, product_class);
         let rejected = self.rejected_paths_for(serial, &key);
-        let mut made = 0i64;
-        // Indeks WLAN hasil discovery: hanya minta indeks yang ada,
-        // hindari fault 9005 beruntun indeks kosong menghabiskan sesi.
-        let wlan_indices: std::collections::HashSet<i64> = {
-            let conn = self.0.lock().unwrap();
-            let mut out = std::collections::HashSet::new();
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT name FROM param_names WHERE serial=?1 AND name LIKE '%WLANConfiguration.%'") {
-                if let Ok(rows) = stmt.query_map(params![serial], |r| r.get::<_,String>(0)) {
-                    for n in rows.flatten() {
-                        let seg: Vec<&str> = n.split('.').collect();
-                        for w in seg.windows(2) {
-                            if w[0]=="WLANConfiguration" {
-                                if let Ok(i)=w[1].parse::<i64>() { out.insert(i); }
-                            }
-                        }
-                    }
-                }
-            }
-            out
-        };
-        for (group, paths) in profile.summon_groups(include_optical) {
-            // Indeks WLAN hasil discovery sering tidak lengkap; menyaring
-            // di sini menghilangkan SSID voucher. Anti-fault 9005 yang
-            // membuang indeks yang benar-benar tidak ada.
-            let paths: Vec<String> = paths.into_iter()
-                .filter(|x| !rejected.contains(x)).collect();
-            if paths.is_empty() { continue; }
-            let payload = json!({"kind": "summon", "group": group, "paths": paths,
-                                 "auto": created_by == "acs-auto"});
-            let payload_s = payload.to_string();
-            let conn = self.0.lock().unwrap();
-            let open_same: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='summon'
-                 AND status IN ('pending','sent') AND payload=?2",
-                params![serial, payload_s], |r| r.get(0)).unwrap_or(0);
-            if open_same > 0 { continue; }
-            if conn.execute(
-                "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-                 VALUES(?1,'summon',?2,'pending',?3,?4,5)",
-                params![serial, payload_s, created_by, now_unix()]).is_ok() {
-                made += 1;
-            }
-        }
-        made
+        let mut paths: Vec<String> = profile.summon_paths(include_optical).into_iter()
+            .filter(|x| !rejected.contains(x)).collect();
+        paths.dedup();
+        if paths.is_empty() { return 0; }
+        let payload = json!({"kind": "summon", "group": "summon", "paths": paths,
+                             "auto": created_by == "acs-auto"});
+        let conn = self.0.lock().unwrap();
+        conn.execute(
+            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
+             VALUES(?1,'summon',?2,'pending',?3,?4,5)",
+            params![serial, payload.to_string(), created_by, now_unix()])
+            .map(|n| n as i64).unwrap_or(0)
     }
 
     /// Antrekan ulang sisa jalur kelompok sesudah fault 9005, prioritas
@@ -717,6 +685,11 @@ impl Db {
         conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND status IN ('pending','sent')",
             params![serial], |r| r.get(0)).unwrap_or(0)
     }
+    pub fn open_summon_count(&self, serial: &str) -> i64 {
+        let conn = self.0.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get','discover') AND status IN ('pending','sent')",
+            params![serial], |r| r.get(0)).unwrap_or(0)
+    }
     /// Bersihkan antrean lama: duplikat payload sama, summon refresh
     /// lama berulang, dan pending >6 jam (bukti live 12 tugas Gobes
     /// Cell + refresh 5x mengunci summon baru selamanya).
@@ -731,13 +704,43 @@ impl Db {
              result='kedaluwarsa: antre >6 jam, dibersihkan agar summon baru jalan'
              WHERE serial=?1 AND status='pending' AND created_at<?3",
             params![serial, now_unix(), now_unix()-6*3600]).unwrap_or(0);
-        // Maks 8 pending summon/discover per modem: sisakan terbaru.
-        n += conn.execute(
-            "DELETE FROM tasks WHERE serial=?1 AND status='pending'
-             AND kind IN ('summon','get','discover') AND id NOT IN
-             (SELECT id FROM tasks WHERE serial=?1 AND status='pending'
-              AND kind IN ('summon','get','discover') ORDER BY id DESC LIMIT 8)",
-            params![serial]).unwrap_or(0);
+        // Gabung antrean summon lama (4 kelompok acs-auto / manual +
+        // discovery) menjadi tepat satu tugas berisi gabungan jalur.
+        let rows: Vec<(i64,String,String)> = {
+            let mut out=Vec::new();
+            if let Ok(mut st)=conn.prepare(
+                "SELECT id,kind,payload FROM tasks WHERE serial=?1 AND status='pending'
+                 AND kind IN ('summon','get','discover') ORDER BY id") {
+                if let Ok(rs)=st.query_map(params![serial],|r|Ok((
+                    r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))) {
+                    out=rs.flatten().collect();
+                }
+            }
+            out
+        };
+        if rows.len()>1 {
+            let mut paths: Vec<String>=Vec::new();
+            for (_,kind,payload) in &rows {
+                if kind=="discover" { continue; }
+                if let Ok(v)=serde_json::from_str::<Value>(payload) {
+                    if let Some(a)=v.get("paths").and_then(|x|x.as_array()) {
+                        paths.extend(a.iter().filter_map(|x|x.as_str().map(|y|y.to_string())));
+                    }
+                }
+            }
+            paths.sort(); paths.dedup();
+            let keep=rows.iter().find(|(_,k,_)|k!="discover").map(|x|x.0).unwrap_or(rows[0].0);
+            if !paths.is_empty() {
+                let payload=json!({"kind":"summon","group":"summon","paths":paths,"merged":true});
+                let _=conn.execute("UPDATE tasks SET kind='summon',payload=?2 WHERE id=?1",
+                    params![keep,payload.to_string()]);
+            }
+            for (id,_,_) in &rows {
+                if *id!=keep {
+                    n += conn.execute("DELETE FROM tasks WHERE id=?1",params![id]).unwrap_or(0);
+                }
+            }
+        }
         n as i64
     }
     pub fn cleanup_all_duplicate_tasks(&self) {
@@ -860,7 +863,7 @@ impl Db {
         let conn = self.0.lock().unwrap();
         let like = format!("%{}%", query);
         let mut stmt = match conn.prepare(
-            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial AND w.enabled!=0),pppoe_previous,pppoe_changed_at,latitude,longitude,odp
+            "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial AND w.enabled!=0),pppoe_previous,pppoe_changed_at,latitude,longitude,odp,created_at
              FROM devices
              WHERE ?1='' OR serial LIKE ?2 OR product_class LIKE ?2 OR pppoe_username LIKE ?2
                 OR ssid_24 LIKE ?2 OR ssid_5 LIKE ?2 OR name LIKE ?2 OR tag LIKE ?2
@@ -906,6 +909,7 @@ impl Db {
                 "latitude": r.get::<_, Option<f64>>(27)?,
                 "longitude": r.get::<_, Option<f64>>(28)?,
                 "odp": r.get::<_, String>(29)?,
+                "created_at": r.get::<_, i64>(30)?,
             }))
         });
         let mut devices: Vec<Value> = match rows {
@@ -925,6 +929,13 @@ impl Db {
                 .find(|x| x["band"] == "5").map(|x| x["ssid"].clone())
                 .unwrap_or(Value::Null);
             dev["ssids"] = json!(enabled_ssids);
+            if matches!(dev["pppoe_username"].as_str().unwrap_or("").trim(),
+                "Connected"|"Disconnected"|"Connecting"|"Unconfigured"|"Error"|""|"."|"-") {
+                if dev["pppoe_status"].is_null() {
+                    dev["pppoe_status"] = dev["pppoe_username"].clone();
+                }
+                dev["pppoe_username"] = Value::Null;
+            }
             dev["rx_power"] = json!(sanitize_optical("rx_power", dev["rx_power"].as_f64()));
             dev["tx_power"] = json!(sanitize_optical("tx_power", dev["tx_power"].as_f64()));
             dev["temperature"] = json!(sanitize_optical("temperature", dev["temperature"].as_f64()));
@@ -1502,9 +1513,17 @@ impl Db {
             }
             out
         };
+        let online = devices.iter().filter(|d| d["online"]==true).count();
+        let (att_db, _) = self.rx_thresholds();
         json!({
             "generated_at": now,
-            "stats": self.stats(),
+            "stats": {"total": devices.len(), "online": online,
+                      "offline": devices.len()-online,
+                      "rx_critical": rx_kritis.len(),
+                      "rx_attention": devices.iter().filter(|d|
+                          d["rx_power"].as_f64().map(|v|v<=att_db).unwrap_or(false)).count(),
+                      "rx_attention_db": att_db, "rx_critical_db": crit_db,
+                      "offline_lama": offline_lama.len()},
             "offline_lama": offline_lama,
             "rx_kritis": rx_kritis,
             "modem_baru_24jam": baru,
@@ -1927,7 +1946,40 @@ fn apply_params_tx(
     profile: &crate::vendor::Profile,
     now: i64,
 ) -> rusqlite::Result<()> {
+    // Subtree WAN mengembalikan banyak WANConnectionDevice sekaligus:
+    // koneksi PPPoE aktif + koneksi kosong/status. Pilih prefix PPP
+    // terbaik (Connected + IP valid + username terisi) agar nilai
+    // kosong/"Connected" koneksi lain tidak menimpa username asli
+    // (akar HG8145V5/AZV kosong dan PPPoE tampil Connected saja).
+    let best_ppp: Option<String> = {
+        use std::collections::HashMap;
+        let mut score: HashMap<String,i64> = HashMap::new();
+        for (name,value) in params_list {
+            if let Some(pos)=name.find(".WANPPPConnection.") {
+                let rest=&name[pos+18..];
+                if let Some((idx,leaf))=rest.split_once('.') {
+                    let prefix=format!("{}.WANPPPConnection.{}", &name[..pos], idx);
+                    let e=score.entry(prefix).or_insert(0);
+                    let v=value.trim();
+                    match leaf {
+                        "ConnectionStatus" if v=="Connected" => *e+=100,
+                        "Username" if !v.is_empty() && !matches!(v,"Connected"|"Disconnected"|"Connecting"|"."|"-") => *e+=40,
+                        "ExternalIPAddress" if !v.is_empty() && v!="0.0.0.0" => *e+=30,
+                        "MACAddress" if !v.is_empty() && v!="00:00:00:00:00:00" => *e+=5,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        score.into_iter().max_by_key(|(_,v)|*v).filter(|(_,v)|*v>0).map(|(k,_)|k)
+    };
     for (name, value) in params_list {
+        if let Some(best)=&best_ppp {
+            if name.contains(".WANPPPConnection.") && !(name.len()>best.len() && name.starts_with(best.as_str()) && name.as_bytes()[best.len()]==b'.') {
+                // Tetap simpan parameter mentah di bawah, hanya kolom
+                // ringkasan yang tidak boleh ditimpa koneksi lain.
+            }
+        }
         // Jangan simpan nilai sandi mentah dari modem.
         let stored = if is_secret_param(name) { "***".to_string() } else { value.clone() };
         tx.execute(
@@ -2003,7 +2055,9 @@ fn apply_params_tx(
                 )?;
             }
         }
-        if let Some(col) = profile.column_for(name) {
+        let non_best_ppp = best_ppp.as_ref().map(|best|
+            name.contains(".WANPPPConnection.") && !(name.len()>best.len() && name.starts_with(best.as_str()) && name.as_bytes()[best.len()]==b'.')).unwrap_or(false);
+        if !non_best_ppp { if let Some(col) = profile.column_for(name) {
             match col {
                 "rx_power" | "tx_power" | "temperature" => {
                     if let Some(v) = normalize_optical(col, value) {
@@ -2058,11 +2112,14 @@ fn apply_params_tx(
                                 params![serial, format!("PPPoE berubah dari {} ke {}", old, value), now])?;
                         }
                     }
+                    if matches!(value.trim(), ""|"."|"-"|"0.0.0.0"|"00:00:00:00:00:00") {
+                        continue;
+                    }
                     let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                     tx.execute(&sql, params![serial, value])?;
                 }
             }
-        }
+        } }
     }
     apply_connected_devices_tx(tx, serial, params_list, now)?;
     Ok(())
@@ -2194,7 +2251,7 @@ pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
     let in_range = |x: f64, lo: f64, hi: f64| (lo..=hi).contains(&x);
     match col {
         "rx_power" => {
-            if in_range(v, -45.0, 0.0) { return Some(v); }
+            if in_range(v, -45.0, -0.1) { return Some(v); }
             if in_range(v, 0.0, 45.0) && v != 0.0 { return Some(-v); }
             let c = v / 100.0;
             if in_range(c, -45.0, -5.0) { return Some(c); }
@@ -2205,7 +2262,7 @@ pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
             None
         }
         "tx_power" => {
-            if in_range(v, -10.0, 10.0) { return Some(v); }
+            if v != 0.0 && in_range(v, -10.0, 10.0) { return Some(v); }
             for d in [100.0, 1000.0, 10000.0] {
                 if in_range(v / d, -10.0, 10.0) && (v / d).abs() >= 0.1 {
                     return Some(v / d);
@@ -2214,7 +2271,7 @@ pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
             None
         }
         "temperature" => {
-            if in_range(v, 0.0, 90.0) { return Some(v); }
+            if in_range(v, 1.0, 90.0) { return Some(v); }
             for d in [10.0, 100.0] {
                 if in_range(v / d, 5.0, 90.0) { return Some(v / d); }
             }
@@ -2329,7 +2386,8 @@ mod tests {
         db.upsert_inform("Huawei", "001E10", "HG8145V5", "HWTC003", profile.name,
             &["2 PERIODIC".into()], "192.168.4.102", &[], profile).unwrap();
         let first = db.create_summon_groups("HWTC003", profile, "HG8145V5", true, "admin");
-        assert!(first > 0);
+        assert_eq!(first, 1, "satu klik tepat satu tugas summon");
+        assert_eq!(db.open_summon_count("HWTC003"), 1);
         // Klik kedua / auto saat set pertama masih terbuka: 0 tugas baru.
         assert_eq!(db.create_summon_groups("HWTC003", profile, "HG8145V5", true, "admin"), 0);
         assert_eq!(db.create_summon_groups("HWTC003", profile, "HG8145V5", true, "acs-auto"), 0);
@@ -2387,7 +2445,10 @@ mod tests {
         };
         assert_eq!(kind, "summon");
         assert_eq!(payload["auto"], true);
-        assert!(payload["group"].is_string(), "summon harus per kelompok");
+        assert_eq!(payload["group"], "summon");
+        let paths=payload["paths"].as_array().unwrap();
+        assert!(paths.iter().any(|x|x=="InternetGatewayDevice.WANDevice.1."));
+        assert!(paths.iter().any(|x|x=="Device.Optical."), "AZV generic perlu subtree Device.Optical");
         db.finish_task(id, "done", "ok");
         while let Some((tid, _, _)) = db.next_task("AZVGSIM001") {
             db.finish_task(tid, "done", "ok");
@@ -2485,4 +2546,46 @@ mod tests {
         assert_eq!(parse_optical("-2350").unwrap(), -23.5);
         assert_eq!(parse_optical("2.1").unwrap(), 2.1);
     }
+    #[test]
+    fn pppoe_koneksi_aktif_dan_laporan_31_baris() {
+        let (db,path)=temp_db();
+        for (serial,model,mf) in [("HGPPPoE","HG8145V5","Huawei"),("AZVPPPoE","AZV-63V9","AZVG")] {
+            let profile=crate::vendor::profile_for(model,mf);
+            db.upsert_inform(mf,"000000",model,serial,profile.name,
+                &["2 PERIODIC".into()],"10.0.0.9",&[],profile).unwrap();
+            let p=|conn:i64,leaf:&str|format!(
+              "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.{}.WANPPPConnection.1.{}",conn,leaf);
+            db.apply_params(serial,&[
+              (p(2,"Username"),"Connected".into()),
+              (p(2,"ConnectionStatus"),"Disconnected".into()),
+              (p(2,"ExternalIPAddress"),"0.0.0.0".into()),
+              (p(1,"Username"),"pelanggan-asli".into()),
+              (p(1,"ConnectionStatus"),"Connected".into()),
+              (p(1,"ExternalIPAddress"),"192.168.99.10".into()),
+              ("InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower".into(),"-23.5".into()),
+              ("InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.RXPower".into(),"0".into()),
+            ],profile).unwrap();
+            let d=db.device_detail(serial).unwrap();
+            assert_eq!(d["pppoe_username"],"pelanggan-asli", "{}",model);
+            assert_eq!(d["pppoe_status"],"Connected");
+            assert_eq!(d["wan_ip"],"192.168.99.10");
+            assert_eq!(d["rx_power"],-23.5);
+        }
+        // Laporan: judul dan baris sama-sama 31, statistik snapshot sama.
+        let profile=crate::vendor::profile_for("HG8145V5","Huawei");
+        for i in 0..31 {
+            db.upsert_inform("Huawei","001E10","HG8145V5",&format!("REP{:03}",i),
+              profile.name,&["2 PERIODIC".into()],"10.0.0.10",&[],profile).unwrap();
+        }
+        { let conn=db.0.lock().unwrap();
+          conn.execute("UPDATE devices SET last_inform=?1 WHERE serial LIKE 'REP%'",
+            params![now_unix()-7200]).unwrap(); }
+        let r=db.daily_report();
+        assert_eq!(r["offline_lama"].as_array().unwrap().len(),31);
+        assert_eq!(r["stats"]["offline_lama"],31);
+        assert_eq!(r["stats"]["total"],33);
+        assert_eq!(r["stats"]["offline"],31);
+        let _=std::fs::remove_file(path);
+    }
+
 }

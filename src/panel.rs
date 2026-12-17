@@ -119,6 +119,9 @@ footer em,.created-by em{font-style:italic}
 .confirm-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
 td button{white-space:nowrap;margin:2px 0}
 .menu-btn{display:none}
+.toast{position:fixed;right:18px;bottom:18px;z-index:80;background:var(--card);color:var(--text);border:1px solid var(--accent);border-radius:12px;padding:12px 16px;box-shadow:0 14px 40px rgba(0,0,0,.4);display:none;max-width:min(440px,92vw)}
+.toast.show{display:block}
+input[type=password]{-webkit-text-security:disc}
 .map-svg{width:100%;height:min(62vh,560px);background:linear-gradient(rgba(18,181,229,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(18,181,229,.05) 1px,transparent 1px),var(--bg);background-size:36px 36px;border:1px solid var(--line);border-radius:14px}
 .pin{cursor:pointer}.pin text{fill:var(--text);font-size:11px}
 @media(max-width:1200px){.dash-grid{grid-template-columns:1fr 1fr}}
@@ -321,7 +324,7 @@ td button{white-space:nowrap;margin:2px 0}
 </div>
 </div>
 </div>
-<div class="overlay" id="overlay"></div>
+<div class="overlay" id="overlay"></div><div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="confirm" id="confirmBox" role="dialog" aria-modal="true"><div class="confirm-card">
 <h2 id="confirmTitle">Konfirmasi</h2><p id="confirmText"></p>
 <input type="text" id="confirmInput" style="display:none" autocomplete="off">
@@ -492,13 +495,17 @@ async function api(path, opts){
   }
   return r.json();
 }
+let toastTimer=null;
+function toast(msg){const el=document.getElementById('toast');el.textContent=msg;
+ el.classList.add('show');clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>el.classList.remove('show'),4500);}
 const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let confirmResolve=null;
 function askConfirm(text,opts){opts=opts||{};
  document.getElementById('confirmTitle').textContent=opts.title||'Konfirmasi';
  document.getElementById('confirmText').textContent=text;
  const input=document.getElementById('confirmInput');
- input.style.display=opts.input?'':'none';input.type=opts.password?'password':'text';
+ input.style.display=opts.input?'':'none';input.type=opts.password?'password':'text';input.autocomplete=opts.password?'new-password':'off';
  input.value=opts.value||'';input.placeholder=opts.placeholder||'';
  document.getElementById('confirmOk').textContent=opts.ok||'Ya, lanjutkan';
  document.getElementById('confirmBox').classList.add('show');
@@ -535,7 +542,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSheets();close
 const fmtTime = t => t ? new Date(t*1000).toLocaleString('id-ID') : '-';
 // Redaman/RX dalam dB, koma desimal Indonesia, hijau baik / kuning
 // waspada (<= -25) / merah kritis (<= -28).
-const fmtRx = v => v===null||v===undefined || v>0 || v<-45 ? '-' :
+const fmtRx = v => v===null||v===undefined || v>=0 || v<-45 ? '-' :
   `<span class="rx-pill ${v<=rxCrit?'bad':v<=rxAtt?'warn':''}">${Number(v).toFixed(1).replace('.',',')} dB</span>`;
 const fmtSsids = d => (d.ssids||[]).length
   ? d.ssids.map(x=>`<div class="ssid-line"><span class="muted">${esc(x.label)}:</span> <b>${esc(x.ssid)}</b> <span class="muted">(${x.clients} device · ${x.enabled===false?'nonaktif':'aktif'})</span></div>`).join('')
@@ -599,6 +606,10 @@ const alarmRow = a => `<div class="alarm-row"><span class="sev ${a.sev}">${a.sev
   <button onclick="showDetail('${esc(a.d.serial)}')">Detail</button></div>`;
 function renderDashboard(stats, devices, dash){ dash = dash || {};
   rxAtt = stats.rx_attention_db ?? -27; rxCrit = stats.rx_critical_db ?? -28;
+  const alarmsAll = alarmsOf(devices).concat((dash.failed_tasks||[]).map(t=>({
+    sev:'major', label:'Fault tugas '+t.kind,
+    d:{name:t.name||t.product_class, serial:t.serial, last_inform:t.finished_at||t.created_at},
+    msg:(t.result||'gagal').slice(0,90)})));
   const pct = stats.total ? (stats.online/stats.total*100).toFixed(1).replace('.',',') : '0';
   document.getElementById('stats').innerHTML =
    `<div class="stat-card"><div class="lbl">Total ONU</div><div class="num">${stats.total}</div>
@@ -606,8 +617,8 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     <div class="stat-card"><div class="lbl">ONU Online</div><div class="num">${stats.online}</div>
      <div class="sub">${pct}% dari total ONU · terlihat 24 jam ${stats.seen_24h ?? '-'}</div></div>
     <div class="stat-card"><div class="lbl">RX Kritis</div><div class="num" style="color:var(--danger)">${stats.rx_critical}</div>
-     <div class="sub"><span class="w">Perhatian RX ≤ -27 dB: ${stats.rx_attention ?? 0}</span></div></div>
-    <div class="stat-card"><div class="lbl">Alarm Aktif</div><div class="num" style="color:var(--violet)">${alarmsOf(devices).length}</div>
+     <div class="sub"><span class="w">Perhatian RX ≤ ${String(rxAtt).replace('.',',')} dB: ${stats.rx_attention ?? 0}</span></div></div>
+    <div class="stat-card"><div class="lbl">Alarm Aktif</div><div class="num" style="color:var(--violet)">${alarmsAll.length}</div>
      <div class="sub">RX kritis/perhatian + offline ≥ 1 jam</div></div>`;
   document.getElementById('sideStats').textContent =
     'Total '+stats.total+' · Online '+stats.online+' · Offline '+stats.offline;
@@ -621,17 +632,19 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
    `<svg viewBox="0 0 600 140" style="width:100%"><polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>
     <text x="20" y="16" fill="var(--muted)" font-size="11">puncak ${maxB} modem/jam · 24 jam terakhir</text></svg>`;
   // Donat status
-  const warn = devices.filter(d=>d.online && d.rx_power!==null && d.rx_power<=rxAtt).length;
-  const ok = Math.max(0, stats.online-warn), off = stats.offline, tot = Math.max(1, stats.total);
+  const warn = devices.filter(d=>d.rx_power!==null && d.rx_power<=rxAtt).length;
+  const ok = devices.filter(d=>d.online && !(d.rx_power!==null && d.rx_power<=rxAtt)).length;
+  const off = devices.filter(d=>!d.online && !(d.rx_power!==null && d.rx_power<=rxAtt)).length;
+  const tot = Math.max(1, stats.total);
   const C = 2*Math.PI*52; let acc = 0;
   const seg = (v,color)=>{ const len=v/tot*C, el=`<circle cx="70" cy="70" r="52" fill="none" stroke="${color}" stroke-width="20" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-acc}" transform="rotate(-90 70 70)"/>`; acc+=len; return el; };
   document.getElementById('donutChart').innerHTML =
    `<div class="donut-wrap"><svg viewBox="0 0 140 140" style="width:140px;height:140px">${seg(ok,'var(--green)')}${seg(warn,'var(--warn)')}${seg(off,'var(--danger)')}
     <text x="70" y="68" text-anchor="middle" fill="var(--text)" font-size="24" font-weight="800">${stats.total}</text>
     <text x="70" y="86" text-anchor="middle" fill="var(--muted)" font-size="10">Total ONU</text></svg>
-    <div class="legend"><div><i style="background:var(--green)"></i>Online ${ok}</div>
+    <div class="legend"><div><i style="background:var(--green)"></i>Online normal ${ok}</div>
     <div><i style="background:var(--warn)"></i>Perhatian RX ${warn}</div>
-    <div><i style="background:var(--danger)"></i>Offline ${off}</div></div></div>`;
+    <div><i style="background:var(--danger)"></i>Offline normal ${off}</div></div></div>`;
   // Inventory model
   const byModel = {};
   devices.forEach(d=>{ const k=d.product_class||'Tidak diketahui'; byModel[k]=(byModel[k]||0)+1; });
@@ -645,10 +658,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
       + `<div class="inv-row"><span><b>Total</b></span><span class="badge up">${invTotal} modem</span></div>`
     : '<p class="muted">Belum ada modem.</p>';
   // Alarm
-  const alarms = alarmsOf(devices).concat((dash.failed_tasks||[]).map(t=>({
-    sev:'major', label:'Fault tugas '+t.kind,
-    d:{name:t.name||t.product_class, serial:t.serial, last_inform:t.finished_at||t.created_at},
-    msg:(t.result||'gagal').slice(0,90)})));
+  const alarms = alarmsAll;
   document.getElementById('alarmCount').textContent = alarms.length;
   document.getElementById('alarmList').innerHTML = alarms.slice(0,6).map(alarmRow).join('')
     || '<p class="muted">Tidak ada alarm aktif.</p>';
@@ -670,11 +680,12 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     ${olt.sys_descr ? '<div class="muted">'+esc(olt.sys_descr)+'</div>' : ''}
     ${olt.note ? '<div class="muted">'+esc(olt.note)+'</div>' : ''}`;
   // Distribusi RX
-  const rx = devices.map(d=>d.rx_power).filter(v=>v!==null && v!==undefined);
+  const rx = devices.map(d=>d.rx_power).filter(v=>v!==null && v!==undefined && v<0 && v>=-45);
   const band = (lo,hi)=>rx.filter(v=>v>lo && v<=hi).length;
   document.getElementById('rxDist').innerHTML = rx.length ?
-   [['Baik (> -25 dB)',band(-25,99),'var(--green)'],['Waspada (-28 s.d. -25)',band(-28,-25),'var(--warn)'],
-    ['Kritis (≤ -28 dB)',band(-99,-28),'var(--danger)']]
+   [[`Baik (> ${String(rxAtt).replace('.',',')} dB)`,band(rxAtt,99),'var(--green)'],
+    [`Perhatian (${String(rxCrit).replace('.',',')} s.d. ${String(rxAtt).replace('.',',')} dB)`,band(rxCrit,rxAtt),'var(--warn)'],
+    [`Kritis (≤ ${String(rxCrit).replace('.',',')} dB)`,band(-99,rxCrit),'var(--danger)']]
     .map(([l,v,c])=>`<div class="inv-row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${c};margin-right:7px"></i>${l}</span><b>${v}</b></div>`).join('')
     + `<div class="muted" style="margin-top:8px">${rx.length} dari ${stats.total} modem RX-nya terbaca</div>`
    : '<p class="muted">RX belum terbaca dari modem mana pun.</p>';
@@ -815,10 +826,12 @@ async function load(){
     const rows = document.getElementById('rows');
     const shownAll = applyFilterSort(devices);
     const pages = Math.max(1, Math.ceil(shownAll.length / MON_PER));
-    if(monPage >= pages) monPage = pages - 1;
+    monPage = Math.min(Math.max(0,monPage), pages - 1);
     const shown = shownAll.slice(monPage*MON_PER, (monPage+1)*MON_PER);
     document.getElementById('monCount').textContent =
-      'Menampilkan ' + shown.length + ' dari ' + shownAll.length + ' modem · halaman ' + (monPage+1) + '/' + pages;
+      'Menampilkan ' + (shownAll.length ? (monPage*MON_PER+1) : 0) + '–' +
+      (monPage*MON_PER+shown.length) + ' dari ' + shownAll.length +
+      ' modem · halaman ' + (monPage+1) + '/' + pages;
     document.getElementById('monPrev').disabled = monPage <= 0;
     document.getElementById('monNext').disabled = monPage >= pages - 1;
     if(!shown.length){ rows.innerHTML = '<tr><td colspan="8" class="muted">Tidak ada modem pada filter/pencarian ini.</td></tr>'; return; }
@@ -830,7 +843,7 @@ async function load(){
       <td class="hide-m">${fmtSsids(d)}</td>
       <td><b>${d.wifi_clients_total ?? 0}</b><div class="muted">WiFi${d.connected_total?` · ${d.connected_total} terdaftar`:''}</div></td>
       <td class="hide-m">${fmtTime(d.last_inform)}${d.online?'':'<div class="muted">offline '+fmtDur(d.offline_duration_sec)+'</div>'}</td>
-      <td>${me && me.role==='viewer' ? '' : `<button class="primary" onclick="task('${esc(d.serial)}','summon')">Summon</button>`}
+      <td>${me && me.role==='viewer' ? '' : `<button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon</button>`}
       <button onclick="showDetail('${esc(d.serial)}')">Detail</button></td>
     </tr>`).join('');
   }catch(e){
@@ -883,7 +896,7 @@ async function showDetail(serial){
       <button onclick="setWifiPass('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}')">Sandi ${esc(x.label)}</button></span>`).join('')}
     </div>
     <div class="actions">
-      <button class="primary" onclick="task('${esc(d.serial)}','summon')">Summon / refresh</button>
+      <button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon / refresh</button>
       <button class="danger" onclick="confirmReboot('${esc(d.serial)}')">Reboot modem</button>
     </div>
     <h3>Riwayat inform terakhir</h3>
@@ -894,15 +907,24 @@ async function showDetail(serial){
       </tbody></table>` : '<p class="muted">Belum ada tugas untuk modem ini.</p>'}
     <p class="muted">Tugas dikirim saat modem membuka sesi CWMP berikutnya (inform berkala atau connection request).</p>`;
 }
+const taskInFlight = new Set();
 async function task(serial, kind, extra){
+  const key = serial + ':' + kind;
+  if(taskInFlight.has(key)){ toast('Tugas ' + kind + ' untuk ' + serial + ' sedang dikirim, tidak didobelkan.'); return; }
+  taskInFlight.add(key);
+  document.querySelectorAll('[data-summon="' + serial + '"]').forEach(b=>b.disabled=true);
   try{
     const body = Object.assign({kind}, extra||{});
     const r = await api('/api/devices/' + encodeURIComponent(serial) + '/tasks', {method:'POST', body: JSON.stringify(body)});
-    alert(kind==='summon' && r.groups===0
-      ? 'Summon sudah antre (' + (r.pending ?? '?') + ' tugas terbuka), tidak didobelkan. Dieksekusi saat modem inform/connection request.'
-      : 'Tugas (' + kind + ') diantrekan (' + (r.groups ?? 1) + ' kelompok), dieksekusi pada sesi modem berikutnya.');
+    toast(kind==='summon' && r.groups===0
+      ? 'Summon ' + serial + ' sudah antre (' + (r.pending ?? 1) + ' tugas), tidak didobelkan.'
+      : 'Tugas ' + kind + ' ' + serial + ' diantrekan, dieksekusi pada sesi modem berikutnya.');
     load();
-  }catch(e){ alert('Gagal antre tugas ' + kind + ': ' + e.message); }
+  }catch(e){ toast('Gagal antre tugas ' + kind + ': ' + e.message); }
+  finally{
+    taskInFlight.delete(key);
+    document.querySelectorAll('[data-summon="' + serial + '"]').forEach(b=>b.disabled=false);
+  }
 }
 async function confirmReboot(serial){
   if(await askConfirm('Reboot modem '+serial+' sekarang? Pelanggan akan terputus sebentar.',
@@ -988,7 +1010,7 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 document.getElementById('summonIncomplete').addEventListener('click', async () => {
   if(!await askConfirm('Summon semua modem yang datanya belum lengkap?',{title:'Summon massal',ok:'Ya, summon'})) return;
   const r = await api('/api/summon-incomplete', {method:'POST', body:'{}'});
-  alert(r.queued + ' modem belum lengkap diantrekan summon, dieksekusi pada sesi modem berikutnya.');
+  toast(r.queued + ' modem belum lengkap diantrekan summon (satu tugas per modem).');
   load();
 });
 document.getElementById('firmwareBtn').addEventListener('click', async () => {
@@ -1013,7 +1035,7 @@ document.getElementById('reportBtn').addEventListener('click', async () => {
   const r = await api('/api/daily-report');
   const el = document.getElementById('report');
   openSheet(el);
-  const list = (title, arr) => '<h3>' + title + ' (' + arr.length + ')</h3>' + (arr.length
+  const list = (title, arr) => '<h3>' + title + ' (' + arr.length + ')</h3><div class="muted">Menampilkan ' + arr.length + ' dari ' + arr.length + ' baris</div>' + (arr.length
     ? `<table><thead><tr><th>Modem</th><th>Area</th><th>RX</th><th>Terakhir inform</th></tr></thead><tbody>
        ${arr.map(d=>`<tr><td>${esc(d.name||d.product_class)}<div class="muted">${esc(d.serial)}</div></td><td>${esc(d.tag||'-')}</td><td>${fmtRx(d.rx_power)}</td><td>${fmtTime(d.last_inform)}</td></tr>`).join('')}
        </tbody></table>` : '<p class="muted">Tidak ada.</p>');
@@ -1060,6 +1082,7 @@ async function showUsers(){
     <div><label>Area/tag (opsional)</label><input type="text" id="newAreas" placeholder="mis. RT015"></div>
   </div>
   <button class="primary" onclick="addUser()">Tambah pengguna</button>`;
+  const np=document.getElementById('newPass'); if(np) np.type='password';
 }
 async function addUser(){
   const username = document.getElementById('newUser').value.trim();
