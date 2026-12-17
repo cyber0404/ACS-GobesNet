@@ -4,7 +4,18 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-pub struct Db(pub Mutex<Connection>);
+pub struct Db {
+    pub conn: Mutex<Connection>,
+    /// Cache snapshot daftar semua modem (dashboard panel + NBI Billing
+    /// memanggil bersamaan; tanpa ini tiap panggilan memindai ulang
+    /// device_params di bawah satu lock dan saling mengantre dengan
+    /// inform 60 detik 227 modem -> loading lama, Billing kadang
+    /// tidak terbaca walau LAN lokal).
+    list_cache: Mutex<Option<(std::time::Instant, i64, Vec<Value>)>>,
+    /// Throttle cek otomatis per modem (summon/CR) agar inform
+    /// 60 detik tidak menjalankan query cek yang sama tiap menit.
+    auto_check: Mutex<std::collections::HashMap<String, i64>>,
+}
 
 /// Ambang online: modem inform tiap 600 detik, jadi online = inform
 /// terakhir dalam 20 menit (2x interval + toleransi). Lebih pendek dari
@@ -313,6 +324,39 @@ impl Db {
             CREATE INDEX IF NOT EXISTS idx_connected_serial_updated ON connected_devices(serial,updated_at);
             CREATE INDEX IF NOT EXISTS idx_params_ssid ON device_params(serial,name) WHERE name LIKE '%.SSID';
             CREATE INDEX IF NOT EXISTS idx_inform_created ON inform_log(created_at);");
+        // Kolom daun parameter + indeks: query SSID/RX/Username/
+        // ConnectionStatus dulu LIKE '%.SSID' memindai SELURUH
+        // device_params (100rb+ baris) tiap dashboard/NBI dibuka.
+        {
+            let has_leaf: bool = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('device_params') WHERE name='leaf'",
+                [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+            if !has_leaf {
+                let _ = conn.execute(
+                    "ALTER TABLE device_params ADD COLUMN leaf TEXT NOT NULL DEFAULT ''", []);
+            }
+            let _ = conn.execute(
+                "UPDATE device_params SET leaf=substr(name, length(name)-length(replace(name,'.',''))+1+instr(substr(name, length(name)-length(replace(name,'.',''))+1),'.')) WHERE leaf=''", []);
+            // Backfill tepat: daun = segmen sesudah titik terakhir.
+            let mut fix: Vec<(String,String,String)> = Vec::new();
+            if let Ok(mut st) = conn.prepare(
+                "SELECT serial,name,leaf FROM device_params WHERE leaf='' OR instr(leaf,'.')>0") {
+                if let Ok(rows) = st.query_map([], |r| Ok((
+                    r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?))) {
+                    for (ser,name,_l) in rows.flatten() {
+                        let leaf = name.rsplit('.').next().unwrap_or("").to_string();
+                        fix.push((ser,name,leaf));
+                    }
+                }
+            }
+            for (ser,name,leaf) in fix {
+                let _ = conn.execute(
+                    "UPDATE device_params SET leaf=?3 WHERE serial=?1 AND name=?2",
+                    params![ser,name,leaf]);
+            }
+            let _ = conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_params_leaf ON device_params(leaf,serial)", []);
+        }
         // Pulihkan baris SSID lama yang teracuni Enable bersarang:
         // tentukan ulang enabled HANYA dari daun langsung yang tersimpan
         // di device_params; tanpa daun langsung, enabled=-1 (tampil).
@@ -347,11 +391,11 @@ impl Db {
                     params![serial,idx,v]);
             }
         }
-        Ok(Db(Mutex::new(conn)))
+        Ok(Db { conn: Mutex::new(conn), list_cache: Mutex::new(None), auto_check: Mutex::new(Default::default()) })
     }
 
     pub fn list_olt_devices(&self) -> Vec<Value> {
-        let conn=self.0.lock().unwrap();
+        let conn=self.conn.lock().unwrap();
         let mut out=Vec::new();
         if let Ok(mut st)=conn.prepare("SELECT id,name,model,host,port,location,enabled,community,pon_count,onu_total,onu_online,last_poll,last_error FROM olt_devices ORDER BY id") {
             if let Ok(rows)=st.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"host":r.get::<_,String>(3)?,"port":r.get::<_,i64>(4)?,"location":r.get::<_,String>(5)?,"enabled":r.get::<_,i64>(6)?!=0,"community_set":!r.get::<_,String>(7)?.is_empty(),"pon_count":r.get::<_,i64>(8)?,"onu_total":r.get::<_,i64>(9)?,"onu_online":r.get::<_,i64>(10)?,"last_poll":r.get::<_,i64>(11)?,"last_error":r.get::<_,String>(12)?}))) { out=rows.flatten().collect(); }
@@ -374,7 +418,7 @@ impl Db {
     }
     pub fn upsert_olt_device(&self,id:i64,name:&str,model:&str,host:&str,port:i64,community:&str,location:&str,enabled:bool)->bool{
         if name.trim().is_empty()||host.trim().is_empty()||!(1..=65535).contains(&port){return false;}
-        let conn=self.0.lock().unwrap();
+        let conn=self.conn.lock().unwrap();
         if id>0 {
             if community.is_empty() {
                 conn.execute("UPDATE olt_devices SET name=?2,model=?3,host=?4,port=?5,location=?6,enabled=?7 WHERE id=?1",params![id,name.trim(),model.trim(),host.trim(),port,location.trim(),enabled as i64]).map(|n|n>0).unwrap_or(false)
@@ -385,15 +429,15 @@ impl Db {
             conn.execute("INSERT INTO olt_devices(name,model,host,port,community,location,enabled,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,strftime('%s','now'))",params![name.trim(),model.trim(),host.trim(),port,community,location.trim(),enabled as i64]).is_ok()
         }
     }
-    pub fn delete_olt_device(&self,id:i64)->bool{let conn=self.0.lock().unwrap();let _=conn.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![id]);conn.execute("DELETE FROM olt_devices WHERE id=?1",params![id]).map(|n|n>0).unwrap_or(false)}
+    pub fn delete_olt_device(&self,id:i64)->bool{let conn=self.conn.lock().unwrap();let _=conn.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![id]);conn.execute("DELETE FROM olt_devices WHERE id=?1",params![id]).map(|n|n>0).unwrap_or(false)}
     pub fn olt_snmp_devices(&self)->Vec<(i64,String,u16,String)>{
-        let conn=self.0.lock().unwrap();let mut out=Vec::new();
+        let conn=self.conn.lock().unwrap();let mut out=Vec::new();
         if let Ok(mut st)=conn.prepare("SELECT id,host,port,community FROM olt_devices WHERE enabled=1 AND community!='' ORDER BY id") {
             if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)? as u16,r.get::<_,String>(3)?))) { out=rows.flatten().collect(); }
         } out
     }
     pub fn olt_snmp_by_id(&self,id:i64)->Option<(String,u16,String)>{
-        let conn=self.0.lock().unwrap();
+        let conn=self.conn.lock().unwrap();
         conn.query_row("SELECT host,port,community FROM olt_devices WHERE id=?1 AND community!=''",params![id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as u16,r.get::<_,String>(2)?))).ok()
     }
     pub fn first_olt_snmp(&self)->Option<(String,u16,String)>{
@@ -403,7 +447,7 @@ impl Db {
     /// yang benar-benar terbaca (OLT 4 PON -> 4, 8 PON -> 8).
     pub fn save_olt_poll(&self,olt_id:i64,onus:&[Value],error:&str){
         if olt_id<=0 { return; }
-        let conn=self.0.lock().unwrap();let now=now_unix();
+        let conn=self.conn.lock().unwrap();let now=now_unix();
         if error.is_empty() {
             let _=conn.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![olt_id]);
             for o in onus {
@@ -427,7 +471,7 @@ impl Db {
             .collect::<String>().to_ascii_uppercase();
         let macn = norm(mac);
         if macn.len() < 8 { return None; }
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let serial: Option<String> = conn.query_row(
             "SELECT serial FROM devices WHERE
              REPLACE(REPLACE(UPPER(COALESCE(mac_address,'')),':',''),'-','')=?1
@@ -452,14 +496,14 @@ impl Db {
     pub fn audit(&self, actor: &str, action: &str, serial: &str, detail: &str) {
         // Dedupe spam fault: entri sama per modem maks 1 per 10 menit.
         if action.contains("fault") {
-            if let Ok(conn) = self.0.lock() {
+            if let Ok(conn) = self.conn.lock() {
                 let recent: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM audit_log WHERE action=?1 AND serial=?2 AND detail=?3 AND created_at>=?4",
                     params![action, serial, detail, now_unix()-600], |r| r.get(0)).unwrap_or(0);
                 if recent > 0 { return; }
             }
         }
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "INSERT INTO audit_log(actor,action,serial,detail,created_at) VALUES(?1,?2,?3,?4,?5)",
                 params![actor, action, serial, detail, now_unix()],
@@ -481,7 +525,7 @@ impl Db {
         profile: &crate::vendor::Profile,
     ) -> rusqlite::Result<()> {
         let now = now_unix();
-        let mut conn = self.0.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO devices(serial,manufacturer,oui,product_class,profile,last_inform,last_event,remote_ip,created_at,updated_at)
@@ -500,10 +544,25 @@ impl Db {
     /// Catat Inform apa pun yang terjadi sesudahnya (tugas fault/pending
     /// tidak boleh menghapus bukti modem pernah inform). Sekalian pastikan
     /// last_inform terbarui walau upsert parameter gagal.
+    /// True bila cek otomatis `key` untuk modem ini boleh jalan lagi
+    /// (maks 1x/5 menit per modem). Inform tetap dicatat tiap 60
+    /// detik; yang di-throttle hanya query cek summon/CR berulang.
+    fn auto_check_due(&self, key: &str, serial: &str) -> bool {
+        let now = now_unix();
+        if let Ok(mut m) = self.auto_check.lock() {
+            let k = format!("{}:{}", key, serial);
+            if m.get(&k).map(|t| now - *t < 300).unwrap_or(false) { return false; }
+            m.insert(k, now);
+            if m.len() > 4096 { m.retain(|_, t| now - *t < 3600); }
+            return true;
+        }
+        true
+    }
+
     pub fn record_inform(&self, serial: &str, product_class: &str,
                          events: &[String], remote_ip: &str) {
         let now = now_unix();
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "INSERT INTO devices(serial,product_class,last_inform,last_event,remote_ip,created_at,updated_at)
                  VALUES(?1,?2,?3,?4,?5,?3,?3)
@@ -514,8 +573,17 @@ impl Db {
             let _ = conn.execute(
                 "INSERT INTO inform_log(serial,event,remote_ip,created_at) VALUES(?1,?2,?3,?4)",
                 params![serial, events.join(","), remote_ip, now]);
-            let _ = conn.execute(
-                "DELETE FROM inform_log WHERE created_at < ?1", params![now - 7*86400]);
+            // Prune inform_log cukup 1x/jam, bukan tiap inform
+            // (227 modem x 1/menit = DELETE terus-menerus di lock sama).
+            {
+                use std::sync::atomic::{AtomicI64, Ordering};
+                static LAST_PRUNE: AtomicI64 = AtomicI64::new(0);
+                if now - LAST_PRUNE.load(Ordering::Relaxed) > 3600 {
+                    LAST_PRUNE.store(now, Ordering::Relaxed);
+                    let _ = conn.execute(
+                        "DELETE FROM inform_log WHERE created_at < ?1", params![now - 7*86400]);
+                }
+            }
             // Sampel RX tiap inform (maks 1/10 menit) agar Riwayat RX
             // 24 jam benar-benar jalan, bukan garis datar 7 sampel.
             let _ = conn.execute(
@@ -529,7 +597,7 @@ impl Db {
     }
 
     pub fn inform_count_24h(&self) -> i64 {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COUNT(DISTINCT serial) FROM inform_log WHERE created_at>=?1",
             params![now_unix()-86400], |r| r.get(0)).unwrap_or(0)
     }
@@ -541,7 +609,7 @@ impl Db {
         profile: &crate::vendor::Profile,
     ) -> rusqlite::Result<()> {
         let now = now_unix();
-        let mut conn = self.0.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         apply_params_tx(&tx, serial, params_list, profile, now)?;
         tx.execute(
@@ -552,7 +620,7 @@ impl Db {
     }
 
     pub fn device_exists(&self, serial: &str) -> bool {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT 1 FROM devices WHERE serial=?1", params![serial], |_| Ok(()))
             .optional()
             .map(|o| o.is_some())
@@ -560,7 +628,7 @@ impl Db {
     }
 
     pub fn device_profile_name(&self, serial: &str) -> Option<(String, String, String)> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT product_class, manufacturer, profile FROM devices WHERE serial=?1",
             params![serial],
@@ -578,7 +646,7 @@ impl Db {
         payload: &Value,
         created_by: &str,
     ) -> rusqlite::Result<i64> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         // Dedupe: tugas terbuka identik tidak didobelkan.
         // Reboot perintah manusia/Billing harus jalan duluan, jangan
         // antre di belakang summon/refresh (prioritas 5/10) sampai
@@ -616,9 +684,10 @@ impl Db {
     }
 
     pub fn ensure_auto_summon_optical(&self, serial: &str, include_optical: bool) -> bool {
+        if !self.auto_check_due("summon", serial) { return false; }
         let now = now_unix();
         let (detail_empty, pc, mf) = {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             let row = conn.query_row(
                 "SELECT (rx_power IS NULL OR ssid_24 IS NULL OR pppoe_username IS NULL
                         OR temperature IS NULL OR uptime_sec IS NULL
@@ -635,7 +704,7 @@ impl Db {
             return false;
         }
         let (open, recent_done, rx_missing) = {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             let open: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status IN ('pending','sent')",
@@ -677,7 +746,7 @@ impl Db {
     /// atau ditolak perangkat lain model+profil yang sama
     /// (profile_key memuat product_class; jalur sama tidak diulang).
     pub fn rejected_paths_for(&self, serial: &str, profile_key: &str) -> std::collections::HashSet<String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = std::collections::HashSet::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT path FROM rejected_paths WHERE serial=?1
@@ -713,7 +782,7 @@ impl Db {
 
     pub fn record_rejected_path(&self, serial: &str, profile_key: &str, path: &str,
                                 code: &str, string: &str) {
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "INSERT INTO rejected_paths(serial,profile_key,path,fault_code,fault_string,created_at)
                  VALUES(?1,?2,?3,?4,?5,?6)
@@ -735,7 +804,7 @@ impl Db {
         // eksekusi. Cara lama 4 kelompok + 2 discovery tampil dobel
         // di riwayat (manual 2, acs-auto 4) dan mengunci antrean.
         {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             let open: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get','discover')
                  AND status IN ('pending','sent')",
@@ -750,7 +819,7 @@ impl Db {
         if paths.is_empty() { return 0; }
         let payload = json!({"kind": "summon", "group": "summon", "paths": paths,
                              "auto": created_by == "acs-auto"});
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
              VALUES(?1,'summon',?2,'pending',?3,?4,5)",
@@ -765,7 +834,7 @@ impl Db {
         if paths.is_empty() { return false; }
         let payload = json!({"kind": "summon", "group": group, "paths": paths,
                              "retry": true, "auto": created_by == "acs-auto"});
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let open:i64=conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='summon' AND payload=?2 AND status IN ('pending','sent')",
             params![serial,payload.to_string()],|r|r.get(0)).unwrap_or(0);
         if open>0{return false;}
@@ -780,7 +849,7 @@ impl Db {
     /// jeda 1 jam sesudah discovery jalur sama selesai/gagal.
     pub fn ensure_discover(&self, serial: &str, path: &str) -> i64 {
         let payload = json!({"path": path, "next_level": true});
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let open: i64 = conn.query_row(
             "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='discover'
              AND status IN ('pending','sent') AND payload=?2",
@@ -799,7 +868,7 @@ impl Db {
     }
 
     pub fn wlan_indices(&self, serial: &str) -> std::collections::HashSet<i64> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = std::collections::HashSet::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT name FROM param_names WHERE serial=?1 AND name LIKE '%WLANConfiguration.%'") {
@@ -819,7 +888,7 @@ impl Db {
 
     pub fn queue_discover(&self, serial: &str, path: &str) -> bool {
         let payload = json!({"path": path, "next_level": true});
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let open: i64 = conn.query_row(
             "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='discover'
              AND status IN ('pending','sent') AND payload=?2",
@@ -837,7 +906,7 @@ impl Db {
     pub fn record_param_names(&self, serial: &str, names: &[String]) -> (Vec<String>, Vec<String>) {
         let now = now_unix();
         {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             for n in names {
                 let _ = conn.execute(
                     "INSERT INTO param_names(serial,name,updated_at) VALUES(?1,?2,?3)
@@ -874,7 +943,7 @@ impl Db {
     /// antrekan ulang yang aman (summon/get/set idempoten). Reboot tidak
     /// diulang otomatis. Dipanggil saat Inform baru masuk.
     pub fn requeue_stale_sent(&self, serial: &str) -> i64 {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let n = conn.execute(
             "UPDATE tasks SET status='pending', sent_at=NULL
              WHERE serial=?1 AND status='sent' AND kind IN ('summon','get','discover','set','set_ssid','set_wifi_password','set_pppoe')",
@@ -890,7 +959,7 @@ impl Db {
     /// paling baru inform (jendela pendek, sesi CWMP berjalan segera
     /// sesudah Inform). IP bersama/NAT tetap berisiko; cookie tetap utama.
     pub fn serial_by_remote_ip(&self, ip: &str, within_sec: i64) -> Option<String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT serial FROM devices WHERE remote_ip=?1 AND last_inform >= ?2
              ORDER BY last_inform DESC LIMIT 1",
@@ -901,7 +970,7 @@ impl Db {
     /// Korelasi respons/fault tanpa cookie: pemilik tugas sent terbaru
     /// dari IP sumber ini.
     pub fn sent_serial_by_remote_ip(&self, ip: &str) -> Option<String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT t.serial FROM tasks t JOIN devices d ON d.serial=t.serial
              WHERE t.status='sent' AND d.remote_ip=?1
@@ -911,7 +980,7 @@ impl Db {
     }
 
     pub fn serial_by_unique_remote_ip(&self, ip: &str, within_sec: i64) -> Option<String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let n: i64 = conn.query_row(
             "SELECT COUNT(*) FROM devices WHERE remote_ip=?1 AND last_inform>=?2",
             params![ip, now_unix()-within_sec], |r| r.get(0)).unwrap_or(0);
@@ -920,12 +989,12 @@ impl Db {
             params![ip, now_unix()-within_sec], |r| r.get(0)).optional().ok().flatten()
     }
     pub fn open_task_count(&self, serial: &str) -> i64 {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND status IN ('pending','sent')",
             params![serial], |r| r.get(0)).unwrap_or(0)
     }
     pub fn open_summon_count(&self, serial: &str) -> i64 {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get','discover') AND status IN ('pending','sent')",
             params![serial], |r| r.get(0)).unwrap_or(0)
     }
@@ -933,7 +1002,7 @@ impl Db {
     /// lama berulang, dan pending >6 jam (bukti live 12 tugas Gobes
     /// Cell + refresh 5x mengunci summon baru selamanya).
     pub fn cleanup_duplicate_tasks(&self, serial: &str) -> i64 {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut n = conn.execute(
             "DELETE FROM tasks WHERE serial=?1 AND status='pending' AND id NOT IN
              (SELECT MIN(id) FROM tasks WHERE serial=?1 AND status='pending'
@@ -984,7 +1053,7 @@ impl Db {
     }
     pub fn cleanup_all_duplicate_tasks(&self) {
         let serials: Vec<String> = {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             let mut out = Vec::new();
             if let Ok(mut st) = conn.prepare(
                 "SELECT DISTINCT serial FROM tasks WHERE status='pending'") {
@@ -998,7 +1067,7 @@ impl Db {
     }
     /// Ambil tugas pending tertua untuk perangkat dan tandai sent.
     pub fn next_task(&self, serial: &str) -> Option<(i64, String, Value)> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let row = conn
             .query_row(
                 "SELECT id,kind,payload FROM tasks WHERE serial=?1 AND status='pending' ORDER BY priority DESC, id LIMIT 1",
@@ -1028,7 +1097,7 @@ impl Db {
     }
 
     pub fn sent_task_full(&self, serial: &str) -> Option<(i64, String, Value, String)> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let row = conn.query_row(
             "SELECT id,kind,payload,created_by FROM tasks WHERE serial=?1 AND status='sent' ORDER BY id LIMIT 1",
             params![serial],
@@ -1040,7 +1109,7 @@ impl Db {
     }
 
     pub fn finish_task(&self, id: i64, status: &str, result: &str) {
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "UPDATE tasks SET status=?2, result=?3, finished_at=?4 WHERE id=?1",
                 params![id, status, result, now_unix()],
@@ -1055,14 +1124,14 @@ impl Db {
         let mut p = payload.clone();
         p["paths"] = json!(paths);
         if let Some(o) = p.as_object_mut() { o.remove("remaining"); }
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "UPDATE tasks SET status='pending', payload=?2, priority=10, sent_at=NULL WHERE id=?1",
                 params![id, p.to_string()]);
         }
     }
     pub fn update_task_payload(&self, id: i64, payload: &Value) {
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute("UPDATE tasks SET payload=?2 WHERE id=?1",
                 params![id, payload.to_string()]);
         }
@@ -1070,7 +1139,7 @@ impl Db {
 
     /// Semua serial (untuk NBI GenieACS Billing).
     pub fn all_serials(&self) -> Vec<String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT serial FROM devices ORDER BY last_inform DESC LIMIT 5000") {
@@ -1083,7 +1152,7 @@ impl Db {
 
     /// Parameter mentah satu modem (untuk format NBI GenieACS).
     pub fn device_params(&self, serial: &str) -> Vec<(String, String)> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT name,value FROM device_params WHERE serial=?1 ORDER BY name") {
@@ -1099,7 +1168,7 @@ impl Db {
     /// Detail device terhubung satu modem (untuk NBI portal Billing:
     /// AssociatedDevice/Hosts, bukan hanya jumlah).
     pub fn connected_devices_for(&self, serial: &str) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT mac,MAX(hostname),MAX(ip),MAX(interface),MAX(ssid_index),MAX(signal),MAX(updated_at) FROM connected_devices WHERE serial=?1 AND mac!='' GROUP BY UPPER(mac) ORDER BY hostname,mac") {
@@ -1116,7 +1185,7 @@ impl Db {
     /// Semua device terhubung sekaligus (batch NBI daftar Billing:
     /// projection Hosts.Host untuk 226 modem tidak boleh N+1).
     pub fn connected_devices_all(&self) -> std::collections::HashMap<String, Vec<Value>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out: std::collections::HashMap<String, Vec<Value>> = Default::default();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT serial,mac,MAX(hostname),MAX(ip),MAX(interface),MAX(ssid_index),MAX(signal),MAX(updated_at) FROM connected_devices WHERE mac!='' GROUP BY serial,UPPER(mac) ORDER BY serial,hostname,mac") {
@@ -1137,7 +1206,7 @@ impl Db {
     }
 
     pub fn delete_device(&self, serial: &str) -> bool {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         for table in ["device_params", "wifi_associations", "connected_devices",
                       "rx_history", "tasks", "rejected_paths", "param_names"] {
             let _ = conn.execute(
@@ -1150,7 +1219,7 @@ impl Db {
     /// Tugas dengan prioritas (retry setParameterValues anti-fault).
     pub fn create_task_priority(&self, serial: &str, kind: &str, payload: &Value,
                                 created_by: &str, priority: i64) -> rusqlite::Result<i64> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         if let Ok(id)=conn.query_row("SELECT id FROM tasks WHERE serial=?1 AND kind=?2 AND payload=?3 AND status IN ('pending','sent') ORDER BY id LIMIT 1",
             params![serial,kind,payload.to_string()],|r|r.get::<_,i64>(0)){return Ok(id);}
         conn.execute(
@@ -1161,13 +1230,49 @@ impl Db {
     }
 
     pub fn list_devices(&self, query: &str) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        // Snapshot semua modem di-cache 4 detik: panel auto-refresh,
+        // dashboard, dan polling NBI Billing yang bersamaan memakai
+        // snapshot yang sama, bukan memindai DB bergantian di lock
+        // yang sama dengan inform modem. Data inform 60 detik, jadi
+        // basi maks 4 detik tidak terasa.
+        if query.trim().is_empty() {
+            // Modem baru/hapus membatalkan cache seketika (cek jumlah
+            // murah), data modem lama basi maks 4 detik.
+            let count: i64 = { let conn = self.conn.lock().unwrap();
+                conn.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+                    .unwrap_or(-1) };
+            if let Ok(c) = self.list_cache.lock() {
+                if let Some((at, n, v)) = &*c {
+                    if *n == count
+                        && at.elapsed() < std::time::Duration::from_secs(4) {
+                        return v.clone();
+                    }
+                }
+            }
+            let v = self.list_devices_uncached(query);
+            if let Ok(mut c) = self.list_cache.lock() {
+                *c = Some((std::time::Instant::now(), count, v.clone()));
+            }
+            return v;
+        }
+        self.list_devices_uncached(query)
+    }
+
+    fn list_devices_uncached(&self, query: &str) -> Vec<Value> {
+        let conn = self.conn.lock().unwrap();
         // SSID voucher Imam bernama ...-VOC, bukan kata "voucher":
         // cari "voucher"/"voc" harus ketemu, bukan 0.
         let ql = query.trim().to_ascii_lowercase();
+        // Nama penuh "IIS Susanti" harus ketemu PPPoE @NUS-IIS-SUSANTI:
+        // kata dipisah dan pemisah -_@. dinormalkan, bukan LIKE frasa
+        // persis yang selalu 0. Multi-kata: ambil semua lalu saring
+        // token di Rust sesudah enrichment.
+        let multiword = ql.split_whitespace().count() > 1;
+        let sql_query = if multiword { "" } else { query };
         let like = if ql == "voucher" || ql == "voc" {
             "%vo%".to_string()
-        } else { format!("%{}%", query) };
+        } else if multiword { "%%".to_string() }
+        else { format!("%{}%", query) };
         let mut stmt = match conn.prepare(
             "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial ),pppoe_previous,pppoe_changed_at,latitude,longitude,odp,created_at
              FROM devices
@@ -1182,7 +1287,7 @@ impl Db {
             Ok(s) => s,
             Err(_) => return vec![],
         };
-        let rows = stmt.query_map(params![query, like], |r| {
+        let rows = stmt.query_map(params![sql_query, like], |r| {
             Ok(json!({
                 "serial": r.get::<_, String>(0)?,
                 "manufacturer": r.get::<_, String>(1)?,
@@ -1222,6 +1327,14 @@ impl Db {
             Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
             Err(_) => return vec![],
         };
+        // Enrichment hanya serial hasil pencarian, bukan semua modem:
+        // detail/search 1 modem tidak boleh memindai data 227 modem.
+        let serial_list: Vec<String> = devices.iter()
+            .filter_map(|d| d["serial"].as_str().map(|x| x.to_string())).collect();
+        let in_ph = if serial_list.is_empty() { "NULL".to_string() }
+            else { vec!["?"; serial_list.len()].join(",") };
+        let in_params: Vec<&dyn rusqlite::ToSql> = serial_list.iter()
+            .map(|x| x as &dyn rusqlite::ToSql).collect();
         // Batch enrichment: 3 query untuk semua modem, bukan N+1 per
         // modem di bawah satu lock (akar search/dashboard timeout).
         let stale_hours:i64=conn.query_row("SELECT value FROM settings WHERE key='device_stale_hours'",[],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(24).clamp(1,720);
@@ -1229,13 +1342,13 @@ impl Db {
         let mut ssid_map: std::collections::HashMap<String,Vec<Value>> = std::collections::HashMap::new();
         {
             let mut raw: std::collections::HashMap<String,std::collections::BTreeMap<i64,(String,i64,String,i64)>> = std::collections::HashMap::new();
-            if let Ok(mut st)=conn.prepare("SELECT serial,wlan_index,ssid,count,band,enabled FROM wifi_associations WHERE ssid!='' ORDER BY serial,wlan_index"){
-                if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?))){
+            if let Ok(mut st)=conn.prepare(&format!("SELECT serial,wlan_index,ssid,count,band,enabled FROM wifi_associations WHERE ssid!='' AND serial IN ({}) ORDER BY serial,wlan_index", in_ph)){
+                if let Ok(rows)=st.query_map(rusqlite::params_from_iter(in_params.iter().copied()),|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?))){
                     for (ser,idx,name,cnt,band,en) in rows.flatten(){ let n=name.trim().to_string(); if !n.is_empty()&&n!="."&&n!="-"{raw.entry(ser).or_default().insert(idx,(n,cnt,band,en));} }
                 }
             }
-            if let Ok(mut st)=conn.prepare("SELECT serial,name,value FROM device_params WHERE name LIKE '%.SSID'"){
-                if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))){
+            if let Ok(mut st)=conn.prepare(&format!("SELECT serial,name,value FROM device_params WHERE leaf='SSID' AND serial IN ({})", in_ph)){
+                if let Ok(rows)=st.query_map(rusqlite::params_from_iter(in_params.iter().copied()),|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))){
                     for (ser,name,value) in rows.flatten(){ if let Some(idx)=crate::vendor::ssid_index(&name){ let n=value.trim().to_string(); if !n.is_empty()&&n!="."&&n!="-"{raw.entry(ser).or_default().entry(idx).or_insert((n,0,String::new(),-1));} } }
                 }
             }
@@ -1246,14 +1359,17 @@ impl Db {
             }).collect()); }
         }
         let mut conn_map: std::collections::HashMap<String,(i64,i64,i64)> = std::collections::HashMap::new();
-        if let Ok(mut st)=conn.prepare("SELECT serial,COUNT(DISTINCT CASE WHEN updated_at>=?1 THEN UPPER(mac) END),COUNT(DISTINCT CASE WHEN updated_at<?1 THEN UPPER(mac) END),COUNT(DISTINCT CASE WHEN ssid_index IS NOT NULL AND updated_at>=?1 THEN UPPER(mac) END) FROM connected_devices WHERE mac!='' GROUP BY serial"){
-            if let Ok(rows)=st.query_map(params![stale_before],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))){
+        if let Ok(mut st)=conn.prepare(&format!("SELECT serial,COUNT(DISTINCT CASE WHEN updated_at>=?1 THEN UPPER(mac) END),COUNT(DISTINCT CASE WHEN updated_at<?1 THEN UPPER(mac) END),COUNT(DISTINCT CASE WHEN ssid_index IS NOT NULL AND updated_at>=?1 THEN UPPER(mac) END) FROM connected_devices WHERE mac!='' AND serial IN ({}) GROUP BY serial",
+            vec!["?"; serial_list.len()].iter().enumerate().map(|(i,_)| format!("?{}", i+2)).collect::<Vec<_>>().join(","))){
+            let mut cp: Vec<&dyn rusqlite::ToSql> = vec![&stale_before];
+            cp.extend(in_params.iter().copied());
+            if let Ok(rows)=st.query_map(rusqlite::params_from_iter(cp),|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))){
                 for (ser,a,b,c) in rows.flatten(){conn_map.insert(ser,(a,b,c));}
             }
         }
         let mut olt_map: std::collections::HashMap<String,(Option<i64>,Option<String>,Option<i64>,Option<String>)> = std::collections::HashMap::new();
-        if let Ok(mut st)=conn.prepare("SELECT serial,olt_port,olt_status,distance_m,rx_source FROM devices"){
-            if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<String>>(4)?))){
+        if let Ok(mut st)=conn.prepare(&format!("SELECT serial,olt_port,olt_status,distance_m,rx_source FROM devices WHERE serial IN ({})", in_ph)){
+            if let Ok(rows)=st.query_map(rusqlite::params_from_iter(in_params.iter().copied()),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<String>>(4)?))){
                 for (ser,a,b,c,d) in rows.flatten(){olt_map.insert(ser,(a,b,c,d));}
             }
         }
@@ -1261,18 +1377,18 @@ impl Db {
         // yang sudah melaporkan tetapi kolomnya kosong/salah skala
         // (skala per jalur vendor) langsung terbaca sesudah update,
         // tidak menunggu summon berikutnya.
-        let mut raw_rx: std::collections::HashMap<String, Vec<(String,String)>> = Default::default();
+        let mut raw_rx: std::collections::HashMap<String, Vec<(String,String,i64)>> = Default::default();
         let mut raw_ppp: std::collections::HashMap<String, Vec<(String,String)>> = Default::default();
         let mut raw_status: std::collections::HashMap<String, Vec<(String,String)>> = Default::default();
-        if let Ok(mut st)=conn.prepare(
-            "SELECT serial,name,value FROM device_params
-             WHERE name LIKE '%.RXPower' OR name LIKE '%.RxPower'
-                OR name LIKE '%.Username' OR name LIKE '%.UserName'
-                OR name LIKE '%.ConnectionStatus'"){
-            if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))){
-                for (ser,name,value) in rows.flatten(){
+        if let Ok(mut st)=conn.prepare(&format!(
+            "SELECT serial,name,value,updated_at FROM device_params
+             WHERE leaf IN ('RXPower','RxPower','Username','UserName','ConnectionStatus')
+               AND serial IN ({})", in_ph)){
+            if let Ok(rows)=st.query_map(rusqlite::params_from_iter(in_params.iter().copied()),
+                |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?))){
+                for (ser,name,value,upd) in rows.flatten(){
                     if name.ends_with("RXPower") || name.ends_with("RxPower") {
-                        raw_rx.entry(ser).or_default().push((name,value));
+                        raw_rx.entry(ser).or_default().push((name,value,upd));
                     } else if name.ends_with("ConnectionStatus") {
                         raw_status.entry(ser).or_default().push((name,value));
                     } else {
@@ -1313,16 +1429,22 @@ impl Db {
                     let profile = crate::vendor::profile_for(
                         dev["product_class"].as_str().unwrap_or(""),
                         dev["manufacturer"].as_str().unwrap_or(""));
-                    let mut scored: Vec<(usize, f64)> = cands.iter()
-                        .filter_map(|(name, value)| {
+                    // Jalur utama menang, kecuali kandidat lain jauh
+                    // lebih segar (>1 hari): nilai lama jalur utama
+                    // yang basi (mis. mentok -27) tidak boleh menimpa
+                    // RX asli terbaru dari jalur lain.
+                    let freshest = cands.iter().map(|c| c.2).max().unwrap_or(0);
+                    let mut scored: Vec<(i64, usize, f64)> = cands.iter()
+                        .filter_map(|(name, value, upd)| {
                             let v = normalize_optical_path(
                                 "rx_power", value, profile.name, name)?;
                             let rank = profile.rx_paths.iter()
                                 .position(|p| *p == name).unwrap_or(usize::MAX);
-                            Some((rank, v))
+                            let stale = if freshest - *upd > 86400 { 1 } else { 0 };
+                            Some((stale, rank, v))
                         }).collect();
-                    scored.sort_by_key(|(r, _)| *r);
-                    if let Some((_, v)) = scored.first() {
+                    scored.sort_by_key(|(st, r, _)| (*st, *r));
+                    if let Some((_, _, v)) = scored.first() {
                         dev["rx_power"] = json!(v);
                     }
                 }
@@ -1399,13 +1521,33 @@ impl Db {
                 None => Value::Null,
             };
         }
+        if multiword {
+            let norm = |t: &str| t.to_ascii_lowercase()
+                .replace(['-', '_', '@', '.'], " ");
+            let tokens: Vec<String> = norm(&ql).split_whitespace()
+                .map(|x| x.to_string()).collect();
+            devices.retain(|d| {
+                let mut hay = String::new();
+                for k in ["serial","name","product_class","pppoe_username","tag",
+                          "odp","mac_address","billing_customer_id","wan_ip",
+                          "ssid_24","ssid_5"] {
+                    hay.push_str(d[k].as_str().unwrap_or(""));
+                    hay.push(' ');
+                }
+                if let Some(a) = d["ssids"].as_array() {
+                    for x in a { hay.push_str(x["ssid"].as_str().unwrap_or("")); hay.push(' '); }
+                }
+                let hay = norm(&hay);
+                tokens.iter().all(|t| hay.contains(t.as_str()))
+            });
+        }
         devices
     }
 
     pub fn device_detail(&self, serial: &str) -> Option<Value> {
         let list = self.list_devices(serial);
         let mut dev = list.into_iter().find(|d| d["serial"] == serial)?;
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         // parameter mentah, TANPA nilai yang tampak seperti sandi
         let mut params_out = Vec::new();
         if let Ok(mut stmt) =
@@ -1532,7 +1674,7 @@ impl Db {
         longitude: Option<Option<f64>>,
         odp: Option<&str>,
     ) -> bool {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut ok = false;
         if let Some(v) = name {
             ok |= conn
@@ -1578,7 +1720,7 @@ impl Db {
     }
 
     pub fn list_odp(&self) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT o.name,o.latitude,o.longitude,o.tag,
@@ -1602,7 +1744,7 @@ impl Db {
         if name.trim().is_empty() { return false; }
         if latitude.map(|x| !(-90.0..=90.0).contains(&x)).unwrap_or(false) { return false; }
         if longitude.map(|x| !(-180.0..=180.0).contains(&x)).unwrap_or(false) { return false; }
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO odp(name,latitude,longitude,tag,created_at) VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(name) DO UPDATE SET latitude=excluded.latitude,
@@ -1612,14 +1754,14 @@ impl Db {
     }
 
     pub fn delete_odp(&self, name: &str) -> bool {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let _ = conn.execute("UPDATE devices SET odp='' WHERE odp=?1", params![name]);
         conn.execute("DELETE FROM odp WHERE name=?1", params![name])
             .map(|n| n > 0).unwrap_or(false)
     }
 
     pub fn audit_list(&self, limit: i64) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT id,actor,action,serial,detail,created_at FROM audit_log
@@ -1635,7 +1777,7 @@ impl Db {
     }
 
     pub fn audit_list_filtered(&self, limit: i64, kind: &str, q: &str) -> Vec<Value> {
-        let conn = self.0.lock().unwrap(); let mut out=Vec::new();
+        let conn = self.conn.lock().unwrap(); let mut out=Vec::new();
         let esc=q.trim().to_ascii_lowercase().replace("\\","\\\\").replace("%","\\%").replace("_","\\_"); let like = format!("%{}%", esc);
         if let Ok(mut stmt)=conn.prepare("SELECT id,actor,action,serial,detail,created_at FROM audit_log WHERE (?2='semua' OR (?2='fault' AND action LIKE '%fault%') OR (?2='tanpa_fault' AND action NOT LIKE '%fault%')) AND (?3='%%' OR lower(actor||' '||action||' '||serial||' '||detail) LIKE ?3 ESCAPE '\\') ORDER BY id DESC LIMIT ?1") {
             if let Ok(rows)=stmt.query_map(params![limit.clamp(1,500),kind,like],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"actor":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,"serial":r.get::<_,String>(3)?,"detail":r.get::<_,String>(4)?,"created_at":r.get::<_,i64>(5)?}))) { out=rows.flatten().collect(); }
@@ -1644,23 +1786,23 @@ impl Db {
     fn setting_i64(&self, conn:&Connection, key:&str, def:i64, lo:i64, hi:i64)->i64 {
         conn.query_row("SELECT value FROM settings WHERE key=?1",params![key],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(def).clamp(lo,hi)
     }
-    pub fn retention_settings(&self)->(i64,i64,i64){let c=self.0.lock().unwrap();(self.setting_i64(&c,"audit_retention_days",90,7,365),self.setting_i64(&c,"task_retention_days",30,3,365),self.setting_i64(&c,"device_stale_hours",24,1,720))}
+    pub fn retention_settings(&self)->(i64,i64,i64){let c=self.conn.lock().unwrap();(self.setting_i64(&c,"audit_retention_days",90,7,365),self.setting_i64(&c,"task_retention_days",30,3,365),self.setting_i64(&c,"device_stale_hours",24,1,720))}
     pub fn device_stale_hours(&self)->i64{self.retention_settings().2}
     pub fn set_retention_settings(&self,a:i64,t:i64,h:i64)->bool{
         if !(7..=365).contains(&a)||!(3..=365).contains(&t)||!(1..=720).contains(&h){return false;}
-        let c=self.0.lock().unwrap();
+        let c=self.conn.lock().unwrap();
         for(k,v) in [("audit_retention_days",a),("task_retention_days",t),("device_stale_hours",h)]{
             if c.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![k,v.to_string()]).is_err(){return false;}
         } true
     }
-    pub fn db_counts(&self)->Value{let c=self.0.lock().unwrap();
+    pub fn db_counts(&self)->Value{let c=self.conn.lock().unwrap();
         let count=|t:&str|c.query_row(&format!("SELECT COUNT(*) FROM {}",t),[],|r|r.get::<_,i64>(0)).unwrap_or(0);
         let pages:i64=c.query_row("PRAGMA page_count",[],|r|r.get(0)).unwrap_or(0);
         let size:i64=c.query_row("PRAGMA page_size",[],|r|r.get(0)).unwrap_or(0);
         json!({"audit_rows":count("audit_log"),"task_rows":count("tasks"),"db_size_mb":((pages*size) as f64/1048576.0*10.0).round()/10.0})}
     pub fn prune(&self)->Value{
         let (audit_days,task_days,stale_hours)=self.retention_settings();
-        let now=now_unix(); let c=self.0.lock().unwrap(); let mut deleted=json!({});
+        let now=now_unix(); let c=self.conn.lock().unwrap(); let mut deleted=json!({});
         let mut total_deleted: i64 = 0;
         // 1) PURGE FAULT DULU, tanpa peduli umur: spam fault hari ini
         //    (638 ribu baris, DB 103 MB) tidak boleh menunggu retensi
@@ -1713,7 +1855,7 @@ impl Db {
                "db_size_mb":((pages*size) as f64/1048576.0*10.0).round()/10.0})
     }
     pub fn rx_thresholds(&self) -> (f64, f64) {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let get = |k: &str, d: f64| conn.query_row(
             "SELECT value FROM settings WHERE key=?1", params![k],
             |r| r.get::<_, String>(0)).ok()
@@ -1729,7 +1871,7 @@ impl Db {
     pub fn set_rx_thresholds(&self, attention: f64, critical: f64) -> bool {
         if !(-40.0..=-10.0).contains(&attention) || !(-40.0..=-10.0).contains(&critical)
             || critical > attention { return false; }
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         for (k, v) in [("rx_attention_db", attention), ("rx_critical_db", critical)] {
             let _ = conn.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)
@@ -1743,7 +1885,7 @@ impl Db {
     /// modem melaporkan URL berhost LAN yang tidak terjangkau ACS).
     pub fn connection_request(&self, serial: &str)
         -> Option<(String, String, String, String)> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT COALESCE(connection_request_url,''),COALESCE(cr_username,''),
                     COALESCE(cr_password,''),COALESCE(wan_ip,'')
@@ -1765,7 +1907,7 @@ impl Db {
         if !env_u.trim().is_empty() && !env_p.trim().is_empty() {
             return (env_u.trim().to_string(), env_p);
         }
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let get = |k: &str| conn.query_row(
             "SELECT value FROM settings WHERE key=?1", params![k],
             |r| r.get::<_, String>(0)).ok().unwrap_or_default();
@@ -1792,9 +1934,10 @@ impl Db {
     /// modem belum memegang kredensial ACS. Dieksekusi pada sesi inform
     /// berjalan; sesudahnya summon instan dan fallback maks 60 detik.
     pub fn ensure_cr_sync(&self, serial: &str) -> bool {
+        if !self.auto_check_due("cr", serial) { return false; }
         let (user, pass) = self.cr_credentials();
         {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             let cur: Option<(String, String)> = conn.query_row(
                 "SELECT COALESCE(cr_username,''),COALESCE(cr_password,'')
                  FROM devices WHERE serial=?1", params![serial],
@@ -1837,7 +1980,7 @@ impl Db {
     /// Catat kredensial CR terpasang sesudah modem menerima sinkron.
     pub fn mark_cr_synced(&self, serial: &str) {
         let (user, pass) = self.cr_credentials();
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "UPDATE devices SET cr_username=?2, cr_password=?3 WHERE serial=?1",
                 params![serial, user, pass]);
@@ -1845,7 +1988,7 @@ impl Db {
     }
 
     pub fn has_pending_task(&self, serial: &str) -> bool {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND status IN ('pending','sent')",
             params![serial], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
@@ -1853,7 +1996,7 @@ impl Db {
 
     pub fn stats(&self) -> Value {
         let (rx_attention_db, rx_critical_db) = self.rx_thresholds();
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let total: i64 = conn
             .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
             .unwrap_or(0);
@@ -1905,7 +2048,7 @@ impl Db {
     pub fn inform_trend_24h(&self)->Vec<Value>{
         // Per jam: modem berbeda + total kejadian inform (komplit,
         // bukan garis datar tanpa keterangan).
-        let conn=self.0.lock().unwrap();let now=now_unix();
+        let conn=self.conn.lock().unwrap();let now=now_unix();
         let mut out:Vec<Value>=(0..24).map(|i|json!({"hours_ago":23-i,"modems":0,"informs":0})).collect();
         if let Ok(mut stmt)=conn.prepare("SELECT CAST((?1-created_at)/3600 AS INTEGER) h,COUNT(DISTINCT serial),COUNT(*) FROM inform_log WHERE created_at>?1-86400 AND created_at<=?1 GROUP BY h"){
             if let Ok(rows)=stmt.query_map(params![now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))){
@@ -1915,7 +2058,7 @@ impl Db {
         }out
     }
     pub fn inform_log_since(&self)->i64{
-        let conn=self.0.lock().unwrap();
+        let conn=self.conn.lock().unwrap();
         conn.query_row("SELECT COALESCE(MIN(created_at),0) FROM inform_log",[],|r|r.get(0)).unwrap_or(0)
     }
     pub fn tasks_global_filtered(&self,limit:i64,q:&str,status:&str,kind:&str)->Vec<Value>{
@@ -1927,7 +2070,7 @@ impl Db {
         ).collect()
     }
     pub fn tasks_global(&self, limit: i64) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT t.id,t.serial,t.kind,t.status,t.result,t.created_by,t.created_at,t.finished_at,
@@ -1961,7 +2104,7 @@ impl Db {
             std::env::temp_dir().display(), std::process::id(), uniq);
         let _ = std::fs::remove_file(&path);
         {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             conn.execute("VACUUM INTO ?1", params![path]).ok()?;
         }
         let bytes = std::fs::read(&path).ok()
@@ -1972,7 +2115,7 @@ impl Db {
 
     /// Ringkasan firmware per model.
     pub fn firmware_summary(&self) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut map:std::collections::BTreeMap<(String,String),i64>=Default::default();
         if let Ok(mut stmt)=conn.prepare("SELECT product_class,COALESCE(firmware,'-'),COUNT(*) FROM devices GROUP BY product_class,firmware"){
             if let Ok(rows)=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))){
@@ -2000,7 +2143,7 @@ impl Db {
         let mut made = 0; let mut already = 0;
         for serial in serials {
             let open: i64 = {
-                let conn = self.0.lock().unwrap();
+                let conn = self.conn.lock().unwrap();
                 conn.query_row(
                     "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                      AND status IN ('pending','sent')",
@@ -2021,7 +2164,7 @@ impl Db {
     /// dalam masa anti-spam. Menandai terkirim dilakukan pemanggil sesudah
     /// webhook benar-benar terkirim.
     pub fn notify_candidates(&self, offline_minutes: i64, cooldown_sec: i64) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let now = now_unix();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
@@ -2060,7 +2203,7 @@ impl Db {
     }
 
     pub fn mark_notified(&self, serial: &str, kind: &str) {
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "INSERT INTO notifications(serial,kind,last_sent) VALUES(?1,?2,?3)
                  ON CONFLICT(serial,kind) DO UPDATE SET last_sent=excluded.last_sent",
@@ -2076,7 +2219,7 @@ impl Db {
     pub fn area_summary(&self) -> Vec<Value> {
         let (_, crit) = self.rx_thresholds();
         let now = now_unix(); // satu snapshot waktu, sama dashboard
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut map: std::collections::BTreeMap<String,(i64,i64,i64)> = Default::default();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT tag,COALESCE(pppoe_username,''),last_inform,rx_power FROM devices") {
@@ -2124,7 +2267,7 @@ impl Db {
             .filter(|d| d["rx_power"].as_f64().map(|v| v <= crit_db).unwrap_or(false))
             .map(brief).collect();
         let baru: Vec<Value> = {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             let mut out = Vec::new();
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT serial,name,product_class,tag,rx_power,last_inform FROM devices
@@ -2172,7 +2315,7 @@ impl Db {
             .filter(|x| !rejected.contains(x)).collect();
         if paths.is_empty() { return false; }
         let payload = json!({"kind":"summon","group":"refresh","paths":paths,"auto":true});
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let open: i64 = conn.query_row(
             "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
              AND status IN ('pending','sent')", params![serial], |r| r.get(0)).unwrap_or(0);
@@ -2191,7 +2334,7 @@ impl Db {
         }
         let now = now_unix();
         let serials: Vec<String> = {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             let mut out = Vec::new();
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT serial FROM devices
@@ -2230,7 +2373,7 @@ impl Db {
     ) -> rusqlite::Result<()> {
         let salt = crate::auth::random_salt();
         let hash = crate::auth::hash_password_new(&salt, password);
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO users(username,password_hash,salt,role,created_at,active,must_change,areas)
              VALUES(?1,?2,?3,?4,?5,1,?6,?7)",
@@ -2241,12 +2384,12 @@ impl Db {
     }
 
     pub fn user_count(&self) -> i64 {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap_or(0)
     }
 
     pub fn list_users(&self) -> Vec<Value> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT username,role,active,must_change,areas,created_at,last_login
@@ -2284,7 +2427,7 @@ impl Db {
     pub fn update_user(
         &self, username: &str, role: Option<&str>, areas: Option<&str>, active: Option<bool>,
     ) -> Result<(), String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let cur: Option<(String, i64)> = conn.query_row(
             "SELECT role,active FROM users WHERE username=?1", params![username],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -2309,7 +2452,7 @@ impl Db {
     }
 
     pub fn delete_user(&self, username: &str) -> Result<(), String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let cur: Option<(String, i64)> = conn.query_row(
             "SELECT role,active FROM users WHERE username=?1", params![username],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -2329,7 +2472,7 @@ impl Db {
     pub fn set_password(&self, username: &str, password: &str, must_change: bool) -> Result<(), String> {
         let salt = crate::auth::random_salt();
         let hash = crate::auth::hash_password_new(&salt, password);
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let n = conn.execute(
             "UPDATE users SET password_hash=?1, salt=?2, must_change=?3 WHERE username=?4",
             params![hash, salt, if must_change { 1 } else { 0 }, username],
@@ -2345,7 +2488,7 @@ impl Db {
 
     pub fn verify_login(&self, username: &str, password: &str) -> Option<Value> {
         let (hash, salt, role, active, must_change, areas) = {
-            let conn = self.0.lock().unwrap();
+            let conn = self.conn.lock().unwrap();
             conn.query_row(
                 "SELECT password_hash,salt,role,active,must_change,areas FROM users WHERE username=?1",
                 params![username],
@@ -2361,7 +2504,7 @@ impl Db {
         if !hash.starts_with("pbkdf2$") {
             let _ = self.set_password_keep_sessions(username, password);
         }
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
             "UPDATE users SET last_login=?1 WHERE username=?2",
             params![now_unix(), username],
@@ -2373,7 +2516,7 @@ impl Db {
     fn set_password_keep_sessions(&self, username: &str, password: &str) -> Result<(), String> {
         let salt = crate::auth::random_salt();
         let hash = crate::auth::hash_password_new(&salt, password);
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE users SET password_hash=?1, salt=?2 WHERE username=?3",
             params![hash, salt, username],
@@ -2386,7 +2529,7 @@ impl Db {
     pub fn create_session(&self, username: &str) -> String {
         let token = crate::auth::random_token();
         let hash = crate::auth::sha256_hex(token.as_bytes());
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let now = now_unix();
         let _ = conn.execute(
             "INSERT INTO sessions(token_hash,username,created_at,last_seen) VALUES(?1,?2,?3,?3)",
@@ -2402,7 +2545,7 @@ impl Db {
             return None;
         }
         let hash = crate::auth::sha256_hex(token.as_bytes());
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let row: Option<(String, i64, i64, String, i64, i64, String)> = conn.query_row(
             "SELECT s.username,s.created_at,s.last_seen,u.role,u.active,u.must_change,u.areas
              FROM sessions s JOIN users u ON u.username=s.username
@@ -2429,14 +2572,14 @@ impl Db {
 
     pub fn delete_session(&self, token: &str) {
         let hash = crate::auth::sha256_hex(token.as_bytes());
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let _ = conn.execute("DELETE FROM sessions WHERE token_hash=?1", params![hash]);
     }
 
     // --- Rate limit login gagal: 5x gagal -> kunci 5 menit ---
 
     pub fn login_locked_for(&self, username: &str, ip: &str) -> i64 {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let locked_until: i64 = conn.query_row(
             "SELECT locked_until FROM login_attempts WHERE username=?1 AND ip=?2",
             params![username, ip], |r| r.get(0),
@@ -2445,7 +2588,7 @@ impl Db {
     }
 
     pub fn login_failed(&self, username: &str, ip: &str) {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
             "INSERT INTO login_attempts(username,ip,failed,locked_until) VALUES(?1,?2,1,0)
              ON CONFLICT(username,ip) DO UPDATE SET failed=failed+1",
@@ -2465,7 +2608,7 @@ impl Db {
     }
 
     pub fn login_succeeded(&self, username: &str, ip: &str) {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         let _ = conn.execute(
             "DELETE FROM login_attempts WHERE username=?1 AND ip=?2",
             params![username, ip],
@@ -2473,7 +2616,7 @@ impl Db {
     }
 
     pub fn touch_last_login(&self, username: &str) {
-        if let Ok(conn) = self.0.lock() {
+        if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "UPDATE users SET last_login=?2 WHERE username=?1",
                 params![username, now_unix()]);
@@ -2481,7 +2624,7 @@ impl Db {
     }
 
     pub fn device_tag(&self, serial: &str) -> Option<String> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT tag FROM devices WHERE serial=?1", params![serial], |r| r.get(0),
         ).ok()
@@ -2628,9 +2771,10 @@ fn apply_params_tx(
         // Jangan simpan nilai sandi mentah dari modem.
         let stored = if is_secret_param(name) { "***".to_string() } else { value.clone() };
         tx.execute(
-            "INSERT INTO device_params(serial,name,value,updated_at) VALUES(?1,?2,?3,?4)
-             ON CONFLICT(serial,name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            params![serial, name, stored, now],
+            "INSERT INTO device_params(serial,name,value,updated_at,leaf) VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(serial,name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, leaf=excluded.leaf",
+            params![serial, name, stored, now,
+                    name.rsplit('.').next().unwrap_or("")],
         )?;
         // Nama SSID per indeks WLAN 1..8 (4 SSID Imam: rumahan/voucher
         // 2,4+5 GHz). Yang kosong tidak disimpan agar label urutan hanya
@@ -3067,6 +3211,11 @@ mod tests {
 
         // Search "voucher" ketemu SSID bernama -VOC/Voucher.
         assert_eq!(db.list_devices("voucher").len(), 1);
+        // Nama penuh ketemu PPPoE berstrip: "IIS Susanti" -> @NUS-IIS-SUSANTI.
+        { let c=db.conn.lock().unwrap();
+          let _=c.execute("UPDATE devices SET pppoe_username='@NUS-IIS-SUSANTI' WHERE serial='HWTC001'",[]); }
+        assert_eq!(db.list_devices("IIS Susanti").len(), 1, "search nama penuh");
+        assert_eq!(db.list_devices("susanti iis").len(), 1);
         // Reboot harus mendahului summon yang sudah antre.
         db.create_summon_groups("HWTC001", profile, "HG8145V5", true, "acs-auto");
         let id = db.create_task("HWTC001", "reboot", &json!({}), "uji").unwrap();
@@ -3266,14 +3415,14 @@ mod tests {
                 &[(profile.rx_power.into(), "-28.5".into())], profile).unwrap();
         }
         {
-            let conn = db.0.lock().unwrap();
+            let conn = db.conn.lock().unwrap();
             conn.execute("UPDATE devices SET last_inform=?1",
                          params![now_unix() - 7200]).unwrap();
         }
         // Database baru (ACS baru hidup): banner cluster tidak boleh palsu.
         assert_eq!(db.stats()["offline_cluster"], 0);
         {
-            let conn = db.0.lock().unwrap();
+            let conn = db.conn.lock().unwrap();
             conn.execute("UPDATE devices SET created_at=?1",
                          params![now_unix() - 86400]).unwrap();
         }
@@ -3295,7 +3444,7 @@ mod tests {
         assert_eq!(fw.len(), 1);
         assert_eq!(fw[0]["count"], 6);
         // Summon massal hanya modem online belum lengkap.
-        { let conn=db.0.lock().unwrap();
+        { let conn=db.conn.lock().unwrap();
           conn.execute("UPDATE devices SET last_inform=?1 WHERE serial='CLU000'",
               params![now_unix()]).unwrap(); }
         assert!(db.summon_incomplete("uji").0 >= 1);
@@ -3369,7 +3518,7 @@ mod tests {
             db.upsert_inform("Huawei","001E10","HG8145V5",&format!("REP{:03}",i),
               profile.name,&["2 PERIODIC".into()],"10.0.0.10",&[],profile).unwrap();
         }
-        { let conn=db.0.lock().unwrap();
+        { let conn=db.conn.lock().unwrap();
           conn.execute("UPDATE devices SET last_inform=?1 WHERE serial LIKE 'REP%'",
             params![now_unix()-7200]).unwrap(); }
         let r=db.daily_report();
@@ -3385,7 +3534,7 @@ mod tests {
         // Regresi live: 638 ribu fault HARI INI, DB 103 MB tidak
         // menyusut karena retensi umur + incremental_vacuum no-op.
         let (db,path)=temp_db();
-        { let mut conn=db.0.lock().unwrap();
+        { let mut conn=db.conn.lock().unwrap();
           let tx=conn.transaction().unwrap();
           { let mut stmt=tx.prepare(
               "INSERT INTO audit_log(actor,action,serial,detail,created_at) VALUES('acs','task_fault',?1,?2,?3)").unwrap();

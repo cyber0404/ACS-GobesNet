@@ -4,7 +4,9 @@
 //! tidak pernah diminta ke manusia dan tidak ditampilkan di UI.
 
 pub fn panel_html() -> String {
-    PANEL_TEMPLATE.replace("{{LOGO}}", crate::logo::LOGO_DATA_URI)
+    // Panel+logo dibangun sekali, bukan tiap request (CPU STB).
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| PANEL_TEMPLATE.replace("{{LOGO}}", crate::logo::LOGO_DATA_URI)).clone()
 }
 
 const PANEL_TEMPLATE: &str = r#"<!DOCTYPE html>
@@ -991,8 +993,10 @@ rows.innerHTML = shown.map(d => `<tr>
   <button onclick="showDetail('${esc(d.serial)}')">Detail</button></td>
 </tr>`).join('');
 }
-let loadSeq = 0;
+let loadSeq = 0, loadBusy = false, loadPending = false;
 async function load(){
+  if(loadBusy){ loadPending = true; return; }
+  loadBusy = true;
   const seq = ++loadSeq;
   const q = document.getElementById('q').value.trim();
   const refreshBtn=document.getElementById('refresh'); if(refreshBtn){refreshBtn.disabled=true;refreshBtn.textContent='Memuat…';}
@@ -1016,8 +1020,12 @@ async function load(){
   }catch(e){
     if(seq === loadSeq){document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Gagal memuat: ' + esc(e.message) + ' — klik Refresh untuk coba lagi.</td></tr>';
       document.getElementById('monCount').textContent='Gagal memuat';}
-  }finally{ const b=document.getElementById('refresh');
-    if(b && seq>=loadSeq-1){b.disabled=false;b.textContent='Muat ulang';} }
+  }finally{
+    loadBusy = false;
+    const b=document.getElementById('refresh');
+    if(b){b.disabled=false;b.textContent='Muat ulang';}
+    if(loadPending){ loadPending=false; load(); }
+  }
 }
 let openDetailSerial = null;
 async function showDetail(serial){
@@ -1189,6 +1197,8 @@ document.getElementById('q').addEventListener('keydown', e => {
   if(e.key === 'Enter'){ e.preventDefault(); resetMonFilter(); switchView('monitoring');
     clearTimeout(timer); load(); } });
 document.getElementById('refresh').addEventListener('click', load);
+setInterval(()=>{ const b=document.getElementById('refresh');
+  if(b && b.disabled && !loadBusy){ b.disabled=false; b.textContent='Muat ulang'; } }, 5000);
 document.getElementById('monPrev').addEventListener('click',()=>{monPage=Math.max(0,monPage-1);renderMonitoring();});
 document.getElementById('monNext').addEventListener('click',()=>{monPage++;renderMonitoring();});
 document.querySelectorAll('#filters [data-filter]').forEach(b =>

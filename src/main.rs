@@ -68,7 +68,7 @@ fn main() {
         notify_webhook_url: env_or("ACS_NOTIFY_WEBHOOK_URL", ""),
         notify_offline_minutes: env_or("ACS_NOTIFY_OFFLINE_MINUTES", "30")
             .parse().unwrap_or(30),
-        refresh_interval_min: env_or("ACS_REFRESH_INTERVAL_MIN", "60")
+        refresh_interval_min: env_or("ACS_REFRESH_INTERVAL_MIN", "360")
             .parse().unwrap_or(60),
         nbi_no_auth: env_or("ACS_NBI_NO_AUTH", "0") == "1",
         nbi_user: env_or("ACS_NBI_USER", ""),
@@ -178,7 +178,7 @@ fn main() {
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
             // Bertahap maks 20 modem/menit agar STB dan modem tidak terbebani.
-            st.db.queue_periodic_refresh(st.cfg.refresh_interval_min, 20);
+            st.db.queue_periodic_refresh(st.cfg.refresh_interval_min, 5);
         });
         println!("Refresh data modem berkala tiap {} menit (bertahap).",
                  cfg.refresh_interval_min);
@@ -202,13 +202,24 @@ where
     F: Fn(&State, &Request) -> Response + Send + Sync + 'static,
 {
     let handler = Arc::new(handler);
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cap = if keep_alive { 160 } else { 64 };
     for stream in listener.incoming() {
         if let Ok(stream) = stream {
+            if active.load(std::sync::atomic::Ordering::Relaxed) >= cap {
+                drop(stream);
+                continue;
+            }
             let state = state.clone();
             let handler = handler.clone();
+            let active2 = active.clone();
+            active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::thread::spawn(move || {
                 let _ = handle_conn(stream, &state, &*handler, keep_alive);
+                active2.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             });
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 }
@@ -2659,19 +2670,27 @@ fn handle_api(state: &State, req: &Request) -> Response {
             .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect();
         let ql = q.trim().to_ascii_lowercase();
         let devices: Vec<Value> = if ql.is_empty() { all.clone() } else {
+            let norm = |t: &str| t.to_ascii_lowercase()
+                .replace(['-', '_', '@', '.'], " ");
+            let tokens: Vec<String> = norm(&ql).split_whitespace()
+                .map(|x| x.to_string()).collect();
             all.iter().filter(|d| {
                 let vo = (ql == "voucher" || ql == "voc") && d["ssids"].as_array()
                     .map(|a| a.iter().any(|x| x["ssid"].as_str().unwrap_or("")
                         .to_ascii_lowercase().contains("vo"))).unwrap_or(false);
-                vo || [d["serial"].as_str(), d["name"].as_str(), d["product_class"].as_str(),
-                    d["pppoe_username"].as_str(), d["tag"].as_str(), d["odp"].as_str(),
-                    d["mac_address"].as_str(), d["billing_customer_id"].as_str(),
-                    d["wan_ip"].as_str(), d["ssid_24"].as_str(), d["ssid_5"].as_str()]
-                    .into_iter().flatten()
-                    .any(|v| v.to_ascii_lowercase().contains(&ql))
-                    || d["ssids"].as_array().map(|a| a.iter().any(|x|
-                        x["ssid"].as_str().unwrap_or("").to_ascii_lowercase().contains(&ql)))
-                        .unwrap_or(false)
+                if vo { return true; }
+                let mut hay = String::new();
+                for k in ["serial","name","product_class","pppoe_username","tag",
+                          "odp","mac_address","billing_customer_id","wan_ip",
+                          "ssid_24","ssid_5"] {
+                    hay.push_str(d[k].as_str().unwrap_or(""));
+                    hay.push(' ');
+                }
+                if let Some(a) = d["ssids"].as_array() {
+                    for x in a { hay.push_str(x["ssid"].as_str().unwrap_or("")); hay.push(' '); }
+                }
+                let hay = norm(&hay);
+                !tokens.is_empty() && tokens.iter().all(|t| hay.contains(t.as_str()))
             }).cloned().collect()
         };
         let online = all.iter().filter(|d| d["online"] == true).count();
@@ -2698,18 +2717,20 @@ fn handle_api(state: &State, req: &Request) -> Response {
         };
         let failed_tasks: Vec<Value> = state.db.tasks_global(30).into_iter()
             .filter(|t| t["status"] == "failed").take(10).collect();
+        let counts = state.db.db_counts();
+        let retention = state.db.retention_settings();
         return Response::json(200, &json!({
             "system": system_info(),
             "olt": olt_info_state(&state), "olt_devices": state.db.list_olt_devices(),
             "failed_tasks": failed_tasks, "inform_trend": state.db.inform_trend_24h(), "inform_log_since": state.db.inform_log_since(),
             "cwmp_port": state.cfg.cwmp_port, "api_port": state.cfg.api_port,
             "refresh_interval_min": state.cfg.refresh_interval_min,
-            "audit_retention_days": state.db.retention_settings().0,
-            "task_retention_days": state.db.retention_settings().1,
-            "device_stale_hours": state.db.retention_settings().2,
-            "audit_rows": state.db.db_counts()["audit_rows"],
-            "task_rows": state.db.db_counts()["task_rows"],
-            "db_size_mb": state.db.db_counts()["db_size_mb"],
+            "audit_retention_days": retention.0,
+            "task_retention_days": retention.1,
+            "device_stale_hours": retention.2,
+            "audit_rows": counts["audit_rows"],
+            "task_rows": counts["task_rows"],
+            "db_size_mb": counts["db_size_mb"],
             "stats": {"total": all.len(), "online": online,
                       "offline": all.len() - online, "rx_critical": rx_critical,
                       "rx_attention": rx_attention,
@@ -2717,7 +2738,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 "rx_attention_db": rx_att, "rx_critical_db": rx_crit,
                 "seen_24h": seen_24h, "offline_cluster": cluster},
             "area_summary": area_summary_of(&all, rx_crit),
-            "devices": devices, "all_devices": all,
+            "devices": devices, "all_devices": if ql.is_empty() { Value::Null } else { json!(all) },
         }));
     }
     if req.method == "GET" && req.path == "/api/stats" {
