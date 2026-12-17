@@ -270,6 +270,23 @@ impl Db {
                 port INTEGER NOT NULL DEFAULT 161, community TEXT NOT NULL DEFAULT '',
                 location TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
                 created_at INTEGER NOT NULL DEFAULT 0)", []);
+        // Sinkron OLT: PON otomatis dari polling (4/8 mengikuti OLT),
+        // hasil poll terakhir + ONU terdaftar per port tersimpan agar
+        // SmartOLT tampil seperti UI OLT tanpa buka OLT.
+        for (col,ty) in [("pon_count","INTEGER NOT NULL DEFAULT 0"),
+            ("onu_total","INTEGER NOT NULL DEFAULT 0"),("onu_online","INTEGER NOT NULL DEFAULT 0"),
+            ("last_poll","INTEGER NOT NULL DEFAULT 0"),("last_error","TEXT NOT NULL DEFAULT ''")] {
+            let exists:bool=conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('olt_devices') WHERE name=?1",
+                params![col],|r|r.get::<_,i64>(0)).unwrap_or(0)>0;
+            if !exists { let _=conn.execute(&format!("ALTER TABLE olt_devices ADD COLUMN {} {}",col,ty),[]); }
+        }
+        let _=conn.execute("CREATE TABLE IF NOT EXISTS olt_onus (
+            olt_id INTEGER NOT NULL, idx TEXT NOT NULL, mac TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT '', rx_power REAL, tx_power REAL,
+            distance_m INTEGER, serial TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(olt_id,idx))",[]);
         let _ = conn.execute(
             "CREATE TABLE IF NOT EXISTS odp (
                 name TEXT PRIMARY KEY, latitude REAL, longitude REAL,
@@ -330,9 +347,24 @@ impl Db {
     pub fn list_olt_devices(&self) -> Vec<Value> {
         let conn=self.0.lock().unwrap();
         let mut out=Vec::new();
-        if let Ok(mut st)=conn.prepare("SELECT id,name,model,host,port,location,enabled,community FROM olt_devices ORDER BY id") {
-            if let Ok(rows)=st.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"host":r.get::<_,String>(3)?,"port":r.get::<_,i64>(4)?,"location":r.get::<_,String>(5)?,"enabled":r.get::<_,i64>(6)?!=0,"community_set":!r.get::<_,String>(7)?.is_empty()}))) { out=rows.flatten().collect(); }
-        } out
+        if let Ok(mut st)=conn.prepare("SELECT id,name,model,host,port,location,enabled,community,pon_count,onu_total,onu_online,last_poll,last_error FROM olt_devices ORDER BY id") {
+            if let Ok(rows)=st.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"host":r.get::<_,String>(3)?,"port":r.get::<_,i64>(4)?,"location":r.get::<_,String>(5)?,"enabled":r.get::<_,i64>(6)?!=0,"community_set":!r.get::<_,String>(7)?.is_empty(),"pon_count":r.get::<_,i64>(8)?,"onu_total":r.get::<_,i64>(9)?,"onu_online":r.get::<_,i64>(10)?,"last_poll":r.get::<_,i64>(11)?,"last_error":r.get::<_,String>(12)?}))) { out=rows.flatten().collect(); }
+        }
+        // Rincian per PON + ONU terdaftar hasil sinkron terakhir.
+        for o in out.iter_mut() {
+            let id=o["id"].as_i64().unwrap_or(0);
+            let mut ports=Vec::new();
+            if let Ok(mut st)=conn.prepare("SELECT port,COUNT(*),SUM(status='online') FROM olt_onus WHERE olt_id=?1 AND port>0 GROUP BY port ORDER BY port") {
+                if let Ok(rows)=st.query_map(params![id],|r|Ok(json!({"port":r.get::<_,i64>(0)?,"total":r.get::<_,i64>(1)?,"online":r.get::<_,i64>(2)?}))) { ports=rows.flatten().collect(); }
+            }
+            o["ports"]=json!(ports);
+            let mut onus=Vec::new();
+            if let Ok(mut st)=conn.prepare("SELECT idx,mac,name,port,status,rx_power,tx_power,distance_m,serial,updated_at FROM olt_onus WHERE olt_id=?1 ORDER BY port,name,mac LIMIT 1000") {
+                if let Ok(rows)=st.query_map(params![id],|r|Ok(json!({"idx":r.get::<_,String>(0)?,"mac":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"port":r.get::<_,i64>(3)?,"status":r.get::<_,String>(4)?,"rx_power":r.get::<_,Option<f64>>(5)?,"tx_power":r.get::<_,Option<f64>>(6)?,"distance_m":r.get::<_,Option<i64>>(7)?,"serial":r.get::<_,String>(8)?,"updated_at":r.get::<_,i64>(9)?}))) { onus=rows.flatten().collect(); }
+            }
+            o["onus"]=json!(onus);
+        }
+        out
     }
     pub fn upsert_olt_device(&self,id:i64,name:&str,model:&str,host:&str,port:i64,community:&str,location:&str,enabled:bool)->bool{
         if name.trim().is_empty()||host.trim().is_empty()||!(1..=65535).contains(&port){return false;}
@@ -347,27 +379,55 @@ impl Db {
             conn.execute("INSERT INTO olt_devices(name,model,host,port,community,location,enabled,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,strftime('%s','now'))",params![name.trim(),model.trim(),host.trim(),port,community,location.trim(),enabled as i64]).is_ok()
         }
     }
-    pub fn delete_olt_device(&self,id:i64)->bool{let conn=self.0.lock().unwrap();conn.execute("DELETE FROM olt_devices WHERE id=?1",params![id]).map(|n|n>0).unwrap_or(false)}
-    pub fn first_olt_snmp(&self)->Option<(String,u16,String)>{
+    pub fn delete_olt_device(&self,id:i64)->bool{let conn=self.0.lock().unwrap();let _=conn.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![id]);conn.execute("DELETE FROM olt_devices WHERE id=?1",params![id]).map(|n|n>0).unwrap_or(false)}
+    pub fn olt_snmp_devices(&self)->Vec<(i64,String,u16,String)>{
+        let conn=self.0.lock().unwrap();let mut out=Vec::new();
+        if let Ok(mut st)=conn.prepare("SELECT id,host,port,community FROM olt_devices WHERE enabled=1 AND community!='' ORDER BY id") {
+            if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)? as u16,r.get::<_,String>(3)?))) { out=rows.flatten().collect(); }
+        } out
+    }
+    pub fn olt_snmp_by_id(&self,id:i64)->Option<(String,u16,String)>{
         let conn=self.0.lock().unwrap();
-        conn.query_row("SELECT host,port,community FROM olt_devices WHERE enabled=1 AND community!='' ORDER BY id LIMIT 1",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as u16,r.get::<_,String>(2)?))).ok()
+        conn.query_row("SELECT host,port,community FROM olt_devices WHERE id=?1 AND community!=''",params![id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as u16,r.get::<_,String>(2)?))).ok()
+    }
+    pub fn first_olt_snmp(&self)->Option<(String,u16,String)>{
+        self.olt_snmp_devices().into_iter().next().map(|(_,h,p,c)|(h,p,c))
+    }
+    /// Simpan hasil satu polling OLT: PON otomatis = port terbesar
+    /// yang benar-benar terbaca (OLT 4 PON -> 4, 8 PON -> 8).
+    pub fn save_olt_poll(&self,olt_id:i64,onus:&[Value],error:&str){
+        if olt_id<=0 { return; }
+        let conn=self.0.lock().unwrap();let now=now_unix();
+        if error.is_empty() {
+            let _=conn.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![olt_id]);
+            for o in onus {
+                let _=conn.execute("INSERT OR REPLACE INTO olt_onus(olt_id,idx,mac,name,port,status,rx_power,tx_power,distance_m,serial,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![olt_id,o["idx"].as_str().unwrap_or(""),o["mac"].as_str().unwrap_or(""),o["name"].as_str().unwrap_or(""),o["port"].as_i64().unwrap_or(0),o["status"].as_str().unwrap_or(""),o["rx_power"].as_f64(),o["tx_power"].as_f64(),o["distance_m"].as_i64(),o["serial"].as_str().unwrap_or(""),now]);
+            }
+            let pon=onus.iter().filter_map(|o|o["port"].as_i64()).max().unwrap_or(0);
+            let online=onus.iter().filter(|o|o["status"]=="online").count() as i64;
+            let _=conn.execute("UPDATE olt_devices SET pon_count=?2,onu_total=?3,onu_online=?4,last_poll=?5,last_error='' WHERE id=?1",
+                params![olt_id,pon,onus.len() as i64,online,now]);
+        } else {
+            let _=conn.execute("UPDATE olt_devices SET last_poll=?2,last_error=?3 WHERE id=?1",params![olt_id,now,error]);
+        }
     }
     /// Gabung data ONU dari SNMP OLT HSGQ (cara KusumaVisionNMS:
     /// RX/status dari OLT, bukan TR-069) ke modem by MAC/serial.
     pub fn apply_olt_onu(&self, mac: &str, name: &str, status: i64,
                          port: i64, rx: Option<f64>, tx: Option<f64>,
-                         distance: Option<i64>) -> bool {
+                         distance: Option<i64>) -> Option<String> {
         let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric())
             .collect::<String>().to_ascii_uppercase();
         let macn = norm(mac);
-        if macn.len() < 8 { return false; }
+        if macn.len() < 8 { return None; }
         let conn = self.0.lock().unwrap();
         let serial: Option<String> = conn.query_row(
             "SELECT serial FROM devices WHERE
              REPLACE(REPLACE(UPPER(COALESCE(mac_address,'')),':',''),'-','')=?1
              OR UPPER(serial) LIKE '%'||?1||'%' OR UPPER(COALESCE(device_serial,'')) LIKE '%'||?1||'%'
              LIMIT 1", params![macn], |r| r.get(0)).optional().ok().flatten();
-        let Some(serial) = serial else { return false };
+        let Some(serial) = serial else { return None };
         let _ = conn.execute(
             "UPDATE devices SET olt_port=?2, olt_status=?3, distance_m=COALESCE(?4,distance_m),
              rx_power=COALESCE(?5,rx_power), tx_power=COALESCE(?6,tx_power),
@@ -381,7 +441,7 @@ impl Db {
                 params![serial, v, now_unix()]);
         }
         let _ = name;
-        true
+        Some(serial)
     }
     pub fn audit(&self, actor: &str, action: &str, serial: &str, detail: &str) {
         // Dedupe spam fault: entri sama per modem maks 1 per 10 menit.
@@ -2758,6 +2818,24 @@ mod tests {
         assert!(d.to_string().contains("VoucherMati"));
         assert!(!db.list_devices("VoucherMati").is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn olt_poll_pon_otomatis_8_dan_community_tersamar() {
+        let (db,path)=temp_db();
+        assert!(db.upsert_olt_device(0,"OLT-Utama","HSGQ-E08","192.168.200.2",161,"rahasia","Pusat",true));
+        let id=db.list_olt_devices()[0]["id"].as_i64().unwrap();
+        assert_eq!(db.list_olt_devices()[0]["community_set"],true);
+        assert!(!db.list_olt_devices()[0].to_string().contains("rahasia"));
+        let onus:Vec<Value>=(1..=8).map(|p|json!({"idx":p.to_string(),"mac":format!("AA:BB:CC:DD:EE:{:02X}",p),
+            "name":format!("ONU{}",p),"port":p,"status":if p<8{"online"}else{"offline"},
+            "rx_power":-20.0,"tx_power":2.0,"distance_m":100,"serial":""})).collect();
+        db.save_olt_poll(id,&onus,"");
+        let o=&db.list_olt_devices()[0];
+        assert_eq!(o["pon_count"],8); assert_eq!(o["onu_total"],8); assert_eq!(o["onu_online"],7);
+        assert_eq!(o["ports"].as_array().unwrap().len(),8);
+        assert_eq!(o["onus"].as_array().unwrap().len(),8);
+        let _=std::fs::remove_file(path);
     }
 
     #[test]

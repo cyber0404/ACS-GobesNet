@@ -1312,13 +1312,27 @@ fn inflate_param(root: &mut Value, path: &str, value: &str, ts: &str) {
 /// Satu device format GenieACS dari detail + parameter mentah + virtual
 /// parameter yang Billing baca (redaman/RXPower, pppoeUsername, SSID...).
 fn nbi_device(state: &State, serial: &str) -> Option<Value> {
+    nbi_device_proj(state, serial, &[])
+}
+/// Projection GenieACS: hanya jalur yang diminta yang dibangun.
+/// Tanpa ini GET /devices membangun SEMUA parameter mentah semua
+/// modem (device_detail N+1) -> timeout 524 di Cloudflare/Billing.
+fn nbi_device_proj(state: &State, serial: &str, projection: &[String]) -> Option<Value> {
     let d = state.db.device_detail(serial)?;
     let ts = iso_time(d["last_inform"].as_i64().unwrap_or(0));
     let mut dev = json!({});
     let enabled_idx: Vec<i64> = ["ssids", "ssids_other"].iter()
         .flat_map(|k| d[*k].as_array().cloned().unwrap_or_default())
         .filter_map(|x| x["wlan_index"].as_i64()).collect();
-    for (name, value) in state.db.device_params(serial) {
+    // Parameter mentah hanya bila tanpa projection, atau projection
+    // meminta jalur di luar sintesis ringkas di bawah.
+    let synth_roots = ["VirtualParameters", "InternetGatewayDevice.DeviceInfo",
+        "InternetGatewayDevice.WANDevice.1.WANConnectionDevice",
+        "InternetGatewayDevice.LANDevice.1.WLANConfiguration"];
+    let need_raw = projection.is_empty() || projection.iter().any(|p|
+        !synth_roots.iter().any(|r| p.starts_with(r)) && !p.starts_with('_'));
+    let raw_params = if need_raw { state.db.device_params(serial) } else { Vec::new() };
+    for (name, value) in raw_params {
         if crate::db::is_secret_param(&name) { continue; }
         // SSID nonaktif tidak dikirim ke Billing (koreksi Imam).
         if let Some(idx) = crate::vendor::ssid_index(&name) {
@@ -1403,6 +1417,18 @@ fn nbi_device(state: &State, serial: &str) -> Option<Value> {
         "ProductClass": s("product_class"),
         "OUI": "",
     });
+    if !projection.is_empty() {
+        // Sisakan _id/_tags/_lastInform/_deviceId + jalur projection saja.
+        let mut out = json!({"_id": dev["_id"].clone(), "_tags": dev["_tags"].clone(),
+            "_lastInform": dev["_lastInform"].clone(), "_deviceId": dev["_deviceId"].clone()});
+        for p in projection {
+            if p.starts_with('_') { continue; }
+            if let Some(v) = nbi_flat(&dev, p) {
+                inflate_param(&mut out, p, &v, &ts);
+            }
+        }
+        return Some(out);
+    }
     Some(dev)
 }
 
@@ -1511,7 +1537,11 @@ fn nbi_create_task(state: &State, serial: &str, body: &Value) -> Response {
 
 fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
     let is_nbi = req.path == "/devices" || req.path.starts_with("/devices/")
-        || req.path == "/tasks";
+        || matches!(req.path.as_str(), "/tasks" | "/presets" | "/provisions"
+            | "/virtual_parameters" | "/files" | "/faults" | "/tags")
+        || req.path.starts_with("/presets/") || req.path.starts_with("/provisions/")
+        || req.path.starts_with("/virtual_parameters/") || req.path.starts_with("/files/")
+        || req.path.starts_with("/faults/") || req.path.starts_with("/tags/");
     if !is_nbi {
         return None;
     }
@@ -1534,22 +1564,66 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
         }
         return Some(Response::json(202, &Value::Array(out)));
     }
+    // Koleksi GenieACS lain yang Billing/aplikasi eksternal baca:
+    // jawab JSON valid (kosong jujur), bukan 404/timeout.
+    if req.method == "GET" && matches!(segments.as_slice(),
+        ["presets"] | ["provisions"] | ["virtual_parameters"] | ["files"] | ["tags"]) {
+        return Some(Response::json(200, &json!([])));
+    }
+    if req.method == "GET" && segments == ["faults"] {
+        let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
+        let faults: Vec<Value> = state.db.tasks_global(limit.clamp(1,500)).into_iter()
+            .filter(|t| t["status"] == "failed")
+            .map(|t| json!({"_id": t["id"].to_string(), "device": t["serial"],
+                "channel": "default", "code": "task_failed",
+                "message": t["result"], "timestamp": t["finished_at"]}))
+            .collect();
+        return Some(Response::json(200, &Value::Array(faults)));
+    }
+    if req.method == "GET" && segments == ["tasks"] {
+        let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
+        let skip: usize = query_param(&req.query, "skip").parse().unwrap_or(0);
+        let tasks: Vec<Value> = state.db.tasks_global(limit.clamp(1,500)).into_iter()
+            .skip(skip)
+            .map(|t| json!({"_id": t["id"].to_string(), "name": t["kind"],
+                "device": t["serial"], "timestamp": t["created_at"]}))
+            .collect();
+        return Some(Response::json(200, &Value::Array(tasks)));
+    }
     if req.method == "GET" && segments == ["devices"] {
         let query_raw = query_param(&req.query, "query");
         let query: Value = if query_raw.is_empty() { json!({}) }
             else { serde_json::from_str(&query_raw).unwrap_or_else(|_| json!({})) };
-        let limit: usize = query_param(&req.query, "limit").parse().unwrap_or(5000);
-        let devices: Vec<Value> = state.db.all_serials().into_iter()
-            .filter_map(|serial| nbi_device(state, &serial))
-            .filter(|d| nbi_matches(d, &query))
-            .take(limit.clamp(1, 5000))
-            .collect();
+        let projection: Vec<String> = query_param(&req.query, "projection")
+            .split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        // Pagination GenieACS: limit+skip diterapkan SEBELUM membangun
+        // device bila query kosong/_id, agar tidak timeout 524.
+        let limit: usize = query_param(&req.query, "limit").parse().unwrap_or(1000);
+        let limit = limit.clamp(1, 5000);
+        let skip: usize = query_param(&req.query, "skip").parse().unwrap_or(0);
+        let mut serials = state.db.all_serials();
+        if let Some(id) = query.get("_id").and_then(|v| v.as_str()) {
+            serials.retain(|x| x == id);
+        }
+        let simple = query.as_object().map(|o| o.keys().all(|k| k == "_id")).unwrap_or(true);
+        let devices: Vec<Value> = if simple {
+            serials.into_iter().skip(skip).take(limit)
+                .filter_map(|serial| nbi_device_proj(state, &serial, &projection))
+                .collect()
+        } else {
+            serials.into_iter()
+                .filter_map(|serial| nbi_device_proj(state, &serial, &projection))
+                .filter(|d| nbi_matches(d, &query))
+                .skip(skip).take(limit).collect()
+        };
         return Some(Response::json(200, &Value::Array(devices)));
     }
     if segments.len() >= 2 && segments[0] == "devices" {
         let serial = url_decode(segments[1]);
         if req.method == "GET" && segments.len() == 2 {
-            return Some(match nbi_device(state, &serial) {
+            let projection: Vec<String> = query_param(&req.query, "projection")
+                .split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            return Some(match nbi_device_proj(state, &serial, &projection) {
                 Some(d) => Response::json(200, &d),
                 None => Response::json(404, &json!({"error": "device tidak ditemukan"})),
             });
@@ -1602,7 +1676,24 @@ fn system_info() -> Value {
 /// OLT HSGQ via SNMPv2c GET sysDescr+sysUpTime, hanya bila
 /// ACS_OLT_HOST + ACS_OLT_COMMUNITY diatur. Tanpa konfigurasi atau
 /// tanpa jawaban: status jujur, tidak ada angka karangan.
-fn olt_info_state(state:&State) -> Value { let _=state; olt_info() }
+fn olt_info_state(state:&State) -> Value {
+    // Device OLT dari wizard panel menang: status SmartOLT mengikuti
+    // polling tersimpan, tidak menunggu env STB.
+    let devs = state.db.list_olt_devices();
+    if let Some(o) = devs.iter().find(|o| o["enabled"] == true) {
+        let polled = o["last_poll"].as_i64().unwrap_or(0) > 0;
+        let err = o["last_error"].as_str().unwrap_or("");
+        return json!({"configured": true,
+            "reachable": polled && err.is_empty(),
+            "host": o["host"], "sys_name": o["name"],
+            "pon_count": o["pon_count"], "onu_total": o["onu_total"],
+            "onu_online": o["onu_online"], "last_poll": o["last_poll"],
+            "note": if !err.is_empty() { format!("Polling SNMP gagal: {} (cek community/NAT)", err) }
+                else if !polled { "Menunggu polling SNMP pertama (maks 5 menit) atau klik Sinkron sekarang.".into() }
+                else { String::new() }});
+    }
+    olt_info()
+}
 fn olt_info() -> Value {
     use std::sync::Mutex as M;
     use std::time::{Duration, Instant};
@@ -1734,20 +1825,33 @@ fn olt_env() -> (String, u16, String) {
 }
 fn olt_poll_loop(state: Arc<State>) {
     loop {
-        let (mut host, mut port, mut community) = olt_env();
-        if community.is_empty() { if let Some((h,p,c))=state.db.first_olt_snmp(){host=h;port=p;community=c;} }
-        if !community.is_empty() {
-            match olt_poll_once(&state, &host, port, &community) {
+        let devices = state.db.olt_snmp_devices();
+        if devices.is_empty() {
+            let (host, port, community) = olt_env();
+            if !community.is_empty() {
+                match olt_poll_once(&state, 0, &host, port, &community) {
+                    Ok((total, matched)) => println!(
+                        "OLT SNMP {}: {} ONU terbaca, {} cocok modem ACS", host, total, matched),
+                    Err(e) => println!("OLT SNMP {} gagal: {} (cek community/NAT MikroTik src STB .52)", host, e),
+                }
+                let _ = std::io::stdout().flush();
+            }
+        }
+        for (id, host, port, community) in devices {
+            match olt_poll_once(&state, id, &host, port, &community) {
                 Ok((total, matched)) => println!(
                     "OLT SNMP {}: {} ONU terbaca, {} cocok modem ACS", host, total, matched),
-                Err(e) => println!("OLT SNMP {} gagal: {} (cek community/NAT MikroTik src STB .52)", host, e),
+                Err(e) => {
+                    state.db.save_olt_poll(id, &[], &e);
+                    println!("OLT SNMP {} gagal: {} (cek community/NAT MikroTik src STB .52)", host, e);
+                }
             }
             let _ = std::io::stdout().flush();
         }
         std::thread::sleep(std::time::Duration::from_secs(300));
     }
 }
-fn olt_poll_once(state: &State, host: &str, port: u16, community: &str)
+fn olt_poll_once(state: &State, olt_id: i64, host: &str, port: u16, community: &str)
     -> Result<(usize, usize), String> {
     // OID profil HSGQ_E04ID_50224 terbukti Billing live 230 ONU.
     let base = "1.3.6.1.4.1.50224.3.3";
@@ -1759,6 +1863,7 @@ fn olt_poll_once(state: &State, host: &str, port: u16, community: &str)
     let tx = snmp_walk(host, port, community, &format!("{}.3.1.5", base)).unwrap_or_default();
     let get = |m: &std::collections::HashMap<String,String>, k: &str| m.get(k).cloned();
     let mut matched = 0usize;
+    let mut onus: Vec<Value> = Vec::new();
     for (idx, mac) in &macs {
         // Kunci .0.0 dan dekode port basis 16777472 jarak 256 (Billing).
         let first: i64 = idx.split('.').next().and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -1768,10 +1873,19 @@ fn olt_poll_once(state: &State, host: &str, port: u16, community: &str)
             get(m, idx).and_then(|v| v.parse::<f64>().ok())
                 .map(|v| v / 100.0).filter(|v| (-45.0..=10.0).contains(v))
         };
-        if state.db.apply_olt_onu(mac, &get(&names, idx).unwrap_or_default(), st,
+        let serial = state.db.apply_olt_onu(mac, &get(&names, idx).unwrap_or_default(), st,
             port_no, power(&rx), power(&tx),
-            get(&dist, idx).and_then(|v| v.parse().ok())) { matched += 1; }
+            get(&dist, idx).and_then(|v| v.parse().ok()));
+        if serial.is_some() { matched += 1; }
+        onus.push(json!({"idx": idx, "mac": mac,
+            "name": get(&names, idx).unwrap_or_default(), "port": port_no,
+            "status": if st == 1 { "online" } else { "offline" },
+            "rx_power": power(&rx), "tx_power": power(&tx),
+            "distance_m": get(&dist, idx).and_then(|v| v.parse::<i64>().ok()),
+            "serial": serial.unwrap_or_default()}));
     }
+    // Sinkron tersimpan: PON otomatis mengikuti port terbaca (4/8).
+    state.db.save_olt_poll(olt_id, &onus, "");
     Ok((macs.len(), matched))
 }
 /// SNMPv2c GETNEXT walk satu subtree -> peta suffix-index -> nilai teks.
@@ -2197,6 +2311,21 @@ fn handle_api(state: &State, req: &Request) -> Response {
         if !me.is_admin() { return forbidden("pruning khusus admin"); }
         let r=state.db.prune(); state.db.audit(&actor,"db_prune","","manual"); return Response::json(200,&r);
     }
+    if req.path == "/api/olt-devices/sync" && req.method=="POST" {
+        if !me.is_admin() { return forbidden("sinkron OLT khusus admin"); }
+        let id:i64=query_param(&req.query,"id").parse().unwrap_or(0);
+        let target = if id>0 { state.db.olt_snmp_by_id(id).map(|(h,p,c)|(id,h,p,c)) }
+            else { state.db.olt_snmp_devices().into_iter().next() };
+        return match target {
+            Some((oid,host,port,community)) => match olt_poll_once(&state,oid,&host,port,&community) {
+                Ok((total,matched)) => { state.db.audit(&actor,"olt_sync","",&format!("{} ONU, {} cocok",total,matched));
+                    Response::json(200,&json!({"ok":true,"total":total,"matched":matched,"olt_devices":state.db.list_olt_devices()})) }
+                Err(e) => { state.db.save_olt_poll(oid,&[],&e);
+                    Response::json(502,&json!({"ok":false,"error":format!("SNMP gagal: {} (cek host/community/NAT MikroTik)",e)})) }
+            },
+            None => Response::json(400,&json!({"ok":false,"error":"belum ada device OLT dengan community; tambah lewat + Tambah Device OLT"})),
+        };
+    }
     if req.path == "/api/olt-devices" {
         if req.method=="GET" { return Response::json(200,&json!(state.db.list_olt_devices())); }
         if !me.is_admin() { return forbidden("kelola OLT khusus admin"); }
@@ -2244,11 +2373,26 @@ fn handle_api(state: &State, req: &Request) -> Response {
         // Satu snapshot: angka header dan daftar dari data yang sama,
         // tidak sinkron-sesaat antar dua permintaan terpisah.
         let q = query_param(&req.query, "q");
-        let devices: Vec<Value> = state.db.list_devices(&q).into_iter()
+        // Satu kali list_devices (dulu dua kali + N+1 = search timeout):
+        // saring pencarian di memori dari snapshot yang sama.
+        let all: Vec<Value> = state.db.list_devices("").into_iter()
             .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect();
-        let all: Vec<Value> = if q.is_empty() { devices.clone() } else {
-            state.db.list_devices("").into_iter()
-                .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or(""))).collect()
+        let ql = q.trim().to_ascii_lowercase();
+        let devices: Vec<Value> = if ql.is_empty() { all.clone() } else {
+            all.iter().filter(|d| {
+                let vo = (ql == "voucher" || ql == "voc") && d["ssids"].as_array()
+                    .map(|a| a.iter().any(|x| x["ssid"].as_str().unwrap_or("")
+                        .to_ascii_lowercase().contains("vo"))).unwrap_or(false);
+                vo || [d["serial"].as_str(), d["name"].as_str(), d["product_class"].as_str(),
+                    d["pppoe_username"].as_str(), d["tag"].as_str(), d["odp"].as_str(),
+                    d["mac_address"].as_str(), d["billing_customer_id"].as_str(),
+                    d["wan_ip"].as_str(), d["ssid_24"].as_str(), d["ssid_5"].as_str()]
+                    .into_iter().flatten()
+                    .any(|v| v.to_ascii_lowercase().contains(&ql))
+                    || d["ssids"].as_array().map(|a| a.iter().any(|x|
+                        x["ssid"].as_str().unwrap_or("").to_ascii_lowercase().contains(&ql)))
+                        .unwrap_or(false)
+            }).cloned().collect()
         };
         let online = all.iter().filter(|d| d["online"] == true).count();
         let (rx_att, rx_crit) = state.db.rx_thresholds();

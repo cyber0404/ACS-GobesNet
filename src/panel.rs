@@ -220,7 +220,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     <div class="dash-grid">
       <div class="panel-card"><h3>Tren Inform Modem (24 jam)</h3><div class="muted">Modem berbeda yang inform per jam (log inform asli, bukan inform terakhir)</div><div id="trendChart"></div></div>
       <div class="panel-card"><h3>Status ONU</h3><div class="muted">Online RX normal / online perhatian RX / offline (jumlah = total ONU)</div><div id="donutChart"></div></div>
-      <div class="panel-card"><h3>Inventory OLT</h3><div class="muted">OLT terdaftar + modem per model</div><div id="inventoryList"></div></div>
+      <div class="panel-card"><h3>Inventory Model ONU</h3><div class="muted">Jumlah modem per model (total = total ONU)</div><div id="inventoryList"></div></div>
     </div>
     <div class="dash-grid">
       <div class="panel-card"><h3>Alarm Terbaru</h3><div class="muted">RX kritis, RX perhatian, offline lama</div><div id="alarmList"></div></div>
@@ -263,12 +263,12 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
 
   <section class="view" id="view-olt">
     <div class="page-head"><div><h2>SmartOLT</h2><p>Tambah, edit, hapus device OLT dan status SNMP asli.</p></div>
-    <div class="spacer"></div><button class="primary" onclick="oltForm()">+ Tambah Device OLT</button></div>
+    <div class="spacer"></div><button onclick="syncOlt()">⟳ Sinkron sekarang</button><button class="primary" onclick="oltForm()">+ Tambah Device OLT</button></div>
     <div class="panel-card"><h3>Inventory OLT</h3><div id="oltList"></div></div>
     <div class="dash-grid"><div class="panel-card"><h3>Status Port</h3><div id="oltCard"></div></div>
     <div class="panel-card"><h3>Optical / SFP (Redaman)</h3><div id="oltOptical"></div></div></div>
     <div class="panel-card"><h3>Trafik</h3><div id="oltTraffic"></div></div>
-    <div class="panel-card"><h3>ONU pada OLT Ini</h3><div id="oltInventory"></div></div>
+    <div class="panel-card"><h3>ONU Terdaftar per PON</h3><div class="muted">Sinkron SNMP OLT: PON otomatis mengikuti OLT (4 PON / 8 PON)</div><div id="oltInventory"></div></div>
     <div class="panel-card"><h3>Sistem STB ACS</h3><div id="oltSystem"></div></div>
   </section>
   <section class="view" id="view-unconfigured">
@@ -480,12 +480,19 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function fetchWithAuth(path, opts){
   opts = opts || {};
   await ensureLogin();
-  const send = () => fetch(path, Object.assign({}, opts, {
-    headers: Object.assign({'Content-Type':'application/json'}, opts.headers||{})
-  }));
+  const send = () => {
+    const ctl = typeof AbortController!=='undefined' ? new AbortController() : null;
+    const to = setTimeout(()=>{ if(ctl) ctl.abort(); }, opts.timeoutMs||20000);
+    const p = fetch(path, Object.assign({}, opts, {signal: ctl?ctl.signal:undefined,
+      headers: Object.assign({'Content-Type':'application/json'}, opts.headers||{})
+    }));
+    if(p && p.finally) p.finally(()=>clearTimeout(to)); else clearTimeout(to);
+    return p;
+  };
   let r;
   try{ r = await send(); }
-  catch(e){ await sleep(2000); r = await send(); }
+  catch(e){ if(e.name==='AbortError') throw new Error('permintaan timeout, coba lagi');
+    await sleep(2000); r = await send(); }
   if(r.status === 502 || r.status === 503){ await sleep(2000); r = await send(); }
   if(r.status === 401){
     // Restart service/update: sesi DB tetap ada, coba sekali lagi
@@ -519,7 +526,9 @@ function toast(msg){const el=document.getElementById('toast');el.textContent=msg
  toastTimer=setTimeout(()=>el.classList.remove('show'),8000);}
 const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let confirmResolve=null, confirmValidate=null;
-function askConfirm(text,opts){opts=opts||{}; confirmValidate=opts.validate||null;
+function askConfirm(text,opts){opts=opts||{};
+ if(confirmResolve){const old=confirmResolve;confirmResolve=null;old(null);}
+ confirmValidate=opts.validate||null;
  document.getElementById('confirmError').style.display='none';
  document.getElementById('confirmTitle').textContent=opts.title||'Konfirmasi';
  document.getElementById('confirmText').textContent=text;
@@ -616,6 +625,7 @@ async function download(path, filename){
 const VIEW_NAMES=['dashboard','olt','unconfigured','monitoring','alarm','peta','odp','audit','pengaturan','panduan'];
 function switchView(name,fromHash){
   if(!VIEW_NAMES.includes(name)) name='dashboard';
+  closeSheets();
   if(name==='alarm'){alarmPage=0;const q=document.getElementById('alarmQ');if(q)q.value='';const sev=document.getElementById('alarmSev');if(sev)sev.value='semua';renderAlarmPage();}
   if(name==='audit'){auditPage=0;const q=document.getElementById('auditQ');if(q)q.value='';const k=document.getElementById('auditKind');if(k)k.value='tanpa_fault';}
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active', v.id==='view-'+name));
@@ -792,11 +802,10 @@ async function renderExtraViews(stats, devices, dash){
      ${olt.sys_descr?'<div class="muted">'+esc(olt.sys_descr)+'</div>':''}
      ${olt.note?'<div class="muted">'+esc(olt.note)+'</div>':''}`;
   const olts=dash.olt_devices||[];
-  document.getElementById('oltList').innerHTML=olts.length?olts.map(o=>`<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">${esc(o.model||'OLT')} · ${esc(o.host)}:${o.port} · ${esc(o.location||'-')} · community ${o.community_set?'tersimpan':'belum diisi'}</div></span><span class="badge ${o.enabled?'up':'down'}">${o.enabled?'Aktif':'Nonaktif'}</span>${me&&me.role==='admin'?`<button onclick='oltForm(${JSON.stringify(o)})'>Edit</button><button class="danger" onclick="deleteOlt(${o.id})">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Belum ada device OLT. Klik + Tambah Device OLT.</p>';
+  document.getElementById('oltList').innerHTML=olts.length?olts.map(o=>`<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">${esc(o.model||'OLT')} · ${esc(o.host)}:${o.port} · ${esc(o.location||'-')} · community ${o.community_set?'•••••••• tersimpan':'belum diisi'} · ${o.pon_count?o.pon_count+' PON (otomatis)':'PON belum terbaca'} · ONU ${o.onu_online||0}/${o.onu_total||0} online${o.last_poll?' · sinkron '+fmtTime(o.last_poll):''}${o.last_error?' · <span style="color:var(--danger)">'+esc(o.last_error)+'</span>':''}</div></span><span class="badge ${o.enabled?'up':'down'}">${o.enabled?'Aktif':'Nonaktif'}</span>${me&&me.role==='admin'?`<button onclick="syncOlt(${o.id})">Sinkron</button><button onclick='oltForm(${JSON.stringify(o)})'>Edit</button><button class="danger" onclick="deleteOlt(${o.id})">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Belum ada device OLT. Klik + Tambah Device OLT, isi host + community SNMP, PON terbaca otomatis.</p>';
   document.getElementById('oltOptical').innerHTML=`<div class="inv-row"><span>RX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="inv-row"><span>TX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="muted">${olt.reachable?'':'Isi community SNMP pada device OLT agar redaman OLT terbaca; angka tidak dikarang.'}</div>`;
   document.getElementById('oltTraffic').innerHTML=`<div class="muted">Trafik OLT ${olt.reachable?'dari SNMP':'belum terbaca (SNMP belum terhubung)'} · ONU online ${stats.online} dari ${stats.total}</div>`;
-  document.getElementById('oltInventory').innerHTML =
-    document.getElementById('inventoryList').innerHTML;
+  document.getElementById('oltInventory').innerHTML = renderOltOnus(olts, devices);
   document.getElementById('oltSystem').innerHTML =
     document.getElementById('systemCard').innerHTML;
   renderUnconf(devices);
@@ -816,15 +825,43 @@ async function renderExtraViews(stats, devices, dash){
     try{ await fetchAudit(); }catch(e){}
   }
 }
+let oltPonFilter=0;
+function renderOltOnus(olts, devices){
+  const withOnus=(olts||[]).filter(o=>(o.onus||[]).length);
+  if(!withOnus.length){
+    // Belum sinkron SNMP: tampilkan ONU dari TR-069 per PON yang sudah
+    // diketahui, jujur menunggu community/sinkron.
+    const known=(devices||[]).filter(d=>d.olt_port);
+    if(!known.length) return '<p class="muted">Belum ada data ONU per PON. Tambah device OLT + community SNMP lalu Sinkron sekarang; jumlah PON (4/8) dan ONU per port terbaca otomatis dari OLT.</p>';
+  }
+  return withOnus.map(o=>{
+    const pon=o.pon_count||Math.max(0,...(o.ports||[]).map(p=>p.port));
+    const chips=Array.from({length:pon},(_,i)=>i+1).map(p=>{
+      const st=(o.ports||[]).find(x=>x.port===p)||{total:0,online:0};
+      return `<button class="${oltPonFilter===p?'active':''}" onclick="oltPonFilter=${p};load()">PON ${p} · ${st.online}/${st.total}</button>`;}).join(' ');
+    const rows=(o.onus||[]).filter(x=>!oltPonFilter||x.port===oltPonFilter);
+    return `<div class="muted"><b>${esc(o.name)}</b> · ${pon} PON · ${o.onu_online}/${o.onu_total} ONU online · sinkron ${fmtTime(o.last_poll)}</div>
+    <div class="filters"><button class="${!oltPonFilter?'active':''}" onclick="oltPonFilter=0;load()">Semua PON</button>${chips}</div>
+    <div class="tablewrap"><table><thead><tr><th>ONU</th><th>Serial/MAC</th><th>PON</th><th>RX</th><th>Status</th><th>Jarak</th><th>Aksi</th></tr></thead><tbody>
+    ${rows.map(x=>`<tr><td><b>${esc(x.name||x.serial||'-')}</b></td><td>${esc(x.serial||x.mac)}</td><td>PON ${x.port}</td><td>${fmtRx(x.rx_power)}</td><td><span class="dot ${x.status==='online'?'on':'off'}"></span>${esc(x.status)}</td><td>${x.distance_m?x.distance_m+' m':'-'}</td><td>${x.serial?`<button onclick="showDetail('${esc(x.serial)}')">Detail</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="muted">Tidak ada ONU pada PON ini.</td></tr>'}
+    </tbody></table></div>`;}).join('');
+}
+async function syncOlt(id){
+  toast('Sinkron SNMP OLT berjalan…');
+  try{const r=await api('/api/olt-devices/sync'+(id?'?id='+id:''),{method:'POST',body:'{}',timeoutMs:60000});
+    toast('Sinkron OLT selesai: '+r.total+' ONU terbaca, '+r.matched+' cocok modem ACS.'); await load();}
+  catch(e){toast('Sinkron OLT gagal: '+e.message); await load();}
+}
 async function oltForm(o){o=o||{};
   const name=await askConfirm('Nama OLT:',{title:o.id?'Edit Device OLT':'Tambah Device OLT',input:true,value:o.name||'',ok:'Lanjut',validate:x=>x.trim()?'':'Nama wajib diisi.'}); if(name===null)return;
   const model=await askConfirm('Model OLT (mis. HSGQ-E04ID):',{title:'Device OLT',input:true,value:o.model||'',ok:'Lanjut'}); if(model===null)return;
   const host=await askConfirm('Host/IP OLT:',{title:'Device OLT',input:true,value:o.host||'',ok:'Lanjut',validate:x=>x.trim()?'':'Host wajib diisi.'}); if(host===null)return;
   const port=await askConfirm('Port SNMP:',{title:'Device OLT',input:true,value:String(o.port||161),ok:'Lanjut',validate:x=>{const n=Number(x);return n>=1&&n<=65535?'':'Port 1-65535.'}}); if(port===null)return;
-  const community=await askConfirm('Community SNMP'+(o.community_set?' (kosongkan = tetap)':'')+':',{title:'Device OLT',input:true,value:'',ok:'Lanjut'}); if(community===null)return;
+  const community=await askConfirm('Community SNMP'+(o.community_set?' (kosongkan = tetap, tersimpan tersamar)':'')+' — jumlah PON terbaca otomatis dari OLT:',{title:'Device OLT',input:true,password:true,value:'',ok:'Lanjut'}); if(community===null)return;
   const location=await askConfirm('Lokasi/deskripsi:',{title:'Device OLT',input:true,value:o.location||'',ok:'Simpan OLT'}); if(location===null)return;
   try{const r=await api('/api/olt-devices',{method:'POST',body:JSON.stringify({id:o.id||0,name,model,host,port:Number(port),community,location,enabled:true})});
-    toast(r.ok?'Device OLT tersimpan.':'Gagal simpan OLT.'); await load();}catch(e){toast('Gagal simpan OLT: '+e.message);}}
+    toast(r.ok?'Device OLT tersimpan, sinkron SNMP dimulai…':'Gagal simpan OLT.');
+    await load(); if(r.ok) syncOlt();}catch(e){toast('Gagal simpan OLT: '+e.message);}}
 async function deleteOlt(id){const ok=await askConfirm('Hapus device OLT ini?',{title:'Hapus OLT',ok:'Hapus'}); if(!ok)return;
   try{await api('/api/olt-devices?id='+id,{method:'DELETE'}); toast('Device OLT dihapus.'); await load();}catch(e){toast('Gagal hapus: '+e.message);}}
 function renderOdp(){
@@ -963,7 +1000,7 @@ async function load(){
   if(q && !lastDevices.length) document.getElementById('rows').innerHTML =
     '<tr><td colspan="8" class="muted">Mencari “'+esc(q)+'”…</td></tr>';
   try{
-    const dash = await Promise.race([api('/api/dashboard?q=' + encodeURIComponent(q)), new Promise((_,rej)=>setTimeout(()=>rej(new Error('pencarian timeout, coba lagi')),25000))]);
+    const dash = await api('/api/dashboard?q=' + encodeURIComponent(q), {timeoutMs:20000});
     if(seq !== loadSeq) return; // hasil basi, pencarian lebih baru menang
     lastDash = dash; const stats = dash.stats, devices = dash.devices;
     // Dashboard/alarm/peta dari SEMUA modem; search hanya Monitoring.
@@ -979,7 +1016,8 @@ async function load(){
   }catch(e){
     if(seq === loadSeq){document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Gagal memuat: ' + esc(e.message) + ' — klik Refresh untuk coba lagi.</td></tr>';
       document.getElementById('monCount').textContent='Gagal memuat';}
-  }finally{ if(seq===loadSeq){const b=document.getElementById('refresh'); if(b){b.disabled=false;b.textContent='Refresh';}} }
+  }finally{ const b=document.getElementById('refresh');
+    if(b && seq>=loadSeq-1){b.disabled=false;b.textContent='Muat ulang';} }
 }
 let openDetailSerial = null;
 async function showDetail(serial){
@@ -1086,8 +1124,8 @@ function rxGraph(hist){
     <text x="4" y="112" fill="var(--muted)" font-size="10">${String(min.toFixed(0))} dB</text>
     ${thr(rxAtt,'var(--warn)','perhatian')}${thr(rxCrit,'var(--danger)','kritis')}
     <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>${dots}
-    <text x="44" y="128" fill="var(--muted)" font-size="10">-24 jam</text>
-    <text x="520" y="128" fill="var(--muted)" font-size="10">sekarang</text>
+    <text x="44" y="128" fill="var(--muted)" font-size="10">${new Date((hist[0].created_at)*1000).toLocaleString('id-ID',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</text>
+    <text x="470" y="128" fill="var(--muted)" font-size="10">${new Date((hist[hist.length-1].created_at)*1000).toLocaleString('id-ID',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})} (sekarang)</text>
   </svg>`;
 }
 async function saveMeta(serial){
@@ -1147,7 +1185,7 @@ function resetMonFilter(){activeFilter='semua';monPage=0;
  document.querySelectorAll('#filters [data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='semua'));}
 document.getElementById('q').addEventListener('input', () => { resetMonFilter();
   if(document.getElementById('q').value.trim()) switchView('monitoring');
-  clearTimeout(timer); timer = setTimeout(load, 200); });
+  clearTimeout(timer); timer = setTimeout(load, 350); });
 document.getElementById('q').addEventListener('keydown', e => {
   if(e.key === 'Enter'){ e.preventDefault(); resetMonFilter(); switchView('monitoring');
     clearTimeout(timer); load(); } });

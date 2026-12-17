@@ -492,8 +492,8 @@ def main():
               and "if(confirm(" not in panel and "= prompt(" not in panel)
         check("panel NMS: sidebar/dashboard/monitoring/alarm/donat/tren/inventory",
               all(x in panel for x in ["sidebar","view-dashboard","view-monitoring",
-              "view-alarm","Monitoring ONU","Alarm Terbaru","Inventory Model",
-              "Tren Inform","donutChart","rx-pill","Platform Monitoring",
+              "view-alarm","Monitoring ONU","Alarm Terbaru","Inventory Model ONU",
+              "Tren Inform","donutChart","rx-pill","Platform Manajemen",
               "Sistem STB","OLT HSGQ","Fault tugas","Peta ONU","Belum Dipetakan",
               "Log Audit","Pengaturan","Panduan","Unconfigured","renderMap"]))
         check("panel mode terang chip terbaca + password menyatu tema + modal bagian",
