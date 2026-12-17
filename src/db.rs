@@ -445,10 +445,10 @@ impl Db {
         // RX belum terbaca: temukan jalur optik asli modem lewat
         // GetParameterNames (segmen vendor tiap model beda dan kamus lama
         // hanya wildcard). Anti-dobel + jeda 1 jam sesudah discovery selesai.
-        if include_optical && rx_missing {
-            made += self.ensure_discover(serial, "InternetGatewayDevice.WANDevice.1.");
-            made += self.ensure_discover(serial, "InternetGatewayDevice.LANDevice.1.WLANConfiguration.");
-        }
+        // Subtree WAN/WLAN di summon_groups sudah mengembalikan semua
+        // parameter optik/SSID yang didukung; discovery terpisah tidak
+        // perlu lagi (menghabiskan sesi CWMP).
+        let _ = rx_missing;
         made > 0
     }
 

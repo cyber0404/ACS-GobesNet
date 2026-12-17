@@ -625,7 +625,21 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                         let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
                         let profile = vendor::profile_for(&pc, &mf);
                         let key = crate::db::Db::profile_key(profile.name, &pc);
-                        match fault_param_name(&string, &requested) {
+                        // Fallback subtree WLAN (cara TR069-RUST): parent
+                        // ditolak -> coba .1. -> .1.SSID dalam sesi sama.
+                        let wlan_fb: Option<&str> = match requested.first().map(|x| x.as_str()) {
+                            Some("InternetGatewayDevice.LANDevice.1.WLANConfiguration.") =>
+                                Some("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1."),
+                            Some("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.") =>
+                                Some("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"),
+                            _ => None,
+                        };
+                        if let Some(fb) = wlan_fb {
+                            state.db.create_summon_retry(&serial, &group,
+                                &[fb.to_string()], &created_by);
+                            state.db.finish_task(id, "done",
+                                &format!("subtree WLAN ditolak, fallback {}", fb));
+                        } else { match fault_param_name(&string, &requested) {
                             Some(bad) => {
                                 // Pelajari jalur ditolak (per serial + per profil/model),
                                 // buang, antrekan ulang sisanya prioritas tinggi.
@@ -659,7 +673,7 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                                 state.db.finish_task(id, "done",
                                     &format!("fault 9005: jalur {} dibuang", requested[0]));
                             }
-                        }
+                        } }
                     } else if code == "9005" && kind == "set" {
                         // setParameterValues Billing mengirim jalur alternatif;
                         // buang yang ditolak, antrekan ulang sisanya.

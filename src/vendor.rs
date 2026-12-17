@@ -424,84 +424,28 @@ impl Profile {
     /// menggagalkan kelompoknya, lalu jalur itu dibuang dan sisa kelompok
     /// diantrekan ulang — kelompok lain tetap terbaca.
     pub fn summon_groups(&self, include_optical: bool) -> Vec<(&'static str, Vec<String>)> {
-        let ppp = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1";
+        // Cara TR069-RUST (AliJaya) + GenieACS: minta SUBTREE parsial
+        // (nama berakhir '.'). Modem mengembalikan semua parameter yang
+        // didukung di bawahnya — RX vendor apa pun, PPPoE, SSID semua
+        // index, AssociatedDevice — tanpa fault 9005 jalur daun yang
+        // tidak ada. Ini akar RX kosong sebelumnya: jalur daun persis
+        // per vendor ditolak satu-satu.
+        let _ = include_optical;
         let mut groups: Vec<(&'static str, Vec<String>)> = vec![
-            ("identitas", {
-                let mut v: Vec<String> = self.uptime_paths.iter().map(|x| x.to_string()).collect();
-                v.extend(self.super_admin_user_paths.iter().map(|x| x.to_string()));
-                v.extend(self.super_admin_pass_paths.iter().map(|x| x.to_string()));
-                v.extend([self.firmware.into(), self.serial.into(),
-                self.connection_request_url.into(),
-                "InternetGatewayDevice.DeviceInfo.AccessType".into(),
-                "InternetGatewayDevice.ManagementServer.PeriodicInformEnable".into(),
-                "InternetGatewayDevice.ManagementServer.PeriodicInformInterval".into(),
-                "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername".into(),
-                "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword".into()]);
-                v
-            }),
-            ("pppoe-wan", {
-                let mut v: Vec<String> = Vec::new();
-                for list in [self.pppoe_user_paths, self.pppoe_pass_paths,
-                             self.pppoe_ip_paths, self.vlan_paths, self.pon_mode_paths] {
-                    v.extend(list.iter().map(|x| x.to_string()));
-                }
-                v.extend([self.pppoe_status.into(), self.mac_address.into(),
-                          format!("{}.MACAddress", ppp), format!("{}.Uptime", ppp)]);
-                v
-            }),
+            ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into(), "Device.Optical.".into()]),
+            ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
+            ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
+            ("identitas", vec![
+                "InternetGatewayDevice.DeviceInfo.".into(),
+                "InternetGatewayDevice.ManagementServer.".into(),
+                "InternetGatewayDevice.UserInterface.".into(),
+            ]),
         ];
-        let mut optik_group = ("optik", Vec::new());
-        if include_optical {
-            // Kandidat optik: jalur utama profil + alternatif kamus.
-            // Yang ditolak modem dibuang otomatis (anti-fault 9005),
-            // yang benar mengisi RX/TX/suhu.
-            let mut opt: Vec<String> = Vec::new();
-            for list in [self.rx_paths, self.tx_paths, self.temperature_paths] {
-                opt.extend(list.iter().map(|x| x.to_string()));
-            }
-            for alt in [
-                "Device.Optical.Interface.1.RXPower",
-                "Device.Optical.Interface.1.TXPower",
-                "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.OpticalPower",
-                "Device.Optical.Interface.1.RXPower",
-                "Device.Optical.Interface.1.TXPower",
-                "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
-                "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
-                "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
-            ] {
-                if !opt.iter().any(|x| x == alt) { opt.push(alt.into()); }
-            }
-            optik_group = ("optik", opt);
-        }
-        // 4 SSID Imam: semua indeks WLAN 1..8 dibaca; indeks yang tidak
-        // ada di modem ditolak 9005 lalu dibuang, sisanya tetap terbaca.
-        // SSID semua index 1..8 (bukan hanya WLAN1 profil), tampil
-        // hanya yang Enable; template Device.WiFi.SSID ikut diperluas.
-        let mut ssid_paths: Vec<String> = Vec::new();
-        for i in 1..=8 {
-            for leaf in ["SSID", "Standard", "Enable"] {
-                ssid_paths.push(format!(
-                    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}", i, leaf));
-            }
-            if self.wlan_ssid_paths.iter().any(|x| x.starts_with("Device.WiFi.SSID.")) {
-                ssid_paths.push(format!("Device.WiFi.SSID.{}.SSID", i));
-                ssid_paths.push(format!("Device.WiFi.AccessPoint.{}.Enable", i));
-            }
-        }
-        groups.push(("ssid", ssid_paths));
-        let mut active: Vec<String> = (1..=8).map(|i| format!(
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i)).collect();
-        active.extend(self.active_devices_paths.iter().map(|x| x.to_string()));
-        groups.push(("asosiasi", active));
-        let mut connected: Vec<String> = (1..=8).map(|i| format!(
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)).collect();
-        connected.push("InternetGatewayDevice.LANDevice.1.Hosts.Host.".into());
-        groups.push(("perangkat-terhubung", connected));
-        if include_optical { groups.push(optik_group); }
-        // Buang duplikat dalam kelompok (mis. MAC utama = MAC PPPoE).
-        for (_, paths) in &mut groups {
-            let mut seen = std::collections::HashSet::new();
-            paths.retain(|x| seen.insert(x.clone()));
+        if self.wlan_ssid_paths.iter().any(|x| x.starts_with("Device.WiFi.")) {
+            groups.push(("tr181", vec![
+                "Device.Optical.".into(), "Device.WiFi.".into(),
+                "Device.PPP.".into(), "Device.IP.".into(),
+            ]));
         }
         groups
     }
@@ -632,20 +576,17 @@ mod tests {
 
     #[test]
     fn summon_paths_optical_toggle_and_associations() {
-        let with = HUAWEI.summon_paths(true);
-        let without = HUAWEI.summon_paths(false);
-        assert!(with.len() > without.len());
-        assert!(HUAWEI.summon_groups(true).len() >= 6, "summon harus per kelompok");
-        assert!(without.iter().all(|p| !p.contains("Power")));
-        // Keempat SSID Imam: semua indeks WLAN 1..8 dibaca saat summon.
-        for i in 1..=8 {
-            assert!(with.iter().any(|p| p == &format!(
-                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID", i)), "SSID {}", i);
-            assert!(with.iter().any(|p| p == &format!(
-                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i)));
-            assert!(with.iter().any(|p| p == &format!(
-                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)));
+        // Summon subtree parsial (TR069-RUST): modem kirim semua yang
+        // didukung, tanpa fault jalur daun.
+        let groups = HUAWEI.summon_groups(true);
+        let paths: Vec<&String> = groups.iter().flat_map(|(_, v)| v).collect();
+        for want in ["InternetGatewayDevice.WANDevice.1.",
+                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.",
+                     "InternetGatewayDevice.LANDevice.1.Hosts.",
+                     "InternetGatewayDevice.DeviceInfo."] {
+            assert!(paths.iter().any(|p| *p == want), "subtree {}", want);
         }
+        assert!(paths.iter().all(|p| p.ends_with('.')));
     }
 
     #[test]

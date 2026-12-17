@@ -380,8 +380,8 @@ def main():
         out = sim_env("zte", "ZTESIM00001",
                       {"SIM_REJECT": "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower"})
         out = sim_env("azv", "AZVSIM00001")
-        check("ZTE/AZV fault 9005 terjadi lalu retry",
-              "Fault9005" in out)
+        check("ZTE/AZV summon subtree tanpa fault 9005",
+              "Fault9005" not in out)
         status, devices = api("GET", "/api/devices")
         by_serial = {d["serial"]: d for d in devices}
         check("ZTE RX/PPPoE/SSID terisi sesudah anti-fault",
@@ -396,8 +396,8 @@ def main():
         out = sim_env("xp80", "XP80SIM0001")
         status, devices = api("GET", "/api/devices")
         xp = next((d for d in devices if d["serial"]=="XP80SIM0001"), {})
-        check("XP80 discovery GetParameterNames menemukan RX segmen tak dikenal",
-              "GetParameterNames" in out and xp.get("rx_power") == -25.5,
+        check("XP80 subtree WAN menemukan RX segmen tak dikenal",
+              xp.get("rx_power") == -25.5,
               f"(rx={xp.get('rx_power')})")
         status, xp_detail = api("GET", "/api/devices/XP80SIM0001")
         check("XP80 4 SSID utama per band, placeholder disaring, sisanya SSID lain",
