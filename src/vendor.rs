@@ -393,7 +393,7 @@ pub fn ssid_index(param: &str) -> Option<i64> {
     for w in seg.windows(2) {
         if w[0] == "WLANConfiguration" || (w[0] == "SSID" && seg.contains(&"WiFi")) {
             if let Ok(i) = w[1].parse::<i64>() {
-                if (1..=8).contains(&i) {
+                if (1..=16).contains(&i) {
                     return Some(i);
                 }
             }
@@ -447,6 +447,7 @@ impl Profile {
                 // mengembalikan SSID/Enable/TotalAssociations/AssociatedDevice
                 // yang didukung saja. Fallback .1. -> .1.SSID di main.rs.
                 ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
+                ("wlan-ssid", (1..=8).flat_map(|i| [format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.Enable",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations",i)]).collect()),
                 ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
                 ("lanhost", vec!["InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.".into()]),
                 ("laneth", vec!["InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.".into()]),
@@ -479,6 +480,7 @@ impl Profile {
         let mut groups: Vec<(&'static str, Vec<String>)> = vec![
             ("wan", wan),
             ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
+            ("wlan-ssid", (1..=8).flat_map(|i| [format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.Enable",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations",i)]).collect()),
             ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
             ("identitas", vec![
                 "InternetGatewayDevice.DeviceInfo.".into(),
@@ -645,7 +647,7 @@ mod tests {
             assert_eq!(ssid_index(&format!("Device.WiFi.SSID.{}.SSID", i)), Some(i));
         }
         assert_eq!(ssid_index(
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.9.SSID"), None);
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.9.SSID"), Some(9));
         assert_eq!(ssid_index(
             "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations"), None);
         assert_eq!(ssid_label(0), "2,4 GHz Rumahan");

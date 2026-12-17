@@ -571,7 +571,7 @@ const fmtSsids = d => (d.ssids||[]).length
 let activeFilter = 'semua'; let alarmPage=0,unconfPage=0,mapPage=0,auditPage=0; let lastAlarms=[],lastAudit=[]; const PAGE_PER=25;
 function pageSlice(rows,page){const pages=Math.max(1,Math.ceil(rows.length/PAGE_PER));page=Math.min(Math.max(0,page),pages-1);return{rows:rows.slice(page*PAGE_PER,(page+1)*PAGE_PER),page,pages,total:rows.length};}
 function pagerText(p){return 'Menampilkan '+(p.total?p.page*PAGE_PER+1:0)+'–'+(p.page*PAGE_PER+p.rows.length)+' dari '+p.total+' · halaman '+(p.page+1)+'/'+p.pages;}
-const matchQ=(d,q)=>!q||[d.serial,d.name,d.product_class,d.pppoe_username,d.tag,d.odp].join(' ').toLowerCase().includes(q.toLowerCase()); let rxAtt=-27, rxCrit=-28; let monPage=0; const MON_PER=50;
+const matchQ=(d,q)=>!q||[d.serial,d.name,d.product_class,d.pppoe_username,d.tag,d.odp,d.ssid_24,d.ssid_5,...(d.ssids||[]).flatMap(x=>[x.ssid,x.label])].join(' ').toLowerCase().includes(q.toLowerCase()); let rxAtt=-27, rxCrit=-28; let monPage=0; const MON_PER=50;
 document.documentElement.dataset.theme = localStorage.getItem('acs_theme') || 'dark';
 const fmtDur = sec => {
   sec = Math.max(0, Math.floor(sec||0));
