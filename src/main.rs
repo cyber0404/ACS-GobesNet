@@ -659,7 +659,7 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 // Dulu get_paths/deeper dibuang -> SSID HG hilang.
                 if !get_paths.is_empty() {
                     let _ = state.db.create_task_priority(&serial, "get",
-                        &json!({"paths": get_paths}), "acs-auto", 68);
+                        &json!({"paths": get_paths}), "acs-auto", 71);
                 }
                 for d in deeper.iter().take(8) {
                     state.db.queue_discover(&serial, d);
@@ -2339,6 +2339,30 @@ fn olt_poll_loop(state: Arc<State>) {
 }
 fn olt_poll_once(state: &State, olt_id: i64, host: &str, port: u16, community: &str)
     -> Result<(usize, usize), String> {
+    // Host wizard bisa IP NAT lama (10.243.48.8) padahal OLT asli
+    // 192.168.200.2: coba host tersimpan, lalu alamat OLT asli, lalu
+    // NAT MikroTik. Yang menjawab disimpan agar poll berikut langsung.
+    let mut hosts: Vec<String> = vec![host.to_string()];
+    for h in ["192.168.200.2", "10.243.48.8"] {
+        if !hosts.iter().any(|x| x == h) { hosts.push(h.into()); }
+    }
+    let mut last_err = String::new();
+    for h in &hosts {
+        match olt_poll_host(state, olt_id, h, port, community) {
+            Ok(r) => {
+                if h != host && olt_id > 0 {
+                    state.db.set_olt_host(olt_id, h);
+                    println!("OLT SNMP menjawab di {}, host tersimpan diperbarui", h);
+                }
+                return Ok(r);
+            }
+            Err(e) => last_err = format!("{}: {}", h, e),
+        }
+    }
+    Err(last_err)
+}
+fn olt_poll_host(state: &State, olt_id: i64, host: &str, port: u16, community: &str)
+    -> Result<(usize, usize), String> {
     // OID profil HSGQ_E04ID_50224 terbukti Billing live 230 ONU.
     let base = "1.3.6.1.4.1.50224.3.3";
     let status = snmp_walk(host, port, community, &format!("{}.2.1.3", base))?;
@@ -2424,25 +2448,31 @@ fn snmp_walk(host: &str, port: u16, community: &str, base: &str)
         Some((tag, i + hdr, l))
     }
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    sock.set_read_timeout(Some(Duration::from_secs(3))).ok();
+    sock.set_read_timeout(Some(Duration::from_secs(2))).ok();
     let mut out = std::collections::HashMap::new();
     let mut cur = base.to_string();
     for _ in 0..2000 {
         let mut vb = tlv(0x06, &oid_enc(&cur));
         vb.extend(tlv(0x05, &[]));
+        // GETBULK 50/repetisi: walk 230 ONU x 6 kolom cara lama
+        // 1.380 roundtrip GETNEXT, satu timeout membunuh poll.
         let mut pdu = tlv(0x02, &[0x2b]);
-        pdu.extend(tlv(0x02, &[0])); pdu.extend(tlv(0x02, &[0]));
+        pdu.extend(tlv(0x02, &[0])); pdu.extend(tlv(0x02, &[50]));
         pdu.extend(tlv(0x30, &tlv(0x30, &vb)));
         let mut msg = tlv(0x02, &[1]);
         msg.extend(tlv(0x04, community.as_bytes()));
-        msg.extend(tlv(0xa1, &pdu)); // GETNEXT
+        msg.extend(tlv(0xa5, &pdu)); // GETBULK
         let msg = tlv(0x30, &msg);
-        sock.send_to(&msg, (host, port)).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 8192];
-        let (n, _) = sock.recv_from(&mut buf).map_err(|_| "timeout SNMP".to_string())?;
+        let mut buf = [0u8; 65535];
+        let mut got = None;
+        for _ in 0..3 {
+            sock.send_to(&msg, (host, port)).map_err(|e| e.to_string())?;
+            if let Ok((n, _)) = sock.recv_from(&mut buf) { got = Some(n); break; }
+        }
+        let n = got.ok_or_else(|| "timeout SNMP".to_string())?;
         let data = &buf[..n];
         // Cari varbind: OID lalu nilai sesudahnya.
-        let mut i = 0usize; let mut found: Option<(String, String)> = None;
+        let mut i = 0usize; let mut found: Vec<(String, String)> = Vec::new();
         while let Some((tag, start, l)) = read_tlv(data, i) {
             if tag == 0x06 {
                 let oid = oid_dec(&data[start..start + l]);
@@ -2461,21 +2491,20 @@ fn snmp_walk(host: &str, port: u16, community: &str, base: &str)
                             for &b in body { v = (v << 8) | b as i64; }
                             v.to_string()
                         };
-                        found = Some((oid, val));
+                        found.push((oid, val));
                     }
                 }
             }
             i = if matches!(tag, 0x30 | 0xa2) { start } else { start + l };
             if i >= data.len() { break; }
         }
-        match found {
-            Some((oid, val)) => {
-                let suffix = oid[base.len() + 1..].to_string();
-                out.insert(suffix, val);
-                cur = oid;
-            }
-            None => break,
+        if found.is_empty() { break; }
+        let last_oid = found.last().unwrap().0.clone();
+        for (oid, val) in found {
+            out.insert(oid[base.len() + 1..].to_string(), val);
         }
+        if last_oid == cur { break; }
+        cur = last_oid;
     }
     if out.is_empty() { Err(format!("walk {} kosong", base)) } else { Ok(out) }
 }

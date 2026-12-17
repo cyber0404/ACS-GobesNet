@@ -456,9 +456,9 @@ impl Profile {
         }
         let mut wan: Vec<String> = vec![
             "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.".into(),
-            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.".into(),
-            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.".into(),
-            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.".into(),
+            // Semua WANConnectionDevice: PPPoE ZTE/FiberHome sering
+            // di indeks 3+; membatasi 1/2 membuat 29 PPPoE kosong.
+            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.".into(),
         ];
         if include_optical {
             // Subtree parent optik vendor (sempit): RX/TX/suhu sekaligus,

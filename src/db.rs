@@ -592,6 +592,7 @@ impl Db {
             conn.execute("INSERT INTO olt_devices(name,model,host,port,community,location,enabled,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,strftime('%s','now'))",params![name.trim(),model.trim(),host.trim(),port,community,location.trim(),enabled as i64]).is_ok()
         }
     }
+    pub fn set_olt_host(&self,id:i64,host:&str){let conn=self.lock_conn();let _=conn.execute("UPDATE olt_devices SET host=?2 WHERE id=?1",params![id,host]);}
     pub fn delete_olt_device(&self,id:i64)->bool{let conn=self.lock_conn();let _=conn.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![id]);conn.execute("DELETE FROM olt_devices WHERE id=?1",params![id]).map(|n|n>0).unwrap_or(false)}
     pub fn olt_snmp_devices(&self)->Vec<(i64,String,u16,String)>{
         let conn=self.lock_conn();let mut out=Vec::new();
@@ -888,7 +889,7 @@ impl Db {
             let recent_done: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status='done' AND result NOT LIKE '%fault%' AND result NOT LIKE '%ditolak%' AND result NOT LIKE '%0 parameter%' AND finished_at >= ?2",
-                params![serial, now - 120], |r| r.get(0)).unwrap_or(0);
+                params![serial, now - 3600], |r| r.get(0)).unwrap_or(0);
             let rx_missing: bool = conn.query_row(
                 "SELECT rx_power IS NULL FROM devices WHERE serial=?1",
                 params![serial], |r| r.get::<_, bool>(0)).unwrap_or(true);
@@ -900,7 +901,14 @@ impl Db {
                 params![serial], |r| r.get::<_, bool>(0)).unwrap_or(false)
         };
         let mut made = 0;
-        if open == 0 && (recent_done == 0 || severe) {
+        // Discovery/get daun terbuka wajib jalan sebelum summon baru:
+        // summon 70 + continuation 69 menenggelamkan discover 68 di
+        // sesi pendek, SSID HG 4/8 tidak pernah terbaca (120 belum
+        // lengkap) dan summon berputar tiap 2 menit (load STB naik).
+        let discover_open: i64 = { let conn = self.lock_conn();
+            conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('discover','get') AND status IN ('pending','sent')",
+                params![serial], |r| r.get(0)).unwrap_or(0) };
+        if open == 0 && discover_open == 0 && (recent_done == 0 || severe) {
             let profile = crate::vendor::profile_for(&pc, &mf);
             made += self.create_summon_groups(serial, profile, &pc, include_optical, "acs-auto");
         }
@@ -910,7 +918,10 @@ impl Db {
         // Subtree WAN/WLAN di summon_groups sudah mengembalikan semua
         // parameter optik/SSID yang didukung; discovery terpisah tidak
         // perlu lagi (menghabiskan sesi CWMP).
-        let _ = rx_missing;
+        if rx_missing {
+            made += self.ensure_discover(serial,
+                "InternetGatewayDevice.WANDevice.1.");
+        }
         // HG SSID 4/8: discovery nama WLAN asli modem (indeks yang
         // benar-benar ada), anti-dobel + jeda 1 jam di ensure_discover.
         // Discovery WLAN hanya bila SSID memang <4: discovery tiap
@@ -1032,7 +1043,7 @@ impl Db {
         if open>0{return false;}
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'summon',?2,'pending',?3,?4,10)",
+             VALUES(?1,'summon',?2,'pending',?3,?4,69)",
             params![serial, payload.to_string(), created_by, now_unix()])
             .map(|n| n > 0).unwrap_or(false)
     }
@@ -1054,7 +1065,7 @@ impl Db {
         if recent > 0 { return 0; }
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'discover',?2,'pending','acs-auto',?3,68)",
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,71)",
             params![serial, payload.to_string(), now_unix()])
             .map(|n| n as i64).unwrap_or(0)
     }
@@ -1088,7 +1099,7 @@ impl Db {
         if open > 0 { return false; }
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'discover',?2,'pending','acs-auto',?3,68)",
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,71)",
             params![serial, payload.to_string(), now_unix()]).map(|n| n > 0).unwrap_or(false)
     }
 
@@ -1110,12 +1121,12 @@ impl Db {
         let mut deeper: Vec<String> = Vec::new();
         for n in names {
             let last = n.trim_end_matches('.').rsplit('.').next().unwrap_or("");
-            if matches!(last, "RXPower" | "RxPower" | "TXPower" | "TxPower"
+            let wlan_leaf = n.contains("WLANConfiguration.")
+                && matches!(last, "SSID" | "Enable" | "TotalAssociations");
+            if wlan_leaf || matches!(last, "RXPower" | "RxPower" | "TXPower" | "TxPower"
                         | "RXOpticalPower" | "TXOpticalPower" | "OpticalRXPower"
                         | "OpticalTXPower" | "RxOpticalPower" | "TxOpticalPower"
-                        | "TransceiverTemperature" | "OpticalPower"
-                        | "SSID" | "Enable" | "Standard" | "OperatingFrequency"
-                        | "OperatingFrequencyBand" | "TotalAssociations") {
+                        | "TransceiverTemperature" | "OpticalPower") {
                 get_paths.push(n.clone());
             } else if n.ends_with('.') {
                 let seg = n.trim_end_matches('.').rsplit('.').next().unwrap_or("");
@@ -1126,7 +1137,15 @@ impl Db {
                 }
             }
         }
-        get_paths.sort(); get_paths.dedup();
+        // Urut per daun lalu indeks: chunk WLAN sejenis (semua SSID
+        // 1..8 satu RPC) bekerja; urutan leksikografis lama membuat
+        // 1 RPC per daun, sesi habis sebelum SSID 4/8.
+        get_paths.sort_by(|a, b| {
+            let ka = (a.rsplit('.').next().unwrap_or(""), a.as_str());
+            let kb = (b.rsplit('.').next().unwrap_or(""), b.as_str());
+            ka.cmp(&kb)
+        });
+        get_paths.dedup();
         deeper.sort(); deeper.dedup();
         (get_paths, deeper)
     }
@@ -1223,20 +1242,22 @@ impl Db {
             for (_,kind,payload) in &rows {
                 if kind=="discover" { continue; }
                 if let Ok(v)=serde_json::from_str::<Value>(payload) {
-                    if let Some(a)=v.get("paths").and_then(|x|x.as_array()) {
-                        paths.extend(a.iter().filter_map(|x|x.as_str().map(|y|y.to_string())));
+                    for k in ["paths","remaining"] {
+                        if let Some(a)=v.get(k).and_then(|x|x.as_array()) {
+                            paths.extend(a.iter().filter_map(|x|x.as_str().map(|y|y.to_string())));
+                        }
                     }
                 }
             }
             let mut seen=std::collections::HashSet::new(); paths.retain(|x| seen.insert(x.clone()));
-            let keep=rows.iter().find(|(_,k,_)|k!="discover").map(|x|x.0).unwrap_or(rows[0].0);
+            let keep=rows.iter().find(|(_,k,_)|k=="summon").map(|x|x.0).unwrap_or(rows[0].0);
             if !paths.is_empty() {
                 let payload=json!({"kind":"summon","group":"summon","paths":paths,"merged":true});
                 let _=conn.execute("UPDATE tasks SET kind='summon',payload=?2,priority=70 WHERE id=?1",
                     params![keep,payload.to_string()]);
             }
             for (id,kind,_) in &rows {
-                if *id!=keep && kind!="discover" {
+                if *id!=keep && kind=="summon" {
                     n += conn.execute("DELETE FROM tasks WHERE id=?1",params![id]).unwrap_or(0);
                 }
             }
@@ -1569,7 +1590,7 @@ impl Db {
                       last_inform ASC LIMIT ?2") {
             if let Ok(rows) = st.query_map(
                 params![now_unix() - ONLINE_WINDOW_SEC, limit.clamp(1, 100),
-                        now_unix() - 150],
+                        now_unix() - 3600],
                 |r| r.get::<_, String>(0)) {
                 out = rows.flatten().collect();
             }
@@ -4164,7 +4185,7 @@ mod tests {
         assert_eq!(payload["auto"], true);
         assert_eq!(payload["group"], "summon");
         let paths=payload["paths"].as_array().unwrap();
-        assert!(paths.iter().any(|x|x=="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection."));
+        assert!(paths.iter().any(|x|x=="InternetGatewayDevice.WANDevice.1.WANConnectionDevice."));
         assert!(!paths.iter().any(|x|x=="InternetGatewayDevice.WANDevice.1."), "bukan subtree raksasa");
         assert!(paths.iter().any(|x|x.as_str().unwrap_or("").contains("InterfaceConfig.")), "AZV jalur RX vendor");
         db.finish_task(id, "done", "ok");
