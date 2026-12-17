@@ -635,10 +635,15 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
   // Inventory model
   const byModel = {};
   devices.forEach(d=>{ const k=d.product_class||'Tidak diketahui'; byModel[k]=(byModel[k]||0)+1; });
-  document.getElementById('inventoryList').innerHTML = Object.entries(byModel)
-    .sort((a,b)=>b[1]-a[1]).slice(0,6)
-    .map(([k,v])=>`<div class="inv-row"><span><b>${esc(k)}</b></span><span class="badge up">${v} modem</span></div>`).join('')
-    || '<p class="muted">Belum ada modem.</p>';
+  // Semua model ditampilkan (bukan 6 teratas): jumlah inventory harus
+  // sama total ONU (206 dari 226 pernah tampil karena model kecil
+  // terpotong slice). Baris total menegaskan angkanya.
+  const invEntries = Object.entries(byModel).sort((a,b)=>b[1]-a[1]);
+  const invTotal = invEntries.reduce((a,[,v])=>a+v,0);
+  document.getElementById('inventoryList').innerHTML = invEntries.length
+    ? invEntries.map(([k,v])=>`<div class="inv-row"><span><b>${esc(k)}</b></span><span class="badge up">${v} modem</span></div>`).join('')
+      + `<div class="inv-row"><span><b>Total</b></span><span class="badge up">${invTotal} modem</span></div>`
+    : '<p class="muted">Belum ada modem.</p>';
   // Alarm
   const alarms = alarmsOf(devices).concat((dash.failed_tasks||[]).map(t=>({
     sev:'major', label:'Fault tugas '+t.kind,
@@ -955,6 +960,9 @@ let timer;
 document.getElementById('q').addEventListener('input', () => { monPage = 0;
   if(document.getElementById('q').value.trim()) switchView('monitoring');
   clearTimeout(timer); timer = setTimeout(load, 200); });
+document.getElementById('q').addEventListener('keydown', e => {
+  if(e.key === 'Enter'){ e.preventDefault(); monPage = 0;
+    clearTimeout(timer); load(); } });
 document.getElementById('refresh').addEventListener('click', load);
 document.getElementById('monPrev').addEventListener('click',()=>{monPage=Math.max(0,monPage-1);load();});
 document.getElementById('monNext').addEventListener('click',()=>{monPage++;load();});

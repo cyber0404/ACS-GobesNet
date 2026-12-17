@@ -139,6 +139,9 @@ log "tahap: chown $PREFIX"; run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$P
 # update.sh dijalankan root oleh unit update; jangan bisa diubah service.
 chown root:root "$PREFIX/update.sh" 2>/dev/null || true
 chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
+# update-src milik root: kalau ikut user service, git root menolak
+# "dubious ownership" dan update satu klik gagal.
+[ -e "$PREFIX/update-src" ] && chown -R root:root "$PREFIX/update-src" 2>/dev/null || true
 chown root:"$SERVICE_USER" "$CONFIG_FILE" || true
 
 # Akun admin pertama: hanya bila belum ada pengguna sama sekali.
@@ -158,6 +161,9 @@ fi
 log "tahap: chown $PREFIX"; run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
 chown root:root "$PREFIX/update.sh" 2>/dev/null || true
 chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
+# update-src milik root: kalau ikut user service, git root menolak
+# "dubious ownership" dan update satu klik gagal.
+[ -e "$PREFIX/update-src" ] && chown -R root:root "$PREFIX/update-src" 2>/dev/null || true
 chmod 644 "$PREFIX/update.log" "$PREFIX/update-status.txt" 2>/dev/null || true
 
 run_to 30 systemctl daemon-reload

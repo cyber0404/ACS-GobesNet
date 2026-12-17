@@ -72,6 +72,32 @@ for round in 1 2 3; do
   check "health binary lama pulih" grep -q binary-lama "$base/health/prefix/gobesnet-acs"
   check "health service direstart" grep -q 'restart gobesnet-acs' "$base/health/systemctl.log"
 
+  # Dubious ownership: update-src milik user lain (install.sh lama
+  # chown -R prefix ke user service) tidak boleh menggagalkan update.
+  if [ "$(id -u)" = 0 ]; then
+    setup_case "$base/dubious" sukses
+    git clone -q "$base/dubious/repo" "$base/dubious/prefix/update-src"
+    chown -R 65534:65534 "$base/dubious/prefix/update-src"
+    code="$(run_case "$base/dubious")"
+    check "dubious kode 0" [ "$code" = 0 ]
+    check "dubious status berhasil" grep -q '^state=berhasil' "$base/dubious/prefix/update-status.txt"
+    check "dubious binary baru" grep -q binary-baru "$base/dubious/prefix/gobesnet-acs"
+    check "dubious update-src kembali root" [ "$(stat -c %u "$base/dubious/prefix/update-src")" = 0 ]
+  else
+    echo "  lewati dubious (bukan root)"
+  fi
+
+  # Repo tidak ada: pesan akurat, bukan menyalahkan internet.
+  setup_case "$base/badrepo" sukses
+  code="$(PATH="$base/badrepo/bin:$PATH" ACS_UPDATE_SKIP_ROOT_CHECK=1 \
+    ACS_UPDATE_PREFIX="$base/badrepo/prefix" \
+    ACS_UPDATE_REPO_URL="$base/tidak-ada-repo" \
+    ACS_UPDATE_SYSTEMCTL="$base/badrepo/bin/systemctl" \
+    bash "$APP/deploy/update.sh" >/dev/null 2>&1; echo $?)"
+  check "badrepo kode gagal" [ "$code" != 0 ]
+  check "badrepo pesan repo tidak ditemukan" grep -q 'repo tidak ditemukan' "$base/badrepo/prefix/update-status.txt"
+  check "badrepo tidak menyalahkan internet" bash -c "! grep -qi 'cek internet' '$base/badrepo/prefix/update-status.txt'"
+
   rm -rf "$base"
 done
 [ "$FAIL" = 0 ] && echo "UPDATE TEST SEMUA LULUS" || echo "UPDATE TEST ADA GAGAL"

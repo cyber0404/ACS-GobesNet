@@ -42,14 +42,64 @@ pre="$PREFIX/backups/preupdate-$stamp"; mkdir -p "$pre"
 [ -f "$PREFIX/data/gobesnet-acs.db" ] && cp -a "$PREFIX/data/gobesnet-acs.db" "$pre/gobesnet-acs.db.bak" || true
 echo "backup: $pre"
 
+# install.sh lama chown -R $PREFIX ke user service, termasuk update-src,
+# sehingga git sebagai root menolak "dubious ownership". Sembuhkan sendiri:
+# kembalikan kepemilikan update-src ke pengguna updater (root) dan daftarkan
+# safe.directory; per-perintah -c safe.directory juga dipakai agar tidak
+# tergantung HOME/config global.
+fix_src_ownership() {
+  [ -e "$SRC" ] && chown -R "$(id -u):$(id -g)" "$SRC" 2>/dev/null || true
+  if ! git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$SRC"; then
+    git config --global --add safe.directory "$SRC" 2>/dev/null || true
+  fi
+}
+git_src() { git -c safe.directory="$SRC" -C "$SRC" "$@"; }
+# Pesan gagal akurat dari keluaran git asli, bukan tebakan "internet".
+git_fail() { # aksi file-keluaran
+  local aksi="$1" out="$2" last
+  last="$(grep -v '^\s*$' "$out" 2>/dev/null | tail -1)"
+  if grep -qi 'dubious ownership' "$out"; then
+    fail "git $aksi gagal: dubious ownership di $SRC (kepemilikan folder bukan root) dan perbaikan otomatis tidak berhasil: $last"
+  elif grep -qiE 'could not resolve host|name or service not known|temporary failure in name resolution' "$out"; then
+    fail "git $aksi gagal: DNS tidak bisa menyelesaikan host GitHub (cek internet/DNS STB): $last"
+  elif grep -qiE 'connection (refused|timed out|reset)|network is unreachable|failed to connect|timed out' "$out"; then
+    fail "git $aksi gagal: koneksi ke GitHub terputus/timeout (cek internet STB): $last"
+  elif grep -qiE 'authentication failed|403|404|repository .* not found|does not exist|permission denied' "$out"; then
+    fail "git $aksi gagal: repo tidak ditemukan/ditolak GitHub (cek URL repo): $last"
+  else
+    fail "git $aksi gagal: ${last:-tanpa keluaran git} (rincian di update.log)"
+  fi
+}
+run_git_logged() { # file-keluaran perintah...
+  local out="$1"; shift
+  "$@" >"$out" 2>&1; local code=$?
+  cat "$out"
+  return $code
+}
+
 set_status berjalan "mengunduh repo dari GitHub"
+git_out="$(mktemp)"
 if [ -d "$SRC/.git" ]; then
-  git -C "$SRC" fetch --depth 1 origin main && git -C "$SRC" reset --hard origin/main \
-    || fail "git fetch/reset gagal (internet/GitHub?)"
+  fix_src_ownership
+  if ! run_git_logged "$git_out" git_src fetch --depth 1 origin main; then
+    if grep -qi 'dubious ownership' "$git_out"; then
+      echo "dubious ownership terdeteksi, memperbaiki kepemilikan $SRC lalu coba lagi"
+      fix_src_ownership
+      run_git_logged "$git_out" git_src fetch --depth 1 origin main \
+        || git_fail fetch "$git_out"
+    else
+      git_fail fetch "$git_out"
+    fi
+  fi
+  run_git_logged "$git_out" git_src reset --hard origin/main \
+    || git_fail reset "$git_out"
 else
   rm -rf "$SRC"
-  git clone --depth 1 "$REPO_URL" "$SRC" || fail "git clone gagal (internet/GitHub?)"
+  run_git_logged "$git_out" git clone --depth 1 "$REPO_URL" "$SRC" \
+    || git_fail clone "$git_out"
+  fix_src_ownership
 fi
+rm -f "$git_out"
 
 set_status berjalan "memverifikasi SHA256 arsip"
 want="$(grep -oE 'ARCHIVE_SHA256="[0-9a-f]{64}"' "$SRC/quick-install.sh" | head -1 | cut -d'"' -f2)"
