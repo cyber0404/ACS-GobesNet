@@ -851,7 +851,16 @@ impl Db {
     }
 
     pub fn ensure_auto_summon_optical(&self, serial: &str, include_optical: bool) -> bool {
-        if !self.auto_check_due("summon", serial) { return false; }
+        self.ensure_auto_summon_force(serial, include_optical, false)
+    }
+
+    /// `force=true` untuk sweep pemulihan: throttle auto_check 60 dtk
+    /// balapan dengan sweep 60 dtk + ensure dari handler Inform yang
+    /// mengeset timer lebih dulu, sehingga sweep selalu kalah dan
+    /// summon/CR tidak pernah jalan (RX/SSID mentok).
+    pub fn ensure_auto_summon_force(&self, serial: &str, include_optical: bool,
+                                    force: bool) -> bool {
+        if !force && !self.auto_check_due("summon", serial) { return false; }
         let now = now_unix();
         let (detail_empty, pc, mf) = {
             let conn = self.lock_conn();
@@ -1537,6 +1546,14 @@ impl Db {
             // SSID <4 wajib masuk: dulu hanya ssid_24 NULL, jadi
             // modem RX+PPPoE pulih tapi SSID baru 1-2 (132 belum
             // lengkap) tidak pernah di-sweep lagi.
+            // Anti-starvation: modem yang summon-nya baru selesai
+            // (<150 dtk, jeda recent_done di ensure) TIDAK menempati
+            // slot kandidat — dulu urutan last_inform DESC membuat
+            // 30 modem yang sama berputar di slot dan 100+ modem
+            // SSID kosong lain tidak pernah kebagian summon.
+            // Urutan inform terlama dulu agar semua bergiliran;
+            // kasus parah (RX+PPPoE+SSID kosong) tetap didahulukan
+            // dan tidak menunggu jeda.
             "SELECT serial FROM devices
              WHERE last_inform >= ?1
                AND (rx_power IS NULL OR pppoe_username IS NULL OR ssid_24 IS NULL
@@ -1544,10 +1561,39 @@ impl Db {
                         WHERE w.serial=devices.serial AND w.ssid!='') < 4)
                AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.serial=devices.serial
                     AND t.kind IN ('summon','get') AND t.status IN ('pending','sent'))
+               AND ((rx_power IS NULL AND pppoe_username IS NULL AND ssid_24 IS NULL)
+                    OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.serial=devices.serial
+                        AND t.kind IN ('summon','get') AND t.status='done'
+                        AND t.finished_at >= ?3))
              ORDER BY (rx_power IS NULL) DESC, (pppoe_username IS NULL) DESC,
-                      last_inform DESC LIMIT ?2") {
+                      last_inform ASC LIMIT ?2") {
             if let Ok(rows) = st.query_map(
-                params![now_unix() - ONLINE_WINDOW_SEC, limit.clamp(1, 100)],
+                params![now_unix() - ONLINE_WINDOW_SEC, limit.clamp(1, 100),
+                        now_unix() - 150],
+                |r| r.get::<_, String>(0)) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
+    }
+
+    /// Modem online dengan summon/get pending >3 menit: tugas dibuat
+    /// handler Inform tetapi sesi tidak pernah men-dispatch (korelasi
+    /// cookie/IP gagal) dan sweep tidak pernah CR karena kandidat
+    /// mengecualikan tugas terbuka. Sweep CR daftar ini agar modem
+    /// membuka sesi baru dan tugas jalan.
+    pub fn stale_pending_summon(&self, limit: i64) -> Vec<String> {
+        let conn = self.lock_conn();
+        let mut out = Vec::new();
+        if let Ok(mut st) = conn.prepare(
+            "SELECT DISTINCT t.serial FROM tasks t
+             JOIN devices d ON d.serial=t.serial
+             WHERE t.kind IN ('summon','get') AND t.status='pending'
+               AND t.created_at < ?1 AND d.last_inform >= ?2
+             ORDER BY t.created_at ASC LIMIT ?3") {
+            if let Ok(rows) = st.query_map(
+                params![now_unix() - 180, now_unix() - ONLINE_WINDOW_SEC,
+                        limit.clamp(1, 100)],
                 |r| r.get::<_, String>(0)) {
                 out = rows.flatten().collect();
             }
@@ -3910,6 +3956,45 @@ mod tests {
             "InternetGatewayDevice.LANDevice.1.WLANConfiguration.") > 0);
         assert!(db.create_summon_groups("RECSSID1", profile, "F670L", true, "acs-auto") > 0,
             "discover terbuka tidak boleh memblokir summon");
+        let _ = std::fs::remove_file(path);
+    }
+
+#[test]
+    fn sweep_tidak_starvation_dan_pending_macet_terdeteksi() {
+        // Regresi 2026-12-18: RX mentok 217/222, SSID 132 tidak
+        // turun. Kandidat urut inform terbaru + yang baru selesai
+        // summon menempati slot; throttle balapan sweep; pending
+        // macet tidak pernah di-CR.
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("F670L", "ZTE");
+        for serial in ["RECSTAR1", "RECSTAR2"] {
+            db.upsert_inform("ZTE", "000000", "F670L", serial,
+                profile.name, &["2 PERIODIC".into()], "192.168.4.102",
+                &[(profile.rx_power.into(), "-21.0".into()),
+                  (profile.pppoe_username.into(), "@REC".into()),
+                  (profile.ssid_24.into(), "REC-24".into())], profile).unwrap();
+            db.record_inform(serial, "F670L", &["2 PERIODIC".into()], "192.168.4.102");
+        }
+        // RECSTAR1 baru selesai summon: tidak boleh menempati slot.
+        assert!(db.create_summon_groups("RECSTAR1", profile, "F670L", true, "acs-auto") > 0);
+        let (tid, _, _) = db.next_task("RECSTAR1").unwrap();
+        db.finish_task(tid, "done", "uji");
+        let cands = db.recovery_candidates(30);
+        assert!(!cands.contains(&"RECSTAR1".to_string()),
+            "baru selesai summon tidak menempati slot kandidat");
+        assert!(cands.contains(&"RECSTAR2".to_string()));
+        // force bypass throttle: ensure biasa kedua kali tertahan,
+        // force tetap membuat summon (discover/summon baru).
+        assert!(db.ensure_auto_summon_force("RECSTAR2", true, true));
+        // Pending macet >3 menit terdeteksi untuk di-CR sweep.
+        {
+            let conn = db.lock_conn();
+            let _ = conn.execute(
+                "UPDATE tasks SET created_at=?1 WHERE serial='RECSTAR2' AND status='pending'",
+                params![now_unix() - 600]);
+        }
+        assert!(db.stale_pending_summon(30).contains(&"RECSTAR2".to_string()),
+            "pending macet harus terdeteksi sweep");
         let _ = std::fs::remove_file(path);
     }
 

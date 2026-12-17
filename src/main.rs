@@ -195,8 +195,11 @@ fn main() {
         // data kembali dalam menit, bukan menunggu refresh 6 jam.
         std::thread::sleep(std::time::Duration::from_secs(60));
         let cands = st.db.recovery_candidates(30);
+        let mut made = 0;
         for (i, serial) in cands.iter().enumerate() {
-            if st.db.ensure_auto_summon_optical(serial, st.cfg.summon_optical) {
+            // force: throttle auto_check balapan sweep+Inform.
+            if st.db.ensure_auto_summon_force(serial, st.cfg.summon_optical, true) {
+                made += 1;
                 let st2 = st.clone(); let serial2 = serial.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(i as u64 * 2));
@@ -204,8 +207,20 @@ fn main() {
                 });
             }
         }
-        if !cands.is_empty() {
-            println!("Pemulihan: {} modem data kosong diantrekan summon", cands.len());
+        // Summon pending macet >3 menit (sesi Inform tidak dispatch):
+        // CR agar modem membuka sesi baru, jangan menunggu selamanya.
+        let stale = st.db.stale_pending_summon(30);
+        for (i, serial) in stale.iter().enumerate() {
+            if cands.contains(serial) { continue; }
+            let st2 = st.clone(); let serial2 = serial.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(i as u64 * 2));
+                spawn_connection_request(&st2, &serial2);
+            });
+        }
+        if !cands.is_empty() || !stale.is_empty() {
+            println!("Pemulihan: {} kandidat, {} summon baru, {} pending macet di-CR",
+                     cands.len(), made, stale.len());
             let _ = std::io::stdout().flush();
         }
     }); }
