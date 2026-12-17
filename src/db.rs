@@ -418,6 +418,15 @@ impl Db {
                 params![serial, events.join(","), remote_ip, now]);
             let _ = conn.execute(
                 "DELETE FROM inform_log WHERE created_at < ?1", params![now - 7*86400]);
+            // Sampel RX tiap inform (maks 1/10 menit) agar Riwayat RX
+            // 24 jam benar-benar jalan, bukan garis datar 7 sampel.
+            let _ = conn.execute(
+                "INSERT INTO rx_history(serial,rx_power,created_at)
+                 SELECT serial,rx_power,?2 FROM devices
+                 WHERE serial=?1 AND rx_power IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM rx_history
+                     WHERE serial=?1 AND created_at>=?2-600)",
+                params![serial, now]);
         }
     }
 
@@ -1111,10 +1120,24 @@ impl Db {
                 dev["olt_port"] = json!(port); dev["olt_status"] = json!(st);
                 dev["distance_m"] = json!(dist); dev["rx_source"] = json!(src);
             }
-            // Belum lengkap: data detail penting masih kosong.
-            dev["incomplete"] = json!(
-                dev["rx_power"].is_null() || dev["pppoe_username"].is_null()
-                || dev["ssids"].as_array().map(|a| a.is_empty()).unwrap_or(true));
+            // Sumber RX/Status OLT selalu tampil jujur, bukan "-":
+            // RX dari modem TR-069 bila SNMP OLT belum mengisi.
+            if dev["rx_source"].is_null() && !dev["rx_power"].is_null() {
+                dev["rx_source"] = json!("Modem (TR-069)");
+            }
+            if dev["olt_status"].is_null() {
+                dev["olt_status"] = json!(if dev["online"].as_bool()==Some(true)
+                    {"Online (inform modem)"} else {"Offline (inform modem)"});
+            }
+            // Belum lengkap: data detail penting masih kosong + alasannya.
+            let mut reasons: Vec<&str> = Vec::new();
+            if dev["rx_power"].is_null() { reasons.push("RX belum terbaca"); }
+            if dev["pppoe_username"].is_null() { reasons.push("PPPoE belum terbaca"); }
+            if dev["ssids"].as_array().map(|a| a.len() < 4).unwrap_or(true) {
+                reasons.push("SSID belum semua terbaca");
+            }
+            dev["incomplete"] = json!(!reasons.is_empty());
+            dev["incomplete_reasons"] = json!(reasons);
             let last = dev["last_inform"].as_i64().unwrap_or(0);
             dev["offline_since"] = if dev["online"].as_bool() == Some(true) {
                 Value::Null
@@ -1528,13 +1551,21 @@ impl Db {
     }
 
     /// Riwayat tugas global (semua modem): berhasil/gagal, siapa, kapan.
-    pub fn inform_trend_24h(&self)->Vec<i64>{
-        let conn=self.0.lock().unwrap();let now=now_unix();let mut out=vec![0i64;24];
-        if let Ok(mut stmt)=conn.prepare("SELECT CAST((?1-created_at)/3600 AS INTEGER) h,COUNT(DISTINCT serial) FROM inform_log WHERE created_at>?1-86400 AND created_at<=?1 GROUP BY h"){
-            if let Ok(rows)=stmt.query_map(params![now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))){
-                for (h,n) in rows.flatten(){if (0..24).contains(&h){out[(23-h) as usize]=n;}}
+    pub fn inform_trend_24h(&self)->Vec<Value>{
+        // Per jam: modem berbeda + total kejadian inform (komplit,
+        // bukan garis datar tanpa keterangan).
+        let conn=self.0.lock().unwrap();let now=now_unix();
+        let mut out:Vec<Value>=(0..24).map(|i|json!({"hours_ago":23-i,"modems":0,"informs":0})).collect();
+        if let Ok(mut stmt)=conn.prepare("SELECT CAST((?1-created_at)/3600 AS INTEGER) h,COUNT(DISTINCT serial),COUNT(*) FROM inform_log WHERE created_at>?1-86400 AND created_at<=?1 GROUP BY h"){
+            if let Ok(rows)=stmt.query_map(params![now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))){
+                for (h,m,n) in rows.flatten(){if (0..24).contains(&h){
+                    out[(23-h) as usize]=json!({"hours_ago":h,"modems":m,"informs":n});}}
             }
         }out
+    }
+    pub fn inform_log_since(&self)->i64{
+        let conn=self.0.lock().unwrap();
+        conn.query_row("SELECT COALESCE(MIN(created_at),0) FROM inform_log",[],|r|r.get(0)).unwrap_or(0)
     }
     pub fn tasks_global_filtered(&self,limit:i64,q:&str,status:&str,kind:&str)->Vec<Value>{
         let q=q.trim().to_ascii_lowercase();
@@ -1606,12 +1637,16 @@ impl Db {
 
     /// Antrekan summon untuk semua modem belum lengkap (satu klik panel).
     /// Melewati yang sudah punya tugas summon/get terbuka.
-    pub fn summon_incomplete(&self, actor: &str) -> i64 {
+    pub fn summon_incomplete(&self, actor: &str) -> (i64, i64, i64) {
+        // Hanya online: modem offline tidak bisa di-summon, antreannya
+        // hanya menumpuk dan membuat "belum lengkap" tidak turun.
         let serials: Vec<String> = self.list_devices("").iter()
-            .filter(|d| d["incomplete"].as_bool() == Some(true))
+            .filter(|d| d["incomplete"].as_bool() == Some(true)
+                && d["online"].as_bool() == Some(true))
             .filter_map(|d| d["serial"].as_str().map(|s| s.to_string()))
             .collect();
-        let mut made = 0;
+        let total = serials.len() as i64;
+        let mut made = 0; let mut already = 0;
         for serial in serials {
             let open: i64 = {
                 let conn = self.0.lock().unwrap();
@@ -1620,16 +1655,15 @@ impl Db {
                      AND status IN ('pending','sent')",
                     params![serial], |r| r.get(0)).unwrap_or(0)
             };
-            if open == 0 {
-                if let Some((pc, mf, _)) = self.device_profile_name(&serial) {
-                    if self.create_summon_groups(&serial,
-                        crate::vendor::profile_for(&pc, &mf), &pc, true, actor) > 0 {
-                        made += 1;
-                    }
+            if open > 0 { already += 1; }
+            else if let Some((pc, mf, _)) = self.device_profile_name(&serial) {
+                if self.create_summon_groups(&serial,
+                    crate::vendor::profile_for(&pc, &mf), &pc, true, actor) > 0 {
+                    made += 1;
                 }
             }
         }
-        made
+        (made, total, already)
     }
 
     /// Kandidat notifikasi: offline lama / RX kritis yang belum dikirimi
@@ -2711,7 +2745,7 @@ mod tests {
         assert_eq!(d["wifi_clients_total"],5);
         assert!(d["pppoe_uptime_sec"].is_null());
         db.record_inform("HWTC099","HG8145V5",&["2 PERIODIC".into()],"192.168.4.109");
-        assert_eq!(db.inform_trend_24h()[23],1);
+        assert_eq!(db.inform_trend_24h()[23]["modems"],1);
         let _=std::fs::remove_file(path);
     }
 
@@ -2798,8 +2832,12 @@ mod tests {
         let fw = db.firmware_summary();
         assert_eq!(fw.len(), 1);
         assert_eq!(fw[0]["count"], 6);
-        assert!(db.summon_incomplete("uji") >= 1);
-        assert_eq!(db.summon_incomplete("uji"), 0, "tidak dobel saat antrean terbuka");
+        // Summon massal hanya modem online belum lengkap.
+        { let conn=db.0.lock().unwrap();
+          conn.execute("UPDATE devices SET last_inform=?1 WHERE serial='CLU000'",
+              params![now_unix()]).unwrap(); }
+        assert!(db.summon_incomplete("uji").0 >= 1);
+        assert_eq!(db.summon_incomplete("uji").0, 0, "tidak dobel saat antrean terbuka");
         let _ = std::fs::remove_file(path);
     }
 

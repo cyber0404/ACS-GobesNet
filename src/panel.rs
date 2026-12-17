@@ -240,7 +240,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
       <button data-filter="offline">Offline</button>
       <button data-filter="rx">RX Kritis</button>
       <button data-filter="warning" id="warningFilter">Warning RX</button><button data-filter="attention" id="attentionFilter">Perhatian RX ≤ -27 dB</button>
-      <button data-filter="incomplete">Belum Lengkap</button>
+      <button data-filter="incomplete">Belum Lengkap</button><button data-filter="rxunknown">RX Belum Terbaca</button><button data-filter="rxgood">RX Baik</button>
       <select id="sort" title="Urutan daftar">
         <option value="inform">Urut: terakhir inform</option>
         <option value="rx">Urut: RX terburuk di atas</option>
@@ -588,6 +588,8 @@ function applyFilterSort(devices){
     activeFilter==='rx' ? (d.rx_power!==null && d.rx_power<=rxCrit) :
     activeFilter==='warning' ? (d.rx_power!==null && d.rx_power<=rxAtt && d.rx_power>rxCrit) :
     activeFilter==='attention' ? (d.rx_power!==null && d.rx_power<=rxAtt) :
+    activeFilter==='rxunknown' ? d.rx_power===null||d.rx_power===undefined :
+    activeFilter==='rxgood' ? (d.rx_power!==null && d.rx_power>rxAtt) :
     !!d.incomplete);
   const sort = document.getElementById('sort').value;
   if(sort==='rx') out.sort((a,b)=>(a.rx_power??999)-(b.rx_power??999));
@@ -687,15 +689,29 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
      <div class="sub">RX kritis/perhatian + offline ≥ 1 jam</div></div>`;
   document.getElementById('sideStats').textContent =
     'Total '+stats.total+' · Online '+stats.online+' · Offline '+stats.offline;
-  // Tren inform 24 jam dari last_inform asli
-  const buckets = Array.isArray(dash.inform_trend)&&dash.inform_trend.length===24 ? dash.inform_trend : new Array(24).fill(0);
-  const maxB = Math.max(...buckets, 1);
-  const pts = buckets.map((v,i)=>((i/(23)*560+20).toFixed(1))+','+(108-(v/maxB)*82).toFixed(1)).join(' ');
-  const dots = buckets.map((v,i)=>`<circle cx="${(i/(23)*560+20).toFixed(1)}" cy="${(108-(v/maxB)*82).toFixed(1)}" r="3" fill="var(--accent)"><title>${23-i} jam lalu: ${v} modem inform</title></circle>`).join('');
+  // Tren inform 24 jam komplit: batang total inform + garis modem
+  // berbeda, sumbu jam, ringkasan puncak/jam ini/total.
+  const trend = Array.isArray(dash.inform_trend)&&dash.inform_trend.length===24
+    ? dash.inform_trend.map(x=>typeof x==='number'?{modems:x,informs:x}:x)
+    : Array.from({length:24},()=>({modems:0,informs:0}));
+  const maxM=Math.max(...trend.map(x=>x.modems||0),1), maxI=Math.max(...trend.map(x=>x.informs||0),1);
+  const X=i=>36+i/(23)*540, Ym=v=>118-(v/maxM)*92, Yi=v=>118-(v/maxI)*92;
+  const bars=trend.map((x,i)=>`<rect x="${(X(i)-8).toFixed(1)}" y="${Yi(x.informs||0).toFixed(1)}" width="16" height="${(118-Yi(x.informs||0)).toFixed(1)}" rx="3" fill="var(--accent)" opacity=".28"><title>${23-i} jam lalu: ${x.informs||0} inform dari ${x.modems||0} modem</title></rect>`).join('');
+  const pts=trend.map((x,i)=>X(i).toFixed(1)+','+Ym(x.modems||0).toFixed(1)).join(' ');
+  const dots=trend.map((x,i)=>`<circle cx="${X(i).toFixed(1)}" cy="${Ym(x.modems||0).toFixed(1)}" r="3" fill="var(--accent)"><title>${23-i} jam lalu: ${x.modems||0} modem inform (${x.informs||0} kejadian)</title></circle>`).join('');
+  const axis=[0,6,12,18,23].map(i=>`<text x="${X(i).toFixed(1)}" y="134" text-anchor="middle" fill="var(--muted)" font-size="11">${i===23?'sekarang':'-'+(23-i)+' jam'}</text>`).join('');
+  const totInf=trend.reduce((a,x)=>a+(x.informs||0),0);
+  const since=dash.inform_log_since?new Date(dash.inform_log_since*1000):null;
+  const sinceTxt=since&&Date.now()-since.getTime()<86400000
+    ? ' · log baru tercatat sejak '+since.toLocaleString('id-ID')+', jam sebelumnya belum ada data' : '';
   document.getElementById('trendChart').innerHTML =
-   `<svg viewBox="0 0 600 140" style="width:100%"><polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>${dots}
-    <text x="20" y="16" fill="var(--muted)" font-size="11">puncak ${maxB} modem berbeda/jam</text>
-    <text x="20" y="132" fill="var(--muted)" font-size="11">-23 jam</text><text x="520" y="132" fill="var(--muted)" font-size="11">sekarang</text></svg>`;
+   `<div class="muted">Puncak ${maxM} modem/jam · jam ini ${trend[23].modems||0} modem (${trend[23].informs||0} inform) · total 24 jam ${totInf} inform${sinceTxt}</div>
+    <svg viewBox="0 0 600 142" style="width:100%">
+    <line x1="36" y1="118" x2="576" y2="118" stroke="var(--line)"/>
+    <text x="4" y="30" fill="var(--muted)" font-size="11">${maxM}</text>
+    <text x="4" y="118" fill="var(--muted)" font-size="11">0</text>
+    ${bars}<polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>${dots}${axis}</svg>
+    <div class="muted">Garis = modem berbeda inform/jam · batang = total kejadian inform/jam. Arahkan kursor untuk rincian tiap jam.</div>`;
   // Donat status
   const warn = devices.filter(d=>d.online && d.rx_power!==null && d.rx_power<=rxAtt).length;
   const unknownOn = devices.filter(d=>d.online && (d.rx_power===null||d.rx_power===undefined)).length;
@@ -703,15 +719,17 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
   const off = devices.filter(d=>!d.online).length;
   const tot = Math.max(1, stats.total);
   const C = 2*Math.PI*52; let acc = 0;
-  const seg = (v,color)=>{ const len=v/tot*C, el=`<circle cx="70" cy="70" r="52" fill="none" stroke="${color}" stroke-width="20" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-acc}" transform="rotate(-90 70 70)"/>`; acc+=len; return el; };
+  const seg = (v,color,f,label)=>{ const len=v/tot*C, el=`<circle cx="70" cy="70" r="52" fill="none" stroke="${color}" stroke-width="20" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-acc}" transform="rotate(-90 70 70)" style="cursor:pointer" onclick="gotoFilter('${f}')"><title>${label}: ${v} modem — klik untuk melihat</title></circle>`; acc+=len; return el; };
   document.getElementById('donutChart').innerHTML =
-   `<div class="donut-wrap"><svg viewBox="0 0 140 140" style="width:140px;height:140px">${seg(ok,'var(--green)')}${seg(warn,'var(--warn)')}${seg(unknownOn,'#7d8aa0')}${seg(off,'var(--danger)')}
+   `<div class="donut-wrap"><svg viewBox="0 0 140 140" style="width:140px;height:140px">${seg(ok,'var(--green)','rxgood','Online RX normal')}${seg(warn,'var(--warn)','attention','Online perhatian/kritis RX')}${seg(unknownOn,'#7d8aa0','rxunknown','Online RX belum terbaca')}${seg(off,'var(--danger)','offline','Offline')}
     <text x="70" y="68" text-anchor="middle" fill="var(--text)" font-size="24" font-weight="800">${stats.total}</text>
     <text x="70" y="86" text-anchor="middle" fill="var(--muted)" font-size="10">Total ONU</text></svg>
-    <div class="legend"><div><i style="background:var(--green)"></i>Online, RX normal ${ok}</div>
-    <div><i style="background:var(--warn)"></i>Online, perhatian/kritis RX ${warn}</div>
-    <div><i style="background:#7d8aa0"></i>Online, RX belum terbaca ${unknownOn}</div>
-    <div><i style="background:var(--danger)"></i>Offline ${off}</div></div></div>`;
+    <div class="legend">
+    <div style="cursor:pointer" onclick="gotoFilter('rxgood')"><i style="background:var(--green)"></i>Online, RX normal ${ok} ›</div>
+    <div style="cursor:pointer" onclick="gotoFilter('attention')"><i style="background:var(--warn)"></i>Online, perhatian/kritis RX ${warn} ›</div>
+    <div style="cursor:pointer" onclick="gotoFilter('rxunknown')"><i style="background:#7d8aa0"></i>Online, RX belum terbaca ${unknownOn} ›</div>
+    <div style="cursor:pointer" onclick="gotoFilter('offline')"><i style="background:var(--danger)"></i>Offline ${off} ›</div>
+    <div class="muted">Klik segmen/legenda untuk membuka daftarnya.</div></div></div>`;
   // Inventory model
   const byModel = {};
   devices.forEach(d=>{ const k=d.model||d.product_class||'Tidak diketahui'; byModel[k]=(byModel[k]||0)+1; });
@@ -749,11 +767,11 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
   const rx = devices.map(d=>d.rx_power).filter(v=>v!==null && v!==undefined && v<0 && v>=-45);
   const band = (lo,hi)=>rx.filter(v=>v>lo && v<=hi).length;
   document.getElementById('rxDist').innerHTML = rx.length ?
-   [[`Baik (> ${String(rxAtt).replace('.',',')} dB)`,band(rxAtt,99),'var(--green)'],
-    [`Perhatian (${String(rxCrit).replace('.',',')} s.d. ${String(rxAtt).replace('.',',')} dB)`,band(rxCrit,rxAtt),'var(--warn)'],
-    [`Kritis (≤ ${String(rxCrit).replace('.',',')} dB)`,band(-99,rxCrit),'var(--danger)']]
-    .map(([l,v,c])=>`<div class="inv-row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${c};margin-right:7px"></i>${l}</span><b>${v}</b></div>`).join('')
-    + `<div class="inv-row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#7d8aa0;margin-right:7px"></i>Belum terbaca</span><b>${stats.rx_unknown ?? (stats.total-rx.length)}</b></div>`
+   [[`Baik (> ${String(rxAtt).replace('.',',')} dB)`,band(rxAtt,99),'var(--green)','rxgood'],
+    [`Perhatian (${String(rxCrit).replace('.',',')} s.d. ${String(rxAtt).replace('.',',')} dB)`,band(rxCrit,rxAtt),'var(--warn)','warning'],
+    [`Kritis (≤ ${String(rxCrit).replace('.',',')} dB)`,band(-99,rxCrit),'var(--danger)','rx']]
+    .map(([l,v,c,f])=>`<div class="inv-row" style="cursor:pointer" onclick="gotoFilter('${f}')" title="Klik untuk melihat daftarnya"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${c};margin-right:7px"></i>${l}</span><b>${v} ›</b></div>`).join('')
+    + `<div class="inv-row" style="cursor:pointer" onclick="gotoFilter('rxunknown')" title="Klik untuk melihat daftarnya"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#7d8aa0;margin-right:7px"></i>Belum terbaca</span><b>${stats.rx_unknown ?? (stats.total-rx.length)} ›</b></div>`
     + `<div class="muted" style="margin-top:8px">${rx.length} dari ${stats.total} modem RX-nya terbaca</div>`
    : '<p class="muted">RX belum terbaca dari modem mana pun.</p>';
   lastDevices = devices; lastDash = dash;
@@ -905,7 +923,7 @@ document.getElementById('monPrev').disabled = monPage <= 0;
 document.getElementById('monNext').disabled = monPage >= pages - 1;
 if(!shown.length){ rows.innerHTML = '<tr><td colspan="8" class="muted">Tidak ada modem pada filter/pencarian ini.</td></tr>'; return; }
 rows.innerHTML = shown.map(d => `<tr>
-  <td><span class="dot ${d.online?'on':'off'}"></span>${statusText(d)}${d.incomplete?'<div class="muted">belum lengkap</div>':''}</td>
+  <td><span class="dot ${d.online?'on':'off'}"></span>${statusText(d)}${d.incomplete?'<div class="muted">belum lengkap: '+esc((d.incomplete_reasons||[]).join(', '))+'</div>':''}</td>
   <td><b>${esc(d.name || d.product_class || '-')}</b><div class="muted">${esc(d.serial)} · ${esc(d.product_class)}${d.olt_port?' · PON '+d.olt_port:''}${d.distance_m?' · '+d.distance_m+' m':''}</div></td>
   <td>${esc(['Connected','Disconnected','Connecting'].includes(d.pppoe_username)?'':d.pppoe_username)}<div class="muted">${esc(d.pppoe_status)}</div></td>
   <td>${fmtRx(d.rx_power)}${d.rx_power!==null&&d.rx_power<=rxCrit?'<div class="muted">kritis</div>':d.rx_power!==null&&d.rx_power<=rxAtt?'<div class="muted">perhatian</div>':''}</td>
@@ -961,8 +979,8 @@ async function showDetail(serial){
       ${d.pppoe_changed_at?kv('PPPoE berubah (modem ganti/pindah?)', (d.pppoe_previous||'-')+' → '+d.pppoe_username+' · '+fmtTime(d.pppoe_changed_at)):''}
       ${kv('WAN IP', d.wan_ip)}
       ${(d.ssids||[]).length ? d.ssids.map(x=>kv(x.label, x.ssid+' ('+x.clients+' device · '+(x.enabled===false?'nonaktif':'aktif')+')')).join('') : kv('SSID 2,4 GHz', d.ssid_24)+kv('SSID 5 GHz', d.ssid_5)}
-      ${kv('Firmware', d.firmware)}${kv('Uptime modem', !d.uptime_sec?null:fmtDur(d.uptime_sec))}${kv('Uptime PPPoE', !d.pppoe_uptime_sec?null:fmtDur(d.pppoe_uptime_sec))}
-      ${kv('MAC', d.mac_address)}${kv('Port PON OLT', d.olt_port)}${kv('Status OLT', d.olt_status)}${kv('Jarak OLT', d.distance_m?d.distance_m+' m':null)}${kv('Sumber RX', d.rx_source)}${kv('VLAN', d.vlan_id)}${kv('Mode PON', d.pon_mode)}
+      ${kv('Firmware', d.firmware)}${kv('Uptime modem', !d.uptime_sec?null:fmtDur(d.uptime_sec))}${kv('Uptime PPPoE', d.pppoe_uptime_sec?fmtDur(d.pppoe_uptime_sec):(d.pppoe_status==='Connected'?'Connected, uptime belum dilaporkan modem':'belum terbaca'))}
+      ${kv('MAC', d.mac_address)}${kv('Port PON OLT', d.olt_port)}${kv('Status OLT', d.olt_status||(d.online?'Online (inform modem)':'Offline (inform modem)'))}${kv('Jarak OLT', d.distance_m?d.distance_m+' m':'belum terbaca (OLT SNMP belum terhubung)')}${kv('Sumber RX', d.rx_source||(d.rx_power!==null&&d.rx_power!==undefined?'Modem (TR-069)':'RX belum terbaca'))}${kv('VLAN', d.vlan_id)}${kv('Mode PON', d.pon_mode)}
       ${kv('Total device WiFi terhubung', d.wifi_clients_total)}
     </div>
     ${(d.ssids_other||[]).length ? '<div class="muted">SSID lain: ' + d.ssids_other.map(x=>esc(x.label)+': <b>'+esc(x.ssid)+'</b> ('+x.clients+' device)').join(' · ') + '</div>' : ''}
@@ -984,8 +1002,8 @@ async function showDetail(serial){
     <button class="primary" onclick="saveMeta('${esc(d.serial)}')">Simpan nama/tag/pairing</button>
     <h3>Ganti SSID / sandi WiFi per SSID</h3>
     <div class="actions">
-      ${(d.ssids||[]).map(x=>`<span><button onclick="setSsid('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}',decodeURIComponent('${encodeURIComponent(x.ssid)}'))">Nama ${esc(x.label)}</button>
-      <button onclick="setWifiPass('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}')">Sandi ${esc(x.label)}</button></span>`).join('')}
+      ${(d.ssids||[]).map(x=>`<span><button onclick="setSsid('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}',decodeURIComponent('${encodeURIComponent(x.ssid)}'))">Nama ${esc(x.label)}: <b>${esc(x.ssid)}</b></button>
+      <button onclick="setWifiPass('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}: '+decodeURIComponent('${encodeURIComponent(x.ssid)}'))">Sandi ${esc(x.label)}: <b>${esc(x.ssid)}</b></button></span>`).join('')}
     </div>
     <div class="actions">
       <button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon / refresh</button>
@@ -1033,18 +1051,23 @@ async function setWifiPass(serial, idx, label){
      validate:x=>x.length>=8&&x.length<=63?'':'Sandi WiFi harus 8–63 karakter.'});
   if(v!==null) task(serial,'set_wifi_password',{password:v, wlan_index:idx});}
 function rxGraph(hist){
-  if(hist.length < 2) return '<p class="muted">Sampel RX belum cukup untuk grafik (terkumpul tiap summon/inform detail).</p>';
-  const vals = hist.map(h=>h.rx_power);
-  const min = Math.min(...vals, -30), max = Math.max(...vals, -15);
-  const pts = hist.map((h,i)=>{
-    const x = (i/(hist.length-1)*560+20).toFixed(1);
-    const y = (110 - (h.rx_power-min)/(max-min)*90).toFixed(1);
-    return x+','+y;
-  }).join(' ');
-  const last = vals[vals.length-1];
-  return `<svg viewBox="0 0 600 130" style="width:100%;max-width:600px;background:var(--bg);border:1px solid var(--line);border-radius:10px">
-    <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${pts}"/>
-    <text x="20" y="18" fill="var(--muted)" font-size="11">terbaru ${String(last.toFixed(1)).replace('.',',')} dB · ${hist.length} sampel/24 jam</text>
+  if(!hist.length) return '<p class="muted">Belum ada sampel RX. Sampel tercatat tiap inform/summon sesudah RX terbaca.</p>';
+  const vals=hist.map(h=>h.rx_power);
+  const min=Math.min(...vals,rxCrit-2), max=Math.max(...vals,-15);
+  const X=i=>hist.length===1?300:44+i/(hist.length-1)*532;
+  const Y=v=>112-(v-min)/(max-min)*88;
+  const pts=hist.map((h,i)=>X(i).toFixed(1)+','+Y(h.rx_power).toFixed(1)).join(' ');
+  const dots=hist.map((h,i)=>`<circle cx="${X(i).toFixed(1)}" cy="${Y(h.rx_power).toFixed(1)}" r="3" fill="var(--accent)"><title>${fmtTime(h.created_at)}: ${Number(h.rx_power).toFixed(1).replace('.',',')} dB</title></circle>`).join('');
+  const last=vals[vals.length-1], lo=Math.min(...vals), hi=Math.max(...vals);
+  const thr=(v,c,l)=>v>=min&&v<=max?`<line x1="44" y1="${Y(v).toFixed(1)}" x2="576" y2="${Y(v).toFixed(1)}" stroke="${c}" stroke-dasharray="5 4"/><text x="48" y="${(Y(v)-4).toFixed(1)}" fill="${c}" font-size="10">${l} ${String(v).replace('.',',')} dB</text>`:'';
+  return `<div class="muted">Terbaru ${String(last.toFixed(1)).replace('.',',')} dB · terendah ${String(lo.toFixed(1)).replace('.',',')} · tertinggi ${String(hi.toFixed(1)).replace('.',',')} · ${hist.length} sampel/24 jam (tiap inform/summon)</div>
+  <svg viewBox="0 0 600 132" style="width:100%;max-width:600px;background:var(--bg);border:1px solid var(--line);border-radius:10px">
+    <text x="4" y="28" fill="var(--muted)" font-size="10">${String(max.toFixed(0))} dB</text>
+    <text x="4" y="112" fill="var(--muted)" font-size="10">${String(min.toFixed(0))} dB</text>
+    ${thr(rxAtt,'var(--warn)','perhatian')}${thr(rxCrit,'var(--danger)','kritis')}
+    <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>${dots}
+    <text x="44" y="128" fill="var(--muted)" font-size="10">-24 jam</text>
+    <text x="520" y="128" fill="var(--muted)" font-size="10">sekarang</text>
   </svg>`;
 }
 async function saveMeta(serial){
@@ -1097,6 +1120,9 @@ function renderHistory(){
   document.getElementById('histNext').addEventListener('click',()=>{histPage++;renderHistory();});
 }
 let timer;
+function gotoFilter(f){activeFilter=f;monPage=0;
+ document.querySelectorAll('#filters [data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter===f));
+ switchView('monitoring'); if(lastMonDevices.length)renderMonitoring(); else load();}
 function resetMonFilter(){activeFilter='semua';monPage=0;
  document.querySelectorAll('#filters [data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='semua'));}
 document.getElementById('q').addEventListener('input', () => { resetMonFilter();
@@ -1128,9 +1154,12 @@ document.getElementById('themeBtn').addEventListener('click', () => {
   localStorage.setItem('acs_theme', next);
 });
 document.getElementById('summonIncomplete').addEventListener('click', async () => {
-  if(!await askConfirm('Summon semua modem yang datanya belum lengkap?',{title:'Summon massal',ok:'Ya, summon'})) return;
+  const nInc=(lastDevices||[]).filter(d=>d.incomplete&&d.online).length;
+  if(!await askConfirm('Summon '+nInc+' modem online yang datanya belum lengkap? Satu tugas per modem, dieksekusi pada sesi inform berikutnya.',{title:'Summon massal',ok:'Ya, summon'})) return;
   const r = await api('/api/summon-incomplete', {method:'POST', body:'{}'});
-  toast(r.queued + ' modem belum lengkap diantrekan summon (satu tugas per modem).');
+  toast(r.queued + ' dari ' + (r.total_incomplete ?? nInc) + ' modem belum lengkap diantrekan summon'
+    + (r.already_queued ? ', ' + r.already_queued + ' sudah antre (tidak didobelkan)' : '')
+    + '. Pantau turunnya di filter Belum Lengkap.');
   load();
 });
 document.getElementById('firmwareBtn').addEventListener('click', async () => {

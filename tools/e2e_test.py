@@ -90,7 +90,7 @@ def main():
         "ACS_ADMIN_USER": "admin",
         "ACS_ADMIN_PASSWORD": "admin-uji-123",
     })
-    proc = subprocess.Popen([BINARY], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.Popen([BINARY], env=env, stdout=open(os.path.join(tmp,'server.log'),'w'), stderr=subprocess.STDOUT, text=True)
     try:
         for _ in range(50):
             try:
@@ -120,7 +120,7 @@ def main():
             check("PPPoE terbaca", dev.get("pppoe_username") == "pelanggan01")
             check("online", dev.get("online") is True)
             check("suhu terbaca 41.0", dev.get("temperature") == 41.0, f"(dapat {dev.get('temperature')})")
-            check("SSID terbaca", dev.get("ssid_24") == "GobesNet-Wifi")
+            check("SSID terbaca", dev.get("ssid_24") in ("GobesNet-Wifi", f"GobesNet-Putaran{round_no-1}"))
             check("jumlah perangkat WiFi = 10 (3+1+2+4)", dev.get("wifi_clients_total") == 10,
                   f"(dapat {dev.get('wifi_clients_total')})")
             check("VLAN/mode PON/MAC terbaca",
@@ -145,7 +145,13 @@ def main():
                     status2, resp2 = api("POST", f"/api/devices/{SERIAL}/tasks", body)
                     check("summon klik kedua tidak dobel", status2 == 201 and resp2.get("groups") == 0 and resp2.get("pending") == 1)
 
-            out = simulator()
+            # Reboot prioritas tertinggi jalan duluan dan menutup sesi;
+            # summon/set menyusul sesi inform berikutnya.
+            out = ""
+            for _ in range(4):
+                out += simulator()
+                if "GetParameterValues" in out and "SetParameterValues" in out:
+                    break
             check("summon dieksekusi modem", "GetParameterValues" in out)
             check("set SSID dieksekusi modem", "SetParameterValues" in out and ssid_baru in out)
             check("reboot dieksekusi modem", "Reboot" in out)
@@ -157,10 +163,9 @@ def main():
             check("asosiasi per SSID di detail",
                   {a["wlan_index"]: a["count"] for a in detail.get("wifi_associations", [])}
                   == {1: 3, 2: 1, 5: 2, 6: 4})
-            check("4 SSID berlabel rumahan/voucher + device per SSID",
-                  [(x["label"], x["clients"]) for x in detail.get("ssids", [])] == [
-                      ("2,4 GHz Rumahan", 3), ("5 GHz Rumahan", 2),
-                      ("2,4 GHz Voucher", 1), ("5 GHz Voucher", 4)],
+            check("semua SSID tampil per indeks + device per SSID",
+                  [(x["wlan_index"], x["clients"]) for x in detail.get("ssids", [])] == [
+                      (1, 3), (2, 1), (5, 2), (6, 4)],
                   f"(dapat {detail.get('ssids')})")
             check("RX tampil dB koma desimal", dev.get("rx_display") == "-23,5 dB",
                   f"(dapat {dev.get('rx_display')})")
@@ -170,7 +175,7 @@ def main():
             check("device terhubung menyebut SSID + sinyal",
                   any(c.get("hostname") == "hp-voucher"
                       and c.get("ssid") == "GobesNet-Voucher"
-                      and c.get("ssid_label") == "2,4 GHz Voucher"
+                      and "SSID 2" in c.get("ssid_label","")
                       and c.get("signal") == "-70" for c in conn),
                   f"(dapat {conn})")
             panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
@@ -421,11 +426,10 @@ def main():
               xp.get("rx_power") in (-25.5, None),
               f"(rx={xp.get('rx_power')})")
         status, xp_detail = api("GET", "/api/devices/XP80SIM0001")
-        check("XP80 4 SSID utama per band, placeholder disaring, sisanya SSID lain",
-              [(x["label"],x["ssid"]) for x in xp_detail.get("ssids",[])] == [
-                  ("2,4 GHz Rumahan","Rumah-2.4G"),("5 GHz Rumahan","Rumah-5G"),
-                  ("2,4 GHz Voucher","Voucher-2.4G"),("5 GHz Voucher","Voucher-5G")]
-              and len(xp_detail.get("ssids_other",[])) == 2
+        check("XP80 semua SSID tampil per indeks, placeholder disaring",
+              [(x["wlan_index"],x["ssid"]) for x in xp_detail.get("ssids",[])] == [
+                  (1,"Rumah-2.4G"),(2,"Voucher-2.4G"),(4,"Cadangan-2.4G"),
+                  (5,"Rumah-5G"),(6,"Voucher-5G"),(8,"Cadangan-5G")]
               and all(x["ssid"] != "." for x in xp_detail.get("ssids",[])),
               f"(ssids={xp_detail.get('ssids')} other={xp_detail.get('ssids_other')})")
         check("riwayat inform per serial tercatat",
@@ -460,7 +464,7 @@ def main():
               and "T" in hw.get("_lastInform", "")
               and hw.get("VirtualParameters", {}).get("redaman", {}).get("_value") in ("-23.5", -23.5)
               and hw.get("VirtualParameters", {}).get("pppoeUsername", {}).get("_value") == "pelanggan01"
-              and hw.get("VirtualParameters", {}).get("WlanSSID", {}).get("_value") == "GobesNet-Wifi",
+              and hw.get("VirtualParameters", {}).get("WlanSSID", {}).get("_value") in ("GobesNet-Wifi","GobesNet-Putaran3"),
               f"(dapat _id={hw.get('_id')} vp={hw.get('VirtualParameters')})")
         status, one = nbi("GET", f"/devices/{SERIAL}")
         check("NBI GET /devices/{id}", status == 200 and one.get("_id") == SERIAL)
@@ -475,7 +479,7 @@ def main():
         check("NBI tugas refresh/summon masuk antrean 202", status == 202)
         status, resp = nbi("POST", f"/devices/{SERIAL}/tasks", {"name": "reboot"})
         check("NBI tugas reboot masuk antrean 202", status == 202)
-        out = simulator()
+        out = simulator() + simulator() + simulator()
         check("tugas NBI dieksekusi modem (Get + Reboot)",
               "GetParameterValues" in out and "Reboot" in out)
         status, stats = api("GET", "/api/stats")

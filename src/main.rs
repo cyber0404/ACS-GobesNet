@@ -1005,9 +1005,12 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
             // payload tugas yang sama (remaining).
             let chunk_len = if paths[0].ends_with('.') { 1 }
                 else if paths[0].contains("WLANConfiguration.") {
-                    // Daun SSID per indeks (SSID/Enable/TotalAssociations):
-                    // fault indeks tak ada tidak membunuh indeks lain.
-                    3.min(paths.len())
+                    // Daun WLAN sejenis (semua SSID, lalu Enable, lalu
+                    // TotalAssociations) satu RPC: fault indeks tak ada
+                    // membuang indeks itu saja, sisanya lanjut.
+                    let leaf = paths[0].rsplit('.').next().unwrap_or("");
+                    paths.iter().take_while(|x| x.contains("WLANConfiguration.")
+                        && x.rsplit('.').next().unwrap_or("") == leaf).count().min(8)
                 } else { paths.iter().take_while(|x| !x.ends_with('.')).count().min(20) };
             let (chunk, rest) = paths.split_at(chunk_len);
             let mut p2 = payload.clone();
@@ -2256,7 +2259,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
         return Response::json(200, &json!({
             "system": system_info(),
             "olt": olt_info(),
-            "failed_tasks": failed_tasks, "inform_trend": state.db.inform_trend_24h(),
+            "failed_tasks": failed_tasks, "inform_trend": state.db.inform_trend_24h(), "inform_log_since": state.db.inform_log_since(),
             "cwmp_port": state.cfg.cwmp_port, "api_port": state.cfg.api_port,
             "refresh_interval_min": state.cfg.refresh_interval_min,
             "audit_retention_days": state.db.retention_settings().0,
@@ -2320,9 +2323,11 @@ fn handle_api(state: &State, req: &Request) -> Response {
         if me.restricted() {
             return forbidden("summon semua hanya untuk akun tanpa batas area");
         }
-        let made = state.db.summon_incomplete(&actor);
-        state.db.audit(&actor, "summon_incomplete", "", &format!("{} modem", made));
-        return Response::json(201, &json!({"ok": true, "queued": made}));
+        let (made, total, already) = state.db.summon_incomplete(&actor);
+        state.db.audit(&actor, "summon_incomplete", "",
+            &format!("{} dari {} modem belum lengkap diantrekan, {} sudah antre", made, total, already));
+        return Response::json(201, &json!({"ok": true, "queued": made,
+            "total_incomplete": total, "already_queued": already}));
     }
     if req.method == "GET" && req.path == "/api/tasks" {
         let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
@@ -2346,17 +2351,17 @@ fn handle_api(state: &State, req: &Request) -> Response {
             format!("\"{}\"", t.replace('"', "\"\""))
         };
         let mut csv = String::from(
-            "serial,model,nama,pppoe,status,rx_db,ssid_rumahan_24,ssid_rumahan_5,ssid_voucher_24,ssid_voucher_5,device_wifi,terakhir_inform\r\n");
+            "serial,model,nama,pppoe,status,rx_db,semua_ssid,device_wifi,terakhir_inform\r\n");
         for d in state.db.list_devices("") {
             let ssids = d["ssids"].as_array().cloned().unwrap_or_default();
-            let ssid_at = |label:&str| ssids.iter().find(|x|x["label"]==label)
-                .map(|x| x["ssid"].clone()).unwrap_or(Value::Null);
+            let semua_ssid = ssids.iter().map(|x| format!("{}: {}",
+                x["label"].as_str().unwrap_or("SSID"), x["ssid"].as_str().unwrap_or("")))
+                .collect::<Vec<_>>().join(" | ");
             csv.push_str(&[
                 esc(&d["serial"]), esc(&d["product_class"]), esc(&d["name"]),
                 esc(&d["pppoe_username"]),
                 esc(&json!(if d["online"].as_bool() == Some(true) { "online" } else { "offline" })),
-                esc(&d["rx_power"]), esc(&ssid_at("2,4 GHz Rumahan")), esc(&ssid_at("5 GHz Rumahan")),
-                esc(&ssid_at("2,4 GHz Voucher")), esc(&ssid_at("5 GHz Voucher")),
+                esc(&d["rx_power"]), esc(&json!(semua_ssid)),
                 esc(&d["wifi_clients_total"]), esc(&d["last_inform"]),
             ].join(","));
             csv.push_str("\r\n");
