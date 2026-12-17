@@ -711,10 +711,14 @@ impl Db {
     /// (maks 1x/5 menit per modem). Inform tetap dicatat tiap 60
     /// detik; yang di-throttle hanya query cek summon/CR berulang.
     fn auto_check_due(&self, key: &str, serial: &str) -> bool {
+        // Summon pemulihan boleh dicek tiap menit (sweep 60 dtk);
+        // throttle 5 menit lama membuat RX/SSID sisa menunggu lama
+        // padahal modem inform tiap 60 detik. CR tetap 5 menit.
+        let window: i64 = if key == "summon" { 60 } else { 300 };
         let now = now_unix();
         if let Ok(mut m) = self.auto_check.lock() {
             let k = format!("{}:{}", key, serial);
-            if m.get(&k).map(|t| now - *t < 300).unwrap_or(false) { return false; }
+            if m.get(&k).map(|t| now - *t < window).unwrap_or(false) { return false; }
             m.insert(k, now);
             if m.len() > 4096 { m.retain(|_, t| now - *t < 3600); }
             return true;
@@ -875,7 +879,7 @@ impl Db {
             let recent_done: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status='done' AND finished_at >= ?2",
-                params![serial, now - 600], |r| r.get(0)).unwrap_or(0);
+                params![serial, now - 120], |r| r.get(0)).unwrap_or(0);
             let rx_missing: bool = conn.query_row(
                 "SELECT rx_power IS NULL FROM devices WHERE serial=?1",
                 params![serial], |r| r.get::<_, bool>(0)).unwrap_or(true);
@@ -900,8 +904,15 @@ impl Db {
         let _ = rx_missing;
         // HG SSID 4/8: discovery nama WLAN asli modem (indeks yang
         // benar-benar ada), anti-dobel + jeda 1 jam di ensure_discover.
-        made += self.ensure_discover(serial,
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.");
+        // Discovery WLAN hanya bila SSID memang <4: discovery tiap
+        // detail kosong (suhu/uptime) membuang sesi CWMP modem.
+        let ssid_count: i64 = { let conn = self.lock_conn();
+            conn.query_row("SELECT COUNT(*) FROM wifi_associations WHERE serial=?1 AND ssid!=''",
+                params![serial], |r| r.get(0)).unwrap_or(0) };
+        if ssid_count < 4 {
+            made += self.ensure_discover(serial,
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.");
+        }
         made > 0
     }
 
@@ -920,7 +931,7 @@ impl Db {
             "SELECT path FROM rejected_paths WHERE serial=?1
              UNION
              SELECT path FROM rejected_paths WHERE profile_key=?2
-             GROUP BY path HAVING COUNT(DISTINCT serial) >= 1") {
+             GROUP BY path HAVING COUNT(DISTINCT serial) >= 3") {
             if let Ok(rows) = stmt.query_map(params![serial, profile_key], |r| r.get::<_, String>(0)) {
                 for row in rows.flatten() {
                     // Daun SSID/Enable/TotalAssociations jangan pernah
@@ -973,8 +984,11 @@ impl Db {
         // di riwayat (manual 2, acs-auto 4) dan mengunci antrean.
         {
             let conn = self.lock_conn();
+            // Discover terbuka TIDAK memblokir summon: discovery
+            // prioritas 1, summon 70 jalan duluan. Dulu discover
+            // pending mengunci summon RX/SSID selamanya.
             let open: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get','discover')
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status IN ('pending','sent')",
                 params![serial], |r| r.get(0)).unwrap_or(0);
             if open > 0 { return 0; }
@@ -1520,12 +1534,18 @@ impl Db {
         let conn = self.lock_conn();
         let mut out = Vec::new();
         if let Ok(mut st) = conn.prepare(
+            // SSID <4 wajib masuk: dulu hanya ssid_24 NULL, jadi
+            // modem RX+PPPoE pulih tapi SSID baru 1-2 (132 belum
+            // lengkap) tidak pernah di-sweep lagi.
             "SELECT serial FROM devices
              WHERE last_inform >= ?1
-               AND (rx_power IS NULL OR pppoe_username IS NULL OR ssid_24 IS NULL)
+               AND (rx_power IS NULL OR pppoe_username IS NULL OR ssid_24 IS NULL
+                    OR (SELECT COUNT(*) FROM wifi_associations w
+                        WHERE w.serial=devices.serial AND w.ssid!='') < 4)
                AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.serial=devices.serial
                     AND t.kind IN ('summon','get') AND t.status IN ('pending','sent'))
-             ORDER BY last_inform DESC LIMIT ?2") {
+             ORDER BY (rx_power IS NULL) DESC, (pppoe_username IS NULL) DESC,
+                      last_inform DESC LIMIT ?2") {
             if let Ok(rows) = st.query_map(
                 params![now_unix() - ONLINE_WINDOW_SEC, limit.clamp(1, 100)],
                 |r| r.get::<_, String>(0)) {
@@ -3868,6 +3888,28 @@ mod tests {
         assert_eq!(d["pppoe_username"], "@MDM-REC");
         assert_eq!(d["ssid_24"], "REC-24");
         assert!(!db.restore_archived("HWTCREC1"), "arsip sekali pakai");
+        let _ = std::fs::remove_file(path);
+    }
+
+#[test]
+    fn pemulihan_ssid_kurang_dari_empat_dan_discover_tidak_memblokir() {
+        // Regresi 2026-12-18: RX pulih 217/222 tetapi 132 belum
+        // lengkap karena SSID baru 1-2 tidak masuk sweep (hanya
+        // ssid_24 NULL), dan discover pending memblokir summon.
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("F670L", "ZTE");
+        db.upsert_inform("ZTE", "000000", "F670L", "RECSSID1",
+            profile.name, &["2 PERIODIC".into()], "192.168.4.101",
+            &[(profile.rx_power.into(), "-21.0".into()),
+              (profile.pppoe_username.into(), "@REC-SSID".into()),
+              (profile.ssid_24.into(), "REC-24".into())], profile).unwrap();
+        db.record_inform("RECSSID1", "F670L", &["2 PERIODIC".into()], "192.168.4.101");
+        assert!(db.recovery_candidates(30).contains(&"RECSSID1".to_string()),
+            "SSID <4 harus masuk kandidat pemulihan walau RX/PPPoE/ssid_24 terisi");
+        assert!(db.ensure_discover("RECSSID1",
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.") > 0);
+        assert!(db.create_summon_groups("RECSSID1", profile, "F670L", true, "acs-auto") > 0,
+            "discover terbuka tidak boleh memblokir summon");
         let _ = std::fs::remove_file(path);
     }
 
