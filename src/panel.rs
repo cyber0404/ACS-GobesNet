@@ -213,7 +213,7 @@ input[type=password]{-webkit-text-security:disc}
     <div class="cards" id="stats"></div>
     <div class="dash-grid">
       <div class="panel-card"><h3>Tren Inform Modem (24 jam)</h3><div class="muted">Jumlah modem inform terakhir per jam, dari data asli ACS</div><div id="trendChart"></div></div>
-      <div class="panel-card"><h3>Status ONU</h3><div class="muted">Online / perhatian RX / offline</div><div id="donutChart"></div></div>
+      <div class="panel-card"><h3>Status ONU</h3><div class="muted">Online RX normal / online perhatian RX / offline (jumlah = total ONU)</div><div id="donutChart"></div></div>
       <div class="panel-card"><h3>Inventory Model</h3><div class="muted">Modem per model terbanyak</div><div id="inventoryList"></div></div>
     </div>
     <div class="dash-grid">
@@ -632,9 +632,9 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
    `<svg viewBox="0 0 600 140" style="width:100%"><polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>
     <text x="20" y="16" fill="var(--muted)" font-size="11">puncak ${maxB} modem/jam · 24 jam terakhir</text></svg>`;
   // Donat status
-  const warn = devices.filter(d=>d.rx_power!==null && d.rx_power<=rxAtt).length;
+  const warn = devices.filter(d=>d.online && d.rx_power!==null && d.rx_power<=rxAtt).length;
   const ok = devices.filter(d=>d.online && !(d.rx_power!==null && d.rx_power<=rxAtt)).length;
-  const off = devices.filter(d=>!d.online && !(d.rx_power!==null && d.rx_power<=rxAtt)).length;
+  const off = devices.filter(d=>!d.online).length;
   const tot = Math.max(1, stats.total);
   const C = 2*Math.PI*52; let acc = 0;
   const seg = (v,color)=>{ const len=v/tot*C, el=`<circle cx="70" cy="70" r="52" fill="none" stroke="${color}" stroke-width="20" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-acc}" transform="rotate(-90 70 70)"/>`; acc+=len; return el; };
@@ -642,9 +642,9 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
    `<div class="donut-wrap"><svg viewBox="0 0 140 140" style="width:140px;height:140px">${seg(ok,'var(--green)')}${seg(warn,'var(--warn)')}${seg(off,'var(--danger)')}
     <text x="70" y="68" text-anchor="middle" fill="var(--text)" font-size="24" font-weight="800">${stats.total}</text>
     <text x="70" y="86" text-anchor="middle" fill="var(--muted)" font-size="10">Total ONU</text></svg>
-    <div class="legend"><div><i style="background:var(--green)"></i>Online normal ${ok}</div>
-    <div><i style="background:var(--warn)"></i>Perhatian RX ${warn}</div>
-    <div><i style="background:var(--danger)"></i>Offline normal ${off}</div></div></div>`;
+    <div class="legend"><div><i style="background:var(--green)"></i>Online, RX normal ${ok}</div>
+    <div><i style="background:var(--warn)"></i>Online, perhatian/kritis RX ${warn}</div>
+    <div><i style="background:var(--danger)"></i>Offline ${off}</div></div></div>`;
   // Inventory model
   const byModel = {};
   devices.forEach(d=>{ const k=d.product_class||'Tidak diketahui'; byModel[k]=(byModel[k]||0)+1; });

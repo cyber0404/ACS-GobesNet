@@ -430,6 +430,22 @@ impl Profile {
         // Huawei HG8145V5/AZV me-fault/timeout subtree raksasa itu
         // sehingga semua data kosong. Modul sempit + jalur daun
         // vendor Imam: fault satu modul tidak membunuh modul lain.
+        if self.name == "huawei" {
+            // Persis TR069-RUST refresh_subtrees_for TR-098: satu subtree
+            // per RPC, WANDevice.1. utuh (RX X_GponInterfaceConfig +
+            // PPPoE semua WANConnectionDevice ikut), bukan modul sempit
+            // daun vendor yang di Huawei fault/pending.
+            return vec![
+                ("deviceinfo", vec!["InternetGatewayDevice.DeviceInfo.".into()]),
+                ("management", vec!["InternetGatewayDevice.ManagementServer.".into()]),
+                ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into()]),
+                ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
+                ("lanhost", vec!["InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.".into()]),
+                ("laneth", vec!["InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.".into()]),
+                ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
+                ("userinterface", vec!["InternetGatewayDevice.UserInterface.".into()]),
+            ];
+        }
         let mut wan: Vec<String> = vec![
             "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.".into(),
             "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.".into(),
@@ -601,15 +617,15 @@ mod tests {
         // didukung, tanpa fault jalur daun.
         let groups = HUAWEI.summon_groups(true);
         let paths: Vec<&String> = groups.iter().flat_map(|(_, v)| v).collect();
-        for want in ["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.",
+        for want in ["InternetGatewayDevice.WANDevice.1.",
                      "InternetGatewayDevice.LANDevice.1.WLANConfiguration.",
                      "InternetGatewayDevice.LANDevice.1.Hosts.",
                      "InternetGatewayDevice.DeviceInfo.",
-                     "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig."] {
+                     "InternetGatewayDevice.UserInterface."] {
             assert!(paths.iter().any(|p| *p == want), "modul {}", want);
         }
-        // Bukan subtree raksasa WANDevice.1. (Huawei/AZV kosong karenanya)
-        assert!(!paths.iter().any(|p| *p == "InternetGatewayDevice.WANDevice.1."));
+        // Huawei persis TR069-RUST: WANDevice.1. utuh satu RPC.
+        assert!(paths.iter().any(|p| *p == "InternetGatewayDevice.WANDevice.1."));
     }
 
     #[test]

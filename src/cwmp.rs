@@ -23,6 +23,7 @@ pub struct Inform {
     pub serial: String,
     pub events: Vec<String>,
     pub params: Vec<(String, String)>,
+    pub cwmp_id: String,
 }
 
 /// Ambil isi tag pertama dengan nama lokal `local` (abaikan prefix).
@@ -155,6 +156,7 @@ pub fn parse_message(body: &str) -> CwmpMessage {
             serial: tag_text(trimmed, "SerialNumber").unwrap_or_default(),
             events: all_tag_texts(trimmed, "EventCode"),
             params: name_value_pairs(trimmed),
+            cwmp_id: tag_text(trimmed, "ID").unwrap_or_default(),
         };
         return CwmpMessage::Inform(inform);
     }

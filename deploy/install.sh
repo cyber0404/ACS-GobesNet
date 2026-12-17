@@ -24,7 +24,11 @@ stamp="$(date +%Y%m%d-%H%M%S)"
 log() { echo "[gobesnet-acs $(date +%H:%M:%S)] $*"; }
 # Setiap tahap eksternal dibatasi waktu: installer tidak boleh hang
 # diam-diam (bukti live >17 menit load 0 sesudah SHA cocok).
-run_to() { local secs="$1"; shift; log "tahap: $* (timeout ${secs}s)";
+run_to() { local secs="$1"; shift;
+  # Sensor: argumen env kredensial (ACS_ADMIN_PASSWORD=...) tidak boleh
+  # masuk log update yang tampil di panel.
+  local shown; shown=$(printf '%s ' "$@" | sed -E 's/(ACS_ADMIN_PASSWORD|ACS_API_TOKEN|ACS_NEW_PASSWORD|ACS_OLT_COMMUNITY)=[^ ]*/\1=***/g')
+  log "tahap: $shown (timeout ${secs}s)";
   if command -v timeout >/dev/null 2>&1; then timeout --foreground -k 5 "$secs" "$@";
   else "$@"; fi; }
 die() { echo "[gobesnet-acs] GAGAL: $*" >&2; exit 1; }

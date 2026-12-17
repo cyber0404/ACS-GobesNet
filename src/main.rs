@@ -520,7 +520,11 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 println!("Summon otomatis diantrekan untuk {}", inform.serial);
                 let _ = std::io::stdout().flush();
             }
-            let mut resp = Response::xml(cwmp::inform_response(&state.next_rpc_id()));
+            // Huawei HG8145V5 ketat: cwmp:ID InformResponse WAJIB sama persis
+            // ID Inform modem (cara TR069-RUST/GenieACS). ID baru membuat
+            // modem menutup sesi, summon pending selamanya, data kosong.
+            let resp_id = if inform.cwmp_id.is_empty() { state.next_rpc_id() } else { inform.cwmp_id.clone() };
+            let mut resp = Response::xml(cwmp::inform_response(&resp_id));
             resp.extra_headers.push((
                 "Set-Cookie".into(),
                 format!("acs_serial={}; Path=/", inform.serial),
@@ -2036,7 +2040,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
             state_name = "antre".into();
             if message.is_empty() { message = "menunggu unit update systemd".into(); }
         }
-        let log = std::fs::read_to_string(prefix.join("update.log")).unwrap_or_default();
+        let log = redact_secrets(&std::fs::read_to_string(prefix.join("update.log")).unwrap_or_default());
         let tail: Vec<&str> = log.lines().rev().take(40).collect();
         return Response::json(200, &json!({"state": state_name,
             "message": message, "updated": updated,
@@ -2362,4 +2366,21 @@ fn handle_api(state: &State, req: &Request) -> Response {
         }
     }
     Response::json(404, &json!({"error": "tidak ditemukan"}))
+}
+
+/// Sensor kredensial dari log update sebelum tampil panel: baris
+/// ACS_ADMIN_PASSWORD=.../ACS_API_TOKEN=.../password=... jangan bocor.
+fn redact_secrets(log: &str) -> String {
+    log.lines().map(|line| {
+        let mut out = line.to_string();
+        for key in ["ACS_ADMIN_PASSWORD=", "ACS_API_TOKEN=", "ACS_NEW_PASSWORD=",
+                    "ACS_OLT_COMMUNITY=", "password=", "Password="] {
+            if let Some(pos) = out.find(key) {
+                let end = out[pos + key.len()..].find(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+                    .map(|i| pos + key.len() + i).unwrap_or(out.len());
+                out.replace_range(pos + key.len()..end, "***");
+            }
+        }
+        out
+    }).collect::<Vec<_>>().join("\n")
 }

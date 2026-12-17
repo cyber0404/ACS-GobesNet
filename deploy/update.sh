@@ -21,6 +21,9 @@ mkdir -p "$PREFIX/data" "$PREFIX/backups"
 # meminta update lagi sesudah yang ini selesai.
 rm -f "$TRIGGER"
 touch "$LOG"; chmod 644 "$LOG" 2>/dev/null || true
+# Sensor sisa kredensial log lama (ACS_ADMIN_PASSWORD=... pernah tercatat
+# dari argumen installer) sebelum log tampil lagi di panel.
+sed -i -E 's/(ACS_ADMIN_PASSWORD|ACS_API_TOKEN|ACS_NEW_PASSWORD|ACS_OLT_COMMUNITY)=[^[:space:]]*/\1=***/g' "$LOG" 2>/dev/null || true
 exec >>"$LOG" 2>&1
 
 set_status() { # state message
