@@ -1326,9 +1326,9 @@ fn nbi_device(state: &State, serial: &str) -> Option<Value> {
 /// modem (device_detail N+1) -> timeout 524 di Cloudflare/Billing.
 fn nbi_device_proj(state: &State, serial: &str, projection: &[String]) -> Option<Value> {
     let d = state.db.list_devices(serial).into_iter().find(|d| d["serial"]==serial)?;
-    nbi_device_row(state, serial, &d, projection)
+    nbi_device_row(state, serial, &d, projection, true)
 }
-fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String]) -> Option<Value> {
+fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String], detail: bool) -> Option<Value> {
     let ts = iso_time(d["last_inform"].as_i64().unwrap_or(0));
     let mut dev = json!({});
     let enabled_idx: Vec<i64> = ["ssids", "ssids_other"].iter()
@@ -1400,6 +1400,32 @@ fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String])
                         ssid["clients"].as_i64().unwrap_or(0).to_string()));
         }
     }
+    // Detail device terhubung untuk portal Billing: AssociatedDevice
+    // per SSID + Hosts, bukan hanya jumlah activedevices. Hanya detail
+    // satu modem / projection eksplisit agar /devices?limit=226 ringan.
+    let want_connected = detail || projection.iter().any(|p|
+        p.contains("AssociatedDevice") || p.contains("Hosts"));
+    if want_connected {
+        let mut per_ssid: std::collections::HashMap<i64, i64> = Default::default();
+        for (n, c) in state.db.connected_devices_for(serial).iter().enumerate() {
+            let idx = c["ssid_index"].as_i64().filter(|i| (1..=16).contains(i)).unwrap_or(1);
+            let j = { let e = per_ssid.entry(idx).or_insert(0); *e += 1; *e };
+            let base = format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.{}", idx, j);
+            let mac = c["mac"].as_str().unwrap_or("");
+            synth.push((format!("{}.MACAddress", base), mac.into()));
+            synth.push((format!("{}.AssociatedDeviceMACAddress", base), mac.into()));
+            synth.push((format!("{}.IPAddress", base), c["ip"].as_str().unwrap_or("").into()));
+            synth.push((format!("{}.AssociatedDeviceIPAddress", base), c["ip"].as_str().unwrap_or("").into()));
+            synth.push((format!("{}.HostName", base), c["hostname"].as_str().unwrap_or("").into()));
+            synth.push((format!("{}.AssociatedDeviceHostname", base), c["hostname"].as_str().unwrap_or("").into()));
+            synth.push((format!("{}.SignalStrength", base), c["signal"].as_str().unwrap_or("").into()));
+            let host = format!("InternetGatewayDevice.LANDevice.1.Hosts.Host.{}", n + 1);
+            synth.push((format!("{}.MACAddress", host), mac.into()));
+            synth.push((format!("{}.IPAddress", host), c["ip"].as_str().unwrap_or("").into()));
+            synth.push((format!("{}.HostName", host), c["hostname"].as_str().unwrap_or("").into()));
+            synth.push((format!("{}.Active", host), "1".into()));
+        }
+    }
     for (path, value) in synth {
         if !value.is_empty() {
             inflate_param(&mut dev, &path, &value, &ts);
@@ -1439,6 +1465,19 @@ fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String])
             if p.starts_with('_') { continue; }
             if let Some(v) = nbi_flat(&dev, p) {
                 inflate_param(&mut out, p, &v, &ts);
+            } else {
+                // Projection subtree (mis. ...AssociatedDevice): salin
+                // seluruh cabang, bukan hanya daun _value.
+                let mut cur = &dev;
+                for part in p.trim_end_matches('.').split('.') { cur = &cur[part]; }
+                if cur.is_object() {
+                    let mut dst = &mut out;
+                    for part in p.trim_end_matches('.').split('.') {
+                        if !dst[part].is_object() { dst[part] = json!({}); }
+                        dst = &mut dst[part];
+                    }
+                    *dst = cur.clone();
+                }
             }
         }
         return Some(out);
@@ -1527,7 +1566,20 @@ fn nbi_create_task(state: &State, serial: &str, body: &Value) -> Response {
                 .cloned().unwrap_or_default().into_iter()
                 .filter_map(|pv| {
                     let arr = pv.as_array()?;
-                    Some(json!({"name": arr.first()?.as_str()?,
+                    let raw_name = arr.first()?.as_str()?;
+                    // Portal Billing bisa mengirim VirtualParameters.*
+                    // (cara GenieACS lama): petakan ke jalur WLAN asli.
+                    let mapped = match raw_name {
+                        "VirtualParameters.WlanSSID" | "VirtualParameters.WLANSSID"
+                        | "VirtualParameters.ssid" | "Device.WiFi.SSID.1.SSID" => profile.ssid_24,
+                        "VirtualParameters.WlanSSID5" | "VirtualParameters.ssid5"
+                        | "Device.WiFi.SSID.2.SSID" => profile.ssid_5,
+                        "VirtualParameters.WlanPassword" | "VirtualParameters.WLANPassword"
+                        | "VirtualParameters.wifiPassword" | "VirtualParameters.password"
+                        | "Device.WiFi.AccessPoint.1.Security.KeyPassphrase" => profile.wifi_password_24,
+                        other => other,
+                    };
+                    Some(json!({"name": mapped,
                                 "value": arr.get(1).map(|v| match v {
                                     Value::String(x) => x.clone(),
                                     other => other.to_string(),
@@ -1544,6 +1596,10 @@ fn nbi_create_task(state: &State, serial: &str, body: &Value) -> Response {
     };
     state.db.audit("billing-nbi", &format!("nbi_task_{}", name), serial,
                    "tugas masuk antrean, dieksekusi pada sesi inform modem berikutnya");
+    // Adopsi TR069-RUST nbi_create_task: ?connection_request memicu
+    // summon instan. Portal ganti SSID/password harus langsung jalan,
+    // jadi selalu picu CR (fallback inform berkala bila gagal).
+    spawn_connection_request(state, serial);
     println!("Tugas NBI {} untuk {} masuk antrean ({})", name, serial, made);
     let _ = std::io::stdout().flush();
     Response::json(202, &json!({"_id": made.to_string(), "name": name, "device": serial}))
@@ -1628,11 +1684,11 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
             .filter(|d| wanted.contains(d["serial"].as_str().unwrap_or(""))).collect();
         let devices: Vec<Value> = if simple {
             rows.iter().skip(skip).take(limit)
-                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection))
+                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection, serials_total == 1))
                 .collect()
         } else {
             rows.iter()
-                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection))
+                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection, serials_total == 1))
                 .filter(|d| nbi_matches(d, &query))
                 .skip(skip).take(limit).collect()
         };

@@ -1083,6 +1083,23 @@ impl Db {
         out
     }
 
+    /// Detail device terhubung satu modem (untuk NBI portal Billing:
+    /// AssociatedDevice/Hosts, bukan hanya jumlah).
+    pub fn connected_devices_for(&self, serial: &str) -> Vec<Value> {
+        let conn = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT mac,MAX(hostname),MAX(ip),MAX(interface),MAX(ssid_index),MAX(signal),MAX(updated_at) FROM connected_devices WHERE serial=?1 AND mac!='' GROUP BY UPPER(mac) ORDER BY hostname,mac") {
+            if let Ok(rows) = stmt.query_map(params![serial], |r| {
+                Ok(json!({"mac": r.get::<_, String>(0)?, "hostname": r.get::<_, String>(1)?,
+                          "ip": r.get::<_, String>(2)?, "interface": r.get::<_, String>(3)?,
+                          "ssid_index": r.get::<_, Option<i64>>(4)?, "signal": r.get::<_, String>(5)?,
+                          "updated_at": r.get::<_, i64>(6)?}))
+            }) { out = rows.flatten().collect(); }
+        }
+        out
+    }
+
     pub fn delete_device(&self, serial: &str) -> bool {
         let conn = self.0.lock().unwrap();
         for table in ["device_params", "wifi_associations", "connected_devices",
