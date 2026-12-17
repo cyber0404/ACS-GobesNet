@@ -694,7 +694,17 @@ impl Db {
                         && w[1].parse::<i64>().is_ok())
                         && matches!(seg.last().copied().unwrap_or(""),
                             "SSID"|"Enable"|"TotalAssociations");
-                    if !wlan_leaf { out.insert(row); }
+                    // Subtree perangkat terhubung jangan diracuni
+                    // permanen per profil: satu modem fault Hosts./
+                    // WLANConfiguration. membuat detail device semua
+                    // modem semodel hilang selamanya di portal.
+                    let connected_subtree = row.ends_with('.')
+                        && (row.contains(".Hosts.") || row.contains("WLANConfiguration.")
+                            || row.contains("AssociatedDevice")
+                            || row.contains("WANDevice.") || row.contains("WANPPPConnection.")
+                            || row.contains("WANConnectionDevice.")
+                            || row.contains("InterfaceConfig."));
+                    if !wlan_leaf && !connected_subtree { out.insert(row); }
                 }
             }
         }
@@ -1103,6 +1113,29 @@ impl Db {
         out
     }
 
+    /// Semua device terhubung sekaligus (batch NBI daftar Billing:
+    /// projection Hosts.Host untuk 226 modem tidak boleh N+1).
+    pub fn connected_devices_all(&self) -> std::collections::HashMap<String, Vec<Value>> {
+        let conn = self.0.lock().unwrap();
+        let mut out: std::collections::HashMap<String, Vec<Value>> = Default::default();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT serial,mac,MAX(hostname),MAX(ip),MAX(interface),MAX(ssid_index),MAX(signal),MAX(updated_at) FROM connected_devices WHERE mac!='' GROUP BY serial,UPPER(mac) ORDER BY serial,hostname,mac") {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?,
+                    json!({"mac": r.get::<_, String>(1)?, "hostname": r.get::<_, String>(2)?,
+                           "ip": r.get::<_, String>(3)?, "interface": r.get::<_, String>(4)?,
+                           "ssid_index": r.get::<_, Option<i64>>(5)?,
+                           "signal": r.get::<_, String>(6)?,
+                           "updated_at": r.get::<_, i64>(7)?})))
+            }) {
+                for row in rows.flatten() {
+                    out.entry(row.0).or_default().push(row.1);
+                }
+            }
+        }
+        out
+    }
+
     pub fn delete_device(&self, serial: &str) -> bool {
         let conn = self.0.lock().unwrap();
         for table in ["device_params", "wifi_associations", "connected_devices",
@@ -1224,6 +1257,30 @@ impl Db {
                 for (ser,a,b,c,d) in rows.flatten(){olt_map.insert(ser,(a,b,c,d));}
             }
         }
+        // Pulihkan RX/PPPoE dari parameter mentah tersimpan: modem
+        // yang sudah melaporkan tetapi kolomnya kosong/salah skala
+        // (skala per jalur vendor) langsung terbaca sesudah update,
+        // tidak menunggu summon berikutnya.
+        let mut raw_rx: std::collections::HashMap<String, Vec<(String,String)>> = Default::default();
+        let mut raw_ppp: std::collections::HashMap<String, Vec<(String,String)>> = Default::default();
+        let mut raw_status: std::collections::HashMap<String, Vec<(String,String)>> = Default::default();
+        if let Ok(mut st)=conn.prepare(
+            "SELECT serial,name,value FROM device_params
+             WHERE name LIKE '%.RXPower' OR name LIKE '%.RxPower'
+                OR name LIKE '%.Username' OR name LIKE '%.UserName'
+                OR name LIKE '%.ConnectionStatus'"){
+            if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))){
+                for (ser,name,value) in rows.flatten(){
+                    if name.ends_with("RXPower") || name.ends_with("RxPower") {
+                        raw_rx.entry(ser).or_default().push((name,value));
+                    } else if name.ends_with("ConnectionStatus") {
+                        raw_status.entry(ser).or_default().push((name,value));
+                    } else {
+                        raw_ppp.entry(ser).or_default().push((name,value));
+                    }
+                }
+            }
+        }
         for dev in devices.iter_mut() {
             let serial = dev["serial"].as_str().unwrap_or("").to_string();
             let all_ssids = ssid_map.get(&serial).cloned().unwrap_or_default();
@@ -1246,6 +1303,59 @@ impl Db {
                     dev["pppoe_status"] = dev["pppoe_username"].clone();
                 }
                 dev["pppoe_username"] = Value::Null;
+            }
+            // RX dari jalur utama profil (skala per jalur) menang atas
+            // nilai tersimpan salah skala; RX OLT SNMP tidak ditimpa.
+            let olt_rx = olt_map.get(&serial)
+                .and_then(|o| o.3.as_deref()) == Some("OLT SNMP");
+            if !olt_rx {
+                if let Some(cands) = raw_rx.get(&serial) {
+                    let profile = crate::vendor::profile_for(
+                        dev["product_class"].as_str().unwrap_or(""),
+                        dev["manufacturer"].as_str().unwrap_or(""));
+                    let mut scored: Vec<(usize, f64)> = cands.iter()
+                        .filter_map(|(name, value)| {
+                            let v = normalize_optical_path(
+                                "rx_power", value, profile.name, name)?;
+                            let rank = profile.rx_paths.iter()
+                                .position(|p| *p == name).unwrap_or(usize::MAX);
+                            Some((rank, v))
+                        }).collect();
+                    scored.sort_by_key(|(r, _)| *r);
+                    if let Some((_, v)) = scored.first() {
+                        dev["rx_power"] = json!(v);
+                    }
+                }
+            }
+            if dev["pppoe_username"].is_null() {
+                if let Some(cands) = raw_ppp.get(&serial) {
+                    let connected_prefixes: Vec<String> = raw_status.get(&serial)
+                        .map(|v| v.iter()
+                            .filter(|(_, val)| val.trim() == "Connected")
+                            .filter_map(|(name, _)| name
+                                .strip_suffix(".ConnectionStatus")
+                                .map(|x| x.to_string()))
+                            .collect())
+                        .unwrap_or_default();
+                    let mut scored: Vec<(i64, String)> = cands.iter()
+                        .filter(|(name, value)| {
+                            (name.contains(".WANPPPConnection.")
+                                || name.contains(".WANConnectionDevice.")
+                                || name.contains("Device.PPP.Interface."))
+                            && !matches!(value.trim(), "" | "." | "-"
+                                | "Connected" | "Disconnected" | "Connecting")
+                        })
+                        .map(|(name, value)| {
+                            let pref = name.rsplit_once('.')
+                                .map(|(p, _)| p.to_string()).unwrap_or_default();
+                            let score = if connected_prefixes.contains(&pref) { 0 } else { 1 };
+                            (score, value.trim().to_string())
+                        }).collect();
+                    scored.sort();
+                    if let Some((_, u)) = scored.into_iter().next() {
+                        dev["pppoe_username"] = json!(u);
+                    }
+                }
             }
             dev["rx_power"] = json!(sanitize_rx_profile(dev["rx_power"].as_f64(), dev["profile"].as_str().unwrap_or("")));
             dev["tx_power"] = json!(sanitize_optical("tx_power", dev["tx_power"].as_f64()));
@@ -2468,6 +2578,24 @@ fn apply_params_tx(
     // terbaik (Connected + IP valid + username terisi) agar nilai
     // kosong/"Connected" koneksi lain tidak menimpa username asli
     // (akar HG8145V5/AZV kosong dan PPPoE tampil Connected saja).
+    // Satu modem bisa melaporkan beberapa jalur RX sekaligus dengan
+    // skala berbeda; yang menang harus jalur utama profilnya, bukan
+    // yang terakhir datang (akar RX ACS 27 padahal asli 25).
+    let best_optical = |paths: &[&str], col: &str| -> Option<String> {
+        let mut cands: Vec<(usize, String)> = Vec::new();
+        for (name, value) in params_list {
+            if profile.column_for(name) == Some(col)
+                && normalize_optical_path(col, value, profile.name, name).is_some() {
+                let rank = paths.iter().position(|p| *p == name).unwrap_or(usize::MAX);
+                cands.push((rank, name.clone()));
+            }
+        }
+        cands.sort();
+        cands.into_iter().next().map(|(_, n)| n)
+    };
+    let best_rx = best_optical(profile.rx_paths, "rx_power");
+    let best_tx = best_optical(profile.tx_paths, "tx_power");
+    let best_temp = best_optical(profile.temperature_paths, "temperature");
     let best_ppp: Option<String> = {
         use std::collections::HashMap;
         let mut score: HashMap<String,i64> = HashMap::new();
@@ -2569,7 +2697,14 @@ fn apply_params_tx(
         if !non_best_ppp { if let Some(col) = profile.column_for(name) {
             match col {
                 "rx_power" | "tx_power" | "temperature" => {
-                    if let Some(v) = normalize_optical_profile(col, value, profile.name) {
+                    let best = match col {
+                        "rx_power" => &best_rx, "tx_power" => &best_tx,
+                        _ => &best_temp,
+                    };
+                    if best.as_deref().map(|b| b != name).unwrap_or(false) {
+                        continue;
+                    }
+                    if let Some(v) = normalize_optical_path(col, value, profile.name, name) {
                         let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                         tx.execute(&sql, params![serial, v])?;
                         if col == "rx_power" {
@@ -2686,14 +2821,23 @@ fn apply_connected_devices_tx(
         let e = groups.entry(prefix).or_insert_with(|| {
             (String::new(), String::new(), String::new(), String::new(), ssid_index, String::new())
         });
-        match last {
-            "MACAddress" | "AssociatedDeviceMACAddress" => e.0 = value.clone(),
-            "HostName" | "Hostname" | "AssociatedDeviceHostname" => e.1 = value.clone(),
-            "IPAddress" | "AssociatedDeviceIPAddress" => e.2 = value.clone(),
-            "InterfaceType" | "Interface" => e.3 = value.clone(),
-            "SignalStrength" | "AssociatedDeviceSignalStrength" | "RSSI"
-            | "X_HW_RSSI" | "X_ZTE-COM_RSSI" => e.5 = value.clone(),
-            _ => {}
+        // Varian daun antar-model: TR-181 Device.Hosts.Host memakai
+        // PhysAddress (bukan MACAddress), ZTE/Huawei memakai awalan
+        // AssociatedDevice*/X_ZTE-COM_*/X_HW_*. Tanpa ini baris
+        // terhubung tersimpan tanpa MAC lalu tersaring dari NBI,
+        // portal Billing tampil "tidak ada perangkat aktif" padahal
+        // TotalAssociations terbaca (F673AV9a, 3 user).
+        if last == "PhysAddress" || last.ends_with("MACAddress") {
+            e.0 = value.clone();
+        } else if last.ends_with("HostName") || last.ends_with("Hostname") {
+            e.1 = value.clone();
+        } else if last.ends_with("IPAddress") {
+            e.2 = value.clone();
+        } else if last == "InterfaceType" || last == "Interface" {
+            e.3 = value.clone();
+        } else if matches!(last, "SignalStrength" | "AssociatedDeviceSignalStrength"
+            | "RSSI" | "X_HW_RSSI" | "X_ZTE-COM_RSSI") {
+            e.5 = value.clone();
         }
         if e.4.is_none() {
             e.4 = ssid_index;
@@ -2765,18 +2909,51 @@ pub fn parse_optical(raw: &str) -> Result<f64, std::num::ParseFloatError> {
 /// - TX: wajar -10..+10 dBm; skala 0,01 dan 0,0001 (17480 -> 1,748).
 /// - Suhu: wajar 0..90 C; skala 0,1 dan 0,01. 12727 ditolak.
 pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> { normalize_optical_profile(col, raw, "") }
+
+/// Skala RX mentah beda per jalur vendor (kamus AliJaya/genieacs-
+/// multitab Imam): ZTE WANPON /100-100, CMCC GPON /500-40, CMCC
+/// EPON /1000, CT-COM (GM220) /10000, CU /100. Nilai mentah besar
+/// jalur ini sebelumnya ditolak rumus SFF generik sehingga RX
+/// tampil belum terbaca, dan jalur RX lain yang salah skala bisa
+/// menimpa nilai asli (ACS 27, asli 25).
+pub fn normalize_optical_path(col: &str, raw: &str, profile: &str, path: &str) -> Option<f64> {
+    if col == "rx_power" {
+        if let Ok(v) = raw.trim().parse::<f64>() {
+            let cand = if path.contains("X_ZTE-COM_WANPONInterfaceConfig") && v > 1000.0 {
+                Some(v / 100.0 - 100.0)
+            } else if path.contains("X_CMCC_GponInterfaceConfig") && v > 1000.0 {
+                Some(v / 500.0 - 40.0)
+            } else if path.contains("X_CMCC_EponInterfaceConfig") && v.abs() > 5000.0 {
+                Some(-v.abs() / 1000.0)
+            } else if (path.contains("X_CT-COM_EponInterfaceConfig")
+                || path.contains("X_CT-COM_GponInterfaceConfig")) && v.abs() > 50000.0 {
+                Some(-v.abs() / 10000.0)
+            } else if path.contains("X_CU_WANEPONInterfaceConfig") && v.abs() > 1000.0 {
+                Some(-v.abs() / 100.0)
+            } else { None };
+            if let Some(x) = cand {
+                if (-45.0..=-5.0).contains(&x) {
+                    return Some((x * 100.0).round() / 100.0);
+                }
+            }
+        }
+    }
+    normalize_optical_profile(col, raw, profile)
+}
 pub fn normalize_optical_profile(col: &str, raw: &str, profile: &str) -> Option<f64> {
     let v: f64 = raw.trim().parse().ok()?;
     let in_range = |x: f64, lo: f64, hi: f64| (lo..=hi).contains(&x);
     match col {
         "rx_power" => {
             if in_range(v, -45.0, -0.1) { return Some(v); }
-            // Non-Huawei (ZTE/FH/Nokia/XPON, cara TR069-RUST): nilai
+            // Semua merek (rumus universal AliJaya/TR069-RUST): nilai
             // positif bulat = SFF-8472 satuan 0,1 uW, dBm=10log10(v)-40.
-            // 36..45 -> -24,4..-23,5 (bukan -36..-45 salah skala).
-            if profile != "huawei" && v >= 1.0 && v <= 2000.0 && v.fract() == 0.0 {
+            // Bukti Imam: mentah 27 tampil ACS -27 (besaran) padahal
+            // OLT -25,6864 = 10log10(27)-40; 25 -> -26,0206 dan
+            // 30 -> -25,2288 persis nilai OLT. Huawei tidak dikecualikan.
+            if v >= 1.0 && v <= 2000.0 && v.fract() == 0.0 {
                 let dbm = 10.0 * v.log10() - 40.0;
-                if in_range(dbm, -40.0, -8.0) { return Some((dbm*10.0).round()/10.0); }
+                if in_range(dbm, -40.0, -8.0) { return Some((dbm*100.0).round()/100.0); }
             }
             if in_range(v, 0.0, 45.0) && v != 0.0 { return Some(-v); }
             let c = v / 100.0;
@@ -2818,9 +2995,9 @@ pub fn sanitize_optical(col: &str, v: Option<f64>) -> Option<f64> {
 /// tanda; pulihkan ke dBm SFF sampai summon berikutnya menimpa.
 pub fn sanitize_rx_profile(v: Option<f64>, profile: &str) -> Option<f64> {
     let x = v?;
-    if profile != "huawei" && (-45.0..=-33.0).contains(&x) {
+    if (-45.0..=-33.0).contains(&x) {
         let dbm = 10.0 * (-x).log10() - 40.0;
-        return Some((dbm*10.0).round()/10.0);
+        return Some((dbm*100.0).round()/100.0);
     }
     sanitize_optical("rx_power", v)
 }
@@ -2906,11 +3083,16 @@ mod tests {
     fn normalisasi_optik_nilai_live() {
         // Bukti live: RX positif 36/83/57/27/93, TX 17480, suhu 12727.
         // Non-Huawei SFF 0,1uW: 36->-24,4 45->-23,5 (bukan -36/-45).
-        assert_eq!(normalize_optical("rx_power", "36"), Some(-24.4));
-        assert_eq!(normalize_optical("rx_power", "45"), Some(-23.5));
-        assert_eq!(normalize_optical_profile("rx_power", "36", "huawei"), Some(-36.0));
-        assert_eq!(sanitize_rx_profile(Some(-36.0), "zte"), Some(-24.4));
-        assert_eq!(sanitize_rx_profile(Some(-36.0), "huawei"), Some(-36.0));
+        assert_eq!(normalize_optical("rx_power", "36"), Some(-24.44));
+        assert_eq!(normalize_optical("rx_power", "45"), Some(-23.47));
+        assert_eq!(normalize_optical_profile("rx_power", "36", "huawei"), Some(-24.44));
+        // Contoh Imam: mentah 27/25/30 = OLT -25,6864/-26,0206/-25,2288,
+        // bukan mentok -27 besaran.
+        assert_eq!(normalize_optical_profile("rx_power", "27", "huawei"), Some(-25.69));
+        assert_eq!(normalize_optical_profile("rx_power", "25", "huawei"), Some(-26.02));
+        assert_eq!(normalize_optical_profile("rx_power", "30", "huawei"), Some(-25.23));
+        assert_eq!(sanitize_rx_profile(Some(-36.0), "zte"), Some(-24.44));
+        assert_eq!(sanitize_rx_profile(Some(-36.0), "huawei"), Some(-24.44));
         assert_eq!(normalize_optical("rx_power", "-23.5"), Some(-23.5));
         assert_eq!(normalize_optical("rx_power", "-2350"), Some(-23.5));
         assert_eq!(normalize_optical("tx_power", "17480"), Some(1.748));
@@ -2920,6 +3102,20 @@ mod tests {
         assert_eq!(normalize_optical("temperature", "415"), Some(41.5));
         assert_eq!(normalize_optical("temperature", "95"), None);
         assert_eq!(normalize_optical("temperature", "0"), None);
+        // Skala per jalur vendor (kamus AliJaya): mentah besar tidak
+        // lagi ditolak, 7500 = -25,0 asli (bukan 27 salah skala).
+        assert_eq!(normalize_optical_path("rx_power", "7500", "zte",
+            "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower"),
+            Some(-25.0));
+        assert_eq!(normalize_optical_path("rx_power", "7500", "ciot-xpon",
+            "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower"),
+            Some(-25.0));
+        assert_eq!(normalize_optical_path("rx_power", "-25000", "ciot-xpon",
+            "InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower"),
+            Some(-25.0));
+        assert_eq!(normalize_optical_path("rx_power", "-250000", "ciot-xpon",
+            "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower"),
+            Some(-25.0));
     }
 
     #[test]

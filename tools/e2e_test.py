@@ -471,6 +471,28 @@ def main():
         status, found = nbi("GET", "/devices?query=" + urllib.parse.quote(
             json.dumps({"_deviceId._SerialNumber": "ZTESIM00001"})))
         check("NBI query serial ketemu 1", status == 200 and len(found) == 1)
+        # Persis projection + cara baca portal Billing
+        # (customerDeviceService: Hosts.Host, Active harus 'true').
+        proj = ("_id,_tags,_lastInform,DeviceID.SerialNumber,VirtualParameters,"
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations,"
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations,"
+                "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries,"
+                "Device.WiFi.AccessPoint.1.AssociatedDeviceNumberOfEntries,"
+                "Device.Hosts.HostNumberOfEntries,"
+                "InternetGatewayDevice.LANDevice.1.Hosts.Host,Device.Hosts.Host")
+        status, rows = nbi("GET", "/devices?limit=500&projection=" +
+                           urllib.parse.quote(proj))
+        row = next((d for d in rows if d.get("_id") == SERIAL), {}) \
+            if isinstance(rows, list) else {}
+        hosts = (row.get("InternetGatewayDevice", {}).get("LANDevice", {})
+                 .get("1", {}).get("Hosts", {}).get("Host", {}))
+        aktif = [e for k, e in hosts.items() if k.isdigit()
+                 and e.get("Active", {}).get("_value") == "true"
+                 and e.get("MACAddress", {}).get("_value")]
+        check("NBI portal Billing: Hosts.Host aktif terbaca (bukan kosong)",
+              status == 200 and len(aktif) == 3
+              and all(e.get("HostName") is not None for e in aktif),
+              f"(status {status}, hosts={hosts})")
         status, _ = nbi("GET", "/devices", auth=False)
         check("NBI tanpa auth ditolak 401", status == 401)
         status, resp = nbi("POST", f"/devices/{SERIAL}/tasks?connection_request",

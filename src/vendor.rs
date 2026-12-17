@@ -505,13 +505,15 @@ impl Profile {
         let has = |name: &str| seg.contains(&name);
 
         // --- Optik (redaman/RXPower + temp/gettemp kamus) ---
-        if last == "RXPower" || last == "RxPower" || last == "RXOpticalPower"
-            || last == "RxOpticalPower" || last == "OpticalRXPower"
+        if last.ends_with("RXPower") || last.ends_with("RxPower")
+            || last == "RXOpticalPower" || last == "RxOpticalPower"
+            || last == "OpticalRXPower" || last == "OpticalSignalLevel"
+            || last == "ReceivePower" || last == "ReceivedPower"
             || (last == "OpticalPower" && has("WANCommonInterfaceConfig"))
         {
             return Some("rx_power");
         }
-        if last == "TXPower" || last == "TxPower" || last == "TXOpticalPower"
+        if last.ends_with("TXPower") || last.ends_with("TxPower") || last == "TXOpticalPower"
             || last == "TxOpticalPower" || last == "OpticalTXPower" {
             return Some("tx_power");
         }
@@ -541,7 +543,9 @@ impl Profile {
             return Some("access_type");
         }
         // --- PPPoE / WAN (pppUsername/pppoeUsername/pppoeUsername2 -> satu) ---
-        if last == "Username" && (has("WANPPPConnection") || (has("PPP") && has("Interface"))) {
+        if matches!(last, "Username" | "UserName")
+            && (has("WANPPPConnection") || has("WANConnectionDevice")
+                || (has("PPP") && has("Interface"))) {
             return Some("pppoe_username");
         }
         if last == "ConnectionStatus" && has("WANPPPConnection") {

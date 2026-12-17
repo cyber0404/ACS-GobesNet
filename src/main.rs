@@ -1464,9 +1464,10 @@ fn nbi_device(state: &State, serial: &str) -> Option<Value> {
 /// modem (device_detail N+1) -> timeout 524 di Cloudflare/Billing.
 fn nbi_device_proj(state: &State, serial: &str, projection: &[String]) -> Option<Value> {
     let d = state.db.list_devices(serial).into_iter().find(|d| d["serial"]==serial)?;
-    nbi_device_row(state, serial, &d, projection, true)
+    nbi_device_row(state, serial, &d, projection, true, None)
 }
-fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String], detail: bool) -> Option<Value> {
+fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String], detail: bool,
+                  connected_batch: Option<&Vec<Value>>) -> Option<Value> {
     let ts = iso_time(d["last_inform"].as_i64().unwrap_or(0));
     let mut dev = json!({});
     let enabled_idx: Vec<i64> = ["ssids", "ssids_other"].iter()
@@ -1474,9 +1475,16 @@ fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String],
         .filter_map(|x| x["wlan_index"].as_i64()).collect();
     // Parameter mentah hanya bila tanpa projection, atau projection
     // meminta jalur di luar sintesis ringkas di bawah.
+    // Akar yang seluruhnya disintesis di bawah (termasuk Hosts.Host /
+    // Device.Hosts.Host yang Billing minta di projection daftar):
+    // jangan muat parameter mentah per modem untuk akar ini, itu
+    // N+1 226 modem dan penyebab daftar Billing lambat/timeout.
     let synth_roots = ["VirtualParameters", "InternetGatewayDevice.DeviceInfo",
         "InternetGatewayDevice.WANDevice.1.WANConnectionDevice",
-        "InternetGatewayDevice.LANDevice.1.WLANConfiguration"];
+        "InternetGatewayDevice.LANDevice.1.WLANConfiguration",
+        "InternetGatewayDevice.LANDevice.1.Hosts",
+        "Device.Hosts", "Device.WiFi", "Device.DeviceInfo",
+        "Device.PPP.Interface", "DeviceID"];
     // Adopsi NBI TR069-RUST src/nbi/mod.rs: daftar ringkas dari kolom
     // + VirtualParameters; parameter mentah hanya bila projection
     // eksplisit memintanya. Tanpa ini /devices?limit=226 membangun
@@ -1512,6 +1520,13 @@ fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String],
         ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username".into(), s("pppoe_username")),
         ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress".into(), s("wan_ip")),
         ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus".into(), s("pppoe_status")),
+        ("Device.DeviceInfo.SerialNumber".into(), serial.into()),
+        ("Device.DeviceInfo.Manufacturer".into(), s("manufacturer")),
+        ("Device.DeviceInfo.ModelName".into(), s("product_class")),
+        ("Device.DeviceInfo.SoftwareVersion".into(), s("firmware")),
+        ("Device.PPP.Interface.1.Username".into(), s("pppoe_username")),
+        ("Device.PPP.Interface.1.ExternalIPAddress".into(), s("wan_ip")),
+        ("Device.WiFi.SSID.1.SSID".into(), s("ssid_24")),
     ];
     if let Some(rx) = d["rx_power"].as_f64() {
         synth.push(("VirtualParameters.redaman".into(), rx.to_string()));
@@ -1542,32 +1557,72 @@ fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String],
     // per SSID + Hosts, bukan hanya jumlah activedevices. Hanya detail
     // satu modem / projection eksplisit agar /devices?limit=226 ringan.
     let want_connected = detail || projection.iter().any(|p|
-        p.contains("AssociatedDevice") || p.contains("Hosts"));
+        p.contains("AssociatedDevice") || p.contains("Hosts")
+        || p.contains("WLANConfiguration"));
+    // Daun device terhubung dipaksa tampil walau kosong (format
+    // GenieACS: daun ada dengan _value kosong), terpisah dari synth
+    // yang menyaring nilai kosong.
+    let mut connected_synth: Vec<(String, String)> = Vec::new();
     if want_connected {
+        let owned;
+        let rows: &Vec<Value> = match connected_batch {
+            Some(v) => v,
+            None => { owned = state.db.connected_devices_for(serial); &owned }
+        };
+        let now = crate::db::now_unix();
         let mut per_ssid: std::collections::HashMap<i64, i64> = Default::default();
-        for (n, c) in state.db.connected_devices_for(serial).iter().enumerate() {
+        for (n, c) in rows.iter().enumerate() {
             let idx = c["ssid_index"].as_i64().filter(|i| (1..=16).contains(i)).unwrap_or(1);
             let j = { let e = per_ssid.entry(idx).or_insert(0); *e += 1; *e };
-            let base = format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.{}", idx, j);
             let mac = c["mac"].as_str().unwrap_or("");
-            synth.push((format!("{}.MACAddress", base), mac.into()));
-            synth.push((format!("{}.AssociatedDeviceMACAddress", base), mac.into()));
-            synth.push((format!("{}.IPAddress", base), c["ip"].as_str().unwrap_or("").into()));
-            synth.push((format!("{}.AssociatedDeviceIPAddress", base), c["ip"].as_str().unwrap_or("").into()));
-            synth.push((format!("{}.HostName", base), c["hostname"].as_str().unwrap_or("").into()));
-            synth.push((format!("{}.AssociatedDeviceHostname", base), c["hostname"].as_str().unwrap_or("").into()));
-            synth.push((format!("{}.SignalStrength", base), c["signal"].as_str().unwrap_or("").into()));
+            let ip = c["ip"].as_str().unwrap_or("");
+            let hostname = c["hostname"].as_str().unwrap_or("");
+            let iface = c["interface"].as_str().filter(|x| !x.is_empty())
+                .unwrap_or("802.11");
+            // Billing portal hanya menampilkan host Active='true'
+            // (bukan '1'): nilai '1' membuat 3 user terbaca jumlahnya
+            // tetapi daftar kosong "tidak ada perangkat aktif".
+            let active = if c["updated_at"].as_i64().unwrap_or(0) >= now - 86400 {
+                "true" } else { "false" };
+            let base = format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.{}", idx, j);
+            for (leaf, val) in [("MACAddress", mac), ("AssociatedDeviceMACAddress", mac),
+                                ("IPAddress", ip), ("AssociatedDeviceIPAddress", ip),
+                                ("HostName", hostname),
+                                ("AssociatedDeviceHostname", hostname),
+                                ("SignalStrength", c["signal"].as_str().unwrap_or(""))] {
+                connected_synth.push((format!("{}.{}", base, leaf), val.into()));
+            }
+            // TR-181 mirror untuk Billing/aplikasi yang membaca
+            // Device.WiFi.AccessPoint.*.AssociatedDevice.*.
+            let ap = format!("Device.WiFi.AccessPoint.{}.AssociatedDevice.{}", idx, j);
+            for (leaf, val) in [("MACAddress", mac), ("IPAddress", ip),
+                                ("HostName", hostname), ("Active", active)] {
+                connected_synth.push((format!("{}.{}", ap, leaf), val.into()));
+            }
+            // Jalur yang benar-benar dibaca portal Billing:
+            // IGD.LANDevice.1.Hosts.Host.{n}.* (+ mirror TR-181
+            // Device.Hosts.Host dengan PhysAddress).
             let host = format!("InternetGatewayDevice.LANDevice.1.Hosts.Host.{}", n + 1);
-            synth.push((format!("{}.MACAddress", host), mac.into()));
-            synth.push((format!("{}.IPAddress", host), c["ip"].as_str().unwrap_or("").into()));
-            synth.push((format!("{}.HostName", host), c["hostname"].as_str().unwrap_or("").into()));
-            synth.push((format!("{}.Active", host), "1".into()));
+            for (leaf, val) in [("MACAddress", mac), ("IPAddress", ip),
+                                ("HostName", hostname),
+                                ("InterfaceType", iface), ("Active", active)] {
+                connected_synth.push((format!("{}.{}", host, leaf), val.into()));
+            }
+            let dhost = format!("Device.Hosts.Host.{}", n + 1);
+            for (leaf, val) in [("PhysAddress", mac), ("MACAddress", mac),
+                                ("IPAddress", ip), ("HostName", hostname),
+                                ("InterfaceType", iface), ("Active", active)] {
+                connected_synth.push((format!("{}.{}", dhost, leaf), val.into()));
+            }
         }
     }
     for (path, value) in synth {
         if !value.is_empty() {
             inflate_param(&mut dev, &path, &value, &ts);
         }
+    }
+    for (path, value) in connected_synth {
+        inflate_param(&mut dev, &path, &value, &ts);
     }
     let tag = s("tag");
     let mut tags: Vec<Value> = tag.split(',')
@@ -1822,13 +1877,19 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
         let wanted: std::collections::HashSet<String> = serials.iter().cloned().collect();
         let rows: Vec<Value> = state.db.list_devices("").into_iter()
             .filter(|d| wanted.contains(d["serial"].as_str().unwrap_or(""))).collect();
+        // Batch device terhubung satu query untuk semua modem
+        // (projection Billing selalu meminta Hosts.Host).
+        let connected_all = state.db.connected_devices_all();
+        let empty_conn: Vec<Value> = Vec::new();
+        let conn_of = |d: &Value| connected_all
+            .get(d["serial"].as_str().unwrap_or("")).unwrap_or(&empty_conn);
         let devices: Vec<Value> = if simple {
             rows.iter().skip(skip).take(limit)
-                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection, serials_total == 1))
+                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection, serials_total == 1, Some(conn_of(d))))
                 .collect()
         } else {
             rows.iter()
-                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection, serials_total == 1))
+                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection, serials_total == 1, Some(conn_of(d))))
                 .filter(|d| nbi_matches(d, &query))
                 .skip(skip).take(limit).collect()
         };
