@@ -280,8 +280,11 @@ def main():
                 rid="sim-get",
                 body=f"<cwmp:GetParameterValuesResponse><ParameterList>{structs}</ParameterList></cwmp:GetParameterValuesResponse>",
             )
-            handled.append(f"GetParameterValues({len(names)} parameter)")
+            handled.append(f"GetParameterValues({','.join(names)})")
             status, data, _ = post(conn, path, reply, cookie)
+            if os.environ.get("SIM_BREAK_AFTER_WAN") == "1" and any("WANDevice.1." == n.split("WANDevice.1.")[-1] or n.endswith("WANDevice.1.") for n in names):
+                print("Sesi diputus sesudah WAN (simulasi Huawei).")
+                break
             continue
         if "SetParameterValues" in data and "SetParameterValuesResponse" not in data:
             pairs = re.findall(r"<Name>([^<]+)</Name><Value[^>]*>([^<]*)</Value>", data)

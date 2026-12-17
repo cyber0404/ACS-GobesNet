@@ -864,10 +864,18 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
     let xml = match kind.as_str() {
         "summon" | "get" => {
             let paths: Vec<String> = match payload.get("paths").and_then(|v| v.as_array()) {
-                Some(arr) if !arr.is_empty() => arr
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect(),
+                Some(arr) if !arr.is_empty() => {
+                    // Resume sesi putus (Huawei sesudah WAN/RX): payload
+                    // sent berisi paths=modul berjalan + remaining=modul
+                    // sisa. Gabung lagi, JANGAN timpa remaining dengan
+                    // sisa chunk saja (akar PPPoE/SSID/device kosong).
+                    let mut all: Vec<String> = arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                    for x in payload_paths(&payload, "remaining") {
+                        if !all.contains(&x) { all.push(x); }
+                    }
+                    all
+                }
                 _ => {
                     // Tugas summon lama (pending 81 di STB Imam) tanpa daftar
                     // jalur: pecah jadi kelompok anti-fault, lalu kirim

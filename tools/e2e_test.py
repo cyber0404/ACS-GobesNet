@@ -67,10 +67,11 @@ def api(method, path, body=None, token=TOKEN):
         return e.code, json.loads(e.read() or b"null")
 
 
-def simulator():
+def simulator(serial=SERIAL, extra_env=None):
+    env = dict(os.environ); env.update(extra_env or {})
     out = subprocess.run(
-        [sys.executable, os.path.join(APP_DIR, "tools/simulator.py"), CWMP, SERIAL],
-        capture_output=True, text=True, timeout=30,
+        [sys.executable, os.path.join(APP_DIR, "tools/simulator.py"), CWMP, serial],
+        capture_output=True, text=True, timeout=30, env=env,
     )
     print("   simulator:", " | ".join(out.stdout.strip().splitlines()))
     if out.returncode != 0:
@@ -193,11 +194,27 @@ def main():
                   len(auto) >= 1 and all(t["status"] == "done" for t in auto),
                   f"({len(auto)} tugas acs-auto)")
 
+        # Huawei sesi putus sesudah WAN/RX: inform berikutnya wajib
+        # melanjutkan WLAN/Hosts, bukan berhenti di RX saja.
+        out = simulator("HGBREAK001", {"SIM_BREAK_AFTER_WAN": "1"})
+        check("simulasi Huawei putus sesudah WAN", "Sesi diputus sesudah WAN" in out)
+        out = simulator("HGBREAK001")
+        status, hg = api("GET", "/api/devices/HGBREAK001")
+        check("resume semua modul sesudah putus WAN (RX+PPPoE+SSID+device)",
+              status == 200 and hg.get("rx_power") == -23.5
+              and hg.get("pppoe_username") == "pelanggan01"
+              and len(hg.get("ssids", [])) == 4
+              and len(hg.get("connected_devices", [])) >= 2,
+              f"(dapat rx={hg.get('rx_power')} pppoe={hg.get('pppoe_username')} ssids={hg.get('ssids')} conn={len(hg.get('connected_devices', []))})")
+        check("toast summon terlihat + sesi retry restart di panel",
+              "z-index:200" in panel and "top:18px" in panel
+              and "Restart service/update" in panel)
+
         # Fitur panel/API tambahan (filter di panel, data dari API ini)
         status, found = api("GET", "/api/devices?q=GobesNet-Voucher")
-        check("cari SSID voucher ketemu", status == 200 and len(found) == 1)
+        check("cari SSID voucher ketemu", status == 200 and len(found) >= 1)
         status, found = api("GET", "/api/devices?q=AA:BB:CC:DD:EE:03")
-        check("cari MAC device terhubung ketemu", status == 200 and len(found) == 1)
+        check("cari MAC device terhubung ketemu", status == 200 and len(found) >= 1)
         status, _ = api("PATCH", f"/api/devices/{SERIAL}",
                         {"name": "Pelanggan Uji", "tag": "RT015",
                          "billing_customer_id": "BILL-001"})
@@ -333,13 +350,13 @@ def main():
             "current": "awal-uji-123", "new": "viewer-uji-456"}, cookie=view_cookie)
         _, _, view_cookie, _ = login("viewer1", "viewer-uji-456")
         status, devices, _ = session_api("GET", "/api/devices", cookie=view_cookie)
-        check("viewer boleh melihat daftar", status == 200 and len(devices) == 1)
+        check("viewer boleh melihat daftar", status == 200 and len(devices) == 2)
         status, _, _ = session_api("POST", f"/api/devices/{SERIAL}/tasks",
                                    {"kind": "reboot"}, cookie=view_cookie)
         check("viewer ditolak reboot 403", status == 403)
         # Token Billing: API jalan, menu manusia ditolak
         status, devices = api("GET", "/api/devices")
-        check("token Billing tetap bisa API modem", status == 200 and len(devices) == 1)
+        check("token Billing tetap bisa API modem", status == 200 and len(devices) == 2)
         status, _ = api("GET", "/api/users")
         check("token Billing ditolak menu Pengguna 403", status == 403)
         # Rate limit: 5x gagal lalu terkunci
@@ -414,9 +431,9 @@ def main():
         check("riwayat inform per serial tercatat",
               len(xp_detail.get("inform_history",[])) >= 1)
         status, dash = api("GET", "/api/dashboard?q=HG8145V5")
-        check("search Enter tidak bocor dashboard: stats/all tetap 4, monitoring terfilter",
-              status == 200 and dash["stats"]["total"] == len(dash["all_devices"]) == 4
-              and len(dash["devices"]) == 1
+        check("search Enter tidak bocor dashboard: stats/all tetap 5, monitoring terfilter",
+              status == 200 and dash["stats"]["total"] == len(dash["all_devices"]) == 5
+              and len(dash["devices"]) == 2
               and dash["stats"]["online"] == sum(1 for d in dash["all_devices"] if d["online"])
               and dash["stats"]["offline"] == dash["stats"]["total"] - dash["stats"]["online"])
         # NBI seperti Billing: Basic Auth password = token API
@@ -435,7 +452,7 @@ def main():
                 return e.code, json.loads(e.read() or b"null")
         status, nbi_devices = nbi("GET", "/devices")
         check("NBI GET /devices jumlah cocok database (bukan nol)",
-              status == 200 and len(nbi_devices) == 4,
+              status == 200 and len(nbi_devices) == 5,
               f"(HTTP {status}, {len(nbi_devices) if isinstance(nbi_devices, list) else nbi_devices})")
         hw = next((d for d in nbi_devices if d.get("_id") == SERIAL), {})
         check("NBI format GenieACS: _deviceId/_lastInform/redaman/PPPoE/SSID",
@@ -462,7 +479,7 @@ def main():
         check("tugas NBI dieksekusi modem (Get + Reboot)",
               "GetParameterValues" in out and "Reboot" in out)
         status, stats = api("GET", "/api/stats")
-        check("stats total 4 sesudah ZTE/AZV/XP80 masuk", stats.get("total") == 4)
+        check("stats total 5 sesudah HG-break/ZTE/AZV/XP80 masuk", stats.get("total") == 5)
         panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
         check("panel lebar penuh 1600px/96vw",
               "max-width:min(1600px,96vw)" in panel)

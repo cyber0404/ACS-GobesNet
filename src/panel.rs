@@ -119,7 +119,7 @@ footer em,.created-by em{font-style:italic}
 .confirm-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
 td button{white-space:nowrap;margin:2px 0}
 .menu-btn{display:none}
-.toast{position:fixed;right:18px;bottom:18px;z-index:80;background:var(--card);color:var(--text);border:1px solid var(--accent);border-radius:12px;padding:12px 16px;box-shadow:0 14px 40px rgba(0,0,0,.4);display:none;max-width:min(440px,92vw)}
+.toast{position:fixed;left:50%;transform:translateX(-50%);top:18px;z-index:200;font-weight:700;font-size:15px;text-align:center;background:var(--card);color:var(--text);border:1px solid var(--accent);border-radius:12px;padding:12px 16px;box-shadow:0 14px 40px rgba(0,0,0,.4);display:none;max-width:min(440px,92vw)}
 .toast.show{display:block}
 input[type=password]{-webkit-text-security:disc}
 .map-svg{width:100%;height:min(62vh,560px);background:linear-gradient(rgba(18,181,229,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(18,181,229,.05) 1px,transparent 1px),var(--bg);background-size:36px 36px;border:1px solid var(--line);border-radius:14px}
@@ -467,13 +467,22 @@ document.getElementById('changeForm').addEventListener('submit', async ev => {
 });
 // Permintaan API ber-sesi; 401 -> layar login sekali (single-flight),
 // 403 -> pesan peran, tidak loop login.
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function fetchWithAuth(path, opts){
   opts = opts || {};
   await ensureLogin();
   const send = () => fetch(path, Object.assign({}, opts, {
     headers: Object.assign({'Content-Type':'application/json'}, opts.headers||{})
   }));
-  let r = await send();
+  let r;
+  try{ r = await send(); }
+  catch(e){ await sleep(2000); r = await send(); }
+  if(r.status === 502 || r.status === 503){ await sleep(2000); r = await send(); }
+  if(r.status === 401){
+    // Restart service/update: sesi DB tetap ada, coba sekali lagi
+    // sebelum melempar ke login.
+    await sleep(2000); r = await send();
+  }
   if(r.status === 401){
     me = null; applyRole();
     await ensureLogin('Sesi berakhir. Masuk lagi untuk melanjutkan.');
@@ -498,7 +507,7 @@ async function api(path, opts){
 let toastTimer=null;
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;
  el.classList.add('show');clearTimeout(toastTimer);
- toastTimer=setTimeout(()=>el.classList.remove('show'),4500);}
+ toastTimer=setTimeout(()=>el.classList.remove('show'),8000);}
 const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let confirmResolve=null;
 function askConfirm(text,opts){opts=opts||{};
@@ -1184,10 +1193,14 @@ document.getElementById('logout').addEventListener('click', async () => {
   showLogin('Sudah keluar. Masuk lagi untuk melanjutkan.');
 });
 (async () => {
-  try{
-    const r = await fetch('/api/me');
-    if(r.ok){ me = await r.json(); applyRole(); }
-  }catch(e){}
+  for(let i=0;i<8 && !me;i++){
+    try{
+      const r = await fetch('/api/me');
+      if(r.ok){ me = await r.json(); applyRole(); break; }
+      if(r.status === 401) break;
+    }catch(e){}
+    await sleep(2000);
+  }
   if(!me) ensureLogin();
   else if(me.must_change) showChange();
   else { hideLogin(); setPanelVisible(true); }

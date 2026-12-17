@@ -436,13 +436,16 @@ impl Profile {
             // PPPoE semua WANConnectionDevice ikut), bukan modul sempit
             // daun vendor yang di Huawei fault/pending.
             return vec![
+                // Modul penting dulu: WAN (RX+PPPoE), WLAN (SSID+device),
+                // Hosts. Management/UserInterface terakhir agar sesi
+                // pendek Huawei tidak habis sebelum data utama terbaca.
                 ("deviceinfo", vec!["InternetGatewayDevice.DeviceInfo.".into()]),
-                ("management", vec!["InternetGatewayDevice.ManagementServer.".into()]),
                 ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into()]),
                 ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
+                ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
                 ("lanhost", vec!["InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.".into()]),
                 ("laneth", vec!["InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.".into()]),
-                ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
+                ("management", vec!["InternetGatewayDevice.ManagementServer.".into()]),
                 ("userinterface", vec!["InternetGatewayDevice.UserInterface.".into()]),
             ];
         }
