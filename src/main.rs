@@ -156,6 +156,7 @@ fn main() {
     });
 
     state.db.cleanup_all_duplicate_tasks();
+    let _ = state.db.prune();
     let cwmp_listener =
         TcpListener::bind(("0.0.0.0", cfg.cwmp_port)).expect("bind port CWMP");
     let api_listener =
@@ -181,6 +182,7 @@ fn main() {
         println!("Refresh data modem berkala tiap {} menit (bertahap).",
                  cfg.refresh_interval_min);
     }
+    { let st = state.clone(); std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(86400)); let _=st.db.prune(); }); }
     { let st = state.clone();
       std::thread::spawn(move || olt_poll_loop(st)); }
     let st = state.clone();
@@ -2060,22 +2062,32 @@ fn handle_api(state: &State, req: &Request) -> Response {
         }
         if req.method == "GET" {
             let (att, crit) = state.db.rx_thresholds();
+            let (a,t,h)=state.db.retention_settings();
             return Response::json(200, &json!({
-                "rx_attention_db": att, "rx_critical_db": crit}));
+                "rx_attention_db": att, "rx_critical_db": crit,
+                "audit_retention_days":a,"task_retention_days":t,"device_stale_hours":h}));
         }
         if req.method == "PATCH" {
             let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
             let att = body["rx_attention_db"].as_f64().unwrap_or(-27.0);
             let crit = body["rx_critical_db"].as_f64().unwrap_or(-28.0);
-            if state.db.set_rx_thresholds(att, crit) {
+            let (da,dt,dh)=state.db.retention_settings();
+            let a=body["audit_retention_days"].as_i64().unwrap_or(da);
+            let t=body["task_retention_days"].as_i64().unwrap_or(dt);
+            let h=body["device_stale_hours"].as_i64().unwrap_or(dh);
+            if state.db.set_rx_thresholds(att, crit) && state.db.set_retention_settings(a,t,h) {
                 state.db.audit(&actor, "rx_thresholds", "",
                                &format!("perhatian {} kritis {}", att, crit));
                 return Response::json(200, &json!({"ok": true,
-                    "rx_attention_db": att, "rx_critical_db": crit}));
+                    "rx_attention_db": att, "rx_critical_db": crit,"audit_retention_days":a,"task_retention_days":t,"device_stale_hours":h}));
             }
             return Response::json(400, &json!({
                 "error": "ambang RX harus -40..-10 dan kritis <= perhatian"}));
         }
+    }
+    if req.path == "/api/settings/prune" && req.method == "POST" {
+        if !me.is_admin() { return forbidden("pruning khusus admin"); }
+        let r=state.db.prune(); state.db.audit(&actor,"db_prune","","manual"); return Response::json(200,&r);
     }
     if req.path == "/api/odp" {
         if req.method == "GET" {
@@ -2102,7 +2114,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
     }
     if req.method == "GET" && req.path == "/api/audit" {
         if !me.is_admin() { return forbidden("log audit khusus admin"); }
-        return Response::json(200, &json!(state.db.audit_list(200)));
+        let limit=query_param(&req.query,"limit").parse().unwrap_or(200); let kind=query_param(&req.query,"kind"); let q=query_param(&req.query,"q"); return Response::json(200, &json!(state.db.audit_list_filtered(limit,if kind.is_empty(){"semua"}else{&kind},&q)));
     }
     if req.method == "GET" && req.path == "/api/dashboard" {
         // Satu snapshot: angka header dan daftar dari data yang sama,
@@ -2141,6 +2153,14 @@ fn handle_api(state: &State, req: &Request) -> Response {
             "system": system_info(),
             "olt": olt_info(),
             "failed_tasks": failed_tasks,
+            "cwmp_port": state.cfg.cwmp_port, "api_port": state.cfg.api_port,
+            "refresh_interval_min": state.cfg.refresh_interval_min,
+            "audit_retention_days": state.db.retention_settings().0,
+            "task_retention_days": state.db.retention_settings().1,
+            "device_stale_hours": state.db.retention_settings().2,
+            "audit_rows": state.db.db_counts()["audit_rows"],
+            "task_rows": state.db.db_counts()["task_rows"],
+            "db_size_mb": state.db.db_counts()["db_size_mb"],
             "stats": {"total": all.len(), "online": online,
                       "offline": all.len() - online, "rx_critical": rx_critical,
                       "rx_attention": rx_attention,

@@ -129,6 +129,8 @@ impl Db {
                 detail TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL DEFAULT 0
              );
+             CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
+             CREATE INDEX IF NOT EXISTS idx_tasks_status_finished ON tasks(status,finished_at);
              CREATE TABLE IF NOT EXISTS wifi_associations (
                 serial TEXT NOT NULL,
                 wlan_index INTEGER NOT NULL,
@@ -1032,10 +1034,15 @@ impl Db {
             dev["rx_power"] = json!(sanitize_optical("rx_power", dev["rx_power"].as_f64()));
             dev["tx_power"] = json!(sanitize_optical("tx_power", dev["tx_power"].as_f64()));
             dev["temperature"] = json!(sanitize_optical("temperature", dev["temperature"].as_f64()));
+            let stale_hours:i64=conn.query_row("SELECT value FROM settings WHERE key='device_stale_hours'",[],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(24).clamp(1,720); let stale_before = now_unix() - stale_hours*3600;
             let connected: i64 = conn.query_row(
-                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!=''",
-                params![serial], |r| r.get(0)).unwrap_or(0);
+                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!='' AND updated_at>=?2",
+                params![serial, stale_before], |r| r.get(0)).unwrap_or(0);
+            let stale_connected: i64 = conn.query_row(
+                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!='' AND updated_at<?2",
+                params![serial, stale_before], |r| r.get(0)).unwrap_or(0);
             dev["connected_total"] = json!(connected);
+            dev["connected_stale_total"] = json!(stale_connected);
             if dev["wifi_clients_total"].as_i64().unwrap_or(0)==0 && connected>0 {
                 dev["wifi_clients_total"] = json!(connected);
             }
@@ -1148,7 +1155,9 @@ impl Db {
             }
         }
         // Sebut nama + label SSID asal tiap device terhubung.
+        let stale_hours:i64=conn.query_row("SELECT value FROM settings WHERE key='device_stale_hours'",[],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(24).clamp(1,720); let stale_before = now_unix() - stale_hours*3600;
         for c in conn_out.iter_mut() {
+            c["stale"] = json!(c["updated_at"].as_i64().unwrap_or(0) < stale_before);
             if let Some(idx) = c["ssid_index"].as_i64() {
                 let all_ssids: Vec<Value> = ssids.iter().cloned()
                     .chain(ssids_other_for(&conn, serial)).collect();
@@ -1309,6 +1318,45 @@ impl Db {
         out
     }
 
+    pub fn audit_list_filtered(&self, limit: i64, kind: &str, q: &str) -> Vec<Value> {
+        let conn = self.0.lock().unwrap(); let mut out=Vec::new();
+        let like = format!("%{}%", q.trim().to_ascii_lowercase());
+        if let Ok(mut stmt)=conn.prepare("SELECT id,actor,action,serial,detail,created_at FROM audit_log WHERE (?2='semua' OR (?2='fault' AND action LIKE '%fault%') OR (?2='tanpa_fault' AND action NOT LIKE '%fault%')) AND (?3='%%' OR lower(actor||' '||action||' '||serial||' '||detail) LIKE ?3) ORDER BY id DESC LIMIT ?1") {
+            if let Ok(rows)=stmt.query_map(params![limit.clamp(1,500),kind,like],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"actor":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,"serial":r.get::<_,String>(3)?,"detail":r.get::<_,String>(4)?,"created_at":r.get::<_,i64>(5)?}))) { out=rows.flatten().collect(); }
+        } out
+    }
+    fn setting_i64(&self, conn:&Connection, key:&str, def:i64, lo:i64, hi:i64)->i64 {
+        conn.query_row("SELECT value FROM settings WHERE key=?1",params![key],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(def).clamp(lo,hi)
+    }
+    pub fn retention_settings(&self)->(i64,i64,i64){let c=self.0.lock().unwrap();(self.setting_i64(&c,"audit_retention_days",90,7,365),self.setting_i64(&c,"task_retention_days",30,3,365),self.setting_i64(&c,"device_stale_hours",24,1,720))}
+    pub fn device_stale_hours(&self)->i64{self.retention_settings().2}
+    pub fn set_retention_settings(&self,a:i64,t:i64,h:i64)->bool{
+        if !(7..=365).contains(&a)||!(3..=365).contains(&t)||!(1..=720).contains(&h){return false;}
+        let c=self.0.lock().unwrap();
+        for(k,v) in [("audit_retention_days",a),("task_retention_days",t),("device_stale_hours",h)]{
+            if c.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![k,v.to_string()]).is_err(){return false;}
+        } true
+    }
+    pub fn db_counts(&self)->Value{let c=self.0.lock().unwrap();
+        let count=|t:&str|c.query_row(&format!("SELECT COUNT(*) FROM {}",t),[],|r|r.get::<_,i64>(0)).unwrap_or(0);
+        let pages:i64=c.query_row("PRAGMA page_count",[],|r|r.get(0)).unwrap_or(0);
+        let size:i64=c.query_row("PRAGMA page_size",[],|r|r.get(0)).unwrap_or(0);
+        json!({"audit_rows":count("audit_log"),"task_rows":count("tasks"),"db_size_mb":((pages*size) as f64/1048576.0*10.0).round()/10.0})}
+    pub fn prune(&self)->Value{
+        let (audit_days,task_days,stale_hours)=self.retention_settings();
+        let now=now_unix(); let c=self.0.lock().unwrap(); let mut deleted=json!({});
+        let mut run=|name:&str,sql:&str,arg:i64|{deleted[name]=json!(c.execute(sql,params![arg]).unwrap_or(0));};
+        run("audit","DELETE FROM audit_log WHERE created_at<?1",now-audit_days*86400);
+        run("audit_cap","DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 20000)",0);
+        run("tasks","DELETE FROM tasks WHERE status IN ('done','failed') AND COALESCE(finished_at,created_at)<?1",now-task_days*86400);
+        run("tasks_cap","DELETE FROM tasks WHERE status IN ('done','failed') AND id NOT IN (SELECT id FROM tasks WHERE status IN ('done','failed') ORDER BY id DESC LIMIT 10000)",0);
+        run("inform_log","DELETE FROM inform_log WHERE created_at<?1",now-30*86400);
+        run("rx_history","DELETE FROM rx_history WHERE created_at<?1",now-30*86400);
+        run("connected_stale","DELETE FROM connected_devices WHERE updated_at<?1",now-(stale_hours.max(24)*7)*3600);
+        run("sessions","DELETE FROM sessions WHERE last_seen<?1",now-30*86400);
+        let _=c.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
+        json!({"ok":true,"deleted":deleted})
+    }
     pub fn rx_thresholds(&self) -> (f64, f64) {
         let conn = self.0.lock().unwrap();
         let get = |k: &str, d: f64| conn.query_row(
@@ -2367,9 +2415,11 @@ pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
             None
         }
         "temperature" => {
-            if in_range(v, 1.0, 90.0) { return Some(v); }
+            // Suhu modem wajar 5..85 C. Nilai langsung >85 atau skala
+            // ambigu yang hasilnya >75 ditolak, tidak ditampilkan.
+            if in_range(v, 5.0, 85.0) { return Some(v); }
             for d in [10.0, 100.0, 256.0] {
-                if in_range(v / d, 5.0, 90.0) { return Some(v / d); }
+                if v >= d * 10.0 && in_range(v / d, 5.0, 75.0) { return Some(v / d); }
             }
             None
         }
@@ -2473,6 +2523,8 @@ mod tests {
         assert_eq!(normalize_optical("temperature", "12727"), Some(12727.0/256.0)); // SFF 1/256C, rumus genieacs-multitab
         assert_eq!(normalize_optical("temperature", "41.0"), Some(41.0));
         assert_eq!(normalize_optical("temperature", "415"), Some(41.5));
+        assert_eq!(normalize_optical("temperature", "95"), None);
+        assert_eq!(normalize_optical("temperature", "0"), None);
     }
 
     #[test]
