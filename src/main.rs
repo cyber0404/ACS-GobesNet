@@ -436,18 +436,42 @@ fn serial_from_request(state: &State, req: &Request) -> Option<String> {
 /// "Invalid parameter name:InternetGatewayDevice...MACAddress".
 fn fault_param_name(string: &str, requested: &[String]) -> Option<String> {
     for path in requested {
-        if string.contains(path.as_str()) {
-            return Some(path.clone());
-        }
+        if string.contains(path.as_str()) { return Some(path.clone()); }
     }
+    // Modem sering menyebut jalur varian/daun lain (RXOpticalPower,
+    // OperatingFrequency, typo X_GponInterafceConfig) yang tidak persis
+    // sama dengan yang diminta: tetap pelajari jalur itu dan buang
+    // semua jalur diminta berdaun sama / bersegmen typo sama.
     for token in string.split(|c: char| c.is_whitespace() || c == ':' || c == ',' || c == ';') {
         let t = token.trim_matches(|c| c == '"' || c == '\'' || c == '(' || c == ')');
-        if (t.starts_with("InternetGatewayDevice.") || t.starts_with("Device."))
-            && requested.iter().any(|x| x == t) {
+        if t.starts_with("InternetGatewayDevice.") || t.starts_with("Device.") {
             return Some(t.to_string());
         }
     }
+    // Fault hanya menyebut nama daun, mis. "RXOpticalPower".
+    for leaf in ["RXOpticalPower","TXOpticalPower","OperatingFrequency",
+                 "OperatingFrequencyBand","X_GponInterafceConfig"] {
+        if string.contains(leaf) { return Some(leaf.to_string()); }
+    }
     None
+}
+
+/// Jalur diminta yang harus dibuang sesudah fault menyebut `bad`.
+fn fault_drops(requested: &[String], bad: &str) -> Vec<String> {
+    // Jalur persis yang diminta: buang itu saja, varian index lain
+    // berdaun sama (WANConnectionDevice.1 vs .2) tetap dicoba.
+    if requested.iter().any(|x| x == bad) {
+        return requested.iter().filter(|x| x.as_str() != bad).cloned().collect();
+    }
+    let leaf = bad.rsplit('.').next().unwrap_or(bad);
+    requested.iter().filter(|x| {
+        x.as_str() != bad
+            && x.rsplit('.').next().unwrap_or("") != leaf
+            && !(bad.contains("X_GponInterafceConfig") && x.contains("X_GponInterafceConfig"))
+            && !(leaf == "OperatingFrequency" && x.ends_with("OperatingFrequencyBand"))
+            && !(leaf == "RXOpticalPower" && x.ends_with("RXPower"))
+            && !(leaf == "TXOpticalPower" && x.ends_with("TXPower"))
+    }).cloned().collect()
 }
 
 fn handle_cwmp(state: &State, req: &Request) -> Response {
@@ -459,7 +483,7 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
             if inform.serial.is_empty() {
                 return Response::text(400, "Inform tanpa SerialNumber");
             }
-            let profile = vendor::profile_for(&inform.product_class, &inform.manufacturer);
+            let profile = vendor::profile_for_oui(&inform.product_class, &inform.manufacturer, &inform.oui);
             // Catat Inform DULU, sebelum tugas apa pun: fault/pending
             // tidak boleh membuat modem terlihat tidak pernah inform.
             state.db.record_inform(&inform.serial, &inform.product_class,
@@ -622,8 +646,7 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                                 // Pelajari jalur ditolak (per serial + per profil/model),
                                 // buang, antrekan ulang sisanya prioritas tinggi.
                                 state.db.record_rejected_path(&serial, &key, &bad, &code, &string);
-                                let rest: Vec<String> = requested.into_iter()
-                                    .filter(|x| x != &bad).collect();
+                                let rest: Vec<String> = fault_drops(&requested, &bad);
                                 let retried = state.db.create_summon_retry(
                                     &serial, &group, &rest, &created_by);
                                 state.db.finish_task(id, "done",
@@ -1471,8 +1494,13 @@ fn olt_info() -> Value {
 }
 
 fn olt_probe() -> Value {
-    let host = std::env::var("ACS_OLT_HOST").unwrap_or_default();
-    let community = std::env::var("ACS_OLT_COMMUNITY").unwrap_or_default();
+    // Nama kanonis ACS_OLT_HOST + ACS_OLT_COMMUNITY; alias lama
+    // ACS_OLT_USER (host) / ACS_OLT_PASS (community) tetap diterima
+    // agar pesan lama tidak menyesatkan, tapi tidak dianjurkan lagi.
+    let host = std::env::var("ACS_OLT_HOST").ok().filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("ACS_OLT_USER").ok()).unwrap_or_default();
+    let community = std::env::var("ACS_OLT_COMMUNITY").ok().filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("ACS_OLT_PASS").ok()).unwrap_or_default();
     if host.is_empty() || community.is_empty() {
         return json!({"configured": false,
             "note": "OLT HSGQ belum terhubung: atur ACS_OLT_HOST dan ACS_OLT_COMMUNITY (SNMP) di env ACS."});

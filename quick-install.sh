@@ -30,10 +30,13 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCHIVE="$REPO_DIR/dist/gobesnet-acs-aarch64.tar.gz"
-ARCHIVE_SHA256="586c1a8e18129e0f805c8cb0550cf51e54d108205498029292fec24174d36514"
+ARCHIVE_SHA256="a56a396eed1d36dd398d57fb734b39cddca67e038cc8a3b81789c2fa67919841"
 DRY_RUN="${QUICK_INSTALL_DRY_RUN:-0}"
 
-log() { echo "[quick-install] $*"; }
+log() { echo "[quick-install $(date +%H:%M:%S)] $*"; }
+run_to() { local secs="$1"; shift; log "tahap: $* (timeout ${secs}s)";
+  if command -v timeout >/dev/null 2>&1; then timeout --foreground -k 5 "$secs" "$@";
+  else "$@"; fi; }
 die() { echo "[quick-install] GAGAL: $*" >&2; exit 1; }
 
 # --- Pemeriksaan dasar -------------------------------------------------------
@@ -118,7 +121,8 @@ run_installer() {
     return 0
   fi
   chmod +x "$dir/install.sh" "$dir/gobesnet-acs" || true
-  (cd "$dir" && ./install.sh)
+  log "tahap: jalankan install.sh di $dir"
+  (cd "$dir" && run_to 300 ./install.sh)
 }
 
 if [ -f "$ARCHIVE" ]; then
@@ -135,7 +139,8 @@ if [ -f "$ARCHIVE" ]; then
     log "DRY-RUN: cabang ARSIP — akan ekstrak arsip ke folder sementara lalu jalankan install.sh di dalamnya."
   else
     WORK_DIR="$(mktemp -d)"
-    tar xzf "$ARCHIVE" -C "$WORK_DIR"
+    log "tahap: ekstrak arsip ke $WORK_DIR"
+    run_to 120 tar xzf "$ARCHIVE" -C "$WORK_DIR"
     pkg_dir="$(find "$WORK_DIR" -maxdepth 2 -name install.sh -printf '%h\n' | head -1)"
     [ -n "$pkg_dir" ] || die "install.sh tidak ada di dalam arsip"
     run_installer "$pkg_dir"
@@ -147,7 +152,7 @@ elif command -v cargo >/dev/null 2>&1; then
     log "DRY-RUN: cabang BUILD SOURCE — akan menjalankan: cargo build --release"
     log "DRY-RUN: lalu salin target/release/gobesnet-acs + deploy/* ke folder sementara dan jalankan install.sh."
   else
-    (cd "$REPO_DIR" && cargo build --release)
+    run_to 1800 bash -c 'cd "$1" && cargo build --release' _ "$REPO_DIR"
     binary="$REPO_DIR/target/release/gobesnet-acs"
     [ -f "$binary" ] || die "hasil build tidak ditemukan: $binary"
     WORK_DIR="$(mktemp -d)"

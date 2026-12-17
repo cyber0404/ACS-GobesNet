@@ -18,6 +18,9 @@ if (script.includes('acs_token') || script.includes("prompt('Masukkan token")) {
 }
 
 let failures = 0;
+if (!script.includes("e.key==='Escape'") || !script.includes('MutationObserver')) {
+  console.error('GAGAL: overlay sheet tanpa Escape/tombol Tutup otomatis'); process.exit(1);
+}
 function check(name, ok, extra) {
   console.log(`  [${ok ? 'LULUS' : 'GAGAL'}] ${name}${extra ? ' ' + extra : ''}`);
   if (!ok) failures++;
@@ -54,7 +57,8 @@ function makeWorld(storedToken) {
       getElementById: el,
       querySelectorAll: () => [],
       createElement: () => el('__created' + Math.random()),
-      documentElement: { dataset: {} },
+      documentElement: { dataset: {} }, body: {},
+      addEventListener(ev, fn) { (this._l = this._l || {})[ev] = fn; },
     },
     fetch: async (url, opts) => {
       opts = opts || {};
@@ -90,7 +94,7 @@ function makeWorld(storedToken) {
         : url.startsWith('/api/stats') ? stats : [];
       return reply(200, body);
     },
-    setInterval: () => 0,
+    setInterval: () => 0, MutationObserver: class { observe() {} },
     alert: () => {}, confirm: () => true, prompt: () => { throw new Error('prompt tidak boleh dipakai untuk token'); },
     URL: { createObjectURL: () => '', revokeObjectURL: () => {} },
   };

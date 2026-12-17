@@ -61,6 +61,7 @@ pub fn optical_vendor_of(param: &str) -> Option<(&'static str, bool)> {
 #[derive(Debug, Clone, Copy)]
 pub struct Profile {
     pub name: &'static str,
+    pub display_name: &'static str,
     /// true = jalur optik utama profil ini belum terbukti di modem asli
     /// (berasal dari kamus, bukan dari uji perangkat).
     pub optical_assumption: bool,
@@ -86,139 +87,243 @@ pub struct Profile {
     pub vlan_id: &'static str,
     pub pon_mode: &'static str,
     pub connection_request_url: &'static str,
+    // Profil vendor AliJayaNet dari Imam (2026-12-17): match + semua
+    // kandidat path persis daftar Imam.
+    pub match_manufacturers: &'static [&'static str],
+    pub match_models: &'static [&'static str],
+    pub match_ouis: &'static [&'static str],
+    pub rx_paths: &'static [&'static str],
+    pub tx_paths: &'static [&'static str],
+    pub temperature_paths: &'static [&'static str],
+    pub pon_mode_paths: &'static [&'static str],
+    pub wlan_ssid_paths: &'static [&'static str],
+    pub wlan_password_paths: &'static [&'static str],
+    pub pppoe_user_paths: &'static [&'static str],
+    pub pppoe_pass_paths: &'static [&'static str],
+    pub pppoe_ip_paths: &'static [&'static str],
+    pub vlan_paths: &'static [&'static str],
+    pub active_devices_paths: &'static [&'static str],
+    pub uptime_paths: &'static [&'static str],
+    pub super_admin_user_paths: &'static [&'static str],
+    pub super_admin_pass_paths: &'static [&'static str],
 }
+pub const ALL_PROFILES: &[&Profile] = &[&ZTE,&HUAWEI,&FIBERHOME,&NOKIA,&CIOT_XPON,&GENERIC];
 
 const PPP: &str = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1";
 const WLAN1: &str = "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1";
 
-/// Huawei HG8145V5 (58 unit, terbanyak). Segmen optik ejaan typo lama
-/// "X_GponInterafceConfig" memang tercatat di kamus.
-pub const HUAWEI: Profile = Profile {
-    name: "huawei-hg8145v5",
-    optical_assumption: true,
-    uptime: "InternetGatewayDevice.DeviceInfo.UpTime",
-    firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
-    serial: "InternetGatewayDevice.DeviceInfo.X_HW_SerialNumber",
-    rx_power: "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
-    tx_power: "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
-    temperature: "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
-    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
-    pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
-    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
-    mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
-    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
-    ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
-    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
-    wifi_password_candidates: &[
-        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.X_HW_KeyPassphrase",
-        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
-        "Device.WiFi.AccessPoint.1.Security.KeyPassphrase",
-    ],
-    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
-    vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN",
-    pon_mode: "InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode",
-    connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
-};
-
-/// ZTE F670L / GM630 / G680L. Bentuk utuh segmen optik X_ZTE... terpotong
-/// di kamus (belum terbukti); jalur utama di bawah adalah tebakan lama yang
-/// dipertahankan hanya sebagai kandidat Get, pembacaan memakai pola akhiran.
 pub const ZTE: Profile = Profile {
-    name: "zte-f670l-gm630",
-    optical_assumption: true,
-    uptime: "InternetGatewayDevice.DeviceInfo.UpTime",
-    firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    name: "zte", display_name: "ZTE (F460, F477/V2, F609/V9, F660, F663NV3A/V9, F670L, F673AV9)", optical_assumption: false,
+    uptime: "InternetGatewayDevice.DeviceInfo.UpTime", firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
     serial: "InternetGatewayDevice.DeviceInfo.SerialNumber",
-    rx_power: "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower",
-    tx_power: "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower",
-    temperature: "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature",
-    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
-    pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
-    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
-    mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
-    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
-    ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
-    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
-    wifi_password_candidates: &[
-        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
-        "Device.WiFi.AccessPoint.1.Security.KeyPassphrase",
-    ],
-    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
-    vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_BROADCOM_COM_VLANID",
-    pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+    rx_power: "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower", tx_power: "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower", temperature: "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature",
+    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
+    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
+    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
+    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", wifi_password_candidates: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey"],
+    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ZTE-COM_VlanID", pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
     connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+    match_manufacturers: &["ZTE", "ZTE Corporation", "ZXHN"],
+    match_models: &["F460", "F470", "F477", "F609", "F620", "F623", "F660", "F6610", "F663", "F670", "F673", "F680", "F689", "G680"],
+    match_ouis: &["F4B5AA", "D49E04", "18132D", "4413D0", "C0FD84", "94BF80", "44FB5A", "88D274", "9C6F52", "90869B", "1C2704", "309935", "30CC21", "B4DEDF", "E8A1F8", "F4E4AD", "E4CA12", "D49E09", "80B07B", "E447B3", "086083", "D49E05", "24D3F2", "48A74E", "38E1AA"],
+    rx_paths: &["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower"],
+    tx_paths: &["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower"],
+    temperature_paths: &["InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature"],
+    pon_mode_paths: &["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.PONMode"],
+    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"],
+    wlan_password_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey"],
+    pppoe_user_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username"],
+    pppoe_pass_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Password"],
+    pppoe_ip_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.ExternalIPAddress"],
+    vlan_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ZTE-COM_VlanID", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CT-COM_VlanID", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID"],
+    active_devices_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations", "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries"],
+    uptime_paths: &["InternetGatewayDevice.DeviceInfo.UpTime"],
+    super_admin_user_paths: &["InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserName", "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Username"],
+    super_admin_pass_paths: &["InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserPassword", "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Password"],
 };
 
-/// FiberHome GM220-S (54 unit). Kamus: jalur FH EPON/GPON.
+pub const HUAWEI: Profile = Profile {
+    name: "huawei", display_name: "Huawei (HG8245H/H5, HG8546M, HS8145C5, HG8145V5/X6, EG8141A5, EG8145V5)", optical_assumption: false,
+    uptime: "InternetGatewayDevice.DeviceInfo.UpTime", firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    serial: "InternetGatewayDevice.DeviceInfo.X_HW_SerialNumber",
+    rx_power: "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower", tx_power: "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower", temperature: "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
+    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
+    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
+    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", wifi_password_candidates: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey"],
+    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN", pon_mode: "InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode",
+    connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+    match_manufacturers: &["Huawei", "Huawei Technologies"],
+    match_models: &["HG8245", "HG8546", "HG8145", "HG8346", "HG8247", "HS8145", "HS8545", "HS8546", "HN8145", "EG8141", "EG8145", "EG8041", "K562"],
+    match_ouis: &["00259E", "4846FB", "00E0FC", "286ED4", "54A51B", "04F938", "346BD3", "88E3AB", "F4E3FB", "AC853D", "70723C", "D46AA8", "E0247F", "4C5499", "00464B"],
+    rx_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.RXPower"],
+    tx_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower"],
+    temperature_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature"],
+    pon_mode_paths: &["InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode", "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType"],
+    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"],
+    wlan_password_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey"],
+    pppoe_user_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username"],
+    pppoe_pass_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Password"],
+    pppoe_ip_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.ExternalIPAddress"],
+    vlan_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.X_HW_VLAN"],
+    active_devices_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations", "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries"],
+    uptime_paths: &["InternetGatewayDevice.DeviceInfo.UpTime"],
+    super_admin_user_paths: &["InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.UserName", "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.UserName"],
+    super_admin_pass_paths: &["InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.Password", "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.Password"],
+};
+
 pub const FIBERHOME: Profile = Profile {
-    name: "fiberhome-gm220s",
-    optical_assumption: true,
-    uptime: "InternetGatewayDevice.DeviceInfo.UpTime",
-    firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    name: "fiberhome", display_name: "FiberHome (AN5506, HG6243C, HG6145D2/F, HG6821T, SR1041F)", optical_assumption: false,
+    uptime: "InternetGatewayDevice.DeviceInfo.UpTime", firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
     serial: "InternetGatewayDevice.DeviceInfo.SerialNumber",
-    rx_power: "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower",
-    tx_power: "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TXPower",
-    temperature: "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature",
-    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
-    pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
-    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
-    mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
-    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
-    ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
-    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
-    wifi_password_candidates: &[
-        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.X_CMCC_KeyPassphrase",
-        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
-        "Device.WiFi.AccessPoint.1.Security.KeyPassphrase",
-    ],
-    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
-    vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark",
-    pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+    rx_power: "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower", tx_power: "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TXPower", temperature: "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature",
+    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
+    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
+    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
+    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", wifi_password_candidates: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase"],
+    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_FH_VLAN", pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
     connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+    match_manufacturers: &["FiberHome", "FH", "Wuhan FiberHome"],
+    match_models: &["AN5506", "HG6243", "HG6143", "HG6145", "HG6245", "HG6821", "SR1041"],
+    match_ouis: &["001D0F", "0475F5", "7054F5", "C85A9F", "E067B3"],
+    rx_paths: &["InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower"],
+    tx_paths: &["InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.TXPower"],
+    temperature_paths: &["InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.TransceiverTemperature"],
+    pon_mode_paths: &["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType"],
+    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"],
+    wlan_password_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase"],
+    pppoe_user_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username"],
+    pppoe_pass_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password"],
+    pppoe_ip_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress"],
+    vlan_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_FH_VLAN", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID"],
+    active_devices_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations", "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries"],
+    uptime_paths: &["InternetGatewayDevice.DeviceInfo.UpTime"],
+    super_admin_user_paths: &["InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebSuperUsername", "InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebUsername"],
+    super_admin_pass_paths: &["InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebSuperPassword", "InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebPassword"],
 };
 
-/// AZV-63V9 (36 unit) dan model tak dikenal: TR-098/TR-181 generik kamus,
-/// termasuk Device.Optical.Interface.1.RXPower dan
-/// WANCommonInterfaceConfig.OpticalPower.
+pub const NOKIA: Profile = Profile {
+    name: "nokia", display_name: "Nokia / Alcatel-Lucent (G-140W-F, G-240W-F, G-2425G-A, G-2426G-A)", optical_assumption: false,
+    uptime: "InternetGatewayDevice.DeviceInfo.UpTime", firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    serial: "InternetGatewayDevice.DeviceInfo.SerialNumber",
+    rx_power: "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.RXPower", tx_power: "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TXPower", temperature: "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TransceiverTemperature",
+    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
+    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
+    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
+    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", wifi_password_candidates: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "Device.WiFi.AccessPoint.1.Security.KeyPassphrase"],
+    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ALU_COM_VlanID", pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+    connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+    match_manufacturers: &["Nokia", "ALCL", "Alcatel-Lucent", "ALU"],
+    match_models: &["G-240W", "G-2425", "G-2426", "G-140W", "G-1425", "G-240G"],
+    match_ouis: &["001915", "306893", "7062B8", "A47AA4", "D0768F"],
+    rx_paths: &["InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_ALU-COM_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_NOKIA_GponInterfaceConfig.RXPower", "Device.Optical.Interface.1.X_ALU-COM_RxPower"],
+    tx_paths: &["InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_NOKIA_GponInterfaceConfig.TXPower"],
+    temperature_paths: &["InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_NOKIA_GponInterfaceConfig.TransceiverTemperature"],
+    pon_mode_paths: &["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType"],
+    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", "Device.WiFi.SSID.1.SSID"],
+    wlan_password_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "Device.WiFi.AccessPoint.1.Security.KeyPassphrase"],
+    pppoe_user_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", "Device.PPP.Interface.1.Username"],
+    pppoe_pass_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", "Device.PPP.Interface.1.Password"],
+    pppoe_ip_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", "Device.IP.Interface.1.IPv4Address.1.IPAddress"],
+    vlan_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ALU_COM_VlanID", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID"],
+    active_devices_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations", "Device.WiFi.AccessPoint.1.AssociatedDeviceNumberOfEntries"],
+    uptime_paths: &["InternetGatewayDevice.DeviceInfo.UpTime", "Device.DeviceInfo.UpTime"],
+    super_admin_user_paths: &["InternetGatewayDevice.User.1.Username"],
+    super_admin_pass_paths: &["InternetGatewayDevice.User.1.Password"],
+};
+
+pub const CIOT_XPON: Profile = Profile {
+    name: "ciot-xpon", display_name: "CIOT / ZICG / RTEG / CMCC / VSOL / CDATA XPON (GM220-S, GM630, F609V9, F650, FF663008, M63X)", optical_assumption: false,
+    uptime: "InternetGatewayDevice.DeviceInfo.UpTime", firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    serial: "InternetGatewayDevice.DeviceInfo.SerialNumber",
+    rx_power: "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower", tx_power: "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower", temperature: "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverTemperature",
+    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
+    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
+    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
+    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", wifi_password_candidates: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase"],
+    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark", pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+    connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+    match_manufacturers: &["CIOT", "ZICG", "RTEG", "CMCC", "VSOL", "CDATA", "Raisecom", "BDCOM"],
+    match_models: &["GM220", "GM630", "F609V9", "F650", "FF663", "M63X", "V280", "FD5", "ONT", "XPON"],
+    match_ouis: &["1C25E1", "442295", "14ADCA", "D47EE4", "FCF29F", "A09B12", "2C3341", "44E6B0", "C0D0FF", "94FF61", "B4E46B", "68D482", "84C9C6", "082E27"],
+    rx_paths: &["InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower"],
+    tx_paths: &["InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower"],
+    temperature_paths: &["InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature"],
+    pon_mode_paths: &["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType"],
+    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"],
+    wlan_password_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase"],
+    pppoe_user_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username"],
+    pppoe_pass_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password"],
+    pppoe_ip_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress"],
+    vlan_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CT-COM_VlanID", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID"],
+    active_devices_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations", "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries"],
+    uptime_paths: &["InternetGatewayDevice.DeviceInfo.UpTime"],
+    super_admin_user_paths: &["InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Username", "InternetGatewayDevice.DeviceInfo.X_CT-COM_TeleComAccount.Username", "InternetGatewayDevice.X_CU_Function.Web.UserName"],
+    super_admin_pass_paths: &["InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Password", "InternetGatewayDevice.DeviceInfo.X_CT-COM_TeleComAccount.Password", "InternetGatewayDevice.X_CU_Function.Web.UserPassword"],
+};
+
 pub const GENERIC: Profile = Profile {
-    name: "generic-tr098",
-    optical_assumption: true,
-    uptime: "InternetGatewayDevice.DeviceInfo.UpTime",
-    firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
+    name: "generic", display_name: "Generic TR-098 / TR-181 (TP-Link, Tenda, Netlink, Hioso, MikroTik, Lainnya)", optical_assumption: false,
+    uptime: "InternetGatewayDevice.DeviceInfo.UpTime", firmware: "InternetGatewayDevice.DeviceInfo.SoftwareVersion",
     serial: "InternetGatewayDevice.DeviceInfo.SerialNumber",
-    rx_power: "Device.Optical.Interface.1.RXPower",
-    tx_power: "Device.Optical.Interface.1.TXPower",
-    temperature: "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
-    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
-    pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
-    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
-    mac_address: "InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.MACAddress",
-    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
-    ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
-    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
-    wifi_password_candidates: &[
-        "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
-        "Device.WiFi.AccessPoint.1.Security.KeyPassphrase",
-    ],
-    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
-    vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID",
-    pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+    rx_power: "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower", tx_power: "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower", temperature: "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+    pppoe_username: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", pppoe_status: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ConnectionStatus",
+    wan_ip: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", mac_address: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.MACAddress",
+    ssid_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", ssid_5: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.SSID",
+    wifi_password_24: "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", wifi_password_candidates: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "Device.WiFi.AccessPoint.1.Security.KeyPassphrase"],
+    pppoe_password: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", vlan_id: "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN", pon_mode: "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
     connection_request_url: "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
+    match_manufacturers: &[],
+    match_models: &[],
+    match_ouis: &[],
+    rx_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower", "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower"],
+    tx_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower"],
+    temperature_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature"],
+    pon_mode_paths: &["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType", "InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode"],
+    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", "Device.WiFi.SSID.1.SSID"],
+    wlan_password_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "Device.WiFi.AccessPoint.1.Security.KeyPassphrase"],
+    pppoe_user_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", "Device.PPP.Interface.1.Username"],
+    pppoe_pass_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", "Device.PPP.Interface.1.Password"],
+    pppoe_ip_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", "Device.IP.Interface.1.IPv4Address.1.IPAddress"],
+    vlan_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ZTE-COM_VlanID", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark", "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID"],
+    active_devices_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations", "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries", "Device.WiFi.AccessPoint.1.AssociatedDeviceNumberOfEntries"],
+    uptime_paths: &["InternetGatewayDevice.DeviceInfo.UpTime", "Device.DeviceInfo.UpTime"],
+    super_admin_user_paths: &["InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserName", "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.UserName"],
+    super_admin_pass_paths: &["InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserPassword", "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.Password"],
 };
 
-/// Pilih profil dari ProductClass / Manufacturer pada Inform.
+/// Pilih profil: manufacturer dulu (GM220 FiberHome vs CIOT, GM630
+/// ZICG vs ZTE tumpang tindih model), lalu OUI, lalu model.
 pub fn profile_for(product_class: &str, manufacturer: &str) -> &'static Profile {
-    let pc = product_class.to_ascii_uppercase();
+    profile_for_oui(product_class, manufacturer, "")
+}
+pub fn profile_for_oui(product_class: &str, manufacturer: &str, oui: &str) -> &'static Profile {
+    let pc = product_class.to_ascii_uppercase().replace(['-',' '], "");
     let mf = manufacturer.to_ascii_uppercase();
-    if pc.contains("HG8145") || mf.contains("HUAWEI") {
-        &HUAWEI
-    } else if pc.contains("F670") || pc.contains("GM630") || pc.contains("G680") || mf.contains("ZTE") {
-        &ZTE
-    } else if pc.contains("GM220") || mf.contains("FIBERHOME") || mf.contains("FIBER HOME") {
-        &FIBERHOME
-    } else {
-        &GENERIC
+    let oui = oui.to_ascii_uppercase().replace([':', '-'], "");
+    for p in ALL_PROFILES.iter().filter(|p| p.name != "generic") {
+        if p.match_manufacturers.iter().any(|m| mf.contains(&m.to_ascii_uppercase())) { return p; }
     }
+    if !oui.is_empty() {
+        for p in ALL_PROFILES.iter().filter(|p| p.name != "generic") {
+            if p.match_ouis.iter().any(|o| *o == oui) { return p; }
+        }
+    }
+    // Model terpanjang dulu agar F609V9 (CIOT) menang atas F609 (ZTE).
+    let mut best: Option<(&Profile, usize)> = None;
+    for p in ALL_PROFILES.iter().filter(|p| p.name != "generic") {
+        for m in p.match_models {
+            let mm = m.to_ascii_uppercase().replace(['-',' '], "");
+            if pc.contains(&mm) && best.map(|(_,l)| mm.len()>l).unwrap_or(true) {
+                best = Some((p, mm.len()));
+            }
+        }
+    }
+    if let Some((p,_)) = best { return p; }
+    &GENERIC
+}
+pub fn profile_by_name(name: &str) -> Option<&'static Profile> {
+    ALL_PROFILES.iter().find(|p| p.name == name).copied()
 }
 
 /// Indeks WLAN dari jalur asosiasi kamus:
@@ -321,39 +426,48 @@ impl Profile {
     pub fn summon_groups(&self, include_optical: bool) -> Vec<(&'static str, Vec<String>)> {
         let ppp = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1";
         let mut groups: Vec<(&'static str, Vec<String>)> = vec![
-            ("identitas", vec![
-                self.uptime.into(), self.firmware.into(), self.serial.into(),
+            ("identitas", {
+                let mut v: Vec<String> = self.uptime_paths.iter().map(|x| x.to_string()).collect();
+                v.extend(self.super_admin_user_paths.iter().map(|x| x.to_string()));
+                v.extend(self.super_admin_pass_paths.iter().map(|x| x.to_string()));
+                v.extend([self.firmware.into(), self.serial.into(),
                 self.connection_request_url.into(),
                 "InternetGatewayDevice.DeviceInfo.AccessType".into(),
                 "InternetGatewayDevice.ManagementServer.PeriodicInformEnable".into(),
                 "InternetGatewayDevice.ManagementServer.PeriodicInformInterval".into(),
                 "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername".into(),
-                "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword".into(),
-            ]),
-            ("pppoe-wan", vec![
-                self.pppoe_username.into(), self.pppoe_status.into(),
-                self.wan_ip.into(), self.mac_address.into(),
-                format!("{}.MACAddress", ppp),
-                format!("{}.Uptime", ppp),
-                self.vlan_id.into(), self.pon_mode.into(),
-            ]),
+                "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword".into()]);
+                v
+            }),
+            ("pppoe-wan", {
+                let mut v: Vec<String> = Vec::new();
+                for list in [self.pppoe_user_paths, self.pppoe_pass_paths,
+                             self.pppoe_ip_paths, self.vlan_paths, self.pon_mode_paths] {
+                    v.extend(list.iter().map(|x| x.to_string()));
+                }
+                v.extend([self.pppoe_status.into(), self.mac_address.into(),
+                          format!("{}.MACAddress", ppp), format!("{}.Uptime", ppp)]);
+                v
+            }),
         ];
         let mut optik_group = ("optik", Vec::new());
         if include_optical {
             // Kandidat optik: jalur utama profil + alternatif kamus.
             // Yang ditolak modem dibuang otomatis (anti-fault 9005),
             // yang benar mengisi RX/TX/suhu.
-            let mut opt = vec![self.rx_power.into(), self.tx_power.into(), self.temperature.into()];
+            let mut opt: Vec<String> = Vec::new();
+            for list in [self.rx_paths, self.tx_paths, self.temperature_paths] {
+                opt.extend(list.iter().map(|x| x.to_string()));
+            }
             for alt in [
+                "Device.Optical.Interface.1.RXPower",
+                "Device.Optical.Interface.1.TXPower",
                 "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.OpticalPower",
                 "Device.Optical.Interface.1.RXPower",
                 "Device.Optical.Interface.1.TXPower",
                 "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
                 "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
                 "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
-                "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
-                "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
-                "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
             ] {
                 if !opt.iter().any(|x| x == alt) { opt.push(alt.into()); }
             }
@@ -361,16 +475,24 @@ impl Profile {
         }
         // 4 SSID Imam: semua indeks WLAN 1..8 dibaca; indeks yang tidak
         // ada di modem ditolak 9005 lalu dibuang, sisanya tetap terbaca.
+        // SSID semua index 1..8 (bukan hanya WLAN1 profil), tampil
+        // hanya yang Enable; template Device.WiFi.SSID ikut diperluas.
         let mut ssid_paths: Vec<String> = Vec::new();
         for i in 1..=8 {
-            for leaf in ["SSID", "Standard", "OperatingFrequencyBand", "Enable"] {
+            for leaf in ["SSID", "Standard", "Enable"] {
                 ssid_paths.push(format!(
                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}", i, leaf));
             }
+            if self.wlan_ssid_paths.iter().any(|x| x.starts_with("Device.WiFi.SSID.")) {
+                ssid_paths.push(format!("Device.WiFi.SSID.{}.SSID", i));
+                ssid_paths.push(format!("Device.WiFi.AccessPoint.{}.Enable", i));
+            }
         }
         groups.push(("ssid", ssid_paths));
-        groups.push(("asosiasi", (1..=8).map(|i| format!(
-            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i)).collect()));
+        let mut active: Vec<String> = (1..=8).map(|i| format!(
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations", i)).collect();
+        active.extend(self.active_devices_paths.iter().map(|x| x.to_string()));
+        groups.push(("asosiasi", active));
         let mut connected: Vec<String> = (1..=8).map(|i| format!(
             "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)).collect();
         connected.push("InternetGatewayDevice.LANDevice.1.Hosts.Host.".into());
@@ -394,12 +516,14 @@ impl Profile {
         let has = |name: &str| seg.contains(&name);
 
         // --- Optik (redaman/RXPower + temp/gettemp kamus) ---
-        if last == "RXPower" || last == "RxPower"
+        if last == "RXPower" || last == "RxPower" || last == "RXOpticalPower"
+            || last == "RxOpticalPower" || last == "OpticalRXPower"
             || (last == "OpticalPower" && has("WANCommonInterfaceConfig"))
         {
             return Some("rx_power");
         }
-        if last == "TXPower" || last == "TxPower" {
+        if last == "TXPower" || last == "TxPower" || last == "TXOpticalPower"
+            || last == "TxOpticalPower" || last == "OpticalTXPower" {
             return Some("tx_power");
         }
         if last == "TransceiverTemperature" {
@@ -450,7 +574,8 @@ impl Profile {
         // VlanId/vlan -> satu (termasuk X_HW_VLAN, X_CMCC_VLANIDMark,
         // X_BROADCOM_COM_VLANID)
         if matches!(last, "VLANID" | "VlanId" | "VLANId" | "X_HW_VLAN"
-            | "X_CMCC_VLANIDMark" | "X_BROADCOM_COM_VLANID")
+            | "X_CMCC_VLANIDMark" | "X_BROADCOM_COM_VLANID" | "X_ZTE-COM_VlanID"
+            | "X_CT-COM_VlanID" | "X_ALU-COM_VlanID")
         {
             return Some("vlan_id");
         }
@@ -469,6 +594,8 @@ impl Profile {
                 }
             }
         }
+        if self.super_admin_user_paths.contains(&p) { return Some("super_admin_user"); }
+        if self.super_admin_pass_paths.contains(&p) { return Some("super_admin_pass"); }
         if last == "ConnectionRequestURL" {
             return Some("connection_request_url");
         }
@@ -492,12 +619,15 @@ mod tests {
 
     #[test]
     fn profile_selection_five_main_models() {
-        assert_eq!(profile_for("HG8145V5", "Huawei").name, "huawei-hg8145v5");
-        assert_eq!(profile_for("GM220-S", "FiberHome").name, "fiberhome-gm220s");
-        assert_eq!(profile_for("AZV-63V9", "").name, "generic-tr098");
-        assert_eq!(profile_for("F670L", "ZTE").name, "zte-f670l-gm630");
-        assert_eq!(profile_for("GM630", "ZTE").name, "zte-f670l-gm630");
-        assert_eq!(profile_for("G680L", "").name, "zte-f670l-gm630");
+        assert_eq!(profile_for("HG8145V5", "Huawei").name, "huawei");
+        assert_eq!(profile_for("GM220-S", "FiberHome").name, "fiberhome");
+        assert_eq!(profile_for("AZV-63V9", "").name, "generic");
+        assert_eq!(profile_for("F670L", "ZTE").name, "zte");
+        assert_eq!(profile_for("GM630", "ZICG").name, "ciot-xpon");
+        assert_eq!(profile_for("GM220-S", "ZICG").name, "ciot-xpon");
+        assert_eq!(profile_for("G-2426G-A", "Nokia").name, "nokia");
+        assert_eq!(profile_for_oui("XPON", "", "F4B5AA").name, "zte");
+        assert_eq!(profile_for("G680L", "").name, "zte");
     }
 
     #[test]
@@ -560,7 +690,10 @@ mod tests {
         assert_eq!(optical_vendor_of("InternetGatewayDevice.WANDevice.1.X_ZTE_GPON.RXPower"),
                    Some(("ZTE", false)));
         assert_eq!(optical_vendor_of(HUAWEI.rx_power),
-                   Some(("GponInterafceConfig", true)));
+                   Some(("GponInterfaceConfig", true)));
+        assert_eq!(GENERIC.column_for("InternetGatewayDevice.WANDevice.1.X_ZTE.RXOpticalPower"), Some("rx_power"));
+        assert_eq!(GENERIC.column_for("InternetGatewayDevice.WANDevice.1.X_ZTE.TXOpticalPower"), Some("tx_power"));
+        assert!(!HUAWEI.summon_paths(true).iter().any(|x| x.ends_with("OperatingFrequencyBand")));
     }
 
     #[test]

@@ -22,7 +22,8 @@ impl Db {
     pub fn open(path: &str) -> rusqlite::Result<Db> {
         let conn = Connection::open(path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "PRAGMA busy_timeout=5000;
+             PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS devices (
@@ -171,6 +172,7 @@ impl Db {
             ("access_type", "TEXT"), ("pppoe_uptime_sec", "INTEGER"),
             ("pppoe_previous", "TEXT"), ("pppoe_changed_at", "INTEGER"),
             ("cr_username", "TEXT"), ("cr_password", "TEXT"),
+            ("super_admin_user", "TEXT"), ("super_admin_pass", "TEXT"),
         ] {
             let exists: bool = conn.query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1",
@@ -425,8 +427,8 @@ impl Db {
     }
 
     /// Jalur yang tidak boleh diminta lagi: ditolak perangkat ini sendiri,
-    /// atau ditolak >=2 perangkat berbeda model+profil yang sama
-    /// (pembelajaran per profil tanpa mengorbankan varian firmware lain).
+    /// atau ditolak perangkat lain model+profil yang sama
+    /// (profile_key memuat product_class; jalur sama tidak diulang).
     pub fn rejected_paths_for(&self, serial: &str, profile_key: &str) -> std::collections::HashSet<String> {
         let conn = self.0.lock().unwrap();
         let mut out = std::collections::HashSet::new();
@@ -434,7 +436,7 @@ impl Db {
             "SELECT path FROM rejected_paths WHERE serial=?1
              UNION
              SELECT path FROM rejected_paths WHERE profile_key=?2
-             GROUP BY path HAVING COUNT(DISTINCT serial) >= 2") {
+             GROUP BY path HAVING COUNT(DISTINCT serial) >= 1") {
             if let Ok(rows) = stmt.query_map(params![serial, profile_key], |r| r.get::<_, String>(0)) {
                 for row in rows.flatten() { out.insert(row); }
             }
@@ -618,7 +620,11 @@ impl Db {
         for n in names {
             let last = n.trim_end_matches('.').rsplit('.').next().unwrap_or("");
             if matches!(last, "RXPower" | "RxPower" | "TXPower" | "TxPower"
-                        | "TransceiverTemperature" | "OpticalPower") {
+                        | "RXOpticalPower" | "TXOpticalPower" | "OpticalRXPower"
+                        | "OpticalTXPower" | "RxOpticalPower" | "TxOpticalPower"
+                        | "TransceiverTemperature" | "OpticalPower"
+                        | "SSID" | "Enable" | "Standard" | "OperatingFrequency"
+                        | "OperatingFrequencyBand" | "TotalAssociations") {
                 get_paths.push(n.clone());
             } else if n.ends_with('.') {
                 let seg = n.trim_end_matches('.').rsplit('.').next().unwrap_or("");
@@ -1160,21 +1166,17 @@ impl Db {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        let rx_critical: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM devices WHERE rx_power IS NOT NULL AND rx_power <= ?1",
-                params![rx_critical_db],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+        let rx_vals: Vec<f64> = conn.prepare("SELECT rx_power FROM devices WHERE rx_power IS NOT NULL")
+            .and_then(|mut st| st.query_map([], |r| r.get::<_,f64>(0))
+                .map(|rows| rows.flatten().filter_map(|v| sanitize_optical("rx_power", Some(v))).collect()))
+            .unwrap_or_default();
+        let rx_critical: i64 = rx_vals.iter().filter(|v| **v <= rx_critical_db).count() as i64;
         let pending: i64 = conn
             .query_row("SELECT COUNT(*) FROM tasks WHERE status IN ('pending','sent')", [], |r| {
                 r.get(0)
             })
             .unwrap_or(0);
-        let rx_attention: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM devices WHERE rx_power IS NOT NULL AND rx_power <= ?1",
-            params![rx_attention_db], |r| r.get(0)).unwrap_or(0);
+        let rx_attention: i64 = rx_vals.iter().filter(|v| **v <= rx_attention_db).count() as i64;
         // Offline bergerombol: >=5 modem offline yang terakhir informnya
         // berdekatan (rentang <=30 menit) -> dugaan gangguan area/OLT/listrik.
         let mut offline_times: Vec<i64> = Vec::new();
@@ -1346,27 +1348,39 @@ impl Db {
     }
 
     /// Ringkasan per area/tag: total, online, offline, RX kritis.
+    /// Tag kosong: kelompokkan dari awalan PPPoE (@MDM1-..., @BBK-...)
+    /// agar tidak semua menumpuk "(belum ditag)"; ambang RX sama
+    /// persis dashboard (settings + nilai tersanitasi).
     pub fn area_summary(&self) -> Vec<Value> {
+        let (_, crit) = self.rx_thresholds();
         let conn = self.0.lock().unwrap();
-        let mut out = Vec::new();
+        let mut map: std::collections::BTreeMap<String,(i64,i64,i64)> = Default::default();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT CASE WHEN tag='' THEN '(belum ditag)' ELSE tag END,
-                    COUNT(*),
-                    SUM(CASE WHEN last_inform>=?1 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN rx_power IS NOT NULL AND rx_power<=-28 THEN 1 ELSE 0 END)
-             FROM devices GROUP BY tag ORDER BY tag",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![now_unix() - ONLINE_WINDOW_SEC], |r| {
-                let total: i64 = r.get(1)?;
-                let online: i64 = r.get(2)?;
-                Ok(json!({"tag": r.get::<_, String>(0)?, "total": total,
-                          "online": online, "offline": total - online,
-                          "rx_critical": r.get::<_, i64>(3)?}))
-            }) {
-                out = rows.flatten().collect();
+            "SELECT tag,COALESCE(pppoe_username,''),last_inform,rx_power FROM devices") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((
+                r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+                r.get::<_,i64>(2)?, r.get::<_,Option<f64>>(3)?))) {
+                for (tag, pppoe, last, rx) in rows.flatten() {
+                    let area = if !tag.trim().is_empty() { tag }
+                        else {
+                            let u = pppoe.trim().trim_start_matches('@');
+                            match u.split('-').next() {
+                                Some(a) if a.len()>=2 && a.len()<=8
+                                    && a.chars().all(|c| c.is_ascii_alphanumeric()) && u.contains('-')
+                                    => format!("PPPoE {}", a.to_ascii_uppercase()),
+                                _ => "(belum ditag)".to_string(),
+                            }
+                        };
+                    let e = map.entry(area).or_default();
+                    e.0 += 1;
+                    if last >= now_unix() - ONLINE_WINDOW_SEC { e.1 += 1; }
+                    if sanitize_optical("rx_power", rx).map(|v| v <= crit).unwrap_or(false) { e.2 += 1; }
+                }
             }
         }
-        out
+        map.into_iter().map(|(tag,(total,online,rx_critical))| json!({
+            "tag": tag, "total": total, "online": online,
+            "offline": total-online, "rx_critical": rx_critical})).collect()
     }
 
     /// Laporan harian ringkas untuk panel/Billing (tidak mengirim WA).
@@ -1382,15 +1396,18 @@ impl Db {
         let offline_lama: Vec<Value> = devices.iter()
             .filter(|d| d["offline_duration_sec"].as_i64().unwrap_or(0) >= 3600)
             .map(brief).collect();
+        let (_, crit_db) = self.rx_thresholds();
         let rx_kritis: Vec<Value> = devices.iter()
-            .filter(|d| d["rx_power"].as_f64().map(|v| v <= -28.0).unwrap_or(false))
+            .filter(|d| d["rx_power"].as_f64().map(|v| v <= crit_db).unwrap_or(false))
             .map(brief).collect();
         let baru: Vec<Value> = {
             let conn = self.0.lock().unwrap();
             let mut out = Vec::new();
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT serial,name,product_class,tag,rx_power,last_inform FROM devices
-                 WHERE created_at>=?1 ORDER BY created_at DESC",
+                 WHERE created_at>=?1
+                   AND created_at > (SELECT COALESCE(MIN(created_at),0)+86400 FROM devices)
+                 ORDER BY created_at DESC",
             ) {
                 if let Ok(rows) = stmt.query_map(params![now - 86400], |r| {
                     Ok(json!({"serial": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?,
@@ -1412,6 +1429,27 @@ impl Db {
             "modem_baru_24jam": baru,
             "per_area": self.area_summary(),
         })
+    }
+
+    /// Satu tugas refresh per modem per siklus (bukan 5-6 kelompok):
+    /// anti-fault 9005 membelah/membuang jalur buruk saat eksekusi.
+    pub fn create_refresh_task(&self, serial: &str, profile: &crate::vendor::Profile,
+                               product_class: &str) -> bool {
+        let key = Self::profile_key(profile.name, product_class);
+        let rejected = self.rejected_paths_for(serial, &key);
+        let paths: Vec<String> = profile.summon_paths(true).into_iter()
+            .filter(|x| !rejected.contains(x)).collect();
+        if paths.is_empty() { return false; }
+        let payload = json!({"kind":"summon","group":"refresh","paths":paths,"auto":true});
+        let conn = self.0.lock().unwrap();
+        let open: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
+             AND status IN ('pending','sent')", params![serial], |r| r.get(0)).unwrap_or(0);
+        if open > 0 { return false; }
+        conn.execute("INSERT INTO tasks(serial,kind,payload,status,created_by,created_at)
+                      VALUES(?1,'summon',?2,'pending','acs-refresh',?3)",
+                     params![serial, payload.to_string(), now_unix()])
+            .map(|n| n>0).unwrap_or(false)
     }
 
     /// Antrekan summon refresh berkala bertahap: modem online yang belum
@@ -1443,8 +1481,8 @@ impl Db {
         let mut made = 0;
         for serial in serials {
             if let Some((pc, mf, _)) = self.device_profile_name(&serial) {
-                if self.create_summon_groups(&serial,
-                    crate::vendor::profile_for(&pc, &mf), &pc, true, "acs-refresh") > 0 {
+                if self.create_refresh_task(&serial,
+                    crate::vendor::profile_for(&pc, &mf), &pc) {
                     made += 1;
                 }
             }
@@ -2330,12 +2368,15 @@ mod tests {
         assert_eq!(area[0]["tag"], "RT015");
         assert_eq!(area[0]["online"], 1);
         let report = db.daily_report();
-        assert_eq!(report["modem_baru_24jam"].as_array().unwrap().len(), 1);
+        assert_eq!(report["modem_baru_24jam"].as_array().unwrap().len(), 0, "pendaftaran awal bukan modem baru");
         assert!(report["offline_lama"].as_array().unwrap().is_empty());
         // Refresh berkala: antre sekali, anti-dobel, 0 = mati.
         assert_eq!(db.queue_periodic_refresh(0, 20), 0);
         assert_eq!(db.queue_periodic_refresh(60, 20), 1);
         assert_eq!(db.queue_periodic_refresh(60, 20), 0);
+        let refresh_tasks = db.tasks_global(50).iter()
+            .filter(|t| t["created_by"]=="acs-refresh").count();
+        assert_eq!(refresh_tasks, 1, "refresh harus 1 tugas/modem/siklus, bukan 5 kelompok");
         let _ = std::fs::remove_file(path);
     }
 

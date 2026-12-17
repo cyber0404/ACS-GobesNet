@@ -21,7 +21,12 @@ CWMP_PORT="${ACS_CWMP_PORT:-7547}"
 API_PORT="${ACS_API_PORT:-7557}"
 stamp="$(date +%Y%m%d-%H%M%S)"
 
-log() { echo "[gobesnet-acs] $*"; }
+log() { echo "[gobesnet-acs $(date +%H:%M:%S)] $*"; }
+# Setiap tahap eksternal dibatasi waktu: installer tidak boleh hang
+# diam-diam (bukti live >17 menit load 0 sesudah SHA cocok).
+run_to() { local secs="$1"; shift; log "tahap: $* (timeout ${secs}s)";
+  if command -v timeout >/dev/null 2>&1; then timeout --foreground -k 5 "$secs" "$@";
+  else "$@"; fi; }
 die() { echo "[gobesnet-acs] GAGAL: $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "jalankan sebagai root (sudo ./install.sh)"
@@ -66,7 +71,14 @@ mkdir -p "$pre"
   cp -a /etc/systemd/system/gobesnet-acs.service "$pre/" || true
 log "backup pra-pasang: $pre"
 
-install -m 0755 "$SRC_DIR/gobesnet-acs" "$PREFIX/gobesnet-acs"
+# Hentikan service lama dulu: menimpa binary yang sedang jalan +
+# ensure-admin membuka DB yang dipegang service bisa macet/lock.
+if command -v systemctl >/dev/null 2>&1; then
+  run_to 30 systemctl stop gobesnet-acs.service || log "PERINGATAN: stop service lama timeout/gagal, lanjut"
+fi
+log "tahap: pasang binary (atomik via rename)"
+install -m 0755 "$SRC_DIR/gobesnet-acs" "$PREFIX/.gobesnet-acs.new"
+mv -f "$PREFIX/.gobesnet-acs.new" "$PREFIX/gobesnet-acs"
 install -m 0755 "$SRC_DIR/gobesnet-acs-backup.sh" "$PREFIX/gobesnet-acs-backup.sh"
 [ -f "$SRC_DIR/update.sh" ] && install -m 0755 -o root -g root "$SRC_DIR/update.sh" "$PREFIX/update.sh" || true
 # Update satu klik panel TANPA sudo: unit panel memakai
@@ -123,7 +135,7 @@ else
   log "konfigurasi lama dipertahankan: $CONFIG_FILE"
 fi
 chmod 600 "$CONFIG_FILE"
-chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
+log "tahap: chown $PREFIX"; run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
 # update.sh dijalankan root oleh unit update; jangan bisa diubah service.
 chown root:root "$PREFIX/update.sh" 2>/dev/null || true
 chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
@@ -133,26 +145,26 @@ chown root:"$SERVICE_USER" "$CONFIG_FILE" || true
 # Dijalankan sebagai pengguna service agar database tetap miliknya.
 log "memastikan akun admin pertama (akun yang sudah ada tidak diubah)..."
 if command -v runuser >/dev/null 2>&1; then
-  runuser -u "$SERVICE_USER" -- env \
+  run_to 30 runuser -u "$SERVICE_USER" -- env \
     ACS_DB="$DATA_DIR/gobesnet-acs.db" \
     ACS_ADMIN_USER="${ACS_ADMIN_USER:-admin}" \
     ACS_ADMIN_PASSWORD="${ACS_ADMIN_PASSWORD:-}" \
     "$PREFIX/gobesnet-acs" ensure-admin || log "PERINGATAN: ensure-admin gagal; cek journal sesudah service jalan"
 else
-  su -s /bin/sh "$SERVICE_USER" -c \
+  run_to 30 su -s /bin/sh "$SERVICE_USER" -c \
     "ACS_DB='$DATA_DIR/gobesnet-acs.db' ACS_ADMIN_USER='${ACS_ADMIN_USER:-admin}' ACS_ADMIN_PASSWORD='${ACS_ADMIN_PASSWORD:-}' '$PREFIX/gobesnet-acs' ensure-admin" \
     || log "PERINGATAN: ensure-admin gagal; cek journal sesudah service jalan"
 fi
-chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
+log "tahap: chown $PREFIX"; run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
 chown root:root "$PREFIX/update.sh" 2>/dev/null || true
 chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
 chmod 644 "$PREFIX/update.log" "$PREFIX/update-status.txt" 2>/dev/null || true
 
-systemctl daemon-reload
-systemctl enable gobesnet-acs.service gobesnet-acs-backup.timer gobesnet-acs-update.path >/dev/null
-systemctl restart gobesnet-acs.service
-systemctl start gobesnet-acs-backup.timer
-systemctl restart gobesnet-acs-update.path || systemctl start gobesnet-acs-update.path
+run_to 30 systemctl daemon-reload
+run_to 30 systemctl enable gobesnet-acs.service gobesnet-acs-backup.timer gobesnet-acs-update.path >/dev/null
+run_to 60 systemctl restart gobesnet-acs.service
+run_to 30 systemctl start gobesnet-acs-backup.timer
+run_to 30 systemctl restart gobesnet-acs-update.path || run_to 30 systemctl start gobesnet-acs-update.path
 
 # Verifikasi port mendengarkan + panel/health menjawab.
 ok=1

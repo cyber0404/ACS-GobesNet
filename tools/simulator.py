@@ -86,6 +86,10 @@ MODELS = {
     "azv": ("AZVG", "AZV-63V9", "001E30"),
     "xp80": ("XP", "XP80DB", "001E40"),
     "zl": ("ZL", "ZL-2113X", "001E50"),
+    "fiberhome": ("FiberHome", "HG6145D2", "001D0F"),
+    "nokia": ("Nokia", "G-2426G-A", "001915"),
+    "ciot": ("ZICG", "GM630", "1C25E1"),
+    "generic": ("TP-Link", "Archer", "001E60"),
 }
 if MODEL != "huawei":
     for _k in [k for k in PARAMS if "X_GponInterafceConfig" in k]:
@@ -120,6 +124,49 @@ if MODEL in ("xp80", "zl"):
         PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.OperatingFrequencyBand"] = "5GHz" if i>=5 else "2.4GHz"
         PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.Standard"] = "802.11ac" if i>=5 else "802.11n"
         PARAMS[f"InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.Enable"] = "1"
+if MODEL == "fiberhome":
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower'] = '-24.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TXPower'] = '1.9'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature'] = '41.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType'] = 'GPON'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_FH_VLAN'] = '400'
+    PARAMS['InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebSuperUsername'] = 'superadmin-sim'
+    PARAMS['InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebSuperPassword'] = 'rahasia-sim'
+    PARAMS['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations'] = '7'
+if MODEL == "nokia":
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.RXPower'] = '-24.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TXPower'] = '1.9'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TransceiverTemperature'] = '41.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType'] = 'GPON'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ALU_COM_VlanID'] = '400'
+    PARAMS['InternetGatewayDevice.User.1.Username'] = 'superadmin-sim'
+    PARAMS['InternetGatewayDevice.User.1.Password'] = 'rahasia-sim'
+    PARAMS['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations'] = '7'
+if MODEL == "ciot":
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower'] = '-24.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower'] = '1.9'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverTemperature'] = '41.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType'] = 'GPON'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark'] = '400'
+    PARAMS['InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Username'] = 'superadmin-sim'
+    PARAMS['InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Password'] = 'rahasia-sim'
+    PARAMS['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations'] = '7'
+if MODEL == "generic":
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower'] = '-24.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower'] = '1.9'
+    PARAMS['InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature'] = '41.5'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType'] = 'GPON'
+    PARAMS['InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN'] = '400'
+    PARAMS['InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserName'] = 'superadmin-sim'
+    PARAMS['InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserPassword'] = 'rahasia-sim'
+    PARAMS['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations'] = '7'
+for _p in ["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+ "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username",
+ "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Password",
+ "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.ExternalIPAddress",
+ "Device.PPP.Interface.1.Username","Device.PPP.Interface.1.Password",
+ "Device.IP.Interface.1.IPv4Address.1.IPAddress"]:
+    PARAMS.setdefault(_p,"pelanggan01" if _p.endswith("Username") else "10.10.1.5" if "IP" in _p else "rahasia-sim")
 PARAMS["InternetGatewayDevice.DeviceInfo.AccessType"] = "GPON"
 PARAMS["InternetGatewayDevice.ManagementServer.ConnectionRequestUsername"] = "acs-cr"
 PARAMS["InternetGatewayDevice.ManagementServer.ConnectionRequestPassword"] = "cr-sim"

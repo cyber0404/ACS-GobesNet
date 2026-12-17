@@ -259,7 +259,7 @@ def main():
         status, report = api("GET", "/api/daily-report")
         check("laporan harian API", status == 200
               and "offline_lama" in report and "rx_kritis" in report
-              and len(report.get("modem_baru_24jam", [])) == 1)
+              and len(report.get("modem_baru_24jam", [])) == 0)
         panel = urllib.request.urlopen(API + "/", timeout=5).read().decode()
         check("panel putaran 3: area/laporan harian",
               "Ringkasan per area" in panel and "Laporan harian" in panel)

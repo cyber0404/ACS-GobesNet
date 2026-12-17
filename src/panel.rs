@@ -517,10 +517,19 @@ function openSheet(el){document.querySelectorAll('.detail.sheet').forEach(x=>{
  if(!el.querySelector('.close-x')){const b=document.createElement('button');
   b.className='close-x';b.textContent='Tutup ✕';b.addEventListener('click',closeSheets);el.prepend(b);}
  el.scrollTop=0;}
+// innerHTML sesudah openSheet menimpa tombol Tutup: pasang ulang
+// otomatis setiap isi sheet berubah, agar overlay tidak pernah
+// menutup sidebar tanpa jalan keluar (selain klik overlay/Escape).
+if(window.MutationObserver) new MutationObserver(ms=>{for(const m of ms){const el=m.target;
+ if(el.classList&&el.classList.contains('sheet')&&!el.querySelector('.close-x')){
+  const b=document.createElement('button');b.className='close-x';
+  b.textContent='Tutup ✕';b.addEventListener('click',closeSheets);el.prepend(b);}}})
+ .observe(document.body,{childList:true,subtree:true});
 function closeSheets(){ openDetailSerial = null;document.querySelectorAll('.detail.sheet').forEach(x=>{
   x.style.display='none';x.classList.remove('sheet');});
  document.getElementById('overlay').classList.remove('show');}
 document.getElementById('overlay').addEventListener('click',closeSheets);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSheets();closeConfirm(null);}});
 const fmtTime = t => t ? new Date(t*1000).toLocaleString('id-ID') : '-';
 // Redaman/RX dalam dB, koma desimal Indonesia, hijau baik / kuning
 // waspada (<= -25) / merah kritis (<= -28).
