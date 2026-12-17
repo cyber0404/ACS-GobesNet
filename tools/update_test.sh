@@ -42,7 +42,7 @@ run_case() { # dir
   ACS_UPDATE_SKIP_ROOT_CHECK=1 \
   ACS_UPDATE_PREFIX="$dir/prefix" \
   ACS_UPDATE_REPO_URL="$dir/repo" \
-  ACS_UPDATE_SYSTEMCTL="$dir/bin/systemctl" ACS_UPDATE_HEALTH_TRIES=3 \
+  ACS_UPDATE_SYSTEMCTL="$dir/bin/systemctl" ACS_UPDATE_HEALTH_TRIES=3 ACS_UPDATE_HEALTH_SLEEP=0 \
     bash "$APP/deploy/update.sh" >/dev/null 2>&1
   echo $?
 }
@@ -71,6 +71,8 @@ for round in 1 2 3; do
   check "health status rollback" grep -q '^state=rollback' "$base/health/prefix/update-status.txt"
   check "health binary lama pulih" grep -q binary-lama "$base/health/prefix/gobesnet-acs"
   check "health service direstart" grep -q 'restart gobesnet-acs' "$base/health/systemctl.log"
+  check "health service distop sebelum rollback" grep -q 'stop gobesnet-acs' "$base/health/systemctl.log"
+  check "health rollback jujur belum menjawab" grep -q 'BELUM menjawab' "$base/health/prefix/update-status.txt"
 
   # Dubious ownership: update-src milik user lain (install.sh lama
   # chown -R prefix ke user service) tidak boleh menggagalkan update.

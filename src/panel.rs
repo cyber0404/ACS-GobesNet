@@ -306,9 +306,10 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     <div class="page-head"><div><h2>Pengaturan</h2><p>Ambang RX, tema, OLT SNMP, dan update.</p></div></div>
     <div class="panel-card"><div id="settingsBox"></div>
     <div class="actions"><button id="settingsRx">Atur ambang RX</button><button id="settingsRetention">Retensi &amp; pruning DB</button><button id="settingsPrune">Pruning sekarang</button><button id="settingsTheme">Mode terang/gelap</button><button id="settingsUsers">Pengguna</button><button id="settingsUpdate">Update</button><button id="settingsBackup">Backup DB</button></div>
-    <p class="muted">OLT HSGQ: atur ACS_OLT_HOST + ACS_OLT_COMMUNITY di
-    /etc/gobesnet-acs/gobesnet-acs.env lalu restart service. Tanpa itu
-    kartu OLT jujur menampilkan belum terhubung.</p></div>
+    <p class="muted">OLT: tambah device + community SNMP lewat menu
+    SmartOLT. Jumlah PON dan ONU per port terbaca otomatis.</p>
+    <div class="actions"><button id="settingsChangePass">Ganti password saya</button>
+    <button id="settingsUpdateStatus">Lihat status update</button></div></div>
   </section>
   <section class="view" id="view-panduan">
     <div class="page-head"><div><h2>Panduan</h2><p>Cara memakai ACS Gobes Net.</p></div></div>
@@ -397,6 +398,11 @@ function applyRole(){
   document.getElementById('exportCsv').style.display = admin ? '' : 'none';
   document.getElementById('backupDb').style.display = admin ? '' : 'none';
   document.getElementById('summonIncomplete').style.display = viewer ? 'none' : '';
+  for(const id of ['settingsRx','settingsRetention','settingsPrune','settingsUsers','settingsUpdate','settingsBackup','odpSave']){
+    const el=document.getElementById(id); if(el) el.style.display = admin ? '' : 'none';
+  }
+  document.querySelectorAll('#view-olt .page-head button').forEach(b=>{
+    b.style.display = admin ? '' : 'none'; });
   const chip = document.getElementById('meChip');
   if(me){ chip.style.display = ''; chip.textContent = me.username + ' · ' + me.role; }
   else chip.style.display = 'none';
@@ -420,7 +426,9 @@ async function submitLogin(ev){
   }
   btn.disabled = true; btn.textContent = 'Memeriksa...';
   try{
-    const r = await fetch('/api/login', {method:'POST',
+    const ctl = typeof AbortController!=='undefined' ? new AbortController() : null;
+    const to = setTimeout(()=>{ if(ctl) ctl.abort(); }, 20000);
+    const r = await fetch('/api/login', {method:'POST', signal: ctl?ctl.signal:undefined,
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({username, password})});
     const data = await r.json().catch(() => ({}));
@@ -456,7 +464,9 @@ document.getElementById('changeForm').addEventListener('submit', async ev => {
   const btn = document.getElementById('changeSubmit');
   btn.disabled = true; btn.textContent = 'Menyimpan...';
   try{
-    const r = await fetch('/api/change-password', {method:'POST',
+    const ctl = typeof AbortController!=='undefined' ? new AbortController() : null;
+    const to = setTimeout(()=>{ if(ctl) ctl.abort(); }, 20000);
+    const r = await fetch('/api/change-password', {method:'POST', signal: ctl?ctl.signal:undefined,
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
         current: document.getElementById('changeCurrent').value,
@@ -491,14 +501,16 @@ async function fetchWithAuth(path, opts){
     if(p && p.finally) p.finally(()=>clearTimeout(to)); else clearTimeout(to);
     return p;
   };
+  // Restart service/update: retry otomatis hanya GET: POST non-idempoten (reboot, ganti
+  // sandi, buat pengguna) tidak boleh terkirim dua kali.
+  const idempotent = !opts.method || opts.method === 'GET';
   let r;
   try{ r = await send(); }
   catch(e){ if(e.name==='AbortError') throw new Error('permintaan timeout, coba lagi');
+    if(!idempotent) throw e;
     await sleep(2000); r = await send(); }
-  if(r.status === 502 || r.status === 503){ await sleep(2000); r = await send(); }
-  if(r.status === 401){
-    // Restart service/update: sesi DB tetap ada, coba sekali lagi
-    // sebelum melempar ke login.
+  if(idempotent && (r.status === 502 || r.status === 503)){ await sleep(2000); r = await send(); }
+  if(idempotent && r.status === 401){
     await sleep(2000); r = await send();
   }
   if(r.status === 401){
@@ -527,6 +539,10 @@ function toast(msg){const el=document.getElementById('toast');el.textContent=msg
  el.classList.add('show');clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>el.classList.remove('show'),8000);}
 const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Untuk argumen string JS di dalam onclick="fn('...')": esc() saja
+// tidak cukup, entitas &#39; didekode browser sebelum JS jalan
+// sehingga serial/SSID/nama berisi ' memecah handler (XSS).
+const escJs = s => String(s ?? '').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/</g,'\\x3c').replace(/"/g,'\\x22').replace(/\n/g,'\\n').replace(/\r/g,'\\r');
 let confirmResolve=null, confirmValidate=null;
 function askConfirm(text,opts){opts=opts||{};
  if(confirmResolve){const old=confirmResolve;confirmResolve=null;old(null);}
@@ -569,25 +585,29 @@ function closeSheet(el){
   sheetStack=sheetStack.filter(x=>x!==el);
   el.style.display='none';el.classList.remove('sheet');el.style.zIndex='';
   if(el.id==='detail')openDetailSerial=null;
+  if(el.id==='updateSheet' && typeof updatePollTimer!=='undefined' && updatePollTimer){
+    clearInterval(updatePollTimer); updatePollTimer=null; }
   if(!sheetStack.length)document.getElementById('overlay').classList.remove('show');}
 function closeSheets(){while(sheetStack.length)closeSheet();}
 document.getElementById('overlay').addEventListener('click',()=>closeSheet());
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){
   if(document.getElementById('confirmBox').classList.contains('show'))closeConfirm(null);
   else closeSheet();}});
+const kindLabel = k => ({summon:'Summon/refresh',get:'Baca data',reboot:'Reboot',factory_reset:'Reset pabrik',set:'Ubah parameter',set_ssid:'Ganti nama WiFi',set_wifi_password:'Ganti sandi WiFi',set_pppoe:'Ganti PPPoE',discover:'Discovery'}[k]||k);
+const statusLabel = s => ({pending:'antre',sent:'terkirim',done:'selesai',failed:'gagal'}[s]||s);
 const fmtTime = t => t ? new Date(t*1000).toLocaleString('id-ID') : '-';
 // Redaman/RX dalam dB, koma desimal Indonesia, hijau baik / kuning
 // waspada (<= -25) / merah kritis (<= -28).
 const fmtRx = v => v===null||v===undefined || v>=0 || v<-45 ? '-' :
   `<span class="rx-pill ${v<=rxCrit?'bad':v<=rxAtt?'warn':''}">${Number(v).toFixed(1).replace('.',',')} dB</span>`;
 const fmtSsids = d => (d.ssids||[]).length
-  ? d.ssids.map(x=>`<div class="ssid-line"><span class="muted">${esc(x.label)}:</span> <b>${esc(x.ssid)}</b> <span class="muted">(${x.clients} device · ${x.enabled===false?'nonaktif':'aktif'})</span></div>`).join('')
+  ? d.ssids.map(x=>`<div class="ssid-line"><span class="muted">${esc(x.label)}:</span> <b>${esc(x.ssid)}</b> <span class="muted">(${x.clients} device · ${x.enabled===false?'nonaktif':x.enabled===true?'aktif':'status belum terbaca'})</span></div>`).join('')
   : esc(d.ssid_24);
 let activeFilter = 'semua'; let alarmPage=0,unconfPage=0,mapPage=0,auditPage=0; let lastAlarms=[],lastAudit=[]; const PAGE_PER=25;
 function pageSlice(rows,page){const pages=Math.max(1,Math.ceil(rows.length/PAGE_PER));page=Math.min(Math.max(0,page),pages-1);return{rows:rows.slice(page*PAGE_PER,(page+1)*PAGE_PER),page,pages,total:rows.length};}
 function pagerText(p){return 'Menampilkan '+(p.total?p.page*PAGE_PER+1:0)+'–'+(p.page*PAGE_PER+p.rows.length)+' dari '+p.total+' · halaman '+(p.page+1)+'/'+p.pages;}
 const matchQ=(d,q)=>!q||((q.toLowerCase()==='voucher'||q.toLowerCase()==='voc')&&(d.ssids||[]).some(x=>(x.ssid||'').toLowerCase().includes('vo')))||[d.serial,d.name,d.product_class,d.pppoe_username,d.tag,d.odp,d.ssid_24,d.ssid_5,...(d.ssids||[]).flatMap(x=>[x.ssid,x.label])].join(' ').toLowerCase().includes(q.toLowerCase()); let rxAtt=-27, rxCrit=-28; let monPage=0; const MON_PER=50;
-document.documentElement.dataset.theme = localStorage.getItem('acs_theme') || 'dark';
+try{document.documentElement.dataset.theme = localStorage.getItem('acs_theme') || 'dark';}catch(e){document.documentElement.dataset.theme='dark';}
 const fmtDur = sec => {
   sec = Math.max(0, Math.floor(sec||0));
   const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60);
@@ -627,6 +647,7 @@ async function download(path, filename){
 const VIEW_NAMES=['dashboard','olt','unconfigured','monitoring','alarm','peta','odp','audit','pengaturan','panduan'];
 function switchView(name,fromHash){
   if(!VIEW_NAMES.includes(name)) name='dashboard';
+  if(name==='audit' && !(me && me.role==='admin')) name='dashboard';
   closeSheets();
   if(name==='alarm'){alarmPage=0;const q=document.getElementById('alarmQ');if(q)q.value='';const sev=document.getElementById('alarmSev');if(sev)sev.value='semua';renderAlarmPage();}
   if(name==='audit'){auditPage=0;const q=document.getElementById('auditQ');if(q)q.value='';const k=document.getElementById('auditKind');if(k)k.value='tanpa_fault';}
@@ -646,14 +667,14 @@ function alarmsOf(devices){
   devices.forEach(d=>{
     if(d.rx_power!==null && d.rx_power<=rxCrit) out.push({sev:'critical',label:'RX Kritis',d,msg:'Redaman '+Number(d.rx_power).toFixed(1).replace('.',',')+' dB'});
     else if(d.rx_power!==null && d.rx_power<=rxAtt) out.push({sev:'warning',label:'RX Perhatian',d,msg:'Redaman '+Number(d.rx_power).toFixed(1).replace('.',',')+' dB'});
-    if(!d.online && (d.offline_duration_sec||0)>=3600) out.push({sev:'major',label:'ONU offline',d,msg:'Offline '+fmtDur(d.offline_duration_sec)});
+    else if(!d.online && (d.offline_duration_sec||0)>=3600) out.push({sev:'major',label:'ONU offline',d,msg:'Offline '+fmtDur(d.offline_duration_sec)});
   });
   return out.sort((a,b)=>({critical:0,major:1,warning:2}[a.sev]-{critical:0,major:1,warning:2}[b.sev]));
 }
-const alarmRow = a => `<div class="alarm-row"><span class="sev ${a.sev}">${a.sev}</span>
+const alarmRow = a => `<div class="alarm-row"><span class="sev ${a.sev}">${({critical:'Kritis',major:'Penting',warning:'Perhatian'}[a.sev]||a.sev)}</span>
   <div style="flex:1;min-width:0"><b>${esc(a.label)}</b> · ${esc(a.d.name||a.d.pppoe_username||a.d.product_class||'-')}
   <div class="muted">${esc(a.d.serial)} · ${esc(a.msg)} · inform ${fmtTime(a.d.last_inform)}</div></div>
-  <button onclick="showDetail('${esc(a.d.serial)}')">Detail</button></div>`;
+  <button onclick="showDetail('${escJs(a.d.serial)}')">Detail</button></div>`;
 function renderAlarmPage(){
   const q=document.getElementById('alarmQ')?.value.trim()||'';
   const sev=document.getElementById('alarmSev')?.value||'semua';
@@ -669,7 +690,7 @@ function renderUnconf(devices){
   const q=document.getElementById('unconfQ')?.value.trim()||'',reason=document.getElementById('unconfReason')?.value||'semua';
   const rows=all.filter(d=>matchQ(d,q)&&(reason==='semua'||(reason==='incomplete'&&d.incomplete)||(reason==='billing'&&!d.billing_customer_id)||(reason==='both'&&d.incomplete&&!d.billing_customer_id)));
   const p=pageSlice(rows,unconfPage);unconfPage=p.page;
-  document.getElementById('unconfList').innerHTML=p.rows.length?p.rows.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b><div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':''}${d.incomplete&&!d.billing_customer_id?' + ':''}${!d.billing_customer_id?'belum dipasangkan ID Billing':''} · inform ${fmtTime(d.last_inform)}</div></div><button onclick="showDetail('${esc(d.serial)}')">Detail</button></div>`).join(''):'<p class="muted">Tidak ada modem pada filter ini.</p>';
+  document.getElementById('unconfList').innerHTML=p.rows.length?p.rows.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b><div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':''}${d.incomplete&&!d.billing_customer_id?' + ':''}${!d.billing_customer_id?'belum dipasangkan ID Billing':''} · inform ${fmtTime(d.last_inform)}</div></div><button onclick="showDetail('${escJs(d.serial)}')">Detail</button></div>`).join(''):'<p class="muted">Tidak ada modem pada filter ini.</p>';
   document.getElementById('unconfCount').textContent=pagerText(p);
   document.getElementById('unconfPrev').disabled=p.page<=0;document.getElementById('unconfNext').disabled=p.page>=p.pages-1;}
 let auditSeq=0,auditTimer=null;
@@ -695,7 +716,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     msg:(t.result||'gagal').slice(0,90)})));
   const pct = stats.total ? (stats.online/stats.total*100).toFixed(1).replace('.',',') : '0';
   document.getElementById('stats').innerHTML =
-   `<div class="stat-card" style="cursor:pointer" onclick="showView('olt')"><div class="lbl">Total OLT</div><div class="num">${(dash.olt_devices||[]).length||((dash.olt||{}).configured?1:0)}</div><div class="sub">${(dash.olt||{}).reachable?'● Online SNMP':'● Belum terhubung SNMP'} · klik kelola OLT</div></div>
+   `<div class="stat-card" style="cursor:pointer" onclick="switchView('olt')"><div class="lbl">Total OLT</div><div class="num">${(dash.olt_devices||[]).length||((dash.olt||{}).configured?1:0)}</div><div class="sub">${(dash.olt||{}).reachable?'● Online SNMP':'● Belum terhubung SNMP'} · klik kelola OLT</div></div>
     <div class="stat-card"><div class="lbl">Total ONU</div><div class="num">${stats.total}</div>
      <div class="sub"><span class="g">● Online ${stats.online}</span> · <span class="r">● Offline ${stats.offline}</span></div></div>
     <div class="stat-card"><div class="lbl">ONU Online</div><div class="num">${stats.online}</div>
@@ -703,7 +724,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     <div class="stat-card"><div class="lbl">RX Kritis</div><div class="num" style="color:var(--danger)">${stats.rx_critical}</div>
      <div class="sub"><span class="w">Perhatian RX ≤ ${String(rxAtt).replace('.',',')} dB: ${stats.rx_attention ?? 0}</span></div></div>
     <div class="stat-card"><div class="lbl">Alarm Aktif</div><div class="num" style="color:var(--violet)">${alarmsAll.length}</div>
-     <div class="sub">RX kritis/perhatian + offline ≥ 1 jam</div></div>`;
+     <div class="sub">RX kritis/perhatian + offline ≥ 1 jam + fault tugas</div></div>`;
   document.getElementById('sideStats').textContent =
     'Total '+stats.total+' · Online '+stats.online+' · Offline '+stats.offline;
   // Tren inform 24 jam komplit: batang total inform + garis modem
@@ -711,7 +732,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
   const trend = Array.isArray(dash.inform_trend)&&dash.inform_trend.length===24
     ? dash.inform_trend.map(x=>typeof x==='number'?{modems:x,informs:x}:x)
     : Array.from({length:24},()=>({modems:0,informs:0}));
-  const maxM=Math.max(...trend.map(x=>x.modems||0),1), maxI=Math.max(...trend.map(x=>x.informs||0),1);
+  const peakM=Math.max(...trend.map(x=>x.modems||0),0); const maxM=Math.max(peakM,1), maxI=Math.max(...trend.map(x=>x.informs||0),1);
   const X=i=>36+i/(23)*540, Ym=v=>118-(v/maxM)*92, Yi=v=>118-(v/maxI)*92;
   const bars=trend.map((x,i)=>`<rect x="${(X(i)-8).toFixed(1)}" y="${Yi(x.informs||0).toFixed(1)}" width="16" height="${(118-Yi(x.informs||0)).toFixed(1)}" rx="3" fill="var(--accent)" opacity=".28"><title>${23-i} jam lalu: ${x.informs||0} inform dari ${x.modems||0} modem</title></rect>`).join('');
   const pts=trend.map((x,i)=>X(i).toFixed(1)+','+Ym(x.modems||0).toFixed(1)).join(' ');
@@ -722,7 +743,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
   const sinceTxt=since&&Date.now()-since.getTime()<86400000
     ? ' · log baru tercatat sejak '+since.toLocaleString('id-ID')+', jam sebelumnya belum ada data' : '';
   document.getElementById('trendChart').innerHTML =
-   `<div class="muted">Puncak ${maxM} modem/jam · jam ini ${trend[23].modems||0} modem (${trend[23].informs||0} inform) · total 24 jam ${totInf} inform${sinceTxt}</div>
+   `<div class="muted">Puncak ${peakM} modem/jam · jam ini ${trend[23].modems||0} modem (${trend[23].informs||0} inform) · total 24 jam ${totInf} inform${sinceTxt}</div>
     <svg viewBox="0 0 600 142" style="width:100%">
     <line x1="36" y1="118" x2="576" y2="118" stroke="var(--line)"/>
     <text x="4" y="30" fill="var(--muted)" font-size="11">${maxM}</text>
@@ -804,7 +825,7 @@ async function renderExtraViews(stats, devices, dash){
      ${olt.sys_descr?'<div class="muted">'+esc(olt.sys_descr)+'</div>':''}
      ${olt.note?'<div class="muted">'+esc(olt.note)+'</div>':''}`;
   const olts=dash.olt_devices||[];
-  document.getElementById('oltList').innerHTML=olts.length?olts.map(o=>`<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">${esc(o.model||'OLT')} · ${esc(o.host)}:${o.port} · ${esc(o.location||'-')} · community ${o.community_set?'•••••••• tersimpan':'belum diisi'} · ${o.pon_count?o.pon_count+' PON (otomatis)':'PON belum terbaca'} · ONU ${o.onu_online||0}/${o.onu_total||0} online${o.last_poll?' · sinkron '+fmtTime(o.last_poll):''}${o.last_error?' · <span style="color:var(--danger)">'+esc(o.last_error)+'</span>':''}</div></span><span class="badge ${o.enabled?'up':'down'}">${o.enabled?'Aktif':'Nonaktif'}</span>${me&&me.role==='admin'?`<button onclick="syncOlt(${o.id})">Sinkron</button><button onclick='oltForm(${JSON.stringify(o)})'>Edit</button><button class="danger" onclick="deleteOlt(${o.id})">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Belum ada device OLT. Klik + Tambah Device OLT, isi host + community SNMP, PON terbaca otomatis.</p>';
+  document.getElementById('oltList').innerHTML=olts.length?olts.map(o=>`<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">${esc(o.model||'OLT')} · ${esc(o.host)}:${o.port} · ${esc(o.location||'-')} · community ${o.community_set?'•••••••• tersimpan':'belum diisi'} · ${o.pon_count?o.pon_count+' PON (otomatis)':'PON belum terbaca'} · ONU ${o.onu_online||0}/${o.onu_total||0} online${o.last_poll?' · sinkron '+fmtTime(o.last_poll):''}${o.last_error?' · <span style="color:var(--danger)">'+esc(o.last_error)+'</span>':''}</div></span><span class="badge ${o.enabled?'up':'down'}">${o.enabled?'Aktif':'Nonaktif'}</span>${me&&me.role==='admin'?`<button onclick="syncOlt(${o.id})">Sinkron</button><button onclick="oltForm(JSON.parse(decodeURIComponent('${encodeURIComponent(JSON.stringify(o)).replace(/'/g,'%27')}')))">Edit</button><button class="danger" onclick="deleteOlt(${o.id})">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Belum ada device OLT. Klik + Tambah Device OLT, isi host + community SNMP, PON terbaca otomatis.</p>';
   document.getElementById('oltOptical').innerHTML=`<div class="inv-row"><span>RX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="inv-row"><span>TX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="muted">${olt.reachable?'':'Isi community SNMP pada device OLT agar redaman OLT terbaca; angka tidak dikarang.'}</div>`;
   document.getElementById('oltTraffic').innerHTML=`<div class="muted">Trafik OLT ${olt.reachable?'dari SNMP':'belum terbaca (SNMP belum terhubung)'} · ONU online ${stats.online} dari ${stats.total}</div>`;
   document.getElementById('oltInventory').innerHTML = renderOltOnus(olts, devices);
@@ -835,6 +856,8 @@ function renderOltOnus(olts, devices){
     // diketahui, jujur menunggu community/sinkron.
     const known=(devices||[]).filter(d=>d.olt_port);
     if(!known.length) return '<p class="muted">Belum ada data ONU per PON. Tambah device OLT + community SNMP lalu Sinkron sekarang; jumlah PON (4/8) dan ONU per port terbaca otomatis dari OLT.</p>';
+    return '<p class="muted">SNMP OLT belum sinkron; berikut modem TR-069 yang PON-nya sudah diketahui:</p>'
+      + known.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.pppoe_username||d.serial)}</b><div class="muted">${esc(d.serial)} · PON ${d.olt_port} · RX ${d.rx_power??'-'}</div></div><button onclick="showDetail('${escJs(d.serial)}')">Detail</button></div>`).join('');
   }
   return withOnus.map(o=>{
     const pon=o.pon_count||Math.max(0,...(o.ports||[]).map(p=>p.port));
@@ -845,7 +868,7 @@ function renderOltOnus(olts, devices){
     return `<div class="muted"><b>${esc(o.name)}</b> · ${pon} PON · ${o.onu_online}/${o.onu_total} ONU online · sinkron ${fmtTime(o.last_poll)}</div>
     <div class="filters"><button class="${!oltPonFilter?'active':''}" onclick="oltPonFilter=0;load()">Semua PON</button>${chips}</div>
     <div class="tablewrap"><table><thead><tr><th>ONU</th><th>Serial/MAC</th><th>PON</th><th>RX</th><th>Status</th><th>Jarak</th><th>Aksi</th></tr></thead><tbody>
-    ${rows.map(x=>`<tr><td><b>${esc(x.name||x.serial||'-')}</b></td><td>${esc(x.serial||x.mac)}</td><td>PON ${x.port}</td><td>${fmtRx(x.rx_power)}</td><td><span class="dot ${x.status==='online'?'on':'off'}"></span>${esc(x.status)}</td><td>${x.distance_m?x.distance_m+' m':'-'}</td><td>${x.serial?`<button onclick="showDetail('${esc(x.serial)}')">Detail</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="muted">Tidak ada ONU pada PON ini.</td></tr>'}
+    ${rows.map(x=>`<tr><td><b>${esc(x.name||x.serial||'-')}</b></td><td>${esc(x.serial||x.mac)}</td><td>PON ${x.port}</td><td>${fmtRx(x.rx_power)}</td><td><span class="dot ${x.status==='online'?'on':'off'}"></span>${esc(x.status)}</td><td>${x.distance_m?x.distance_m+' m':'-'}</td><td>${x.serial?`<button onclick="showDetail('${escJs(x.serial)}')">Detail</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="muted">Tidak ada ONU pada PON ini.</td></tr>'}
     </tbody></table></div>`;}).join('');
 }
 async function syncOlt(id){
@@ -861,9 +884,9 @@ async function oltForm(o){o=o||{};
   const port=await askConfirm('Port SNMP:',{title:'Device OLT',input:true,value:String(o.port||161),ok:'Lanjut',validate:x=>{const n=Number(x);return n>=1&&n<=65535?'':'Port 1-65535.'}}); if(port===null)return;
   const community=await askConfirm('Community SNMP'+(o.community_set?' (kosongkan = tetap, tersimpan tersamar)':'')+' — jumlah PON terbaca otomatis dari OLT:',{title:'Device OLT',input:true,password:true,value:'',ok:'Lanjut'}); if(community===null)return;
   const location=await askConfirm('Lokasi/deskripsi:',{title:'Device OLT',input:true,value:o.location||'',ok:'Simpan OLT'}); if(location===null)return;
-  try{const r=await api('/api/olt-devices',{method:'POST',body:JSON.stringify({id:o.id||0,name,model,host,port:Number(port),community,location,enabled:true})});
+  try{const r=await api('/api/olt-devices',{method:'POST',body:JSON.stringify({id:o.id||0,name,model,host,port:Number(port),community,location,enabled:o.enabled!==false})});
     toast(r.ok?'Device OLT tersimpan, sinkron SNMP dimulai…':'Gagal simpan OLT.');
-    await load(); if(r.ok) syncOlt();}catch(e){toast('Gagal simpan OLT: '+e.message);}}
+    await load(); if(r.ok) syncOlt(o.id||undefined);}catch(e){toast('Gagal simpan OLT: '+e.message);}}
 async function deleteOlt(id){const ok=await askConfirm('Hapus device OLT ini?',{title:'Hapus OLT',ok:'Hapus'}); if(!ok)return;
   try{await api('/api/olt-devices?id='+id,{method:'DELETE'}); toast('Device OLT dihapus.'); await load();}catch(e){toast('Gagal hapus: '+e.message);}}
 function renderOdp(){
@@ -871,13 +894,14 @@ function renderOdp(){
    `<table><thead><tr><th>ODP</th><th>Area</th><th>Koordinat</th><th>Modem</th><th>Online</th><th></th></tr></thead><tbody>
     ${lastOdp.map(o=>`<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.tag||'-')}</td>
      <td>${o.latitude ?? '-'}, ${o.longitude ?? '-'}</td><td>${o.modem_total}</td><td>${o.modem_online}</td>
-     <td>${me&&me.role==='admin'?`<button class="danger" onclick="deleteOdp('${esc(o.name)}')">Hapus</button>`:''}</td></tr>`).join('')}
+     <td>${me&&me.role==='admin'?`<button class="danger" onclick="deleteOdp('${escJs(o.name)}')">Hapus</button>`:''}</td></tr>`).join('')}
     </tbody></table>` : '<p class="muted">Belum ada ODP tersimpan. Tambahkan di bawah (admin).</p>';
 }
 async function deleteOdp(name){
   if(!await askConfirm('Hapus ODP '+name+'? Modemnya dilepas dari ODP ini.',{title:'Hapus ODP',ok:'Ya, hapus'})) return;
-  await api('/api/odp?name='+encodeURIComponent(name), {method:'DELETE'});
-  load();
+  try{ await api('/api/odp?name='+encodeURIComponent(name), {method:'DELETE'});
+    toast('ODP dihapus.'); load();
+  }catch(e){ toast('Gagal hapus ODP: '+e.message); }
 }
 document.getElementById('odpSave').addEventListener('click', async () => {
   const num = id => { const v=document.getElementById(id).value.trim();
@@ -889,7 +913,7 @@ document.getElementById('odpSave').addEventListener('click', async () => {
   if(lng!==null&&(!Number.isFinite(lng)||lng<-180||lng>180)){alert('Longitude ODP harus angka -180 sampai 180.');return;}
   try{ await api('/api/odp', {method:'POST', body: JSON.stringify({name,latitude:lat,longitude:lng,
     tag: document.getElementById('odpTag').value.trim()})});
-  alert('ODP tersimpan.'); load(); }catch(e){alert('ODP gagal disimpan: '+e.message);}
+  alert('ODP tersimpan.'); for(const id of ['odpName','odpLat','odpLng','odpTag'])document.getElementById(id).value=''; load(); }catch(e){alert('ODP gagal disimpan: '+e.message);}
 });
 document.getElementById('mapFilter').addEventListener('change', renderMap);
 [['alarmQ','input',()=>{alarmPage=0;renderAlarmPage()}],['alarmSev','change',()=>{alarmPage=0;renderAlarmPage()}],
@@ -913,6 +937,12 @@ document.getElementById('settingsRx').addEventListener('click', () =>
   document.getElementById('rxSettingsBtn').click());
 document.getElementById('settingsTheme').addEventListener('click', () =>
   document.getElementById('themeBtn').click());
+document.getElementById('settingsChangePass').addEventListener('click', () => showChange());
+document.getElementById('settingsUpdateStatus').addEventListener('click', () => showUpdateStatus());
+// Handler async tanpa catch tidak boleh gagal diam.
+window.addEventListener('unhandledrejection', e => {
+  toast('Gagal: ' + ((e.reason && e.reason.message) || e.reason || 'tidak diketahui'));
+});
 function mapPopup(html){ document.getElementById('mapPopup').innerHTML = html; }
 function renderMap(){
   const f = document.getElementById('mapFilter').value;
@@ -930,7 +960,7 @@ function renderMap(){
     mp.rows.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span>
       <div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b>
       <div class="muted">${esc(d.serial)} · ODP ${esc(d.odp||'-')}</div></div>
-      <button onclick="showDetail('${esc(d.serial)}')">Isi koordinat</button></div>`).join('');
+      <button onclick="showDetail('${escJs(d.serial)}')">Isi koordinat</button></div>`).join('');
   document.getElementById('mapCount').textContent=pagerText(mp);
   document.getElementById('mapPrev').disabled=mp.page<=0;document.getElementById('mapNext').disabled=mp.page>=mp.pages-1;
   const pts = mapped.map(d=>({lat:d.latitude,lng:d.longitude,d}))
@@ -959,7 +989,7 @@ function renderMap(){
       <rect x="${X(p.lng)-8}" y="${Y(p.lat)-8}" width="16" height="16" rx="4" fill="var(--warn)"/>
       <text x="${X(p.lng)+12}" y="${Y(p.lat)+4}">${esc(p.odp.name)}</text></g>`;
     const d=p.d, color=!d.online?'var(--danger)':(d.rx_power!==null&&d.rx_power<=rxAtt)?'var(--warn)':'var(--green)';
-    return `<g class="pin" onclick="mapPopup('<b>${esc(d.name||d.product_class||'-')}</b> ${esc(d.serial)} · ${d.online?'Online':'Offline'} · RX ${d.rx_power===null?'-':Number(d.rx_power).toFixed(1).replace('.',',')+' dB'} · PPPoE ${esc(d.pppoe_username||'-')} · ODP ${esc(d.odp||'-')} <button onclick=&quot;showDetail(\'${esc(d.serial)}\')&quot;>Detail</button>')">
+    return `<g class="pin" onclick="mapPopup('<b>${esc(d.name||d.product_class||'-')}</b> ${esc(d.serial)} · ${d.online?'Online':'Offline'} · RX ${d.rx_power===null?'-':Number(d.rx_power).toFixed(1).replace('.',',')+' dB'} · PPPoE ${esc(d.pppoe_username||'-')} · ODP ${esc(d.odp||'-')} <button onclick=&quot;showDetail(\'${escJs(d.serial)}\')&quot;>Detail</button>')">
       <circle cx="${X(p.lng)}" cy="${Y(p.lat)}" r="8" fill="${color}" stroke="white" stroke-width="2"/>
       <text x="${X(p.lng)+12}" y="${Y(p.lat)+4}">${esc(d.name||d.serial)}</text></g>`;
   }).join('');
@@ -989,8 +1019,8 @@ rows.innerHTML = shown.map(d => `<tr>
   <td>${fmtSsids(d)}</td>
   <td><b>${d.wifi_clients_total ?? 0}</b><div class="muted">WiFi${d.connected_total?` · ${d.connected_total} terdaftar`:''}</div></td>
   <td class="hide-m">${fmtTime(d.last_inform)}${d.online?'':'<div class="muted">offline '+fmtDur(d.offline_duration_sec)+'</div>'}</td>
-  <td>${me && me.role==='viewer' ? '' : `<button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon</button>`}
-  <button onclick="showDetail('${esc(d.serial)}')">Detail</button></td>
+  <td>${me && me.role==='viewer' ? '' : `<button class="primary" data-summon="${esc(d.serial)}" onclick="task('${escJs(d.serial)}','summon')">Summon</button>`}
+  <button onclick="showDetail('${escJs(d.serial)}')">Detail</button></td>
 </tr>`).join('');
 }
 let loadSeq = 0, loadBusy = false, loadPending = false;
@@ -1027,11 +1057,19 @@ async function load(){
     if(loadPending){ loadPending=false; load(); }
   }
 }
-let openDetailSerial = null;
-async function showDetail(serial){
+let openDetailSerial = null; let detailSeq = 0;
+async function showDetail(serial, preserve){
   openDetailSerial = serial;
-  const el = document.getElementById('detail'); openSheet(el); el.innerHTML='<h2>Detail modem</h2><p class="muted">Memuat…</p>';
-  const d = await api('/api/devices/' + encodeURIComponent(serial));
+  const seq = ++detailSeq;
+  const el = document.getElementById('detail');
+  const scroll = preserve ? el.scrollTop : 0;
+  if(!preserve){ openSheet(el); el.innerHTML='<h2>Detail modem</h2><p class="muted">Memuat…</p>'; }
+  let d;
+  try{ d = await api('/api/devices/' + encodeURIComponent(serial)); }
+  catch(e){ if(seq===detailSeq && !preserve)
+    el.innerHTML='<h2>Detail modem</h2><p class="muted">Gagal memuat: '+esc(e.message)+'</p>';
+    return; }
+  if(seq !== detailSeq) return; // klik modem lain lebih baru menang
   const kv = (k,v) => `<div class="kv"><span>${k}</span><b>${esc(v ?? '-')}</b></div>`;
   const kvHtml = (k,v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
   el.innerHTML = `<h2>${esc(d.name || d.product_class)} <span class="muted">${esc(d.serial)}</span></h2>
@@ -1043,7 +1081,7 @@ async function showDetail(serial){
       ${kv('PPPoE', d.pppoe_username)}${kv('Status PPPoE', d.pppoe_status)}
       ${d.pppoe_changed_at?kv('PPPoE berubah (modem ganti/pindah?)', (d.pppoe_previous||'-')+' → '+d.pppoe_username+' · '+fmtTime(d.pppoe_changed_at)):''}
       ${kv('WAN IP', d.wan_ip)}
-      ${(d.ssids||[]).length ? d.ssids.map(x=>kv(x.label, x.ssid+' ('+x.clients+' device · '+(x.enabled===false?'nonaktif':'aktif')+')')).join('') : kv('SSID 2,4 GHz', d.ssid_24)+kv('SSID 5 GHz', d.ssid_5)}
+      ${(d.ssids||[]).length ? d.ssids.map(x=>kv(x.label, x.ssid+' ('+x.clients+' device · '+(x.enabled===false?'nonaktif':x.enabled===true?'aktif':'status belum terbaca')+')')).join('') : kv('SSID 2,4 GHz', d.ssid_24)+kv('SSID 5 GHz', d.ssid_5)}
       ${kv('Firmware', d.firmware)}${kv('Uptime modem', !d.uptime_sec?null:fmtDur(d.uptime_sec))}${kv('Uptime PPPoE', d.pppoe_uptime_sec?fmtDur(d.pppoe_uptime_sec):(d.pppoe_status==='Connected'?'Connected, uptime belum dilaporkan modem':'belum terbaca'))}
       ${kv('MAC', d.mac_address)}${kv('Port PON OLT', d.olt_port)}${kv('Status OLT', d.olt_status||(d.online?'Online (inform modem)':'Offline (inform modem)'))}${kv('Jarak OLT', d.distance_m?d.distance_m+' m':'belum terbaca (OLT SNMP belum terhubung)')}${kv('Sumber RX', d.rx_source||(d.rx_power!==null&&d.rx_power!==undefined?'Modem (TR-069)':'RX belum terbaca'))}${kv('VLAN', d.vlan_id)}${kv('Mode PON', d.pon_mode)}
       ${kv('Total device WiFi terhubung', d.wifi_clients_total)}
@@ -1064,23 +1102,29 @@ async function showDetail(serial){
       <div><label>Longitude (peta)</label><input type="text" id="editLng" value="${d.longitude ?? ''}" placeholder="109.123456"></div>
       <div><label>ODP</label><input type="text" id="editOdp" value="${esc(d.odp||'')}" placeholder="mis. ODP-MDM-01"></div>
     </div>
-    <button class="primary" onclick="saveMeta('${esc(d.serial)}')">Simpan nama/tag/pairing</button>
+    <button class="primary" onclick="saveMeta('${escJs(d.serial)}')">Simpan nama/tag/pairing</button>
     <h3>Ganti SSID / sandi WiFi per SSID</h3>
     <div class="actions">
-      ${(d.ssids||[]).map(x=>`<span><button onclick="setSsid('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}',decodeURIComponent('${encodeURIComponent(x.ssid)}'))">Nama ${esc(x.label)}: <b>${esc(x.ssid)}</b></button>
-      <button onclick="setWifiPass('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}: '+decodeURIComponent('${encodeURIComponent(x.ssid)}'))">Sandi ${esc(x.label)}: <b>${esc(x.ssid)}</b></button></span>`).join('')}
+      ${(d.ssids||[]).map(x=>`<span><button onclick="setSsid('${escJs(d.serial)}',${x.wlan_index},'${escJs(x.label)}',decodeURIComponent('${encodeURIComponent(x.ssid).replace(/'/g,'%27')}'))">Nama ${esc(x.label)}: <b>${esc(x.ssid)}</b></button>
+      <button onclick="setWifiPass('${escJs(d.serial)}',${x.wlan_index},'${escJs(x.label)}: '+decodeURIComponent('${encodeURIComponent(x.ssid).replace(/'/g,'%27')}'))">Sandi ${esc(x.label)}: <b>${esc(x.ssid)}</b></button></span>`).join('')}
     </div>
     <div class="actions">
-      <button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon / refresh</button>
-      <button class="danger" onclick="confirmReboot('${esc(d.serial)}')">Reboot modem</button>
+      <button class="primary" data-summon="${esc(d.serial)}" onclick="task('${escJs(d.serial)}','summon')">Summon / refresh</button>
+      <button class="danger" onclick="confirmReboot('${escJs(d.serial)}')">Reboot modem</button>
     </div>
     <h3>Riwayat inform terakhir</h3>
     ${(d.inform_history||[]).length ? d.inform_history.map(x=>'<div class="muted">'+fmtTime(x.created_at)+' · '+esc(x.event||'-')+' · '+esc(x.remote_ip)+'</div>').join('') : '<p class="muted">Belum ada catatan inform (fitur log baru).</p>'}
     <h3>Riwayat tugas modem ini</h3>
     ${(d.tasks||[]).length ? `<table><thead><tr><th>#</th><th>Tugas</th><th>Status</th><th>Oleh</th><th>Dibuat</th><th>Selesai</th><th>Hasil</th></tr></thead><tbody>
-      ${d.tasks.map(t=>`<tr><td>${t.id}</td><td>${esc(t.kind)}</td><td>${esc(t.status)}</td><td>${esc(t.created_by)}</td><td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.finished_at)}</td><td>${esc(t.result||'-')}</td></tr>`).join('')}
+      ${d.tasks.map(t=>`<tr><td>${t.id}</td><td>${esc(kindLabel(t.kind))}</td><td>${esc(statusLabel(t.status))}</td><td>${esc(t.created_by)}</td><td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.finished_at)}</td><td>${esc(t.result||'-')}</td></tr>`).join('')}
       </tbody></table>` : '<p class="muted">Belum ada tugas untuk modem ini.</p>'}
     <p class="muted">Tugas dikirim saat modem membuka sesi CWMP berikutnya (inform berkala atau connection request).</p>`;
+  if(preserve) el.scrollTop = scroll;
+  if(me && me.role==='viewer'){
+    el.querySelectorAll('button').forEach(b=>{
+      if(!b.classList.contains('close-x')) b.style.display='none'; });
+    el.querySelectorAll('input').forEach(i=>{ i.disabled=true; });
+  }
 }
 const taskInFlight = new Set();
 async function task(serial, kind, extra){
@@ -1185,7 +1229,7 @@ function renderHistory(){
   document.getElementById('histNext').addEventListener('click',()=>{histPage++;renderHistory();});
 }
 let timer;
-function gotoFilter(f){activeFilter=f;monPage=0;
+function gotoFilter(f){ const q=document.getElementById('q'); if(q)q.value='';activeFilter=f;monPage=0;
  document.querySelectorAll('#filters [data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter===f));
  switchView('monitoring'); if(lastMonDevices.length)renderMonitoring(); else load();}
 function resetMonFilter(){activeFilter='semua';monPage=0;
@@ -1218,7 +1262,7 @@ document.getElementById('backupDb').addEventListener('click', async () => {
 document.getElementById('themeBtn').addEventListener('click', () => {
   const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
   document.documentElement.dataset.theme = next;
-  localStorage.setItem('acs_theme', next);
+  try{localStorage.setItem('acs_theme', next)}catch(e){};
 });
 document.getElementById('summonIncomplete').addEventListener('click', async () => {
   const nInc=(lastDevices||[]).filter(d=>d.incomplete&&d.online).length;
@@ -1281,9 +1325,9 @@ async function showUsers(){
     <td><input type="text" id="areas-${esc(u.username)}" value="${esc(u.areas||'')}" placeholder="mis. RT015,RT016"></td>
     <td><input type="checkbox" id="active-${esc(u.username)}" ${u.active?'checked':''} ${me&&u.username===me.username?'disabled title="Tidak bisa menonaktifkan akun sendiri"':''}></td>
     <td>${fmtTime(u.last_login)}</td>
-    <td class="user-actions"><button onclick="saveUser('${esc(u.username)}')">Edit/Simpan</button>
-    ${me&&u.username===me.username?'<span class="muted">ganti sandi sendiri lewat login</span>':`<button onclick="resetUser('${esc(u.username)}')">Reset password</button>`}
-    ${me&&u.username===me.username?'<span class="muted">tidak bisa hapus diri</span>':`<button class="danger" onclick="deleteUser('${esc(u.username)}')">Hapus</button>`}</td>
+    <td class="user-actions"><button onclick="saveUser('${escJs(u.username)}')">Edit/Simpan</button>
+    ${me&&u.username===me.username?'<span class="muted">ganti sandi sendiri lewat login</span>':`<button onclick="resetUser('${escJs(u.username)}')">Reset password</button>`}
+    ${me&&u.username===me.username?'<span class="muted">tidak bisa hapus diri</span>':`<button class="danger" onclick="deleteUser('${escJs(u.username)}')">Hapus</button>`}</td>
   </tr>`).join('')}
   </tbody></table>
   <h3>Tambah pengguna</h3>
@@ -1393,6 +1437,10 @@ document.getElementById('usersBtn').addEventListener('click', () =>
 document.getElementById('logout').addEventListener('click', async () => {
   try{ await fetch('/api/logout', {method:'POST'}); }catch(e){}
   me = null; applyRole();
+  if(typeof updatePollTimer!=='undefined' && updatePollTimer){
+    clearInterval(updatePollTimer); updatePollTimer=null; }
+  lastDevices=[]; lastMonDevices=[]; lastAlarms=[]; lastOdp=[];
+  const q=document.getElementById('q'); if(q)q.value='';
   document.getElementById('stats').innerHTML = '';
   document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Sudah keluar.</td></tr>';
   document.getElementById('detail').style.display = 'none';
@@ -1422,7 +1470,7 @@ setInterval(async () => {
   const editing = el.contains(document.activeElement) &&
     ['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName);
   if(openDetailSerial && el.classList.contains('sheet') && !editing)
-    showDetail(openDetailSerial).catch(()=>{});
+    showDetail(openDetailSerial, true).catch(()=>{});
 }, 30000);
 </script>
 </body>

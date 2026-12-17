@@ -139,7 +139,13 @@ else
   log "konfigurasi lama dipertahankan: $CONFIG_FILE"
 fi
 chmod 600 "$CONFIG_FILE"
-log "tahap: chown $PREFIX"; run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
+# PREFIX milik root (update.sh jalan root; service tidak boleh
+# mengganti file di PREFIX). Hanya data/ + backups/ milik service.
+log "tahap: kepemilikan $PREFIX root, data/backups service"
+chown root:root "$PREFIX" 2>/dev/null || true; chmod 755 "$PREFIX" 2>/dev/null || true
+run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" "$BACKUP_DIR"
+chmod 700 "$DATA_DIR" "$BACKUP_DIR" 2>/dev/null || true
+chown root:root "$PREFIX/gobesnet-acs" "$PREFIX/gobesnet-acs-backup.sh" 2>/dev/null || true
 # update.sh dijalankan root oleh unit update; jangan bisa diubah service.
 chown root:root "$PREFIX/update.sh" 2>/dev/null || true
 chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
@@ -162,7 +168,13 @@ else
     "ACS_DB='$DATA_DIR/gobesnet-acs.db' ACS_ADMIN_USER='${ACS_ADMIN_USER:-admin}' ACS_ADMIN_PASSWORD='${ACS_ADMIN_PASSWORD:-}' '$PREFIX/gobesnet-acs' ensure-admin" \
     || log "PERINGATAN: ensure-admin gagal; cek journal sesudah service jalan"
 fi
-log "tahap: chown $PREFIX"; run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
+# PREFIX milik root (update.sh jalan root; service tidak boleh
+# mengganti file di PREFIX). Hanya data/ + backups/ milik service.
+log "tahap: kepemilikan $PREFIX root, data/backups service"
+chown root:root "$PREFIX" 2>/dev/null || true; chmod 755 "$PREFIX" 2>/dev/null || true
+run_to 60 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" "$BACKUP_DIR"
+chmod 700 "$DATA_DIR" "$BACKUP_DIR" 2>/dev/null || true
+chown root:root "$PREFIX/gobesnet-acs" "$PREFIX/gobesnet-acs-backup.sh" 2>/dev/null || true
 chown root:root "$PREFIX/update.sh" 2>/dev/null || true
 chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
 # update-src milik root: kalau ikut user service, git root menolak
@@ -178,8 +190,11 @@ run_to 30 systemctl restart gobesnet-acs-update.path || run_to 30 systemctl star
 
 # Verifikasi port mendengarkan + panel/health menjawab.
 ok=1
-# 60 detik: startup pertama sesudah update bisa purge fault+VACUUM di latar.
-for i in $(seq 1 60); do
+# 180 detik: STB bisa sangat terbebani sesudah reboot/update
+# (load 214 pada 2026-12-17); menyerah 60 detik memicu rollback
+# palsu padahal service sedang startup. Binary baru bind port
+# sebelum buka DB, jadi normalnya port dengar dalam hitungan detik.
+for i in $(seq 1 180); do
   if (exec 3<>"/dev/tcp/127.0.0.1/$CWMP_PORT") 2>/dev/null && \
      (exec 4<>"/dev/tcp/127.0.0.1/$API_PORT") 2>/dev/null; then
     ok=0; break
@@ -191,10 +206,11 @@ done
 log "port $CWMP_PORT (CWMP) dan $API_PORT (API+panel) mendengarkan"
 
 if command -v curl >/dev/null 2>&1; then
-  # Ulangi health s.d. ~90 detik, bukan sekali tembak: service baru
-  # bisa sibuk purge/VACUUM sesudah update (health timeout palsu).
+  # Ulangi health s.d. ~7 menit, bukan sekali tembak: STB terbebani
+  # bisa lama menjawab walau service sehat (health timeout palsu
+  # memicu rollback + ACS offline).
   health=""; panel_code=""
-  for i in $(seq 1 30); do
+  for i in $(seq 1 60); do
     health="$(curl -s -m 5 "http://127.0.0.1:$API_PORT/api/health" || true)"
     panel_code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:$API_PORT/" || true)"
     case "$health" in *'"ok":true'*|*'"ok": true'*) [ "$panel_code" = "200" ] && break ;; esac

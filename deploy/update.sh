@@ -113,13 +113,13 @@ echo "SHA256 arsip: $got (diharapkan $want)"
 
 set_status berjalan "memasang arsip $got"
 if bash "$SRC/quick-install.sh"; then
-  # ~3,5 menit: startup bisa purge fault+VACUUM, jangan rollback palsu.
-  for i in $(seq 1 "${ACS_UPDATE_HEALTH_TRIES:-30}"); do
+  # ~7 menit: STB terbebani bisa lama startup, jangan rollback palsu.
+  for i in $(seq 1 "${ACS_UPDATE_HEALTH_TRIES:-60}"); do
     if curl -s -m 5 "$HEALTH_URL" | grep -q '"ok":true'; then
       set_status berhasil "health ok, arsip $got terpasang"
       exit 0
     fi
-    sleep 2
+    sleep "${ACS_UPDATE_HEALTH_SLEEP:-2}"
   done
   echo "quick-install selesai tetapi health tidak ok"
 else
@@ -127,10 +127,21 @@ else
 fi
 
 set_status rollback "health gagal, memulihkan binary lama"
+# Stop dulu: menimpa binary yang sedang jalan bisa gagal (ETXTBSY)
+# diam-diam dan service tertinggal versi rusak/offline.
+"$SYSTEMCTL" stop gobesnet-acs || true
 [ -f "$pre/gobesnet-acs.bak" ] && install -m 0755 "$pre/gobesnet-acs.bak" "$PREFIX/gobesnet-acs"
 chown -R gobesnet:gobesnet "$PREFIX/data" "$PREFIX/backups" 2>/dev/null || true
 "$SYSTEMCTL" restart gobesnet-acs || true
-sleep 3
+# Tunggu health versi lama benar-benar menjawab sebelum mengaku
+# rollback berhasil; status jujur bila tetap tidak menjawab.
+for i in $(seq 1 "${ACS_UPDATE_HEALTH_TRIES:-60}"); do
+  if curl -s -m 5 "$HEALTH_URL" | grep -q '"ok":true'; then
+    set_status rollback "versi lama dipulihkan dari $pre dan health ok; lihat update.log"
+    exit 1
+  fi
+  sleep "${ACS_UPDATE_HEALTH_SLEEP:-2}"
+done
 curl -s -m 5 "$HEALTH_URL" || true; echo
-set_status rollback "versi lama dipulihkan dari $pre; lihat update.log"
+set_status rollback "versi lama dipasang dari $pre tetapi health BELUM menjawab; cek journalctl -u gobesnet-acs dan htop STB"
 exit 1

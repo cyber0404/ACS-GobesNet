@@ -51,7 +51,7 @@ struct State {
 
 impl State {
     fn next_rpc_id(&self) -> String {
-        let mut c = self.rpc_counter.lock().unwrap();
+        let mut c = self.rpc_counter.lock().unwrap_or_else(|e| e.into_inner());
         *c += 1;
         format!("gobes-{}", *c)
     }
@@ -79,7 +79,7 @@ fn main() {
         // Akun pertama: hanya dibuat bila belum ada pengguna sama sekali
         // (instal pertama / update dari versi tanpa akun). Update tidak
         // pernah menimpa akun/password yang sudah ada.
-        let db = Db::open(&cfg.db_path).expect("buka database");
+        let db = Db::open_fast(&cfg.db_path).expect("buka database");
         if db.user_count() > 0 {
             println!("Akun sudah ada, tidak diubah.");
             return;
@@ -113,7 +113,7 @@ fn main() {
             eprintln!("Pakai: ACS_NEW_PASSWORD='...' gobesnet-acs create-user <username> [admin|teknisi]");
             std::process::exit(2);
         }
-        let db = Db::open(&cfg.db_path).expect("buka database");
+        let db = Db::open_fast(&cfg.db_path).expect("buka database");
         if db.get_user(username).is_some() {
             eprintln!("Pengguna {} sudah ada; tidak ditimpa. Reset lewat menu Pengguna.", username);
             std::process::exit(2);
@@ -131,33 +131,10 @@ fn main() {
         );
     }
 
-    {
-        let db = Db::open(&cfg.db_path).expect("buka database SQLite");
-        if db.user_count() == 0 {
-            let username = env_or("ACS_ADMIN_USER", "admin");
-            let given = std::env::var("ACS_ADMIN_PASSWORD").unwrap_or_default();
-            if given.len() >= 8 {
-                let _ = db.create_user_full(&username, &given, "admin", "", false);
-                println!("Admin pertama '{}' dibuat dari ACS_ADMIN_PASSWORD.", username);
-            } else {
-                let password = auth::random_password();
-                let _ = db.create_user_full(&username, &password, "admin", "", true);
-                println!("AKUN ADMIN PERTAMA: username={} password={} (tampil sekali, wajib ganti saat login pertama)", username, password);
-            }
-        }
-    }
-
-    let state = Arc::new(State {
-        db: Db::open(&cfg.db_path).expect("buka database SQLite"),
-        cfg: cfg.clone(),
-        ip_serial: Mutex::new(HashMap::new()),
-        rpc_counter: Mutex::new(0),
-        session_rpc: Mutex::new(HashMap::new()),
-    });
-
-    // Prune/cleanup di latar SESUDAH port bind: purge ratusan ribu
-    // baris fault + VACUUM tidak boleh menunda health update
-    // (health tidak menyentuh DB, panel menunggu mutex sesaat).
+    // Bind port DULU sebelum buka DB/migrasi: port harus mendengarkan
+    // dan health menjawab secepatnya. Dulu Db::open menjalankan
+    // backfill 100rb+ baris sebelum bind -> port belum dengar,
+    // installer gagal, update rollback, ACS offline (23.44 WIB).
     let cwmp_listener =
         TcpListener::bind(("0.0.0.0", cfg.cwmp_port)).expect("bind port CWMP");
     let api_listener =
@@ -166,6 +143,34 @@ fn main() {
         "ACS Gobes Net jalan: CWMP :{} | API+panel :{} | DB {}",
         cfg.cwmp_port, cfg.api_port, cfg.db_path
     );
+
+    // Satu kali buka DB (dulu dua kali, migrasi jalan dua kali).
+    let db = Db::open_fast(&cfg.db_path).expect("buka database SQLite");
+    if db.user_count() == 0 {
+        let username = env_or("ACS_ADMIN_USER", "admin");
+        let given = std::env::var("ACS_ADMIN_PASSWORD").unwrap_or_default();
+        if given.len() >= 8 {
+            let _ = db.create_user_full(&username, &given, "admin", "", false);
+            println!("Admin pertama '{}' dibuat dari ACS_ADMIN_PASSWORD.", username);
+        } else {
+            let password = auth::random_password();
+            let _ = db.create_user_full(&username, &password, "admin", "", true);
+            println!("AKUN ADMIN PERTAMA: username={} password={} (tampil sekali, wajib ganti saat login pertama)", username, password);
+        }
+    }
+
+    let state = Arc::new(State {
+        db,
+        cfg: cfg.clone(),
+        ip_serial: Mutex::new(HashMap::new()),
+        rpc_counter: Mutex::new(0),
+        session_rpc: Mutex::new(HashMap::new()),
+    });
+
+    // Migrasi berat (backfill leaf/indeks) di latar: health tidak
+    // menyentuh DB dan tetap menjawab selama migrasi berjalan.
+    { let st = state.clone();
+      std::thread::spawn(move || st.db.migrate_heavy()); }
 
     if !cfg.notify_webhook_url.is_empty() {
         let st = state.clone();
@@ -183,13 +188,17 @@ fn main() {
         println!("Refresh data modem berkala tiap {} menit (bertahap).",
                  cfg.refresh_interval_min);
     }
-    { let st = state.clone(); std::thread::spawn(move || loop {
+    { let st = state.clone(); std::thread::spawn(move || {
+        // Tunda prune pertama: jangan berebut CPU/DB dengan startup
+        // + migrasi latar + inform modem sesudah restart.
+        std::thread::sleep(std::time::Duration::from_secs(180));
+        loop {
         st.db.cleanup_all_duplicate_tasks();
         let r=st.db.prune();
         println!("Prune DB: fault tersisa {} baris, audit {} baris, DB {} MB, vacuum={}",
                  r["fault_rows"], r["audit_rows"], r["db_size_mb"], r["vacuum"]);
         std::thread::sleep(std::time::Duration::from_secs(3600));
-      }); }
+        } }); }
     { let st = state.clone();
       std::thread::spawn(move || olt_poll_loop(st)); }
     let st = state.clone();
@@ -303,6 +312,8 @@ where F: Fn(&State, &Request) -> Response {
     // koneksi baru tiap RPC dan korelasi serial jatuh ke IP bersama
     // NAT (semua modem satu IP) sehingga tugas tertukar antar modem.
     stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+    // Klien yang tidak membaca respons tidak boleh menggantung thread.
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(30))).ok();
     let remote_addr = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let remote_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let conn_serial = std::sync::Mutex::new(None::<String>);
@@ -343,12 +354,12 @@ where F: Fn(&State, &Request) -> Response {
         let body = String::from_utf8_lossy(&buf[header_end..body_end]).to_string();
         buf.drain(..body_end);
         let req = Request { conn_serial: std::sync::Mutex::new(
-                conn_serial.lock().unwrap().clone()),
+                conn_serial.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             remote_addr: remote_addr.clone(), method, path, query, headers, body,
             remote_ip: remote_ip.clone() };
         let resp = handler(state, &req);
-        if let Some(s) = req.conn_serial.lock().unwrap().clone() {
-            *conn_serial.lock().unwrap() = Some(s);
+        if let Some(s) = req.conn_serial.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            *conn_serial.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
         }
         let reason = match resp.status { 200=>"OK",201=>"Created",204=>"No Content",
             400=>"Bad Request",401=>"Unauthorized",404=>"Not Found",_=>"Error" };
@@ -357,6 +368,10 @@ where F: Fn(&State, &Request) -> Response {
             resp.body_bytes.as_ref().map(|b| b.len()).unwrap_or(resp.body.len()),
             if keep_alive { "keep-alive" } else { "close" });
         for (k, v) in &resp.extra_headers { out.push_str(&format!("{}: {}\r\n", k, v)); }
+        if !keep_alive {
+            // Panel/API: jangan di-cache, jangan di-frame, jangan sniff.
+            out.push_str("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n");
+        }
         out.push_str("\r\n");
         stream.write_all(out.as_bytes())?;
         match &resp.body_bytes { Some(bytes) => stream.write_all(bytes)?,
@@ -414,7 +429,7 @@ fn query_param(query: &str, key: &str) -> String {
 
 fn serial_from_request(state: &State, req: &Request) -> Option<String> {
     // 1) Sesi koneksi TCP ini (paling pasti, anti IP NAT bersama).
-    if let Some(s) = req.conn_serial.lock().unwrap().clone() { return Some(s); }
+    if let Some(s) = req.conn_serial.lock().unwrap_or_else(|e| e.into_inner()).clone() { return Some(s); }
     if let Some(cookie) = req.headers.get("cookie") {
         for part in cookie.split(';') {
             let part = part.trim();
@@ -430,7 +445,7 @@ fn serial_from_request(state: &State, req: &Request) -> Option<String> {
         return Some(s);
     }
     // Cadangan 2: peta alamat (IP:port NAT)->serial inform terakhir.
-    if let Some(s) = state.ip_serial.lock().unwrap().get(&req.remote_addr).cloned() {
+    if let Some(s) = state.ip_serial.lock().unwrap_or_else(|e| e.into_inner()).get(&req.remote_addr).cloned() {
         return Some(s);
     }
     // Cadangan 3: DB hanya bila IP ini unik satu modem baru-baru ini;
@@ -522,7 +537,7 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
             // tidak boleh membuat modem terlihat tidak pernah inform.
             state.db.record_inform(&inform.serial, &inform.product_class,
                                    &inform.events, &req.remote_ip);
-            state.session_rpc.lock().unwrap().insert(inform.serial.clone(), 0);
+            state.session_rpc.lock().unwrap_or_else(|e| e.into_inner()).insert(inform.serial.clone(), 0);
             let _ = state.db.upsert_inform(
                 &inform.manufacturer,
                 &inform.oui,
@@ -534,8 +549,8 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 &inform.params,
                 profile,
             );
-            *req.conn_serial.lock().unwrap() = Some(inform.serial.clone());
-            state.ip_serial.lock().unwrap()
+            *req.conn_serial.lock().unwrap_or_else(|e| e.into_inner()) = Some(inform.serial.clone());
+            state.ip_serial.lock().unwrap_or_else(|e| e.into_inner())
                 .insert(req.remote_addr.clone(), inform.serial.clone());
             // Log ringkas agar journalctl terlihat hidup (tanpa kredensial).
             println!(
@@ -731,6 +746,9 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                         let mut note = String::new();
                         if let Some(fb) = wlan_fb {
                             next.push(fb.to_string());
+                            // Modul lain (WAN/Hosts/DeviceInfo) tetap
+                            // dicoba, tidak ikut terbuang fallback WLAN.
+                            next.extend(requested[1..].iter().cloned());
                             note = format!("subtree WLAN ditolak, fallback {}", fb);
                         } else if let Some(bad) = fault_param_name(&string, &requested) {
                             state.db.record_rejected_path(&serial, &key, &bad, &code, &string);
@@ -1010,12 +1028,27 @@ fn connection_request(url: &str, candidates: &[(String, String)]) -> Result<u16,
         Some((h, p)) => (h.to_string(), format!("/{}", p)),
         None => (rest.to_string(), "/".to_string()),
     };
+    // URL CR berasal dari modem: tolak CRLF/spasi dan alamat
+    // loopback/link-local/metadata agar tidak jadi SSRF ke layanan
+    // internal STB. Modem sah berada di LAN/NAT/ZeroTier privat.
+    if hostport.chars().any(|c| c.is_whitespace() || c.is_control())
+        || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("URL CR tidak valid".into());
+    }
     let addr: std::net::SocketAddr = hostport.parse()
         .or_else(|_| {
             use std::net::ToSocketAddrs as _;
             hostport.to_socket_addrs().map_err(|e| e.to_string())?
                 .next().ok_or_else(|| "alamat CR tidak ter-resolve".to_string())
         })?;
+    let ip = addr.ip();
+    // ACS_CR_ALLOW_LOOPBACK=1 hanya untuk uji mock modem lokal.
+    let allow_loopback = std::env::var("ACS_CR_ALLOW_LOOPBACK")
+        .map(|v| v == "1").unwrap_or(false);
+    if (ip.is_loopback() && !allow_loopback) || ip.is_unspecified() || ip.is_multicast()
+        || matches!(ip, std::net::IpAddr::V4(v4) if v4.is_link_local()) {
+        return Err("alamat CR ditolak (loopback/link-local)".into());
+    }
     let mut stream = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
@@ -1030,10 +1063,12 @@ fn connection_request(url: &str, candidates: &[(String, String)]) -> Result<u16,
     let mut nc_counter: u32 = 1;
     for (user, pass) in candidates {
         let authz = if www_auth.to_ascii_lowercase().contains("digest") {
-            let realm = digest_field(&www_auth, "realm");
-            let nonce = digest_field(&www_auth, "nonce");
-            let opaque = digest_field(&www_auth, "opaque");
-            let algorithm = digest_field(&www_auth, "algorithm");
+            let clean = |v: String| v.chars()
+                .filter(|c| !c.is_control() && *c != '"').collect::<String>();
+            let realm = clean(digest_field(&www_auth, "realm"));
+            let nonce = clean(digest_field(&www_auth, "nonce"));
+            let opaque = clean(digest_field(&www_auth, "opaque"));
+            let algorithm = clean(digest_field(&www_auth, "algorithm"));
             let qop_raw = digest_field(&www_auth, "qop");
             let qop = if qop_raw.split(',').any(|q| q.trim() == "auth") { "auth" }
                       else { "" };
@@ -1094,7 +1129,7 @@ fn base64_encode(data: &[u8]) -> String {
 
 fn dispatch_next_task(state: &State, serial: &str) -> Response {
     {
-        let mut counts = state.session_rpc.lock().unwrap();
+        let mut counts = state.session_rpc.lock().unwrap_or_else(|e| e.into_inner());
         let n = counts.entry(serial.to_string()).or_insert(0);
         if *n >= 60 {
             // Tutup sesi rapi; sisa tugas menunggu inform berikutnya.
@@ -1262,7 +1297,10 @@ impl Principal {
     }
     /// Teknisi/viewer dengan area tugas hanya melihat modem tag itu.
     fn area_allowed(&self, tag: &str) -> bool {
-        self.areas.is_empty() || self.areas.iter().any(|a| a == tag)
+        // Tag modem bisa multi-tag koma (dari NBI): cocokkan per tag.
+        self.areas.is_empty()
+            || tag.split(',').map(|t| t.trim())
+                .any(|t| self.areas.iter().any(|a| a == t))
     }
     fn restricted(&self) -> bool { !self.areas.is_empty() }
 }
@@ -1403,7 +1441,7 @@ fn nbi_authorized(state: &State, req: &Request) -> bool {
         return true; // hanya LAN tepercaya; lihat README risiko
     }
     if let Some(token) = req.headers.get("x-api-token") {
-        if !state.cfg.api_token.is_empty() && token == &state.cfg.api_token {
+        if auth::token_eq(token, &state.cfg.api_token) {
             return true;
         }
     }
@@ -1413,24 +1451,43 @@ fn nbi_authorized(state: &State, req: &Request) -> bool {
                 let text = String::from_utf8_lossy(&raw).to_string();
                 if let Some((user, pass)) = text.split_once(':') {
                     // Billing: username/password setting ACS. Terima token
-                    // API sebagai password, pasangan ACS_NBI_USER/PASS, atau
-                    // akun panel admin/teknisi.
-                    if !state.cfg.api_token.is_empty() && pass == state.cfg.api_token {
+                    // API sebagai password atau pasangan ACS_NBI_USER/PASS.
+                    if auth::token_eq(pass, &state.cfg.api_token) {
                         return true;
                     }
                     if !state.cfg.nbi_user.is_empty()
-                        && user == state.cfg.nbi_user && pass == state.cfg.nbi_pass {
+                        && user == state.cfg.nbi_user
+                        && auth::token_eq(pass, &state.cfg.nbi_pass) {
                         return true;
                     }
-                    if let Some(u) = state.db.verify_login(user, pass) {
-                        return matches!(u["role"].as_str(), Some("admin") | Some("teknisi"));
+                    // Akun panel: HANYA admin tanpa wajib-ganti-sandi,
+                    // dengan lockout yang sama seperti login panel
+                    // (dulu viewer/teknisi/must_change dapat NBI penuh
+                    // dan Basic bisa brute-force tanpa lockout).
+                    if state.db.login_locked_for(user, &req.remote_ip) > 0 {
+                        return false;
+                    }
+                    match state.db.verify_login(user, pass) {
+                        Some(u) if u["role"].as_str() == Some("admin")
+                            && u["must_change"].as_bool() != Some(true) => {
+                            state.db.login_succeeded(user, &req.remote_ip);
+                            return true;
+                        }
+                        Some(_) => return false,
+                        None => {
+                            state.db.login_failed(user, &req.remote_ip);
+                            state.db.audit(user, "nbi_login_gagal", "", &req.remote_ip);
+                            return false;
+                        }
                     }
                 }
             }
         }
     }
-    // Sesi panel manusia juga boleh (uji dari browser).
-    principal(state, req).map(|p| !p.via_token).unwrap_or(false)
+    // Sesi panel: hanya admin tanpa wajib-ganti-sandi (uji browser).
+    principal(state, req)
+        .map(|p| !p.via_token && p.is_admin() && !p.must_change)
+        .unwrap_or(false)
 }
 
 fn iso_time(unix: i64) -> String {
@@ -1733,6 +1790,32 @@ fn nbi_matches(dev: &Value, query: &Value) -> bool {
                     if let Some(ne) = c.get("$ne") {
                         if val.as_deref() == ne.as_str() { return false; }
                     }
+                    if let Some(arr) = c.get("$in").and_then(|v| v.as_array()) {
+                        if !arr.iter().any(|x| val.as_deref() == x.as_str()
+                            || val.as_deref() == Some(x.to_string().trim_matches('"'))) {
+                            return false;
+                        }
+                    }
+                    if let Some(arr) = c.get("$nin").and_then(|v| v.as_array()) {
+                        if arr.iter().any(|x| val.as_deref() == x.as_str()) {
+                            return false;
+                        }
+                    }
+                    for (op, f) in [("$gt", 1), ("$gte", 2), ("$lt", 3), ("$lte", 4)] {
+                        if let Some(want) = c.get(op).and_then(|v| v.as_f64()
+                            .or_else(|| v.as_str().and_then(|x| x.parse().ok()))) {
+                            let got = val.as_deref()
+                                .and_then(|x| x.parse::<f64>().ok());
+                            let ok = match (got, f) {
+                                (Some(g), 1) => g > want,
+                                (Some(g), 2) => g >= want,
+                                (Some(g), 3) => g < want,
+                                (Some(g), 4) => g <= want,
+                                _ => false,
+                            };
+                            if !ok { return false; }
+                        }
+                    }
                 } else if val.as_deref() != cond.as_str()
                     && val.as_deref() != Some(cond.to_string().trim_matches('"')) {
                     return false;
@@ -1791,8 +1874,32 @@ fn nbi_create_task(state: &State, serial: &str, body: &Value) -> Response {
                                 "type": arr.get(2).and_then(|v| v.as_str())
                                     .unwrap_or("xsd:string")}))
                 }).collect();
-            if pairs.is_empty() {
-                return Response::json(400, &json!({"error": "parameterValues kosong"}));
+            if pairs.is_empty() || pairs.len() > 20 {
+                return Response::json(400, &json!({"error": "parameterValues kosong/terlalu banyak (maks 20)"}));
+            }
+            // Allowlist: NBI tidak boleh mengubah kredensial ACS/CR,
+            // URL management, atau menonaktifkan TR-069 modem.
+            let allowed = |n: &str| {
+                (n.contains(".WLANConfiguration.") || n.starts_with("Device.WiFi."))
+                    && (n.ends_with(".SSID") || n.ends_with(".KeyPassphrase")
+                        || n.ends_with(".Enable") || n.ends_with(".WPAKey")
+                        || n.ends_with(".PreSharedKey"))
+                || n.ends_with(".WANPPPConnection.1.Username")
+                || n.ends_with(".WANPPPConnection.1.Password")
+                || n.ends_with("ManagementServer.PeriodicInformEnable")
+                || n.ends_with("ManagementServer.PeriodicInformInterval")
+            };
+            if let Some(bad) = pairs.iter().find(|pv| {
+                let n = pv["name"].as_str().unwrap_or("");
+                !allowed(n)
+                    || pv["value"].as_str().map(|v| v.len() > 256).unwrap_or(true)
+                    || !matches!(pv["type"].as_str().unwrap_or(""),
+                        "xsd:string" | "xsd:boolean" | "xsd:int"
+                        | "xsd:unsignedInt" | "xsd:dateTime")
+            }) {
+                return Response::json(400, &json!({
+                    "error": format!("parameter tidak diizinkan: {}",
+                        bad["name"].as_str().unwrap_or(""))}));
             }
             state.db.create_task(serial, "set", &json!({"pairs": pairs}), "billing-nbi")
                 .unwrap_or(0)
@@ -1800,6 +1907,9 @@ fn nbi_create_task(state: &State, serial: &str, body: &Value) -> Response {
         _ => return Response::json(400, &json!({
             "error": format!("nama tugas NBI tidak didukung: {}", name)})),
     };
+    if made == 0 {
+        return Response::json(500, &json!({"error": "tugas gagal disimpan"}));
+    }
     state.db.audit("billing-nbi", &format!("nbi_task_{}", name), serial,
                    "tugas masuk antrean, dieksekusi pada sesi inform modem berikutnya");
     // Adopsi TR069-RUST nbi_create_task: ?connection_request memicu
@@ -1829,8 +1939,14 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
     let segments: Vec<&str> = req.path.trim_matches('/').split('/').collect();
     // POST /tasks (bulk, dipakai getVirtualParameters Billing)
     if req.method == "POST" && req.path == "/tasks" {
-        let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!([]));
+        let body: Value = match serde_json::from_str(&req.body) {
+            Ok(v) => v,
+            Err(_) => return Some(Response::json(400, &json!({"error": "JSON tidak valid"}))),
+        };
         let mut out = Vec::new();
+        if body.as_array().map(|a| a.len() > 100).unwrap_or(true) {
+            return Some(Response::json(400, &json!({"error": "bulk tasks harus array maks 100"})));
+        }
         if let Some(arr) = body.as_array() {
             for task in arr {
                 let serial = task["device"].as_str().unwrap_or("");
@@ -1847,9 +1963,11 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
         return Some(Response::json(200, &json!([])));
     }
     if req.method == "GET" && segments == ["faults"] {
-        let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
-        let faults: Vec<Value> = state.db.tasks_global(limit.clamp(1,500)).into_iter()
+        let limit: usize = query_param(&req.query, "limit").parse().unwrap_or(100);
+        let skip: usize = query_param(&req.query, "skip").parse().unwrap_or(0);
+        let faults: Vec<Value> = state.db.tasks_global(5000).into_iter()
             .filter(|t| t["status"] == "failed")
+            .skip(skip).take(limit.clamp(1,500))
             .map(|t| json!({"_id": t["id"].to_string(), "device": t["serial"],
                 "channel": "default", "code": "task_failed",
                 "message": t["result"], "timestamp": t["finished_at"]}))
@@ -1859,8 +1977,9 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
     if req.method == "GET" && segments == ["tasks"] {
         let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
         let skip: usize = query_param(&req.query, "skip").parse().unwrap_or(0);
-        let tasks: Vec<Value> = state.db.tasks_global(limit.clamp(1,500)).into_iter()
-            .skip(skip)
+        let fetch = (limit.clamp(1,500) as usize + skip).min(5000) as i64;
+        let tasks: Vec<Value> = state.db.tasks_global(fetch).into_iter()
+            .skip(skip).take(limit.clamp(1,500) as usize)
             .map(|t| json!({"_id": t["id"].to_string(), "name": t["kind"],
                 "device": t["serial"], "timestamp": t["created_at"]}))
             .collect();
@@ -1869,7 +1988,25 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
     if req.method == "GET" && segments == ["devices"] {
         let query_raw = query_param(&req.query, "query");
         let query: Value = if query_raw.is_empty() { json!({}) }
-            else { serde_json::from_str(&query_raw).unwrap_or_else(|_| json!({})) };
+            else { match serde_json::from_str(&query_raw) {
+                Ok(v @ Value::Object(_)) => v,
+                _ => return Some(Response::json(400, &json!({"error": "query JSON tidak valid"}))),
+            } };
+        fn bad_operator(q: &Value) -> bool {
+            match q {
+                Value::Object(o) => o.iter().any(|(k, v)| {
+                    (k.starts_with('$')
+                        && !matches!(k.as_str(), "$or" | "$and" | "$exists" | "$ne"
+                            | "$in" | "$nin" | "$gt" | "$gte" | "$lt" | "$lte"))
+                    || bad_operator(v)
+                }),
+                Value::Array(a) => a.iter().any(bad_operator),
+                _ => false,
+            }
+        }
+        if bad_operator(&query) {
+            return Some(Response::json(400, &json!({"error": "operator query tidak didukung"})));
+        }
         let projection: Vec<String> = query_param(&req.query, "projection")
             .split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
         // Pagination GenieACS: limit+skip diterapkan SEBELUM membangun
@@ -1924,14 +2061,24 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
             return Some(nbi_create_task(state, &serial, &body));
         }
         if req.method == "PUT" && segments.len() == 2 {
-            let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
-            if let Some(tags) = body["_tags"].as_array() {
-                let joined = tags.iter().filter_map(|t| t.as_str())
-                    .collect::<Vec<_>>().join(",");
-                state.db.update_device_meta(&serial, None, Some(&joined), None);
-                state.db.audit("billing-nbi", "nbi_tags", &serial, &joined);
+            if !state.db.device_exists(&serial) {
+                return Some(Response::json(404, &json!({"error": "device tidak ditemukan"})));
             }
-            return Some(Response::json(200, &json!({"ok": true})));
+            let body: Value = match serde_json::from_str(&req.body) {
+                Ok(v) => v,
+                Err(_) => return Some(Response::json(400, &json!({"error": "JSON tidak valid"}))),
+            };
+            match body["_tags"].as_array() {
+                Some(tags) if tags.iter().all(|t| t.as_str()
+                    .map(|x| x.len() <= 64 && !x.contains(',')).unwrap_or(false)) => {
+                    let joined = tags.iter().filter_map(|t| t.as_str())
+                        .collect::<Vec<_>>().join(",");
+                    state.db.update_device_meta(&serial, None, Some(&joined), None);
+                    state.db.audit("billing-nbi", "nbi_tags", &serial, &joined);
+                    return Some(Response::json(200, &json!({"ok": true})));
+                }
+                _ => return Some(Response::json(400, &json!({"error": "_tags harus array string"}))),
+            }
         }
         if req.method == "DELETE" && segments.len() == 2 {
             let ok = state.db.delete_device(&serial);
@@ -2311,13 +2458,38 @@ fn area_summary_of(all: &[Value], crit: f64) -> Vec<Value> {
 }
 
 fn handle_api(state: &State, req: &Request) -> Response {
+    // CSRF: mutasi dengan cookie sesi wajib Origin se-host bila
+    // browser mengirim Origin (panel sendiri selalu se-host).
+    if matches!(req.method.as_str(), "POST" | "PATCH" | "PUT" | "DELETE")
+        && !session_cookie(req).is_empty() {
+        if let Some(origin) = req.headers.get("origin") {
+            let host = req.headers.get("host").map(|h| h.as_str()).unwrap_or("");
+            let origin_host = origin.split("://").nth(1).unwrap_or("")
+                .split('/').next().unwrap_or("");
+            if !host.is_empty() && origin_host != host {
+                return forbidden("Origin tidak cocok (CSRF)");
+            }
+        }
+    }
     if req.method == "GET" && (req.path == "/" || req.path == "/panel") {
         let mut resp = Response::text(200, &panel::panel_html());
         resp.content_type = "text/html; charset=utf-8".into();
         return resp;
     }
     if req.path == "/api/health" {
-        return Response::json(200, &json!({"ok": true, "service": "gobesnet-acs"}));
+        // ok selalu true selama proses hidup + port dengar (updater
+        // tidak boleh rollback palsu saat migrasi latar memegang DB
+        // sesaat); status DB dilaporkan terpisah tanpa memblokir.
+        let db_status = match state.db.conn.try_lock() {
+            Ok(c) => {
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+                    .unwrap_or(-1);
+                if n >= 0 { "ok" } else { "error" }
+            }
+            Err(_) => "sibuk",
+        };
+        return Response::json(200, &json!({"ok": true, "service": "gobesnet-acs",
+            "db": db_status}));
     }
     if let Some(resp) = handle_nbi(state, req) {
         return resp;
@@ -2346,8 +2518,9 @@ fn handle_api(state: &State, req: &Request) -> Response {
                     "must_change": user["must_change"], "areas": user["areas"],
                 }));
                 resp.extra_headers.push(("Set-Cookie".into(), format!(
-                    "acs_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
-                    token, 7 * 24 * 3600)));
+                    "acs_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{}",
+                    token, 7 * 24 * 3600,
+                    if req.headers.get("x-forwarded-proto").map(|v| v.as_str()) == Some("https") { "; Secure" } else { "" })));
                 resp
             }
             None => {
@@ -2402,8 +2575,9 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 let token = state.db.create_session(&me.username);
                 let mut resp = Response::json(200, &json!({"ok": true}));
                 resp.extra_headers.push(("Set-Cookie".into(), format!(
-                    "acs_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
-                    token, 7 * 24 * 3600)));
+                    "acs_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{}",
+                    token, 7 * 24 * 3600,
+                    if req.headers.get("x-forwarded-proto").map(|v| v.as_str()) == Some("https") { "; Secure" } else { "" })));
                 resp
             }
             Err(e) => Response::json(500, &json!({"error": e})),
@@ -2563,7 +2737,20 @@ fn handle_api(state: &State, req: &Request) -> Response {
             state_name = "antre".into();
             if message.is_empty() { message = "menunggu unit update systemd".into(); }
         }
-        let log = redact_secrets(&std::fs::read_to_string(prefix.join("update.log")).unwrap_or_default());
+        // Baca ekor log saja (maks 64KB), bukan seluruh file yang
+        // bisa membengkak bertahun-tahun.
+        let log = {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut buf = String::new();
+            if let Ok(mut f) = std::fs::File::open(prefix.join("update.log")) {
+                if let Ok(meta) = f.metadata() {
+                    let start = meta.len().saturating_sub(65536);
+                    let _ = f.seek(SeekFrom::Start(start));
+                }
+                let _ = f.read_to_string(&mut buf);
+            }
+            redact_secrets(&buf)
+        };
         let tail: Vec<&str> = log.lines().rev().take(40).collect();
         return Response::json(200, &json!({"state": state_name,
             "message": message, "updated": updated,
@@ -2581,13 +2768,46 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 "audit_retention_days":a,"task_retention_days":t,"device_stale_hours":h}));
         }
         if req.method == "PATCH" {
-            let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
-            let att = body["rx_attention_db"].as_f64().unwrap_or(-27.0);
-            let crit = body["rx_critical_db"].as_f64().unwrap_or(-28.0);
+            // Parsial sejati: field absen mempertahankan nilai lama
+            // (dulu PATCH retensi saja mereset ambang RX ke default),
+            // field hadir tapi invalid = 400, validasi semua dulu.
+            let body: Value = match serde_json::from_str(&req.body) {
+                Ok(v) => v,
+                Err(_) => return Response::json(400, &json!({"error": "JSON tidak valid"})),
+            };
+            let (cur_att, cur_crit) = state.db.rx_thresholds();
+            let num = |k: &str, cur: f64| -> Result<f64, ()> {
+                match body.get(k) {
+                    None => Ok(cur),
+                    Some(v) => v.as_f64().ok_or(()),
+                }
+            };
+            let (att, crit) = match (num("rx_attention_db", cur_att),
+                                     num("rx_critical_db", cur_crit)) {
+                (Ok(a), Ok(c)) => (a, c),
+                _ => return Response::json(400, &json!({"error": "ambang RX harus angka"})),
+            };
+            if !(-40.0..=-10.0).contains(&att) || !(-40.0..=-10.0).contains(&crit)
+                || crit > att {
+                return Response::json(400, &json!({
+                    "error": "ambang RX harus -40..-10 dan kritis <= perhatian"}));
+            }
             let (da,dt,dh)=state.db.retention_settings();
-            let a=body["audit_retention_days"].as_i64().unwrap_or(da);
-            let t=body["task_retention_days"].as_i64().unwrap_or(dt);
-            let h=body["device_stale_hours"].as_i64().unwrap_or(dh);
+            let int = |k: &str, cur: i64| -> Result<i64, ()> {
+                match body.get(k) {
+                    None => Ok(cur),
+                    Some(v) => v.as_i64().ok_or(()),
+                }
+            };
+            let (a, t, h) = match (int("audit_retention_days", da),
+                                   int("task_retention_days", dt),
+                                   int("device_stale_hours", dh)) {
+                (Ok(a), Ok(t), Ok(h)) => (a, t, h),
+                _ => return Response::json(400, &json!({"error": "retensi harus angka bulat"})),
+            };
+            if !(7..=365).contains(&a) || !(3..=365).contains(&t) || !(1..=720).contains(&h) {
+                return Response::json(400, &json!({"error": "retensi di luar rentang"}));
+            }
             if state.db.set_rx_thresholds(att, crit) && state.db.set_retention_settings(a,t,h) {
                 state.db.audit(&actor, "rx_thresholds", "",
                                &format!("perhatian {} kritis {}", att, crit));
@@ -2630,7 +2850,8 @@ fn handle_api(state: &State, req: &Request) -> Response {
             let id:i64=query_param(&req.query,"id").parse().unwrap_or(0);
             let ok=state.db.delete_olt_device(id);
             if ok {state.db.audit(&actor,"olt_device_delete","",&id.to_string());}
-            return Response::json(200,&json!({"ok":ok}));
+            return Response::json(if ok{200}else{404},
+                &json!({"ok":ok,"error":if ok{Value::Null}else{json!("device OLT tidak ditemukan")}}));
         }
     }
     if req.path == "/api/odp" {
@@ -2653,7 +2874,8 @@ fn handle_api(state: &State, req: &Request) -> Response {
             let name = query_param(&req.query, "name");
             let ok = state.db.delete_odp(&name);
             if ok { state.db.audit(&actor, "odp_delete", "", &name); }
-            return Response::json(200, &json!({"ok": ok}));
+            return Response::json(if ok{200}else{404},
+                &json!({"ok": ok, "error": if ok{Value::Null}else{json!("ODP tidak ditemukan")}}));
         }
     }
     if req.method == "GET" && req.path == "/api/audit" {
@@ -2715,8 +2937,12 @@ fn handle_api(state: &State, req: &Request) -> Response {
             }
             if best >= 5 { best as i64 } else { 0 }
         };
+        let allowed_serials: std::collections::HashSet<String> = all.iter()
+            .filter_map(|d| d["serial"].as_str().map(|x| x.to_string())).collect();
         let failed_tasks: Vec<Value> = state.db.tasks_global(30).into_iter()
-            .filter(|t| t["status"] == "failed").take(10).collect();
+            .filter(|t| t["status"] == "failed"
+                && allowed_serials.contains(t["serial"].as_str().unwrap_or("")))
+            .take(10).collect();
         let counts = state.db.db_counts();
         let retention = state.db.retention_settings();
         return Response::json(200, &json!({
@@ -2771,12 +2997,49 @@ fn handle_api(state: &State, req: &Request) -> Response {
         return Response::json(200, &Value::Array(devices));
     }
     if req.method == "GET" && req.path == "/api/area-summary" {
-        return Response::json(200, &Value::Array(state.db.area_summary()));
+        let rows: Vec<Value> = state.db.area_summary().into_iter()
+            .filter(|r| !me.restricted()
+                || me.areas.iter().any(|a| Some(a.as_str()) == r["tag"].as_str()))
+            .collect();
+        return Response::json(200, &Value::Array(rows));
     }
     if req.method == "GET" && req.path == "/api/daily-report" {
+        // User terbatas area tidak melihat modem area lain di laporan.
+        if me.restricted() && !me.is_admin() {
+            let mut r = state.db.daily_report();
+            for k in ["offline_lama", "rx_kritis", "modem_baru_24jam"] {
+                if let Some(a) = r[k].as_array() {
+                    r[k] = Value::Array(a.iter()
+                        .filter(|d| me.area_allowed(d["tag"].as_str().unwrap_or("")))
+                        .cloned().collect());
+                }
+            }
+            if let Some(a) = r["per_area"].as_array() {
+                r["per_area"] = Value::Array(a.iter()
+                    .filter(|x| me.areas.iter()
+                        .any(|ar| Some(ar.as_str()) == x["tag"].as_str()))
+                    .cloned().collect());
+            }
+            return Response::json(200, &r);
+        }
         return Response::json(200, &state.db.daily_report());
     }
     if req.method == "GET" && req.path == "/api/firmware-summary" {
+        if me.restricted() && !me.is_admin() {
+            // Hitung hanya modem area tugasnya.
+            let mut map: std::collections::BTreeMap<(String,String),i64> = Default::default();
+            for d in state.db.list_devices("") {
+                if me.area_allowed(d["tag"].as_str().unwrap_or("")) {
+                    *map.entry((d["model"].as_str().unwrap_or("-").to_string(),
+                                d["firmware"].as_str().unwrap_or("-").to_string()))
+                        .or_default() += 1;
+                }
+            }
+            let rows: Vec<Value> = map.into_iter().map(|((m,f),n)|
+                json!({"product_class": m, "model": m, "firmware": f, "count": n}))
+                .collect();
+            return Response::json(200, &Value::Array(rows));
+        }
         return Response::json(200, &Value::Array(state.db.firmware_summary()));
     }
     if req.method == "POST" && req.path == "/api/summon-incomplete" {
@@ -2811,6 +3074,12 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
+            // Cegah formula injection saat CSV dibuka di spreadsheet:
+            // sel diawali = + - @ diberi awalan apostrof.
+            let t = if matches!(v, Value::String(_))
+                && t.starts_with(['=', '+', '-', '@']) {
+                format!("'{}", t)
+            } else { t };
             format!("\"{}\"", t.replace('"', "\"\""))
         };
         let mut csv = String::from(
@@ -3032,6 +3301,7 @@ mod cr_tests {
         let url = format!("http://127.0.0.1:{}/cr?x=1", port);
         let cands = vec![("salah".to_string(), "salah".to_string()),
                          ("benar".to_string(), "benar".to_string())];
+        std::env::set_var("ACS_CR_ALLOW_LOOPBACK", "1");
         assert_eq!(super::connection_request(&url, &cands).unwrap(), 200);
         server.join().unwrap();
         assert_eq!(super::cr_url_with_host("http://192.168.1.1:7547/cr", "10.10.0.5").unwrap(),

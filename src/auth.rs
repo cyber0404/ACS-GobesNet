@@ -147,7 +147,8 @@ pub fn random_token() -> String {
             return buf.iter().map(|b| format!("{:02x}", b)).collect();
         }
     }
-    format!("{}{}", random_salt(), random_salt())
+    // Gagal tertutup: token/sandi dari waktu+PID dapat ditebak.
+    panic!("CSPRNG /dev/urandom tidak tersedia; menolak membuat token lemah")
 }
 
 /// Sandi acak awal yang mudah dibaca/diketik ulang (16 karakter).
@@ -156,13 +157,15 @@ pub fn random_password() -> String {
     let mut buf = [0u8; 16];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
         use std::io::Read;
-        let _ = f.read_exact(&mut buf);
+        if f.read_exact(&mut buf).is_ok() {
+            return buf.iter().map(|b| CHARS[(*b as usize) % CHARS.len()] as char).collect();
+        }
     }
-    buf.iter().map(|b| CHARS[(*b as usize) % CHARS.len()] as char).collect()
+    panic!("CSPRNG /dev/urandom tidak tersedia; menolak membuat sandi lemah")
 }
 
 pub fn random_salt() -> String {
-    // Sumber acak OS; fallback waktu+pid bila /dev/urandom tidak terbaca.
+    // Sumber acak OS; gagal tertutup bila tidak terbaca.
     let mut buf = [0u8; 16];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
         use std::io::Read;
@@ -170,8 +173,7 @@ pub fn random_salt() -> String {
             return buf.iter().map(|b| format!("{:02x}", b)).collect();
         }
     }
-    let seed = format!("{}-{}", crate::db::now_unix(), std::process::id());
-    sha256_hex(seed.as_bytes())[..32].to_string()
+    panic!("CSPRNG /dev/urandom tidak tersedia; menolak salt lemah")
 }
 
 pub fn hash_password(salt: &str, password: &str) -> String {
