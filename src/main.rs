@@ -1325,7 +1325,10 @@ fn nbi_device(state: &State, serial: &str) -> Option<Value> {
 /// Tanpa ini GET /devices membangun SEMUA parameter mentah semua
 /// modem (device_detail N+1) -> timeout 524 di Cloudflare/Billing.
 fn nbi_device_proj(state: &State, serial: &str, projection: &[String]) -> Option<Value> {
-    let d = state.db.device_detail(serial)?;
+    let d = state.db.list_devices(serial).into_iter().find(|d| d["serial"]==serial)?;
+    nbi_device_row(state, serial, &d, projection)
+}
+fn nbi_device_row(state: &State, serial: &str, d: &Value, projection: &[String]) -> Option<Value> {
     let ts = iso_time(d["last_inform"].as_i64().unwrap_or(0));
     let mut dev = json!({});
     let enabled_idx: Vec<i64> = ["ssids", "ssids_other"].iter()
@@ -1618,13 +1621,18 @@ fn handle_nbi(state: &State, req: &Request) -> Option<Response> {
         }
         let serials_total = serials.len();
         let simple = query.as_object().map(|o| o.keys().all(|k| k == "_id")).unwrap_or(true);
+        // Batch: satu list_devices (query batch) untuk semua modem,
+        // bukan device_detail per modem (akar timeout 524 limit=226).
+        let wanted: std::collections::HashSet<String> = serials.iter().cloned().collect();
+        let rows: Vec<Value> = state.db.list_devices("").into_iter()
+            .filter(|d| wanted.contains(d["serial"].as_str().unwrap_or(""))).collect();
         let devices: Vec<Value> = if simple {
-            serials.into_iter().skip(skip).take(limit)
-                .filter_map(|serial| nbi_device_proj(state, &serial, &projection))
+            rows.iter().skip(skip).take(limit)
+                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection))
                 .collect()
         } else {
-            serials.into_iter()
-                .filter_map(|serial| nbi_device_proj(state, &serial, &projection))
+            rows.iter()
+                .filter_map(|d| nbi_device_row(state, d["serial"].as_str().unwrap_or(""), d, &projection))
                 .filter(|d| nbi_matches(d, &query))
                 .skip(skip).take(limit).collect()
         };

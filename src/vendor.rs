@@ -439,14 +439,13 @@ impl Profile {
                 // Modul penting dulu: WAN (RX+PPPoE), WLAN (SSID+device),
                 // Hosts. Management/UserInterface terakhir agar sesi
                 // pendek Huawei tidak habis sebelum data utama terbaca.
+                ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
                 ("deviceinfo", vec!["InternetGatewayDevice.DeviceInfo.".into()]),
                 // Persis TR069-RUST/genieacs: subtree WLAN utuh satu RPC.
                 // Grup daun 1..8 (Standard/Enable indeks tak ada) me-fault
                 // Huawei sehingga SSID 58 HG8145V5 kosong; parent subtree
                 // mengembalikan SSID/Enable/TotalAssociations/AssociatedDevice
                 // yang didukung saja. Fallback .1. -> .1.SSID di main.rs.
-                ("wlan-ssid", ["SSID","Enable","TotalAssociations"].iter().flat_map(|leaf| (1..=8).map(move |i| format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}",i,leaf))).collect()),
-                ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
                 ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into()]),
                 ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
                 ("lanhost", vec!["InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.".into()]),
@@ -478,9 +477,8 @@ impl Profile {
         wan.extend(self.vlan_paths.iter().map(|x| x.to_string()));
         wan.sort(); wan.dedup();
         let mut groups: Vec<(&'static str, Vec<String>)> = vec![
-            ("wan", wan),
-            ("wlan-ssid", ["SSID","Enable","TotalAssociations"].iter().flat_map(|leaf| (1..=8).map(move |i| format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}",i,leaf))).collect()),
             ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
+            ("wan", wan),
             ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
             ("identitas", vec![
                 "InternetGatewayDevice.DeviceInfo.".into(),

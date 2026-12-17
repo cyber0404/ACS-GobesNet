@@ -65,6 +65,7 @@ impl Db {
              PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON;
+             PRAGMA cache_size=-8000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
              CREATE TABLE IF NOT EXISTS devices (
                 serial TEXT PRIMARY KEY,
                 manufacturer TEXT NOT NULL DEFAULT '',
@@ -307,6 +308,10 @@ impl Db {
             let _ = conn.execute(
                 "ALTER TABLE wifi_associations ADD COLUMN band TEXT NOT NULL DEFAULT ''", []);
         }
+        let _=conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_devices_last_inform ON devices(last_inform DESC);
+            CREATE INDEX IF NOT EXISTS idx_wifi_ssid ON wifi_associations(ssid);
+            CREATE INDEX IF NOT EXISTS idx_connected_serial_updated ON connected_devices(serial,updated_at);
+            CREATE INDEX IF NOT EXISTS idx_params_ssid ON device_params(serial,name) WHERE name LIKE '%.SSID';");
         // Pulihkan baris SSID lama yang teracuni Enable bersarang:
         // tentukan ulang enabled HANYA dari daun langsung yang tersimpan
         // di device_params; tanpa daun langsung, enabled=-1 (tampil).
@@ -1113,13 +1118,12 @@ impl Db {
         let mut stmt = match conn.prepare(
             "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial ),pppoe_previous,pppoe_changed_at,latitude,longitude,odp,created_at
              FROM devices
-             WHERE ?1='' OR serial LIKE ?2 OR product_class LIKE ?2 OR pppoe_username LIKE ?2
+             WHERE (CASE WHEN EXISTS(SELECT 1 FROM devices e WHERE e.serial=?1) THEN serial=?1 ELSE (?1='' OR serial LIKE ?2 OR product_class LIKE ?2 OR pppoe_username LIKE ?2
                 OR ssid_24 LIKE ?2 OR ssid_5 LIKE ?2 OR name LIKE ?2 OR tag LIKE ?2
                 OR mac_address LIKE ?2 OR billing_customer_id LIKE ?2 OR wan_ip LIKE ?2
                 OR EXISTS (SELECT 1 FROM wifi_associations w2 WHERE w2.serial=devices.serial AND w2.ssid LIKE ?2 )
-                OR EXISTS (SELECT 1 FROM device_params p2 WHERE p2.serial=devices.serial AND p2.name LIKE '%.SSID' AND p2.value LIKE ?2 )
                 OR EXISTS (SELECT 1 FROM connected_devices c2 WHERE c2.serial=devices.serial
-                           AND (c2.mac LIKE ?2 OR c2.hostname LIKE ?2 OR c2.ip LIKE ?2))
+                           AND (c2.mac LIKE ?2 OR c2.hostname LIKE ?2 OR c2.ip LIKE ?2))) END)
              ORDER BY last_inform DESC LIMIT 500",
         ) {
             Ok(s) => s,
@@ -1165,10 +1169,44 @@ impl Db {
             Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
             Err(_) => return vec![],
         };
-        // Keempat SSID berlabel + total device terhubung per modem.
+        // Batch enrichment: 3 query untuk semua modem, bukan N+1 per
+        // modem di bawah satu lock (akar search/dashboard timeout).
+        let stale_hours:i64=conn.query_row("SELECT value FROM settings WHERE key='device_stale_hours'",[],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(24).clamp(1,720);
+        let stale_before = now_unix() - stale_hours*3600;
+        let mut ssid_map: std::collections::HashMap<String,Vec<Value>> = std::collections::HashMap::new();
+        {
+            let mut raw: std::collections::HashMap<String,std::collections::BTreeMap<i64,(String,i64,String,i64)>> = std::collections::HashMap::new();
+            if let Ok(mut st)=conn.prepare("SELECT serial,wlan_index,ssid,count,band,enabled FROM wifi_associations WHERE ssid!='' ORDER BY serial,wlan_index"){
+                if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?))){
+                    for (ser,idx,name,cnt,band,en) in rows.flatten(){ let n=name.trim().to_string(); if !n.is_empty()&&n!="."&&n!="-"{raw.entry(ser).or_default().insert(idx,(n,cnt,band,en));} }
+                }
+            }
+            if let Ok(mut st)=conn.prepare("SELECT serial,name,value FROM device_params WHERE name LIKE '%.SSID'"){
+                if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))){
+                    for (ser,name,value) in rows.flatten(){ if let Some(idx)=crate::vendor::ssid_index(&name){ let n=value.trim().to_string(); if !n.is_empty()&&n!="."&&n!="-"{raw.entry(ser).or_default().entry(idx).or_insert((n,0,String::new(),-1));} } }
+                }
+            }
+            for (ser,map) in raw { ssid_map.insert(ser, map.into_iter().map(|(idx,(name,cnt,stored,en))|{
+                let band=if stored=="5"||stored=="2.4"{stored.as_str()}else{""};
+                let label=if band.is_empty(){format!("SSID {}",idx)}else{format!("SSID {} ({} GHz)",idx,band.replace('.',","))};
+                json!({"wlan_index":idx,"ssid":name,"enabled":en!=0,"label":label,"band":band,"clients":cnt,"slot":idx})
+            }).collect()); }
+        }
+        let mut conn_map: std::collections::HashMap<String,(i64,i64,i64)> = std::collections::HashMap::new();
+        if let Ok(mut st)=conn.prepare("SELECT serial,COUNT(DISTINCT CASE WHEN updated_at>=?1 THEN UPPER(mac) END),COUNT(DISTINCT CASE WHEN updated_at<?1 THEN UPPER(mac) END),COUNT(DISTINCT CASE WHEN ssid_index IS NOT NULL AND updated_at>=?1 THEN UPPER(mac) END) FROM connected_devices WHERE mac!='' GROUP BY serial"){
+            if let Ok(rows)=st.query_map(params![stale_before],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))){
+                for (ser,a,b,c) in rows.flatten(){conn_map.insert(ser,(a,b,c));}
+            }
+        }
+        let mut olt_map: std::collections::HashMap<String,(Option<i64>,Option<String>,Option<i64>,Option<String>)> = std::collections::HashMap::new();
+        if let Ok(mut st)=conn.prepare("SELECT serial,olt_port,olt_status,distance_m,rx_source FROM devices"){
+            if let Ok(rows)=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<String>>(4)?))){
+                for (ser,a,b,c,d) in rows.flatten(){olt_map.insert(ser,(a,b,c,d));}
+            }
+        }
         for dev in devices.iter_mut() {
             let serial = dev["serial"].as_str().unwrap_or("").to_string();
-            let all_ssids = ssids_for(&conn, &serial);
+            let all_ssids = ssid_map.get(&serial).cloned().unwrap_or_default();
             // Kolom lama ssid_24/ssid_5 mengikuti SSID AKTIF pertama per
             // band; SSID nonaktif tidak bocor ke API/Billing.
             dev["model"] = json!(normalize_model(dev["product_class"].as_str().unwrap_or("")));
@@ -1192,30 +1230,15 @@ impl Db {
             dev["rx_power"] = json!(sanitize_rx_profile(dev["rx_power"].as_f64(), dev["profile"].as_str().unwrap_or("")));
             dev["tx_power"] = json!(sanitize_optical("tx_power", dev["tx_power"].as_f64()));
             dev["temperature"] = json!(sanitize_optical("temperature", dev["temperature"].as_f64()));
-            let stale_hours:i64=conn.query_row("SELECT value FROM settings WHERE key='device_stale_hours'",[],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(24).clamp(1,720); let stale_before = now_unix() - stale_hours*3600;
-            let connected: i64 = conn.query_row(
-                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!='' AND updated_at>=?2",
-                params![serial, stale_before], |r| r.get(0)).unwrap_or(0);
-            let stale_connected: i64 = conn.query_row(
-                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!='' AND updated_at<?2",
-                params![serial, stale_before], |r| r.get(0)).unwrap_or(0);
+            let (connected,stale_connected,connected_wifi)=conn_map.get(&serial).copied().unwrap_or((0,0,0));
             dev["connected_total"] = json!(connected);
             dev["connected_stale_total"] = json!(stale_connected);
-            let connected_wifi:i64=conn.query_row(
-                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!='' AND ssid_index IS NOT NULL AND updated_at>=?2",
-                params![serial,stale_before],|r|r.get(0)).unwrap_or(0);
             dev["connected_wifi_total"]=json!(connected_wifi);
             // Total WiFi harus sama jumlah device per SSID yang tampil.
-            let assoc_sum:i64=all_ssids.iter().chain(ssids_other_for(&conn,&serial).iter())
+            let assoc_sum:i64=all_ssids.iter()
                 .filter(|x|x["enabled"].as_bool()==Some(true)).map(|x|x["clients"].as_i64().unwrap_or(0).max(0)).sum();
             dev["wifi_clients_total"]=json!(if assoc_sum>0{assoc_sum}else{connected_wifi});
-            if let Ok((port, st, dist, src)) = conn.query_row(
-                "SELECT olt_port,olt_status,distance_m,rx_source FROM devices WHERE serial=?1",
-                params![serial], |r| Ok((r.get::<_,Option<i64>>(0)?, r.get::<_,Option<String>>(1)?,
-                    r.get::<_,Option<i64>>(2)?, r.get::<_,Option<String>>(3)?))) {
-                dev["olt_port"] = json!(port); dev["olt_status"] = json!(st);
-                dev["distance_m"] = json!(dist); dev["rx_source"] = json!(src);
-            }
+            if let Some((port,st,dist,src))=olt_map.get(&serial){dev["olt_port"]=json!(port);dev["olt_status"]=json!(st);dev["distance_m"]=json!(dist);dev["rx_source"]=json!(src);}
             // Sumber RX/Status OLT selalu tampil jujur, bukan "-":
             // RX dari modem TR-069 bila SNMP OLT belum mengisi.
             if dev["rx_source"].is_null() && !dev["rx_power"].is_null() {

@@ -1022,9 +1022,8 @@ async function load(){
 let openDetailSerial = null;
 async function showDetail(serial){
   openDetailSerial = serial;
+  const el = document.getElementById('detail'); openSheet(el); el.innerHTML='<h2>Detail modem</h2><p class="muted">Memuat…</p>';
   const d = await api('/api/devices/' + encodeURIComponent(serial));
-  const el = document.getElementById('detail');
-  openSheet(el);
   const kv = (k,v) => `<div class="kv"><span>${k}</span><b>${esc(v ?? '-')}</b></div>`;
   const kvHtml = (k,v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
   el.innerHTML = `<h2>${esc(d.name || d.product_class)} <span class="muted">${esc(d.serial)}</span></h2>
@@ -1221,9 +1220,8 @@ document.getElementById('summonIncomplete').addEventListener('click', async () =
   load();
 });
 document.getElementById('firmwareBtn').addEventListener('click', async () => {
+  const el = document.getElementById('firmware'); openSheet(el); el.innerHTML='<h2>Ringkasan firmware per model</h2><p class="muted">Memuat…</p>';
   const rows = await api('/api/firmware-summary');
-  const el = document.getElementById('firmware');
-  openSheet(el);
   el.innerHTML = '<h2>Ringkasan firmware per model</h2>' + (rows.length
     ? `<table><thead><tr><th>Model</th><th>Firmware</th><th>Jumlah modem</th></tr></thead><tbody>
        ${rows.map(r=>`<tr><td>${esc(r.model||r.product_class)}</td><td>${esc(r.firmware)}</td><td>${r.count}</td></tr>`).join('')}
@@ -1239,9 +1237,8 @@ document.getElementById('areaBtn').addEventListener('click', async () => {
        </tbody></table>` : '<p class="muted">Belum ada modem.</p>');
 });
 document.getElementById('reportBtn').addEventListener('click', async () => {
+  const el = document.getElementById('report'); openSheet(el); el.innerHTML='<h2>Laporan harian</h2><p class="muted">Memuat…</p>';
   const r = await api('/api/daily-report');
-  const el = document.getElementById('report');
-  openSheet(el);
   const list = (title, arr) => '<h3>' + title + ' (' + arr.length + ')</h3><div class="muted">Menampilkan ' + arr.length + ' dari ' + arr.length + ' baris</div>' + (arr.length
     ? `<table><thead><tr><th>Modem</th><th>Area</th><th>RX</th><th>Terakhir inform</th></tr></thead><tbody>
        ${arr.map(d=>`<tr><td>${esc(d.name||d.product_class)}<div class="muted">${esc(d.serial)}</div></td><td>${esc(d.tag||'-')}</td><td>${fmtRx(d.rx_power)}</td><td>${fmtTime(d.last_inform)}</td></tr>`).join('')}
@@ -1257,9 +1254,8 @@ document.getElementById('historyBtn').addEventListener('click', () =>
 
 // --- Menu Pengguna (khusus admin; server yang menegakkan) ---
 async function showUsers(){
-  const el = document.getElementById('users');
+  const el = document.getElementById('users'); openSheet(el); el.innerHTML='<h2>Pengguna panel</h2><p class="muted">Memuat…</p>';
   const users = await api('/api/users');
-  openSheet(el);
   el.innerHTML = `<h2>Pengguna panel</h2>
   <div class="muted">Admin: semua. Teknisi: lihat, summon, reboot, ganti SSID/sandi WiFi
   (tanpa pengguna, backup, export, kredensial PPPoE). Viewer: hanya lihat.
