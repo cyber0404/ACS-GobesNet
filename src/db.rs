@@ -913,7 +913,7 @@ impl Db {
                 "wan_ip": r.get::<_, Option<String>>(11)?,
                 "ssid_24": r.get::<_, Option<String>>(12)?,
                 "ssid_5": r.get::<_, Option<String>>(13)?,
-                "uptime_sec": r.get::<_, Option<i64>>(14)?,
+                "uptime_sec": r.get::<_, Option<i64>>(14)?.filter(|v| *v > 0),
                 "name": r.get::<_, String>(15)?,
                 "tag": r.get::<_, String>(16)?,
                 "billing_customer_id": r.get::<_, String>(17)?,
@@ -922,7 +922,7 @@ impl Db {
                 "vlan_id": r.get::<_, Option<String>>(20)?,
                 "pon_mode": r.get::<_, Option<String>>(21)?,
                 "access_type": r.get::<_, Option<String>>(22)?,
-                "pppoe_uptime_sec": r.get::<_, Option<i64>>(23)?,
+                "pppoe_uptime_sec": r.get::<_, Option<i64>>(23)?.filter(|v| *v > 0),
                 "wifi_clients_total": r.get::<_, i64>(24)?,
                 "pppoe_previous": r.get::<_, Option<String>>(25)?,
                 "pppoe_changed_at": r.get::<_, Option<i64>>(26)?,
@@ -2303,7 +2303,7 @@ pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
         }
         "temperature" => {
             if in_range(v, 1.0, 90.0) { return Some(v); }
-            for d in [10.0, 100.0] {
+            for d in [10.0, 100.0, 256.0] {
                 if in_range(v / d, 5.0, 90.0) { return Some(v / d); }
             }
             None
@@ -2405,7 +2405,7 @@ mod tests {
         assert_eq!(normalize_optical("rx_power", "-2350"), Some(-23.5));
         assert_eq!(normalize_optical("tx_power", "17480"), Some(1.748));
         assert_eq!(normalize_optical("tx_power", "2.1"), Some(2.1));
-        assert_eq!(normalize_optical("temperature", "12727"), None);
+        assert_eq!(normalize_optical("temperature", "12727"), Some(12727.0/256.0)); // SFF 1/256C, rumus genieacs-multitab
         assert_eq!(normalize_optical("temperature", "41.0"), Some(41.0));
         assert_eq!(normalize_optical("temperature", "415"), Some(41.5));
     }

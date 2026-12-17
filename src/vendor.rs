@@ -441,8 +441,12 @@ impl Profile {
                 // pendek Huawei tidak habis sebelum data utama terbaca.
                 ("deviceinfo", vec!["InternetGatewayDevice.DeviceInfo.".into()]),
                 ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into()]),
-                ("wlan", (1..=8).flat_map(|i| ["SSID","Enable","TotalAssociations","Standard"].iter().map(move |leaf| format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}", i, leaf))).collect()),
-                ("wlanassoc", (1..=8).map(|i| format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)).collect()),
+                // Persis TR069-RUST/genieacs: subtree WLAN utuh satu RPC.
+                // Grup daun 1..8 (Standard/Enable indeks tak ada) me-fault
+                // Huawei sehingga SSID 58 HG8145V5 kosong; parent subtree
+                // mengembalikan SSID/Enable/TotalAssociations/AssociatedDevice
+                // yang didukung saja. Fallback .1. -> .1.SSID di main.rs.
+                ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
                 ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
                 ("lanhost", vec!["InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.".into()]),
                 ("laneth", vec!["InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.".into()]),
@@ -552,7 +556,8 @@ impl Profile {
         // MacAddress/PonMac/pppoeMac -> satu
         if last == "MACAddress"
             && (has("WANPPPConnection") || has("WANIPConnection")
-                || has("LANHostConfigManagement") || (has("PPP") && has("Interface")))
+                || has("LANHostConfigManagement") || has("LANEthernetInterfaceConfig")
+                || (has("PPP") && has("Interface")))
         {
             return Some("mac_address");
         }
@@ -622,8 +627,7 @@ mod tests {
         let groups = HUAWEI.summon_groups(true);
         let paths: Vec<&String> = groups.iter().flat_map(|(_, v)| v).collect();
         for want in ["InternetGatewayDevice.WANDevice.1.",
-                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
-                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.8.Enable",
+                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.",
                      "InternetGatewayDevice.LANDevice.1.Hosts.",
                      "InternetGatewayDevice.DeviceInfo.",
                      "InternetGatewayDevice.UserInterface."] {

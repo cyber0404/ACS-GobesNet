@@ -878,7 +878,7 @@ async function showDetail(serial){
       ${d.pppoe_changed_at?kv('PPPoE berubah (modem ganti/pindah?)', (d.pppoe_previous||'-')+' → '+d.pppoe_username+' · '+fmtTime(d.pppoe_changed_at)):''}
       ${kv('WAN IP', d.wan_ip)}
       ${(d.ssids||[]).length ? d.ssids.map(x=>kv(x.label, x.ssid+' ('+x.clients+' device · '+(x.enabled===false?'nonaktif':'aktif')+')')).join('') : kv('SSID 2,4 GHz', d.ssid_24)+kv('SSID 5 GHz', d.ssid_5)}
-      ${kv('Firmware', d.firmware)}${kv('Uptime modem', d.uptime_sec===null?null:fmtDur(d.uptime_sec))}${kv('Uptime PPPoE', !d.pppoe_uptime_sec?null:fmtDur(d.pppoe_uptime_sec))}
+      ${kv('Firmware', d.firmware)}${kv('Uptime modem', !d.uptime_sec?null:fmtDur(d.uptime_sec))}${kv('Uptime PPPoE', !d.pppoe_uptime_sec?null:fmtDur(d.pppoe_uptime_sec))}
       ${kv('MAC', d.mac_address)}${kv('Port PON OLT', d.olt_port)}${kv('Status OLT', d.olt_status)}${kv('Jarak OLT', d.distance_m?d.distance_m+' m':null)}${kv('Sumber RX', d.rx_source)}${kv('VLAN', d.vlan_id)}${kv('Mode PON', d.pon_mode)}
       ${kv('Total device WiFi terhubung', d.wifi_clients_total)}
     </div>
