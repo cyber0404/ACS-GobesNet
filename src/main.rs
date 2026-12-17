@@ -1602,6 +1602,7 @@ fn system_info() -> Value {
 /// OLT HSGQ via SNMPv2c GET sysDescr+sysUpTime, hanya bila
 /// ACS_OLT_HOST + ACS_OLT_COMMUNITY diatur. Tanpa konfigurasi atau
 /// tanpa jawaban: status jujur, tidak ada angka karangan.
+fn olt_info_state(state:&State) -> Value { let _=state; olt_info() }
 fn olt_info() -> Value {
     use std::sync::Mutex as M;
     use std::time::{Duration, Instant};
@@ -1733,7 +1734,8 @@ fn olt_env() -> (String, u16, String) {
 }
 fn olt_poll_loop(state: Arc<State>) {
     loop {
-        let (host, port, community) = olt_env();
+        let (mut host, mut port, mut community) = olt_env();
+        if community.is_empty() { if let Some((h,p,c))=state.db.first_olt_snmp(){host=h;port=p;community=c;} }
         if !community.is_empty() {
             match olt_poll_once(&state, &host, port, &community) {
                 Ok((total, matched)) => println!(
@@ -2195,6 +2197,22 @@ fn handle_api(state: &State, req: &Request) -> Response {
         if !me.is_admin() { return forbidden("pruning khusus admin"); }
         let r=state.db.prune(); state.db.audit(&actor,"db_prune","","manual"); return Response::json(200,&r);
     }
+    if req.path == "/api/olt-devices" {
+        if req.method=="GET" { return Response::json(200,&json!(state.db.list_olt_devices())); }
+        if !me.is_admin() { return forbidden("kelola OLT khusus admin"); }
+        if req.method=="POST" {
+            let body:Value=serde_json::from_str(&req.body).unwrap_or_else(|_|json!({}));
+            let ok=state.db.upsert_olt_device(body["id"].as_i64().unwrap_or(0),body["name"].as_str().unwrap_or(""),body["model"].as_str().unwrap_or(""),body["host"].as_str().unwrap_or(""),body["port"].as_i64().unwrap_or(161),body["community"].as_str().unwrap_or(""),body["location"].as_str().unwrap_or(""),body["enabled"].as_bool().unwrap_or(true));
+            if ok {state.db.audit(&actor,"olt_device_upsert","",body["name"].as_str().unwrap_or(""));}
+            return Response::json(if ok{200}else{400},&json!({"ok":ok,"error":if ok{Value::Null}else{json!("nama/host/port OLT tidak valid")}}));
+        }
+        if req.method=="DELETE" {
+            let id:i64=query_param(&req.query,"id").parse().unwrap_or(0);
+            let ok=state.db.delete_olt_device(id);
+            if ok {state.db.audit(&actor,"olt_device_delete","",&id.to_string());}
+            return Response::json(200,&json!({"ok":ok}));
+        }
+    }
     if req.path == "/api/odp" {
         if req.method == "GET" {
             return Response::json(200, &json!(state.db.list_odp()));
@@ -2258,7 +2276,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
             .filter(|t| t["status"] == "failed").take(10).collect();
         return Response::json(200, &json!({
             "system": system_info(),
-            "olt": olt_info(),
+            "olt": olt_info_state(&state), "olt_devices": state.db.list_olt_devices(),
             "failed_tasks": failed_tasks, "inform_trend": state.db.inform_trend_24h(), "inform_log_since": state.db.inform_log_since(),
             "cwmp_port": state.cfg.cwmp_port, "api_port": state.cfg.api_port,
             "refresh_interval_min": state.cfg.refresh_interval_min,

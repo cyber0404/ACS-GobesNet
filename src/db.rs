@@ -264,6 +264,13 @@ impl Db {
             }
         }
         let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS olt_devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '', host TEXT NOT NULL,
+                port INTEGER NOT NULL DEFAULT 161, community TEXT NOT NULL DEFAULT '',
+                location TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL DEFAULT 0)", []);
+        let _ = conn.execute(
             "CREATE TABLE IF NOT EXISTS odp (
                 name TEXT PRIMARY KEY, latitude REAL, longitude REAL,
                 tag TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0)", []);
@@ -320,6 +327,31 @@ impl Db {
         Ok(Db(Mutex::new(conn)))
     }
 
+    pub fn list_olt_devices(&self) -> Vec<Value> {
+        let conn=self.0.lock().unwrap();
+        let mut out=Vec::new();
+        if let Ok(mut st)=conn.prepare("SELECT id,name,model,host,port,location,enabled,community FROM olt_devices ORDER BY id") {
+            if let Ok(rows)=st.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"host":r.get::<_,String>(3)?,"port":r.get::<_,i64>(4)?,"location":r.get::<_,String>(5)?,"enabled":r.get::<_,i64>(6)?!=0,"community_set":!r.get::<_,String>(7)?.is_empty()}))) { out=rows.flatten().collect(); }
+        } out
+    }
+    pub fn upsert_olt_device(&self,id:i64,name:&str,model:&str,host:&str,port:i64,community:&str,location:&str,enabled:bool)->bool{
+        if name.trim().is_empty()||host.trim().is_empty()||!(1..=65535).contains(&port){return false;}
+        let conn=self.0.lock().unwrap();
+        if id>0 {
+            if community.is_empty() {
+                conn.execute("UPDATE olt_devices SET name=?2,model=?3,host=?4,port=?5,location=?6,enabled=?7 WHERE id=?1",params![id,name.trim(),model.trim(),host.trim(),port,location.trim(),enabled as i64]).map(|n|n>0).unwrap_or(false)
+            } else {
+                conn.execute("UPDATE olt_devices SET name=?2,model=?3,host=?4,port=?5,community=?6,location=?7,enabled=?8 WHERE id=?1",params![id,name.trim(),model.trim(),host.trim(),port,community,location.trim(),enabled as i64]).map(|n|n>0).unwrap_or(false)
+            }
+        } else {
+            conn.execute("INSERT INTO olt_devices(name,model,host,port,community,location,enabled,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,strftime('%s','now'))",params![name.trim(),model.trim(),host.trim(),port,community,location.trim(),enabled as i64]).is_ok()
+        }
+    }
+    pub fn delete_olt_device(&self,id:i64)->bool{let conn=self.0.lock().unwrap();conn.execute("DELETE FROM olt_devices WHERE id=?1",params![id]).map(|n|n>0).unwrap_or(false)}
+    pub fn first_olt_snmp(&self)->Option<(String,u16,String)>{
+        let conn=self.0.lock().unwrap();
+        conn.query_row("SELECT host,port,community FROM olt_devices WHERE enabled=1 AND community!='' ORDER BY id LIMIT 1",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as u16,r.get::<_,String>(2)?))).ok()
+    }
     /// Gabung data ONU dari SNMP OLT HSGQ (cara KusumaVisionNMS:
     /// RX/status dari OLT, bukan TR-069) ke modem by MAC/serial.
     pub fn apply_olt_onu(&self, mac: &str, name: &str, status: i64,
@@ -561,6 +593,10 @@ impl Db {
         // parameter optik/SSID yang didukung; discovery terpisah tidak
         // perlu lagi (menghabiskan sesi CWMP).
         let _ = rx_missing;
+        // HG SSID 4/8: discovery nama WLAN asli modem (indeks yang
+        // benar-benar ada), anti-dobel + jeda 1 jam di ensure_discover.
+        made += self.ensure_discover(serial,
+            "InternetGatewayDevice.LANDevice.1.WLANConfiguration.");
         made > 0
     }
 

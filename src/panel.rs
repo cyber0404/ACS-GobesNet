@@ -27,8 +27,8 @@ select,input[type=text],input[type=password],input[type=search]{padding:10px 12p
 .shell{display:flex;min-height:100vh}
 .sidebar{width:236px;flex:none;background:linear-gradient(180deg,rgba(10,22,42,.96),rgba(7,13,26,.96));border-right:1px solid var(--line);padding:16px 12px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh;overflow:auto}
 html[data-theme=light] .sidebar{background:#fff}
-.side-brand{display:flex;align-items:center;gap:10px;padding:2px 6px 14px;border-bottom:1px solid var(--line);margin-bottom:10px}
-.side-brand .brand-logo{width:104px;height:34px;flex:none}
+.side-brand{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:2px 6px 14px;border-bottom:1px solid var(--line);margin-bottom:10px}
+.side-brand .brand-logo{width:168px;max-width:100%;height:52px;flex:none;background-position:left center}
 .side-brand b{font-size:15px;display:block}.side-brand span{font-size:11px;color:var(--muted)}
 .nav-group{font-size:10.5px;letter-spacing:.14em;color:var(--muted);margin:14px 8px 5px;text-transform:uppercase}
 .nav-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:none;background:transparent;padding:10px 12px;border-radius:10px;font-size:14px}
@@ -130,7 +130,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
 .confirm-error{display:none;background:#4a1712;border:1px solid var(--danger);color:#ffb4ab;border-radius:10px;padding:9px 11px;font-size:13px;margin:8px 0;text-align:left}
 .tablewrap table{min-width:780px}
 @media(max-width:1200px){.dash-grid{grid-template-columns:1fr 1fr}}
-@media(max-width:980px){.sidebar{width:202px;padding:12px 8px}.side-brand{flex-wrap:wrap}.side-brand .brand-logo{width:92px}.topbar{gap:7px;padding:10px 12px}.topbar input[type=search]{order:5;flex:1 1 100%;max-width:none;min-width:0}.topbar .chip{max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}main{padding:14px 12px}}
+@media(max-width:980px){.sidebar{width:202px;padding:12px 8px}.side-brand{flex-direction:row;align-items:center;flex-wrap:wrap}.side-brand .brand-logo{width:92px;height:34px}.topbar{gap:7px;padding:10px 12px}.topbar input[type=search]{order:5;flex:1 1 100%;max-width:none;min-width:0}.topbar .chip{max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}main{padding:14px 12px}}
 @media(max-width:1100px){.hide-m{display:none}th,td{padding:8px 7px;font-size:13px}}
 @media(max-width:860px){.sidebar{position:fixed;z-index:45;left:0;top:0;transform:translateX(-100%);transition:transform .2s}.sidebar.open{transform:none;box-shadow:0 0 60px rgba(0,0,0,.5)}.menu-btn{display:inline-block}.dash-grid{grid-template-columns:1fr}}
 @media(max-width:640px){main{padding:12px}.topbar{padding:10px 12px}.hero h1{font-size:20px}.stat-card .num{font-size:27px}.filters button{padding:7px 9px;font-size:12px}}
@@ -178,7 +178,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
   <div class="nav-group">Ringkasan</div>
   <button class="nav-item active" data-view="dashboard"><span class="ic">▦</span>Dashboard</button>
   <div class="nav-group">Jaringan</div>
-  <button class="nav-item" data-view="olt"><span class="ic">▥</span>OLT HSGQ</button>
+  <button class="nav-item" data-view="olt"><span class="ic">▥</span>SmartOLT</button>
   <button class="nav-item" data-view="unconfigured"><span class="ic">?</span>Unconfigured</button>
   <button class="nav-item" data-view="monitoring"><span class="ic">◎</span>Monitoring ONU</button>
   <button class="nav-item" data-view="alarm"><span class="ic">⚠</span>Alarm<span class="chip bad" id="alarmCount" style="margin-left:auto;padding:1px 8px">0</span></button>
@@ -214,13 +214,13 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
 <main>
   <div class="banner" id="clusterBanner"></div>
   <section class="view active" id="view-dashboard">
-    <div class="hero"><h1>Platform Monitoring &amp; Remote <em>ONU Gobes Net</em></h1>
-    <p>Pantau modem pelanggan TR-069, redaman RX, PPPoE, SSID rumahan &amp; voucher, dan device terhubung secara terpusat. Terhubung ke Billing.</p></div>
+    <div class="hero"><h1>Platform Manajemen &amp; Monitoring <em>OLT &amp; ONU Gobes Net</em></h1>
+    <p>Monitor dan kelola perangkat OLT dan ONU secara terpusat.</p></div>
     <div class="cards" id="stats"></div>
     <div class="dash-grid">
       <div class="panel-card"><h3>Tren Inform Modem (24 jam)</h3><div class="muted">Modem berbeda yang inform per jam (log inform asli, bukan inform terakhir)</div><div id="trendChart"></div></div>
       <div class="panel-card"><h3>Status ONU</h3><div class="muted">Online RX normal / online perhatian RX / offline (jumlah = total ONU)</div><div id="donutChart"></div></div>
-      <div class="panel-card"><h3>Inventory Model</h3><div class="muted">Modem per model terbanyak</div><div id="inventoryList"></div></div>
+      <div class="panel-card"><h3>Inventory OLT</h3><div class="muted">OLT terdaftar + modem per model</div><div id="inventoryList"></div></div>
     </div>
     <div class="dash-grid">
       <div class="panel-card"><h3>Alarm Terbaru</h3><div class="muted">RX kritis, RX perhatian, offline lama</div><div id="alarmList"></div></div>
@@ -262,10 +262,14 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
   </section>
 
   <section class="view" id="view-olt">
-    <div class="page-head"><div><h2>OLT HSGQ</h2><p>Status OLT dari SNMP asli dan inventory modem per model.</p></div></div>
-    <div class="dash-grid"><div class="panel-card"><h3>Status OLT</h3><div id="oltCard"></div></div>
-    <div class="panel-card"><h3>Inventory Model ONU</h3><div id="oltInventory"></div></div>
-    <div class="panel-card"><h3>Sistem STB ACS</h3><div id="oltSystem"></div></div></div>
+    <div class="page-head"><div><h2>SmartOLT</h2><p>Tambah, edit, hapus device OLT dan status SNMP asli.</p></div>
+    <div class="spacer"></div><button class="primary" onclick="oltForm()">+ Tambah Device OLT</button></div>
+    <div class="panel-card"><h3>Inventory OLT</h3><div id="oltList"></div></div>
+    <div class="dash-grid"><div class="panel-card"><h3>Status Port</h3><div id="oltCard"></div></div>
+    <div class="panel-card"><h3>Optical / SFP (Redaman)</h3><div id="oltOptical"></div></div></div>
+    <div class="panel-card"><h3>Trafik</h3><div id="oltTraffic"></div></div>
+    <div class="panel-card"><h3>ONU pada OLT Ini</h3><div id="oltInventory"></div></div>
+    <div class="panel-card"><h3>Sistem STB ACS</h3><div id="oltSystem"></div></div>
   </section>
   <section class="view" id="view-unconfigured">
     <div class="page-head"><div><h2>Unconfigured</h2><p>Definisi: data modem belum lengkap ATAU belum dipasangkan ID pelanggan Billing (pairing). Belum pairing bukan berarti modem rusak; satu modem bisa masuk dua sebab, total dihitung sekali.</p></div></div>
@@ -679,7 +683,8 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     msg:(t.result||'gagal').slice(0,90)})));
   const pct = stats.total ? (stats.online/stats.total*100).toFixed(1).replace('.',',') : '0';
   document.getElementById('stats').innerHTML =
-   `<div class="stat-card"><div class="lbl">Total ONU</div><div class="num">${stats.total}</div>
+   `<div class="stat-card" style="cursor:pointer" onclick="showView('olt')"><div class="lbl">Total OLT</div><div class="num">${(dash.olt_devices||[]).length||((dash.olt||{}).configured?1:0)}</div><div class="sub">${(dash.olt||{}).reachable?'● Online SNMP':'● Belum terhubung SNMP'} · klik kelola OLT</div></div>
+    <div class="stat-card"><div class="lbl">Total ONU</div><div class="num">${stats.total}</div>
      <div class="sub"><span class="g">● Online ${stats.online}</span> · <span class="r">● Offline ${stats.offline}</span></div></div>
     <div class="stat-card"><div class="lbl">ONU Online</div><div class="num">${stats.online}</div>
      <div class="sub">${pct}% dari total ONU · terlihat 24 jam ${stats.seen_24h ?? '-'}</div></div>
@@ -786,6 +791,10 @@ async function renderExtraViews(stats, devices, dash){
      <div class="inv-row"><span>Nama</span><b>${esc(olt.sys_name||'-')}</b></div>
      ${olt.sys_descr?'<div class="muted">'+esc(olt.sys_descr)+'</div>':''}
      ${olt.note?'<div class="muted">'+esc(olt.note)+'</div>':''}`;
+  const olts=dash.olt_devices||[];
+  document.getElementById('oltList').innerHTML=olts.length?olts.map(o=>`<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">${esc(o.model||'OLT')} · ${esc(o.host)}:${o.port} · ${esc(o.location||'-')} · community ${o.community_set?'tersimpan':'belum diisi'}</div></span><span class="badge ${o.enabled?'up':'down'}">${o.enabled?'Aktif':'Nonaktif'}</span>${me&&me.role==='admin'?`<button onclick='oltForm(${JSON.stringify(o)})'>Edit</button><button class="danger" onclick="deleteOlt(${o.id})">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Belum ada device OLT. Klik + Tambah Device OLT.</p>';
+  document.getElementById('oltOptical').innerHTML=`<div class="inv-row"><span>RX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="inv-row"><span>TX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="muted">${olt.reachable?'':'Isi community SNMP pada device OLT agar redaman OLT terbaca; angka tidak dikarang.'}</div>`;
+  document.getElementById('oltTraffic').innerHTML=`<div class="muted">Trafik OLT ${olt.reachable?'dari SNMP':'belum terbaca (SNMP belum terhubung)'} · ONU online ${stats.online} dari ${stats.total}</div>`;
   document.getElementById('oltInventory').innerHTML =
     document.getElementById('inventoryList').innerHTML;
   document.getElementById('oltSystem').innerHTML =
@@ -807,6 +816,17 @@ async function renderExtraViews(stats, devices, dash){
     try{ await fetchAudit(); }catch(e){}
   }
 }
+async function oltForm(o){o=o||{};
+  const name=await askConfirm('Nama OLT:',{title:o.id?'Edit Device OLT':'Tambah Device OLT',input:true,value:o.name||'',ok:'Lanjut',validate:x=>x.trim()?'':'Nama wajib diisi.'}); if(name===null)return;
+  const model=await askConfirm('Model OLT (mis. HSGQ-E04ID):',{title:'Device OLT',input:true,value:o.model||'',ok:'Lanjut'}); if(model===null)return;
+  const host=await askConfirm('Host/IP OLT:',{title:'Device OLT',input:true,value:o.host||'',ok:'Lanjut',validate:x=>x.trim()?'':'Host wajib diisi.'}); if(host===null)return;
+  const port=await askConfirm('Port SNMP:',{title:'Device OLT',input:true,value:String(o.port||161),ok:'Lanjut',validate:x=>{const n=Number(x);return n>=1&&n<=65535?'':'Port 1-65535.'}}); if(port===null)return;
+  const community=await askConfirm('Community SNMP'+(o.community_set?' (kosongkan = tetap)':'')+':',{title:'Device OLT',input:true,value:'',ok:'Lanjut'}); if(community===null)return;
+  const location=await askConfirm('Lokasi/deskripsi:',{title:'Device OLT',input:true,value:o.location||'',ok:'Simpan OLT'}); if(location===null)return;
+  try{const r=await api('/api/olt-devices',{method:'POST',body:JSON.stringify({id:o.id||0,name,model,host,port:Number(port),community,location,enabled:true})});
+    toast(r.ok?'Device OLT tersimpan.':'Gagal simpan OLT.'); await load();}catch(e){toast('Gagal simpan OLT: '+e.message);}}
+async function deleteOlt(id){const ok=await askConfirm('Hapus device OLT ini?',{title:'Hapus OLT',ok:'Hapus'}); if(!ok)return;
+  try{await api('/api/olt-devices?id='+id,{method:'DELETE'}); toast('Device OLT dihapus.'); await load();}catch(e){toast('Gagal hapus: '+e.message);}}
 function renderOdp(){
   document.getElementById('odpList').innerHTML = lastOdp.length ?
    `<table><thead><tr><th>ODP</th><th>Area</th><th>Koordinat</th><th>Modem</th><th>Online</th><th></th></tr></thead><tbody>
@@ -943,7 +963,7 @@ async function load(){
   if(q && !lastDevices.length) document.getElementById('rows').innerHTML =
     '<tr><td colspan="8" class="muted">Mencari “'+esc(q)+'”…</td></tr>';
   try{
-    const dash = await Promise.race([api('/api/dashboard?q=' + encodeURIComponent(q)), new Promise((_,rej)=>setTimeout(()=>rej(new Error('pencarian timeout, coba lagi')),8000))]);
+    const dash = await Promise.race([api('/api/dashboard?q=' + encodeURIComponent(q)), new Promise((_,rej)=>setTimeout(()=>rej(new Error('pencarian timeout, coba lagi')),25000))]);
     if(seq !== loadSeq) return; // hasil basi, pencarian lebih baru menang
     lastDash = dash; const stats = dash.stats, devices = dash.devices;
     // Dashboard/alarm/peta dari SEMUA modem; search hanya Monitoring.
