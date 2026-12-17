@@ -529,6 +529,41 @@ def main():
               and "np.type='password'" in panel
               and "invTotal" in panel and "alarmsAll.length" in panel)
 
+        # Unconfigured: tandai satu-satu + hapus semua (data ACS saja)
+        # dan ODP jumlah port terpakai/sisa/penuh.
+        check("panel hapus Unconfigured tandai/semua + port ODP",
+              all(x in panel for x in ["unconfDeleteMarked","unconfDeleteAll",
+              "Tandai semua hasil filter","Hapus semua Unconfigured",
+              "odpPorts","Jumlah port","Port terpakai","PENUH","odpPortInfo",
+              "z-index:44","zIndex=46+i",
+              "getElementById('sidebar')?.classList.remove('open')"]))
+        status, resp, _ = session_api("POST", "/api/odp",
+                           {"name": "ODP-UJI-01", "latitude": None,
+                            "longitude": None, "tag": "RT015", "ports": 8},
+                           cookie=admin_cookie)
+        check("ODP simpan jumlah port 8", status == 200 and resp.get("ok"))
+        status, odps = api("GET", "/api/odp")
+        uji = [o for o in odps if o.get("name") == "ODP-UJI-01"]
+        check("ODP info port terpakai/sisa",
+              bool(uji) and uji[0].get("ports") == 8
+              and uji[0].get("port_used") == 0
+              and uji[0].get("port_free") == 8
+              and uji[0].get("port_status") == "sisa", f"(dapat {uji})")
+        status, devs = api("GET", "/api/devices")
+        unconf = [d["serial"] for d in devs
+                  if d.get("incomplete") or not d.get("billing_customer_id")]
+        check("ada Unconfigured untuk uji hapus", len(unconf) >= 1,
+              f"(unconf={unconf})")
+        if unconf:
+            status, resp, _ = session_api("POST", "/api/unconfigured/delete",
+                               {"serials": [unconf[0]]}, cookie=admin_cookie)
+            check("hapus Unconfigured satu-satu data ACS",
+                  status == 200 and resp.get("deleted") == 1, f"(dapat {resp})")
+            status, devs2 = api("GET", "/api/devices")
+            check("modem terhapus dari ACS, lain tetap",
+                  all(d["serial"] != unconf[0] for d in devs2)
+                  and len(devs2) == len(devs) - 1)
+
         # RAM proses server
         with open(f"/proc/{proc.pid}/status") as f:
             rss = [l for l in f if l.startswith("VmRSS")]

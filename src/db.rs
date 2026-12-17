@@ -321,7 +321,19 @@ impl Db {
         let _ = conn.execute(
             "CREATE TABLE IF NOT EXISTS odp (
                 name TEXT PRIMARY KEY, latitude REAL, longitude REAL,
-                tag TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0)", []);
+                tag TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0,
+                ports INTEGER NOT NULL DEFAULT 0)", []);
+        // Jumlah port ODP (splitter 4/8/16/32...): 0 = belum diisi,
+        // tidak dikarang untuk ODP lama.
+        {
+            let has_ports: bool = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('odp') WHERE name='ports'",
+                [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+            if !has_ports {
+                let _ = conn.execute(
+                    "ALTER TABLE odp ADD COLUMN ports INTEGER NOT NULL DEFAULT 0", []);
+            }
+        }
         let has_enabled: bool = conn.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('wifi_associations') WHERE name='enabled'",
             [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
@@ -456,6 +468,80 @@ impl Db {
                     let _ = tx.execute(
                         "INSERT OR REPLACE INTO settings(key,value)
                          VALUES('wifi_enabled_fix_v1','1')", []);
+                    let _ = tx.commit();
+                }
+            }
+        }
+        // Perbaiki RX tersimpan salah skala dari parameter mentah
+        // (audit 2026-12-18): dashboard/stats/laporan membaca kolom
+        // devices.rx_power, bukan enrichment daftar, jadi nilai lama
+        // besar palsu harus dibetulkan di sumbernya. Konsensus
+        // antar-jalur yang sama dengan daftar; RX OLT SNMP tidak
+        // ditimpa. Riwayat RX yang jauh lebih besar dari nilai
+        // terkoreksi (sampel salah skala lama) dibuang agar grafik
+        // tidak lagi menampilkan redaman besar yang tidak nyata.
+        {
+            let mut conn = self.lock_conn();
+            let mut devs: Vec<(String, String, String, String, String)> = Vec::new();
+            if let Ok(mut st) = conn.prepare(
+                "SELECT serial,COALESCE(product_class,''),COALESCE(manufacturer,''),
+                        COALESCE(profile,''),COALESCE(rx_source,'') FROM devices") {
+                if let Ok(rows) = st.query_map([], |r| Ok((
+                    r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+                    r.get::<_,String>(2)?, r.get::<_,String>(3)?,
+                    r.get::<_,String>(4)?))) {
+                    devs = rows.flatten().collect();
+                }
+            }
+            let mut raw: std::collections::HashMap<String, Vec<(String,String,i64)>> =
+                Default::default();
+            if let Ok(mut st) = conn.prepare(
+                "SELECT serial,name,value,updated_at FROM device_params
+                 WHERE leaf IN ('RXPower','RxPower','RXOpticalPower','RxOpticalPower',
+                                'OpticalRXPower','OpticalSignalLevel','ReceivePower',
+                                'ReceivedPower','OpticalPower')") {
+                if let Ok(rows) = st.query_map([], |r| Ok((
+                    r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+                    r.get::<_,String>(2)?, r.get::<_,i64>(3)?))) {
+                    for (ser, name, value, upd) in rows.flatten() {
+                        let leaf = name.rsplit('.').next().unwrap_or("");
+                        if leaf == "OpticalPower"
+                            && !name.contains("WANCommonInterfaceConfig") { continue; }
+                        raw.entry(ser).or_default().push((name, value, upd));
+                    }
+                }
+            }
+            let mut fixes: Vec<(String, f64)> = Vec::new();
+            for (serial, model, manuf, prof, source) in &devs {
+                if source == "OLT SNMP" { continue; }
+                let Some(cands) = raw.get(serial) else { continue };
+                let profile = crate::vendor::profile_by_name(prof)
+                    .unwrap_or_else(|| crate::vendor::profile_for(model, manuf));
+                let freshest = cands.iter().map(|c| c.2).max().unwrap_or(0);
+                let pairs: Vec<(usize, f64)> = cands.iter()
+                    .filter(|c| freshest - c.2 <= 86400)
+                    .filter_map(|(name, value, _)| {
+                        normalize_optical_path("rx_power", value, profile.name, name)
+                            .map(|v| (rx_path_rank(profile, name), v))
+                    }).collect();
+                if let Some(v) = pick_rx_candidate(&pairs) {
+                    fixes.push((serial.clone(), v));
+                }
+            }
+            if !fixes.is_empty() {
+                if let Ok(tx) = conn.transaction() {
+                    if let Ok(mut up) = tx.prepare(
+                        "UPDATE devices SET rx_power=?2 WHERE serial=?1") {
+                        for (serial, v) in &fixes {
+                            let _ = up.execute(params![serial, v]);
+                        }
+                    }
+                    if let Ok(mut del) = tx.prepare(
+                        "DELETE FROM rx_history WHERE serial=?1 AND rx_power < ?2 - 8.0") {
+                        for (serial, v) in &fixes {
+                            if *v >= -28.0 { let _ = del.execute(params![serial, v]); }
+                        }
+                    }
                     let _ = tx.commit();
                 }
             }
@@ -1275,15 +1361,44 @@ impl Db {
         out
     }
 
+    /// Hapus data satu modem dari ACS saja (panel Unconfigured /
+    /// NBI): baris devices + parameter/tugas/riwayat ACS. Modem
+    /// fisik tidak disentuh, tidak direset, tidak di-factory;
+    /// modem yang masih mengarah ke ACS ini akan inform lagi dan
+    /// muncul kembali sebagai data baru.
     pub fn delete_device(&self, serial: &str) -> bool {
-        let conn = self.lock_conn();
-        for table in ["device_params", "wifi_associations", "connected_devices",
-                      "rx_history", "tasks", "rejected_paths", "param_names"] {
-            let _ = conn.execute(
-                &format!("DELETE FROM {} WHERE serial=?1", table), params![serial]);
+        self.delete_devices(&[serial.to_string()]) == 1
+    }
+
+    /// Hapus banyak data modem ACS dalam satu transaksi (tandai
+    /// satu-satu / hapus semua Unconfigured). Mengembalikan jumlah
+    /// modem yang benar-benar terhapus.
+    pub fn delete_devices(&self, serials: &[String]) -> usize {
+        if serials.is_empty() { return 0; }
+        let mut conn = self.lock_conn();
+        let mut deleted = 0usize;
+        if let Ok(tx) = conn.transaction() {
+            for serial in serials {
+                for table in ["device_params", "wifi_associations", "connected_devices",
+                              "rx_history", "tasks", "rejected_paths", "param_names",
+                              "inform_log"] {
+                    let _ = tx.execute(
+                        &format!("DELETE FROM {} WHERE serial=?1", table),
+                        params![serial]);
+                }
+                // ONU OLT tetap ada di inventory OLT, hanya lepas pairing ACS.
+                let _ = tx.execute(
+                    "UPDATE olt_onus SET serial='' WHERE serial=?1", params![serial]);
+                deleted += tx.execute(
+                    "DELETE FROM devices WHERE serial=?1", params![serial])
+                    .unwrap_or(0);
+            }
+            let _ = tx.commit();
         }
-        conn.execute("DELETE FROM devices WHERE serial=?1", params![serial])
-            .map(|n| n > 0).unwrap_or(false)
+        if deleted > 0 {
+            if let Ok(mut c) = self.list_cache.lock() { *c = None; }
+        }
+        deleted
     }
 
     /// Tugas dengan prioritas (retry setParameterValues anti-fault).
@@ -1452,12 +1567,15 @@ impl Db {
         let mut raw_status: std::collections::HashMap<String, Vec<(String,String)>> = Default::default();
         if let Ok(mut st)=conn.prepare(&format!(
             "SELECT serial,name,value,updated_at FROM device_params
-             WHERE leaf IN ('RXPower','RxPower','Username','UserName','ConnectionStatus')
+             WHERE leaf IN ('RXPower','RxPower','RXOpticalPower','RxOpticalPower','OpticalRXPower','OpticalSignalLevel','ReceivePower','ReceivedPower','OpticalPower','Username','UserName','ConnectionStatus')
                AND serial IN ({})", in_ph)){
             if let Ok(rows)=st.query_map(rusqlite::params_from_iter(in_params.iter().copied()),
                 |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?))){
                 for (ser,name,value,upd) in rows.flatten(){
-                    if name.ends_with("RXPower") || name.ends_with("RxPower") {
+                    let leaf = name.rsplit('.').next().unwrap_or("");
+                    if matches!(leaf, "RXPower"|"RxPower"|"RXOpticalPower"|"RxOpticalPower"
+                        |"OpticalRXPower"|"OpticalSignalLevel"|"ReceivePower"|"ReceivedPower")
+                        || (leaf == "OpticalPower" && name.contains("WANCommonInterfaceConfig")) {
                         raw_rx.entry(ser).or_default().push((name,value,upd));
                     } else if name.ends_with("ConnectionStatus") {
                         raw_status.entry(ser).or_default().push((name,value));
@@ -1496,9 +1614,14 @@ impl Db {
                 .and_then(|o| o.3.as_deref()) == Some("OLT SNMP");
             if !olt_rx {
                 if let Some(cands) = raw_rx.get(&serial) {
-                    let profile = crate::vendor::profile_for(
-                        dev["product_class"].as_str().unwrap_or(""),
-                        dev["manufacturer"].as_str().unwrap_or(""));
+                    // Profil tersimpan (dari OUI/manufacturer saat inform)
+                    // menang atas tebakan ulang dari model saja: GM220
+                    // FiberHome vs CIOT beda jalur utama RX-nya.
+                    let profile = crate::vendor::profile_by_name(
+                        dev["profile"].as_str().unwrap_or(""))
+                        .unwrap_or_else(|| crate::vendor::profile_for(
+                            dev["product_class"].as_str().unwrap_or(""),
+                            dev["manufacturer"].as_str().unwrap_or("")));
                     // Jalur utama menang, kecuali kandidat lain jauh
                     // lebih segar (>1 hari): nilai lama jalur utama
                     // yang basi (mis. mentok -27) tidak boleh menimpa
@@ -1508,13 +1631,20 @@ impl Db {
                         .filter_map(|(name, value, upd)| {
                             let v = normalize_optical_path(
                                 "rx_power", value, profile.name, name)?;
-                            let rank = profile.rx_paths.iter()
-                                .position(|p| *p == name).unwrap_or(usize::MAX);
+                            let rank = rx_path_rank(profile, name);
                             let stale = if freshest - *upd > 86400 { 1 } else { 0 };
                             Some((stale, rank, v))
                         }).collect();
-                    scored.sort_by_key(|(st, r, _)| (*st, *r));
-                    if let Some((_, _, v)) = scored.first() {
+                    // Kandidat basi >1 hari dibuang bila ada yang segar,
+                    // lalu konsensus antar-jalur (pick_rx_candidate):
+                    // jalur utama salah skala tidak lagi menang sendiri
+                    // menghasilkan redaman besar palsu.
+                    if scored.iter().any(|(st, _, _)| *st == 0) {
+                        scored.retain(|(st, _, _)| *st == 0);
+                    }
+                    let cands: Vec<(usize, f64)> = scored.iter()
+                        .map(|(_, r, v)| (*r, *v)).collect();
+                    if let Some(v) = pick_rx_candidate(&cands) {
                         dev["rx_power"] = json!(v);
                     }
                 }
@@ -1795,31 +1925,46 @@ impl Db {
         if let Ok(mut stmt) = conn.prepare(
             "SELECT o.name,o.latitude,o.longitude,o.tag,
                     (SELECT COUNT(*) FROM devices d WHERE d.odp=o.name),
-                    (SELECT COUNT(*) FROM devices d WHERE d.odp=o.name AND d.last_inform>=?1)
+                    (SELECT COUNT(*) FROM devices d WHERE d.odp=o.name AND d.last_inform>=?1),
+                    COALESCE(o.ports,0)
              FROM odp o ORDER BY o.name") {
             if let Ok(rows) = stmt.query_map(params![now_unix() - ONLINE_WINDOW_SEC], |r| {
+                let used: i64 = r.get(4)?;
+                let ports: i64 = r.get(6)?;
+                // Terpakai = modem terdaftar di ODP ini; sisa/penuh
+                // hanya bila jumlah port sudah diisi admin.
+                let free = if ports > 0 { Some((ports - used).max(0)) } else { None };
+                let full = ports > 0 && used >= ports;
                 Ok(json!({"name": r.get::<_, String>(0)?,
                           "latitude": r.get::<_, Option<f64>>(1)?,
                           "longitude": r.get::<_, Option<f64>>(2)?,
                           "tag": r.get::<_, String>(3)?,
-                          "modem_total": r.get::<_, i64>(4)?,
-                          "modem_online": r.get::<_, i64>(5)?}))
+                          "modem_total": used,
+                          "modem_online": r.get::<_, i64>(5)?,
+                          "ports": ports,
+                          "port_used": used,
+                          "port_free": free,
+                          "port_full": full,
+                          "port_over": if ports > 0 { (used - ports).max(0) } else { 0 },
+                          "port_status": if ports <= 0 { "belum_diisi" }
+                              else if full { "penuh" } else { "sisa" }}))
             }) { out = rows.flatten().collect(); }
         }
         out
     }
 
     pub fn upsert_odp(&self, name: &str, latitude: Option<f64>,
-                      longitude: Option<f64>, tag: &str) -> bool {
+                      longitude: Option<f64>, tag: &str, ports: i64) -> bool {
         if name.trim().is_empty() { return false; }
+        if !(0..=256).contains(&ports) { return false; }
         if latitude.map(|x| !(-90.0..=90.0).contains(&x)).unwrap_or(false) { return false; }
         if longitude.map(|x| !(-180.0..=180.0).contains(&x)).unwrap_or(false) { return false; }
         let conn = self.lock_conn();
         conn.execute(
-            "INSERT INTO odp(name,latitude,longitude,tag,created_at) VALUES(?1,?2,?3,?4,?5)
+            "INSERT INTO odp(name,latitude,longitude,tag,created_at,ports) VALUES(?1,?2,?3,?4,?5,?6)
              ON CONFLICT(name) DO UPDATE SET latitude=excluded.latitude,
-               longitude=excluded.longitude, tag=excluded.tag",
-            params![name.trim(), latitude, longitude, tag, now_unix()])
+               longitude=excluded.longitude, tag=excluded.tag, ports=excluded.ports",
+            params![name.trim(), latitude, longitude, tag, now_unix(), ports])
             .map(|n| n > 0).unwrap_or(false)
     }
 
@@ -2801,16 +2946,29 @@ fn apply_params_tx(
     // skala berbeda; yang menang harus jalur utama profilnya, bukan
     // yang terakhir datang (akar RX ACS 27 padahal asli 25).
     let best_optical = |paths: &[&str], col: &str| -> Option<String> {
-        let mut cands: Vec<(usize, String)> = Vec::new();
+        let mut cands: Vec<(usize, String, f64)> = Vec::new();
         for (name, value) in params_list {
-            if profile.column_for(name) == Some(col)
-                && normalize_optical_path(col, value, profile.name, name).is_some() {
-                let rank = paths.iter().position(|p| *p == name).unwrap_or(usize::MAX);
-                cands.push((rank, name.clone()));
+            if profile.column_for(name) == Some(col) {
+                if let Some(v) = normalize_optical_path(col, value, profile.name, name) {
+                    let rank = if col == "rx_power" { rx_path_rank(profile, name) }
+                        else { paths.iter().position(|p| *p == name).unwrap_or(90) };
+                    cands.push((rank, name.clone(), v));
+                }
             }
         }
-        cands.sort();
-        cands.into_iter().next().map(|(_, n)| n)
+        if col == "rx_power" {
+            // Konsensus antar-jalur satu batch inform (lihat
+            // pick_rx_candidate): pilih jalur yang nilainya terpilih.
+            let pairs: Vec<(usize, f64)> = cands.iter().map(|(r, _, v)| (*r, *v)).collect();
+            if let Some(chosen) = pick_rx_candidate(&pairs) {
+                cands.sort_by_key(|(r, _, _)| *r);
+                return cands.into_iter().find(|(_, _, v)| *v == chosen)
+                    .map(|(_, n, _)| n);
+            }
+            return None;
+        }
+        cands.sort_by_key(|(r, _, _)| *r);
+        cands.into_iter().next().map(|(_, n, _)| n)
     };
     let best_rx = best_optical(profile.rx_paths, "rx_power");
     let best_tx = best_optical(profile.tx_paths, "tx_power");
@@ -3130,58 +3288,187 @@ pub fn parse_optical(raw: &str) -> Result<f64, std::num::ParseFloatError> {
 /// - Suhu: wajar 0..90 C; skala 0,1 dan 0,01. 12727 ditolak.
 pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> { normalize_optical_profile(col, raw, "") }
 
+/// Angka mentah optik: terima akhiran satuan ("-25.69 dBm"),
+/// koma desimal Indonesia ("-25,69"), dan spasi. Tanpa ini nilai
+/// asli sebagian firmware gagal parse -> RX belum terbaca / jalur
+/// lain yang salah skala yang menang.
+pub fn parse_optical_value(raw: &str) -> Option<f64> {
+    let mut t = raw.trim().to_ascii_lowercase();
+    for suf in ["dbm", "db", "mw", "uw", "µw"] {
+        if let Some(x) = t.strip_suffix(suf) { t = x.trim().to_string(); break; }
+    }
+    if t.contains(',') && !t.contains('.') { t = t.replace(',', "."); }
+    t.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Kunci jalur optik tanpa tanda hubung/garis bawah/kapital agar
+/// varian ejaan vendor (X_CT-COM / X_CT_COM / X_CTCOM, WANDevice.2,
+/// OpticalTransceiver.RXPower) tetap kena skala jalurnya, bukan
+/// jatuh ke rumus generik yang menghasilkan redaman besar palsu.
+fn optical_path_key(path: &str) -> String {
+    path.chars().filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>().to_ascii_uppercase()
+}
+
 /// Skala RX mentah beda per jalur vendor (kamus AliJaya/genieacs-
 /// multitab Imam): ZTE WANPON /100-100, CMCC GPON /500-40, CMCC
-/// EPON /1000, CT-COM (GM220) /10000, CU /100. Nilai mentah besar
-/// jalur ini sebelumnya ditolak rumus SFF generik sehingga RX
-/// tampil belum terbaca, dan jalur RX lain yang salah skala bisa
-/// menimpa nilai asli (ACS 27, asli 25).
+/// EPON /1000, CT-COM (GM220) /10000, CU /100, Huawei/FiberHome
+/// centi-dBm bertanda /100. Audit 2026-12-18 (Imam: masih ada
+/// redaman besar tidak sesuai kenyataan):
+/// - Nilai besar pada jalur berskala dikenal yang hasil rumusnya
+///   di luar rentang wajar TIDAK lagi jatuh ke rumus generik
+///   (dulu ZTE mentah 2700 -> rumus jalur -73 ditolak lalu generik
+///   centi -27,0 menang atas jalur lain yang benar -25,7).
+///   Jalur itu dianggap tidak valid; kandidat jalur lain / konsensus
+///   yang dipakai, bukan angka karangan.
+/// - Varian ejaan jalur dikenali lewat optical_path_key.
 pub fn normalize_optical_path(col: &str, raw: &str, profile: &str, path: &str) -> Option<f64> {
     if col == "rx_power" {
-        if let Ok(v) = raw.trim().parse::<f64>() {
-            let cand = if path.contains("X_ZTE-COM_WANPONInterfaceConfig") && v > 1000.0 {
-                Some(v / 100.0 - 100.0)
-            } else if path.contains("X_CMCC_GponInterfaceConfig") && v > 1000.0 {
-                Some(v / 500.0 - 40.0)
-            } else if path.contains("X_CMCC_EponInterfaceConfig") && v.abs() > 5000.0 {
-                Some(-v.abs() / 1000.0)
-            } else if (path.contains("X_CT-COM_EponInterfaceConfig")
-                || path.contains("X_CT-COM_GponInterfaceConfig")) && v.abs() > 50000.0 {
-                Some(-v.abs() / 10000.0)
-            } else if path.contains("X_CU_WANEPONInterfaceConfig") && v.abs() > 1000.0 {
-                Some(-v.abs() / 100.0)
-            } else { None };
-            if let Some(x) = cand {
+        if let Some(v) = parse_optical_value(raw) {
+            let k = optical_path_key(path);
+            // (rumus jalur, ambang mentah besar khas skala itu)
+            let cand: Option<(f64, bool)> =
+                if k.contains("ZTECOMWANPON") || k.contains("ZTEWANPON") {
+                    (v > 1000.0).then_some((v / 100.0 - 100.0, true))
+                } else if k.contains("CMCCGPON") {
+                    (v > 1000.0).then_some((v / 500.0 - 40.0, true))
+                } else if k.contains("CMCCEPON") {
+                    (v.abs() > 5000.0).then_some((-v.abs() / 1000.0, true))
+                } else if k.contains("CTCOMEPON") || k.contains("CTCOMGPON")
+                    || k.contains("CTEPON") || k.contains("CTGPON") {
+                    (v.abs() > 50000.0).then_some((-v.abs() / 10000.0, true))
+                } else if k.contains("CUWANEPON") || k.contains("XCU") {
+                    (v.abs() > 1000.0).then_some((-v.abs() / 100.0, true))
+                } else { None };
+            if let Some((x, known_scale)) = cand {
                 if (-45.0..=-5.0).contains(&x) {
                     return Some((x * 100.0).round() / 100.0);
                 }
+                if known_scale { return None; }
             }
         }
     }
     normalize_optical_profile(col, raw, profile)
 }
+
+/// Peringkat jalur RX terhadap profil: jalur persis profil dulu,
+/// lalu jalur vendor sama walau WANDevice/indeks beda, lalu
+/// Device.Optical / WANCommon, terakhir jalur tak dikenal. Dulu
+/// semua jalur di luar daftar profil seri di peringkat MAX dan
+/// urutan alfabet nama yang menentukan -> jalur salah skala bisa
+/// menang hanya karena namanya lebih awal.
+pub fn rx_path_rank(profile: &crate::vendor::Profile, path: &str) -> usize {
+    if let Some(i) = profile.rx_paths.iter().position(|p| *p == path) {
+        return i;
+    }
+    let parent = |p: &str| optical_path_key(p.rsplit_once('.').map(|(a, _)| a).unwrap_or(p));
+    let pk = parent(path);
+    // Segmen vendor = bagian sesudah WANDevice.<n> (atau Device.Optical).
+    let vendor_seg = |p: &str| -> String {
+        let seg: Vec<&str> = p.split('.').collect();
+        seg.iter().position(|x| x.contains("InterfaceConfig")
+                || x.contains("OpticalTransceiver") || *x == "Optical")
+            .map(|i| optical_path_key(seg[i]))
+            .unwrap_or_default()
+    };
+    let vs = vendor_seg(path);
+    if !vs.is_empty() {
+        if let Some(i) = profile.rx_paths.iter()
+            .position(|p| vendor_seg(p) == vs) {
+            return 10 + i;
+        }
+    }
+    let _ = pk;
+    if path.starts_with("Device.Optical") { return 50; }
+    if path.contains("WANCommonInterfaceConfig") { return 60; }
+    90
+}
+
+/// Pilih RX dari kandidat (peringkat, nilai dBm) beberapa jalur
+/// satu modem. Satu modem sering melaporkan 2-4 jalur RX sekaligus
+/// dengan skala berbeda; jalur utama yang salah skala menghasilkan
+/// redaman besar palsu (mis. -34,6) padahal jalur lain sepakat
+/// -25,7. Konsensus: >=3 kandidat -> terdekat median; 2 kandidat
+/// beda jauh (>4 dB) -> yang lebih dekat redaman wajar armada
+/// (-23,5), kecuali keduanya kritis (<= -28, kesepakatan kritis
+/// asli tidak disamarkan); beda kecil -> peringkat jalur utama.
+pub fn pick_rx_candidate(cands: &[(usize, f64)]) -> Option<f64> {
+    if cands.is_empty() { return None; }
+    let mut sorted: Vec<(usize, f64)> = cands.to_vec();
+    sorted.sort_by_key(|(r, _)| *r);
+    if sorted.len() == 1 { return Some(sorted[0].1); }
+    let mut vals: Vec<f64> = sorted.iter().map(|(_, v)| *v).collect();
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    if sorted.len() >= 3 {
+        let median = vals[vals.len() / 2];
+        return sorted.iter()
+            .min_by(|a, b| {
+                let da = (a.1 - median).abs(); let db = (b.1 - median).abs();
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.0.cmp(&b.0))
+            })
+            .map(|(_, v)| *v);
+    }
+    let (a, b) = (sorted[0].1, sorted[1].1);
+    if (a - b).abs() > 4.0 && !(a <= -28.0 && b <= -28.0) {
+        let typical = -23.5;
+        return Some(if (a - typical).abs() <= (b - typical).abs() { a } else { b });
+    }
+    Some(a)
+}
+
 pub fn normalize_optical_profile(col: &str, raw: &str, profile: &str) -> Option<f64> {
-    let v: f64 = raw.trim().parse().ok()?;
+    let v = parse_optical_value(raw)?;
     let in_range = |x: f64, lo: f64, hi: f64| (lo..=hi).contains(&x);
+    let round2 = |x: f64| (x * 100.0).round() / 100.0;
     match col {
         "rx_power" => {
-            if in_range(v, -45.0, -0.1) { return Some(v); }
-            // Semua merek (rumus universal AliJaya/TR069-RUST): nilai
-            // positif bulat = SFF-8472 satuan 0,1 uW, dBm=10log10(v)-40.
-            // Bukti Imam: mentah 27 tampil ACS -27 (besaran) padahal
-            // OLT -25,6864 = 10log10(27)-40; 25 -> -26,0206 dan
-            // 30 -> -25,2288 persis nilai OLT. Huawei tidak dikecualikan.
-            if v >= 1.0 && v <= 2000.0 && v.fract() == 0.0 {
-                let dbm = 10.0 * v.log10() - 40.0;
-                if in_range(dbm, -40.0, -8.0) { return Some((dbm*100.0).round()/100.0); }
+            if v == 0.0 || v >= 65535.0 { return None; } // LOS / sentinel
+            if in_range(v, -45.0, -0.1) { return Some(round2(v)); }
+            // Negatif berskala: centi (-2350), milli (-23500, TR-181
+            // Dbm1000 / CMCC EPON varian), per-10000 (-235000, CT-COM
+            // varian). Dulu hanya /100: -25000 -> -250 ditolak, RX
+            // belum terbaca atau jalur salah skala yang tampil.
+            if v <= -50.0 {
+                for d in [100.0, 1000.0, 10000.0] {
+                    if in_range(v / d, -45.0, -5.0) { return Some(round2(v / d)); }
+                }
+                return None;
             }
-            if in_range(v, 0.0, 45.0) && v != 0.0 { return Some(-v); }
-            let c = v / 100.0;
-            if in_range(c, -45.0, -5.0) { return Some(c); }
-            if in_range(c, 5.0, 45.0) { return Some(-c); }
-            // Unsigned 16-bit satuan 0,01 dB: 65535 = 0 dB.
-            let u = (v - 65535.0) / 100.0;
-            if v > 10000.0 && in_range(u, -45.0, 0.0) { return Some(u); }
+            // Unsigned 16-bit satuan 0,01 dB: 65535 = 0 dB (63185 -> -23,5).
+            if v > 45000.0 {
+                let u = (v - 65535.0) / 100.0;
+                if in_range(u, -45.0, -5.0) { return Some(round2(u)); }
+            }
+            // Milli-dBm besaran (25690 -> -25,69).
+            if v > 4500.0 && in_range(v / 1000.0, 5.0, 45.0) {
+                return Some(round2(-v / 1000.0));
+            }
+            if v > 0.0 && v < 1.0 {
+                // Satuan mW (0,0027 mW = -25,69 dBm); dulu tampil -0,00 dB.
+                let dbm = 10.0 * v.log10();
+                if in_range(dbm, -40.0, -5.0) { return Some(round2(dbm)); }
+                return None;
+            }
+            // Semua merek (rumus universal AliJaya/TR069-RUST): nilai
+            // positif bulat kecil = SFF-8472 satuan 0,1 uW,
+            // dBm=10log10(v)-40. Bukti Imam: mentah 27 = OLT -25,6864,
+            // 25 -> -26,0206, 30 -> -25,2288 persis nilai OLT.
+            // Mentah bulat >=1000 bukan SFF armada ini (hasilnya
+            // >-10 dBm, tidak pernah terlihat; terkuat -15,8) melainkan
+            // centi besaran (2700 -> -27,0) pada jalur tanpa skala
+            // khusus; jalur berskala dikenal sudah ditangani di atas
+            // dan tidak jatuh ke sini bila rumusnya tidak wajar.
+            if v >= 1.0 && v.fract() == 0.0 {
+                if v >= 1000.0 && v <= 4500.0 { return Some(round2(-v / 100.0)); }
+                if v < 1000.0 {
+                    let dbm = 10.0 * v.log10() - 40.0;
+                    if in_range(dbm, -40.0, -8.0) { return Some(round2(dbm)); }
+                }
+                return None;
+            }
+            // Besaran desimal (25,69 -> -25,69).
+            if in_range(v, 0.0, 45.0) && v != 0.0 { return Some(round2(-v)); }
             None
         }
         "tx_power" => {
@@ -3397,6 +3684,79 @@ mod tests {
         assert_eq!(normalize_optical_path("rx_power", "-250000", "ciot-xpon",
             "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower"),
             Some(-25.0));
+        // Audit 2026-12-18: varian ejaan jalur tetap kena skala,
+        // nilai besar jalur berskala yang tidak wajar tidak jatuh
+        // ke generik centi (redaman besar palsu), satuan/koma/milli.
+        assert_eq!(normalize_optical_path("rx_power", "-250000", "ciot-xpon",
+            "InternetGatewayDevice.WANDevice.2.X_CT_COM_GponInterfaceConfig.RXPower"),
+            Some(-25.0));
+        assert_eq!(normalize_optical_path("rx_power", "2700", "zte",
+            "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower"),
+            None);
+        assert_eq!(normalize_optical("rx_power", "-25,69 dBm"), Some(-25.69));
+        assert_eq!(normalize_optical("rx_power", "-25690"), Some(-25.69));
+        assert_eq!(normalize_optical("rx_power", "25690"), Some(-25.69));
+        assert_eq!(normalize_optical("rx_power", "0.0027"), Some(-25.69));
+        assert_eq!(normalize_optical("rx_power", "63185"), Some(-23.5));
+        assert_eq!(normalize_optical("rx_power", "0"), None);
+        assert_eq!(normalize_optical("rx_power", "65535"), None);
+        // Konsensus: jalur utama salah skala -34,6 kalah dari dua
+        // jalur sepakat -25,7; kritis asli sepakat tidak disamarkan.
+        assert_eq!(pick_rx_candidate(&[(0,-34.6),(2,-25.69),(4,-25.68)]), Some(-25.69));
+        assert_eq!(pick_rx_candidate(&[(0,-34.6),(2,-25.69)]), Some(-25.69));
+        assert_eq!(pick_rx_candidate(&[(0,-36.0),(2,-31.0)]), Some(-36.0));
+        assert_eq!(pick_rx_candidate(&[(0,-27.0),(2,-25.69)]), Some(-27.0));
+    }
+
+    #[test]
+    fn hapus_unconfigured_hanya_data_acs() {
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("HG8145V5", "Huawei");
+        for serial in ["HWTCDEL1", "HWTCDEL2"] {
+            db.upsert_inform("Huawei", "001E10", "HG8145V5", serial,
+                profile.name, &["2 PERIODIC".into()], "192.168.4.100",
+                &[(profile.rx_power.into(), "27".into())], profile).unwrap();
+        }
+        assert_eq!(db.list_devices("").len(), 2);
+        // Tandai satu-satu: hanya yang ditandai terhapus.
+        assert_eq!(db.delete_devices(&["HWTCDEL1".to_string()]), 1);
+        let left = db.list_devices("");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["serial"], "HWTCDEL2");
+        assert_eq!(left[0]["rx_power"], -25.69);
+        // Hapus semua sisa; serial tak dikenal tidak dihitung.
+        assert_eq!(db.delete_devices(&["HWTCDEL2".to_string(), "TIDAKADA".to_string()]), 1);
+        assert_eq!(db.list_devices("").len(), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn odp_port_terpakai_sisa_penuh() {
+        let (db, path) = temp_db();
+        assert!(db.upsert_odp("ODP-MDM-01", None, None, "RT015", 8));
+        assert!(!db.upsert_odp("ODP-X", None, None, "", 999));
+        let profile = crate::vendor::profile_for("HG8145V5", "Huawei");
+        for i in 0..8 {
+            let serial = format!("HWTCODP{}", i);
+            db.upsert_inform("Huawei", "001E10", "HG8145V5", &serial,
+                profile.name, &["2 PERIODIC".into()], "192.168.4.100",
+                &[], profile).unwrap();
+            assert!(db.update_device_meta_full(&serial, None, None, None, None, None,
+                Some("ODP-MDM-01")));
+        }
+        let odp = db.list_odp();
+        assert_eq!(odp.len(), 1);
+        assert_eq!(odp[0]["ports"], 8);
+        assert_eq!(odp[0]["port_used"], 8);
+        assert_eq!(odp[0]["port_free"], 0);
+        assert_eq!(odp[0]["port_full"], true);
+        assert_eq!(odp[0]["port_status"], "penuh");
+        // Naikkan jadi 16 port: sisa 8, tidak penuh lagi.
+        assert!(db.upsert_odp("ODP-MDM-01", None, None, "RT015", 16));
+        let odp = db.list_odp();
+        assert_eq!(odp[0]["port_free"], 8);
+        assert_eq!(odp[0]["port_status"], "sisa");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

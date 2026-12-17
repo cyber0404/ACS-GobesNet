@@ -108,9 +108,9 @@ tr:last-child td{border-bottom:none}
 footer{padding:16px;text-align:center;color:var(--muted);font-size:12px}
 footer em,.created-by em{font-style:italic}
 .created-by{margin:16px 0 0;font-size:12.5px;color:#c9d6ec}
-.overlay{position:fixed;inset:0;background:rgba(3,8,18,.62);display:none;z-index:40}
+.overlay{position:fixed;inset:0;background:rgba(3,8,18,.62);display:none;z-index:44}
 .overlay.show{display:block}
-.detail.sheet{position:fixed;z-index:41;left:50%;top:4vh;transform:translateX(-50%);width:min(1100px,96vw);min-height:min(70vh,640px);max-height:92vh;overflow:auto;margin:0;box-shadow:0 22px 60px rgba(0,0,0,.5)}
+.detail.sheet{position:fixed;z-index:46;left:50%;top:4vh;transform:translateX(-50%);width:min(1100px,96vw);min-height:min(70vh,640px);max-height:92vh;overflow:auto;margin:0;box-shadow:0 22px 60px rgba(0,0,0,.5)}
 .detail.sheet .close-x{position:sticky;float:right;top:0;z-index:2}
 .detail table{display:block;overflow-x:auto}
 .confirm{position:fixed;inset:0;background:rgba(3,8,18,.66);display:none;align-items:center;justify-content:center;z-index:60;padding:16px}
@@ -275,7 +275,16 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
   </section>
   <section class="view" id="view-unconfigured">
     <div class="page-head"><div><h2>Unconfigured</h2><p>Definisi: data modem belum lengkap ATAU belum dipasangkan ID pelanggan Billing (pairing). Belum pairing bukan berarti modem rusak; satu modem bisa masuk dua sebab, total dihitung sekali.</p></div></div>
-    <div class="cards" id="unconfCards"></div><div class="panel-card"><div class="filters"><input type="search" id="unconfQ" placeholder="Cari serial, nama, model, PPPoE..."><select id="unconfReason"><option value="semua">Semua sebab</option><option value="incomplete">Data belum lengkap</option><option value="billing">Belum dipasangkan ID Billing</option><option value="both">Dua-duanya</option></select></div><div id="unconfList"></div><div class="pager"><button id="unconfPrev">‹ Sebelumnya</button><span class="muted" id="unconfCount"></span><button id="unconfNext">Berikutnya ›</button></div></div>
+    <div class="cards" id="unconfCards"></div><div class="panel-card"><div class="filters"><input type="search" id="unconfQ" placeholder="Cari serial, nama, model, PPPoE..."><select id="unconfReason"><option value="semua">Semua sebab</option><option value="incomplete">Data belum lengkap</option><option value="billing">Belum dipasangkan ID Billing</option><option value="both">Dua-duanya</option></select></div>
+    <div class="filters" id="unconfActions" style="align-items:center">
+      <button id="unconfMarkPage">Tandai halaman ini</button>
+      <button id="unconfMarkAll">Tandai semua hasil filter</button>
+      <button id="unconfClearMark">Batalkan tanda</button>
+      <button class="danger" id="unconfDeleteMarked">Hapus yang ditandai (0)</button>
+      <button class="danger" id="unconfDeleteAll">Hapus semua Unconfigured</button>
+      <span class="muted">Hapus hanya data di ACS ini. Modem tidak direset/tidak dihapus; modem yang masih mengarah ke ACS akan inform lagi dan muncul kembali.</span>
+    </div>
+    <div id="unconfList"></div><div class="pager"><button id="unconfPrev">‹ Sebelumnya</button><span class="muted" id="unconfCount"></span><button id="unconfNext">Berikutnya ›</button></div></div>
   </section>
   <section class="view" id="view-peta">
     <div class="page-head"><div><h2>Peta ONU &amp; ODP</h2><p>Pin dari koordinat yang benar-benar tersimpan. Modem tanpa koordinat tidak dikarang posisinya.</p></div>
@@ -288,10 +297,19 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
   </section>
   <section class="view" id="view-odp">
     <div class="page-head"><div><h2>ODP</h2><p>Splitter/ODP, koordinat, dan modem yang terhubung.</p></div></div>
+    <div class="cards" id="odpCards"></div>
     <div class="panel-card"><div id="odpList"></div>
     <h3>Tambah / ubah ODP (admin)</h3>
     <div class="editgrid">
       <div><label>Nama ODP</label><input type="text" id="odpName" placeholder="mis. ODP-MDM-01"></div>
+      <div><label>Jumlah port</label><select id="odpPorts">
+        <option value="">Pilih jumlah port…</option>
+        <option value="4">4 port</option><option value="8">8 port</option>
+        <option value="12">12 port</option><option value="16">16 port</option>
+        <option value="24">24 port</option><option value="32">32 port</option>
+        <option value="48">48 port</option><option value="64">64 port</option>
+      </select></div>
+      <div><label>Port lain (isi bila tidak ada di pilihan)</label><input type="number" id="odpPortsCustom" min="1" max="256" placeholder="mis. 6"></div>
       <div><label>Latitude</label><input type="text" id="odpLat" placeholder="-7.123456"></div>
       <div><label>Longitude</label><input type="text" id="odpLng" placeholder="109.123456"></div>
       <div><label>Area/tag</label><input type="text" id="odpTag" placeholder="mis. RT015"></div>
@@ -545,6 +563,7 @@ const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&l
 const escJs = s => String(s ?? '').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/</g,'\\x3c').replace(/"/g,'\\x22').replace(/\n/g,'\\n').replace(/\r/g,'\\r');
 let confirmResolve=null, confirmValidate=null;
 function askConfirm(text,opts){opts=opts||{};
+ document.getElementById('sidebar')?.classList.remove('open');
  if(confirmResolve){const old=confirmResolve;confirmResolve=null;old(null);}
  confirmValidate=opts.validate||null;
  document.getElementById('confirmError').style.display='none';
@@ -569,8 +588,12 @@ document.getElementById('confirmInput').addEventListener('keydown',e=>{
  if(e.key==='Enter')document.getElementById('confirmOk').click();});
 let sheetStack=[];
 function openSheet(el){
+  // Mode HP: menu sidebar (z45) wajib tertutup dan sheet di atasnya
+  // (z46+), dulu Laporan/firmware/area/riwayat/pengguna terbuka di
+  // bawah menu sehingga terhalang dan tidak bisa diklik.
+  document.getElementById('sidebar')?.classList.remove('open');
   sheetStack=sheetStack.filter(x=>x!==el); sheetStack.push(el);
-  sheetStack.forEach((x,i)=>{x.classList.add('sheet');x.style.display='block';x.style.zIndex=41+i;});
+  sheetStack.forEach((x,i)=>{x.classList.add('sheet');x.style.display='block';x.style.zIndex=46+i;});
   document.getElementById('overlay').classList.add('show');
   if(!el.querySelector('.close-x')){const b=document.createElement('button');
    b.className='close-x';b.textContent='Tutup ✕';b.addEventListener('click',()=>closeSheet(el));el.prepend(b);}
@@ -683,16 +706,42 @@ function renderAlarmPage(){
   document.getElementById('alarmFull').innerHTML=p.rows.map(alarmRow).join('')||'<p class="muted">Tidak ada alarm pada filter ini.</p>';
   document.getElementById('alarmCountText').textContent=pagerText(p);
   document.getElementById('alarmPrev').disabled=p.page<=0;document.getElementById('alarmNext').disabled=p.page>=p.pages-1;}
+let unconfSelected=new Set(), unconfFiltered=[];
+function unconfIsAdmin(){return me&&me.role==='admin';}
 function renderUnconf(devices){
   const all=devices.filter(d=>d.incomplete||!d.billing_customer_id);
   const inc=all.filter(d=>d.incomplete).length,bill=all.filter(d=>!d.billing_customer_id).length,both=all.filter(d=>d.incomplete&&!d.billing_customer_id).length;
   document.getElementById('unconfCards').innerHTML=[['Total Unconfigured',all.length],['Data belum lengkap',inc],['Belum dipasangkan ID Billing',bill],['Dua-duanya',both]].map(([l,v])=>`<div class="stat-card"><div class="lbl">${l}</div><div class="num">${v}</div></div>`).join('');
   const q=document.getElementById('unconfQ')?.value.trim()||'',reason=document.getElementById('unconfReason')?.value||'semua';
   const rows=all.filter(d=>matchQ(d,q)&&(reason==='semua'||(reason==='incomplete'&&d.incomplete)||(reason==='billing'&&!d.billing_customer_id)||(reason==='both'&&d.incomplete&&!d.billing_customer_id)));
+  unconfFiltered=rows;
+  // Tanda hanya untuk modem yang masih Unconfigured.
+  const alive=new Set(all.map(d=>d.serial));
+  unconfSelected=new Set([...unconfSelected].filter(x=>alive.has(x)));
+  const admin=unconfIsAdmin();
+  const act=document.getElementById('unconfActions');
+  if(act)act.style.display=admin?'':'none';
+  const delBtn=document.getElementById('unconfDeleteMarked');
+  if(delBtn){delBtn.textContent='Hapus yang ditandai ('+unconfSelected.size+')';delBtn.disabled=!unconfSelected.size;}
+  const allBtn=document.getElementById('unconfDeleteAll');
+  if(allBtn)allBtn.disabled=!rows.length;
   const p=pageSlice(rows,unconfPage);unconfPage=p.page;
-  document.getElementById('unconfList').innerHTML=p.rows.length?p.rows.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b><div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':''}${d.incomplete&&!d.billing_customer_id?' + ':''}${!d.billing_customer_id?'belum dipasangkan ID Billing':''} · inform ${fmtTime(d.last_inform)}</div></div><button onclick="showDetail('${escJs(d.serial)}')">Detail</button></div>`).join(''):'<p class="muted">Tidak ada modem pada filter ini.</p>';
-  document.getElementById('unconfCount').textContent=pagerText(p);
+  document.getElementById('unconfList').innerHTML=p.rows.length?p.rows.map(d=>`<div class="alarm-row">${admin?`<input type="checkbox" aria-label="Tandai ${esc(d.serial)}" ${unconfSelected.has(d.serial)?'checked':''} onchange="toggleUnconfMark('${escJs(d.serial)}',this.checked)">`:''}<span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b><div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':''}${d.incomplete&&!d.billing_customer_id?' + ':''}${!d.billing_customer_id?'belum dipasangkan ID Billing':''} · inform ${fmtTime(d.last_inform)}</div></div><button onclick="showDetail('${escJs(d.serial)}')">Detail</button>${admin?`<button class="danger" onclick="deleteUnconfOne('${escJs(d.serial)}')">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Tidak ada modem pada filter ini.</p>';
+  document.getElementById('unconfCount').textContent=pagerText(p)+(unconfSelected.size?' · ditandai '+unconfSelected.size:'');
   document.getElementById('unconfPrev').disabled=p.page<=0;document.getElementById('unconfNext').disabled=p.page>=p.pages-1;}
+function toggleUnconfMark(serial,on){if(on)unconfSelected.add(serial);else unconfSelected.delete(serial);renderUnconf(lastDevices);}
+async function deleteUnconfRequest(body,label){
+  try{
+    const r=await api('/api/unconfigured/delete',{method:'POST',body:JSON.stringify(body)});
+    unconfSelected.clear(); unconfPage=0;
+    toast(label+': '+r.deleted+' data ACS dihapus. Modem tidak disentuh.');
+    await load();
+  }catch(e){toast('Gagal hapus: '+e.message);}
+}
+async function deleteUnconfOne(serial){
+  if(!await askConfirm('Hapus data modem '+serial+' dari ACS saja? Modem fisik tidak direset/tidak dihapus. Bila modem masih mengarah ke ACS ini, ia akan inform lagi dan muncul kembali.',{title:'Hapus data Unconfigured',ok:'Ya, hapus data ACS'}))return;
+  await deleteUnconfRequest({serials:[serial]},'Hapus satu-satu');
+}
 let auditSeq=0,auditTimer=null;
 async function fetchAudit(){const seq=++auditSeq;const q=document.getElementById('auditQ')?.value.trim()||'',kind=document.getElementById('auditKind')?.value||'tanpa_fault';
   document.getElementById('auditList').innerHTML='<p class="muted">Mencari di server…</p>';
@@ -889,13 +938,46 @@ async function oltForm(o){o=o||{};
     await load(); if(r.ok) syncOlt(o.id||undefined);}catch(e){toast('Gagal simpan OLT: '+e.message);}}
 async function deleteOlt(id){const ok=await askConfirm('Hapus device OLT ini?',{title:'Hapus OLT',ok:'Hapus'}); if(!ok)return;
   try{await api('/api/olt-devices?id='+id,{method:'DELETE'}); toast('Device OLT dihapus.'); await load();}catch(e){toast('Gagal hapus: '+e.message);}}
+function odpPortInfo(o){
+  const ports=o.ports||0, used=o.port_used??o.modem_total??0;
+  if(!ports) return {total:'belum diisi',used,sisa:'-',status:'<span class="muted">port belum diisi</span>'};
+  const sisa=Math.max(0,ports-used), over=Math.max(0,used-ports);
+  return {total:ports,used,sisa,
+    status: used>=ports
+      ? '<b style="color:var(--danger)">PENUH</b>'+(over?' <span class="muted">(kelebihan '+over+')</span>':'')
+      : '<b style="color:var(--green)">Sisa '+sisa+' port</b>'};
+}
 function renderOdp(){
+  const totalPort=lastOdp.reduce((a,o)=>a+(o.ports||0),0);
+  const terpakai=lastOdp.reduce((a,o)=>a+(o.port_used??o.modem_total??0),0);
+  const sisa=lastOdp.reduce((a,o)=>a+(o.port_free||0),0);
+  const penuh=lastOdp.filter(o=>o.port_full).length;
+  const belum=lastOdp.filter(o=>!(o.ports>0)).length;
+  const cards=document.getElementById('odpCards');
+  if(cards)cards.innerHTML=[['Total ODP',lastOdp.length],['Total port',totalPort],
+    ['Port terpakai',terpakai],['Port sisa',sisa],
+    ['ODP penuh',penuh],['Port belum diisi',belum]]
+    .map(([l,v])=>`<div class="stat-card"><div class="lbl">${l}</div><div class="num">${v}</div></div>`).join('');
   document.getElementById('odpList').innerHTML = lastOdp.length ?
-   `<table><thead><tr><th>ODP</th><th>Area</th><th>Koordinat</th><th>Modem</th><th>Online</th><th></th></tr></thead><tbody>
-    ${lastOdp.map(o=>`<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.tag||'-')}</td>
-     <td>${o.latitude ?? '-'}, ${o.longitude ?? '-'}</td><td>${o.modem_total}</td><td>${o.modem_online}</td>
-     <td>${me&&me.role==='admin'?`<button class="danger" onclick="deleteOdp('${escJs(o.name)}')">Hapus</button>`:''}</td></tr>`).join('')}
+   `<table><thead><tr><th>ODP</th><th>Area</th><th>Koordinat</th><th>Port</th><th>Terpakai</th><th>Sisa</th><th>Status port</th><th>Online</th><th></th></tr></thead><tbody>
+    ${lastOdp.map(o=>{const pi=odpPortInfo(o);return `<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.tag||'-')}</td>
+     <td>${o.latitude ?? '-'}, ${o.longitude ?? '-'}</td><td>${pi.total}</td><td>${pi.used}</td><td>${pi.sisa}</td><td>${pi.status}</td><td>${o.modem_online}</td>
+     <td>${me&&me.role==='admin'?`<button onclick="editOdp('${escJs(o.name)}')">Edit</button> <button class="danger" onclick="deleteOdp('${escJs(o.name)}')">Hapus</button>`:''}</td></tr>`;}).join('')}
     </tbody></table>` : '<p class="muted">Belum ada ODP tersimpan. Tambahkan di bawah (admin).</p>';
+}
+function editOdp(name){
+  const o=lastOdp.find(x=>x.name===name); if(!o)return;
+  document.getElementById('odpName').value=o.name;
+  document.getElementById('odpLat').value=o.latitude??'';
+  document.getElementById('odpLng').value=o.longitude??'';
+  document.getElementById('odpTag').value=o.tag||'';
+  const sel=document.getElementById('odpPorts'), custom=document.getElementById('odpPortsCustom');
+  if(o.ports && [...sel.options].some(x=>x.value===String(o.ports))){
+    sel.value=String(o.ports); custom.value='';
+  }else if(o.ports){ sel.value=''; custom.value=o.ports; }
+  else { sel.value=''; custom.value=''; }
+  document.getElementById('odpName').focus();
+  toast('Edit ODP '+name+': ubah lalu Simpan ODP.');
 }
 async function deleteOdp(name){
   if(!await askConfirm('Hapus ODP '+name+'? Modemnya dilepas dari ODP ini.',{title:'Hapus ODP',ok:'Ya, hapus'})) return;
@@ -911,9 +993,12 @@ document.getElementById('odpSave').addEventListener('click', async () => {
   if((lat===null)!==(lng===null)){alert('Latitude dan longitude ODP isi dua-duanya atau kosongkan dua-duanya.');return;}
   if(lat!==null&&(!Number.isFinite(lat)||lat<-90||lat>90)){alert('Latitude ODP harus angka -90 sampai 90.');return;}
   if(lng!==null&&(!Number.isFinite(lng)||lng<-180||lng>180)){alert('Longitude ODP harus angka -180 sampai 180.');return;}
-  try{ await api('/api/odp', {method:'POST', body: JSON.stringify({name,latitude:lat,longitude:lng,
+  const customPorts=document.getElementById('odpPortsCustom').value.trim();
+  const ports=customPorts!==''?Number(customPorts):Number(document.getElementById('odpPorts').value||0);
+  if(!Number.isInteger(ports)||ports<0||ports>256){alert('Jumlah port ODP harus angka 1-256, atau kosongkan bila belum tahu.');return;}
+  try{ await api('/api/odp', {method:'POST', body: JSON.stringify({name,latitude:lat,longitude:lng,ports,
     tag: document.getElementById('odpTag').value.trim()})});
-  alert('ODP tersimpan.'); for(const id of ['odpName','odpLat','odpLng','odpTag'])document.getElementById(id).value=''; load(); }catch(e){alert('ODP gagal disimpan: '+e.message);}
+  alert('ODP tersimpan.'); for(const id of ['odpName','odpLat','odpLng','odpTag','odpPorts','odpPortsCustom'])document.getElementById(id).value=''; load(); }catch(e){alert('ODP gagal disimpan: '+e.message);}
 });
 document.getElementById('mapFilter').addEventListener('change', renderMap);
 [['alarmQ','input',()=>{alarmPage=0;renderAlarmPage()}],['alarmSev','change',()=>{alarmPage=0;renderAlarmPage()}],
@@ -923,6 +1008,22 @@ document.getElementById('mapFilter').addEventListener('change', renderMap);
 document.getElementById('alarmPrev').addEventListener('click',()=>{alarmPage--;renderAlarmPage()});
 document.getElementById('alarmNext').addEventListener('click',()=>{alarmPage++;renderAlarmPage()});
 document.getElementById('unconfPrev').addEventListener('click',()=>{unconfPage--;renderUnconf(lastDevices)});
+document.getElementById('unconfMarkPage').addEventListener('click',()=>{const p=pageSlice(unconfFiltered,unconfPage);p.rows.forEach(d=>unconfSelected.add(d.serial));renderUnconf(lastDevices);});
+document.getElementById('unconfMarkAll').addEventListener('click',()=>{unconfFiltered.forEach(d=>unconfSelected.add(d.serial));renderUnconf(lastDevices);});
+document.getElementById('unconfClearMark').addEventListener('click',()=>{unconfSelected.clear();renderUnconf(lastDevices);});
+document.getElementById('unconfDeleteMarked').addEventListener('click',async()=>{
+  const n=unconfSelected.size; if(!n)return;
+  if(!await askConfirm('Hapus '+n+' data modem yang ditandai dari ACS saja? Modem fisik tidak direset/tidak dihapus. Modem yang masih mengarah ke ACS ini akan inform lagi dan muncul kembali.',{title:'Hapus yang ditandai',ok:'Ya, hapus '+n+' data ACS'}))return;
+  await deleteUnconfRequest({serials:[...unconfSelected]},'Hapus yang ditandai');
+});
+document.getElementById('unconfDeleteAll').addEventListener('click',async()=>{
+  const reason=document.getElementById('unconfReason')?.value||'semua';
+  const n=unconfFiltered.length; if(!n)return;
+  const sebab={semua:'semua sebab',incomplete:'data belum lengkap',billing:'belum dipasangkan ID Billing',both:'dua-duanya'}[reason]||reason;
+  if(!await askConfirm('Hapus SEMUA '+n+' data Unconfigured ('+sebab+') dari ACS saja? Ini menghapus catatan ACS-nya, bukan modemnya: modem tidak direset, pelanggan tidak terputus. Modem yang masih mengarah ke ACS ini akan inform lagi dan muncul kembali sebagai data baru.',{title:'Hapus semua Unconfigured',ok:'Lanjut, saya paham'}))return;
+  if(!await askConfirm('Yakin terakhir: '+n+' data ACS akan dihapus sekarang. Lanjutkan?',{title:'Konfirmasi terakhir',ok:'Ya, hapus semua '+n}))return;
+  await deleteUnconfRequest({serials:unconfFiltered.map(d=>d.serial),reason},'Hapus semua Unconfigured');
+});
 document.getElementById('unconfNext').addEventListener('click',()=>{unconfPage++;renderUnconf(lastDevices)});
 document.getElementById('mapPrev').addEventListener('click',()=>{mapPage--;renderMap()});
 document.getElementById('mapNext').addEventListener('click',()=>{mapPage++;renderMap()});
@@ -985,9 +1086,9 @@ function renderMap(){
     .map(d=>`<line x1="${X(odpByName[d.odp].longitude)}" y1="${Y(odpByName[d.odp].latitude)}"
       x2="${X(d.longitude)}" y2="${Y(d.latitude)}" stroke="var(--accent)" stroke-opacity=".45"/>`).join('');
   const pins = pts.map(p=>{
-    if(p.odp) return `<g class="pin" onclick="mapPopup('<b>ODP ${esc(p.odp.name)}</b> · ${p.odp.modem_online}/${p.odp.modem_total} modem online · ${p.lat}, ${p.lng}')">
+    if(p.odp){const pi=odpPortInfo(p.odp);return `<g class="pin" onclick="mapPopup('<b>ODP ${esc(p.odp.name)}</b> · port terpakai ${pi.used}/${pi.total} · ${p.odp.port_full?'PENUH':(p.odp.ports?'sisa '+pi.sisa+' port':'port belum diisi')} · ${p.odp.modem_online} modem online · ${p.lat}, ${p.lng}')">
       <rect x="${X(p.lng)-8}" y="${Y(p.lat)-8}" width="16" height="16" rx="4" fill="var(--warn)"/>
-      <text x="${X(p.lng)+12}" y="${Y(p.lat)+4}">${esc(p.odp.name)}</text></g>`;
+      <text x="${X(p.lng)+12}" y="${Y(p.lat)+4}">${esc(p.odp.name)}</text></g>`;}
     const d=p.d, color=!d.online?'var(--danger)':(d.rx_power!==null&&d.rx_power<=rxAtt)?'var(--warn)':'var(--green)';
     return `<g class="pin" onclick="mapPopup('<b>${esc(d.name||d.product_class||'-')}</b> ${esc(d.serial)} · ${d.online?'Online':'Offline'} · RX ${d.rx_power===null?'-':Number(d.rx_power).toFixed(1).replace('.',',')+' dB'} · PPPoE ${esc(d.pppoe_username||'-')} · ODP ${esc(d.odp||'-')} <button onclick=&quot;showDetail(\'${escJs(d.serial)}\')&quot;>Detail</button>')">
       <circle cx="${X(p.lng)}" cy="${Y(p.lat)}" r="8" fill="${color}" stroke="white" stroke-width="2"/>
@@ -1282,9 +1383,9 @@ document.getElementById('firmwareBtn').addEventListener('click', async () => {
        </tbody></table>` : '<p class="muted">Belum ada modem.</p>');
 });
 document.getElementById('areaBtn').addEventListener('click', async () => {
-  const rows = (lastDash && lastDash.area_summary) || await api('/api/area-summary');
   const el = document.getElementById('report');
-  openSheet(el);
+  openSheet(el); el.innerHTML='<h2>Ringkasan per area/tag</h2><p class="muted">Memuat…</p>';
+  const rows = (lastDash && lastDash.area_summary) || await api('/api/area-summary');
   el.innerHTML = '<h2>Ringkasan per area/tag</h2>' + (rows.length
     ? `<table><thead><tr><th>Area/tag</th><th>Total</th><th>Online</th><th>Offline</th><th>RX kritis</th></tr></thead><tbody>
        ${rows.map(r=>`<tr><td>${esc(r.tag)}</td><td>${r.total}</td><td>${r.online}</td><td>${r.offline}</td><td>${r.rx_critical}</td></tr>`).join('')}

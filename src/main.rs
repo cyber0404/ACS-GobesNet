@@ -2864,10 +2864,11 @@ fn handle_api(state: &State, req: &Request) -> Response {
             let ok = state.db.upsert_odp(
                 body["name"].as_str().unwrap_or(""),
                 body["latitude"].as_f64(), body["longitude"].as_f64(),
-                body["tag"].as_str().unwrap_or(""));
+                body["tag"].as_str().unwrap_or(""),
+                body["ports"].as_i64().unwrap_or(0));
             if ok { state.db.audit(&actor, "odp_upsert", "", body["name"].as_str().unwrap_or("")); }
             return Response::json(if ok {200} else {400},
-                &json!({"ok": ok, "error": if ok {Value::Null} else {json!("nama/koordinat ODP tidak valid")}}));
+                &json!({"ok": ok, "error": if ok {Value::Null} else {json!("nama/koordinat/jumlah port ODP tidak valid (port 0-256)")}}));
         }
         if req.method == "DELETE" {
             if !me.is_admin() { return forbidden("kelola ODP khusus admin"); }
@@ -2877,6 +2878,51 @@ fn handle_api(state: &State, req: &Request) -> Response {
             return Response::json(if ok{200}else{404},
                 &json!({"ok": ok, "error": if ok{Value::Null}else{json!("ODP tidak ditemukan")}}));
         }
+    }
+    if req.method == "POST" && req.path == "/api/unconfigured/delete" {
+        // Hapus data Unconfigured dari ACS saja (tandai satu-satu /
+        // hapus semua sesuai sebab): admin saja, server menghitung
+        // ulang siapa yang benar-benar Unconfigured sehingga modem
+        // lengkap/terpairing tidak ikut terhapus walau serialnya
+        // dikirim. Modem fisik tidak disentuh/tidak direset; modem
+        // yang masih mengarah ke ACS ini inform lagi dan muncul
+        // kembali sebagai data baru.
+        if !me.is_admin() { return forbidden("hapus data Unconfigured khusus admin"); }
+        let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
+        let reason = body["reason"].as_str().unwrap_or("semua");
+        let unconf: Vec<String> = state.db.list_devices("").into_iter()
+            .filter(|d| {
+                let inc = d["incomplete"].as_bool() == Some(true);
+                let bill = d["billing_customer_id"].as_str()
+                    .map(|x| x.trim().is_empty()).unwrap_or(true);
+                match reason {
+                    "incomplete" => inc,
+                    "billing" => bill,
+                    "both" => inc && bill,
+                    _ => inc || bill,
+                }
+            })
+            .filter_map(|d| d["serial"].as_str().map(|x| x.to_string()))
+            .collect();
+        let targets: Vec<String> = if body["all"].as_bool() == Some(true) {
+            unconf.clone()
+        } else {
+            let want: std::collections::HashSet<String> = body["serials"].as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|v| v.to_string()))
+                    .collect())
+                .unwrap_or_default();
+            unconf.iter().filter(|x| want.contains(*x)).cloned().collect()
+        };
+        if targets.is_empty() {
+            return Response::json(400, &json!({"ok": false,
+                "error": "tidak ada data Unconfigured yang ditandai untuk dihapus"}));
+        }
+        let deleted = state.db.delete_devices(&targets);
+        state.db.audit(&actor, "unconfigured_delete", "",
+            &format!("{} data ACS dihapus (sebab {}, modem tidak disentuh)",
+                     deleted, reason));
+        return Response::json(200, &json!({"ok": true, "deleted": deleted,
+            "remaining_unconfigured": unconf.len() - deleted}));
     }
     if req.method == "GET" && req.path == "/api/audit" {
         if !me.is_admin() { return forbidden("log audit khusus admin"); }
