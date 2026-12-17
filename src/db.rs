@@ -212,7 +212,7 @@ impl Db {
             let _ = conn.execute(
                 "ALTER TABLE wifi_associations ADD COLUMN ssid TEXT NOT NULL DEFAULT ''", []);
         }
-        for (col, ty) in [("latitude","REAL"),("longitude","REAL"),
+        for (col, ty) in [("latitude","REAL"),("longitude","REAL"),("olt_port","INTEGER"),("olt_status","TEXT"),("distance_m","INTEGER"),("rx_source","TEXT"),
                           ("odp","TEXT NOT NULL DEFAULT ''")] {
             let exists: bool = conn.query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1",
@@ -245,6 +245,37 @@ impl Db {
         Ok(Db(Mutex::new(conn)))
     }
 
+    /// Gabung data ONU dari SNMP OLT HSGQ (cara KusumaVisionNMS:
+    /// RX/status dari OLT, bukan TR-069) ke modem by MAC/serial.
+    pub fn apply_olt_onu(&self, mac: &str, name: &str, status: i64,
+                         port: i64, rx: Option<f64>, tx: Option<f64>,
+                         distance: Option<i64>) -> bool {
+        let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>().to_ascii_uppercase();
+        let macn = norm(mac);
+        if macn.len() < 8 { return false; }
+        let conn = self.0.lock().unwrap();
+        let serial: Option<String> = conn.query_row(
+            "SELECT serial FROM devices WHERE
+             REPLACE(REPLACE(UPPER(COALESCE(mac_address,'')),':',''),'-','')=?1
+             OR UPPER(serial) LIKE '%'||?1||'%' OR UPPER(COALESCE(device_serial,'')) LIKE '%'||?1||'%'
+             LIMIT 1", params![macn], |r| r.get(0)).optional().ok().flatten();
+        let Some(serial) = serial else { return false };
+        let _ = conn.execute(
+            "UPDATE devices SET olt_port=?2, olt_status=?3, distance_m=COALESCE(?4,distance_m),
+             rx_power=COALESCE(?5,rx_power), tx_power=COALESCE(?6,tx_power),
+             rx_source=CASE WHEN ?5 IS NOT NULL THEN 'OLT SNMP' ELSE rx_source END,
+             mac_address=COALESCE(mac_address,?7) WHERE serial=?1",
+            params![serial, port, if status==1 {"online"} else {"offline"},
+                    distance, rx, tx, mac]);
+        if let Some(v) = rx {
+            let _ = conn.execute(
+                "INSERT INTO rx_history(serial,rx_power,created_at) VALUES(?1,?2,?3)",
+                params![serial, v, now_unix()]);
+        }
+        let _ = name;
+        true
+    }
     pub fn audit(&self, actor: &str, action: &str, serial: &str, detail: &str) {
         if let Ok(conn) = self.0.lock() {
             let _ = conn.execute(
@@ -400,7 +431,7 @@ impl Db {
             let recent_done: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind IN ('summon','get')
                  AND status='done' AND finished_at >= ?2",
-                params![serial, now - 3600], |r| r.get(0)).unwrap_or(0);
+                params![serial, now - 600], |r| r.get(0)).unwrap_or(0);
             let rx_missing: bool = conn.query_row(
                 "SELECT rx_power IS NULL FROM devices WHERE serial=?1",
                 params![serial], |r| r.get::<_, bool>(0)).unwrap_or(true);
@@ -498,19 +529,11 @@ impl Db {
             out
         };
         for (group, paths) in profile.summon_groups(include_optical) {
+            // Indeks WLAN hasil discovery sering tidak lengkap; menyaring
+            // di sini menghilangkan SSID voucher. Anti-fault 9005 yang
+            // membuang indeks yang benar-benar tidak ada.
             let paths: Vec<String> = paths.into_iter()
-                .filter(|x| !rejected.contains(x))
-                .filter(|x| {
-                    if wlan_indices.is_empty() { return true; }
-                    let seg: Vec<&str> = x.split('.').collect();
-                    for w in seg.windows(2) {
-                        if w[0]=="WLANConfiguration" {
-                            return w[1].parse::<i64>()
-                                .map(|i| wlan_indices.contains(&i)).unwrap_or(true);
-                        }
-                    }
-                    true
-                }).collect();
+                .filter(|x| !rejected.contains(x)).collect();
             if paths.is_empty() { continue; }
             let payload = json!({"kind": "summon", "group": group, "paths": paths,
                                  "auto": created_by == "acs-auto"});
@@ -522,8 +545,8 @@ impl Db {
                 params![serial, payload_s], |r| r.get(0)).unwrap_or(0);
             if open_same > 0 { continue; }
             if conn.execute(
-                "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at)
-                 VALUES(?1,'summon',?2,'pending',?3,?4)",
+                "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
+                 VALUES(?1,'summon',?2,'pending',?3,?4,5)",
                 params![serial, payload_s, created_by, now_unix()]).is_ok() {
                 made += 1;
             }
@@ -563,7 +586,7 @@ impl Db {
         if recent > 0 { return 0; }
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'discover',?2,'pending','acs-auto',?3,10)",
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,1)",
             params![serial, payload.to_string(), now_unix()])
             .map(|n| n as i64).unwrap_or(0)
     }
@@ -597,7 +620,7 @@ impl Db {
         if open > 0 { return false; }
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'discover',?2,'pending','acs-auto',?3,10)",
+             VALUES(?1,'discover',?2,'pending','acs-auto',?3,1)",
             params![serial, payload.to_string(), now_unix()]).map(|n| n > 0).unwrap_or(false)
     }
 
@@ -680,6 +703,57 @@ impl Db {
             .optional().ok().flatten()
     }
 
+    pub fn serial_by_unique_remote_ip(&self, ip: &str, within_sec: i64) -> Option<String> {
+        let conn = self.0.lock().unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM devices WHERE remote_ip=?1 AND last_inform>=?2",
+            params![ip, now_unix()-within_sec], |r| r.get(0)).unwrap_or(0);
+        if n != 1 { return None; }
+        conn.query_row("SELECT serial FROM devices WHERE remote_ip=?1 AND last_inform>=?2",
+            params![ip, now_unix()-within_sec], |r| r.get(0)).optional().ok().flatten()
+    }
+    pub fn open_task_count(&self, serial: &str) -> i64 {
+        let conn = self.0.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND status IN ('pending','sent')",
+            params![serial], |r| r.get(0)).unwrap_or(0)
+    }
+    /// Bersihkan antrean lama: duplikat payload sama, summon refresh
+    /// lama berulang, dan pending >6 jam (bukti live 12 tugas Gobes
+    /// Cell + refresh 5x mengunci summon baru selamanya).
+    pub fn cleanup_duplicate_tasks(&self, serial: &str) -> i64 {
+        let conn = self.0.lock().unwrap();
+        let mut n = conn.execute(
+            "DELETE FROM tasks WHERE serial=?1 AND status='pending' AND id NOT IN
+             (SELECT MIN(id) FROM tasks WHERE serial=?1 AND status='pending'
+              GROUP BY kind,payload)", params![serial]).unwrap_or(0);
+        n += conn.execute(
+            "UPDATE tasks SET status='failed',finished_at=?2,
+             result='kedaluwarsa: antre >6 jam, dibersihkan agar summon baru jalan'
+             WHERE serial=?1 AND status='pending' AND created_at<?3",
+            params![serial, now_unix(), now_unix()-6*3600]).unwrap_or(0);
+        // Maks 8 pending summon/discover per modem: sisakan terbaru.
+        n += conn.execute(
+            "DELETE FROM tasks WHERE serial=?1 AND status='pending'
+             AND kind IN ('summon','get','discover') AND id NOT IN
+             (SELECT id FROM tasks WHERE serial=?1 AND status='pending'
+              AND kind IN ('summon','get','discover') ORDER BY id DESC LIMIT 8)",
+            params![serial]).unwrap_or(0);
+        n as i64
+    }
+    pub fn cleanup_all_duplicate_tasks(&self) {
+        let serials: Vec<String> = {
+            let conn = self.0.lock().unwrap();
+            let mut out = Vec::new();
+            if let Ok(mut st) = conn.prepare(
+                "SELECT DISTINCT serial FROM tasks WHERE status='pending'") {
+                if let Ok(rows) = st.query_map([], |r| r.get::<_,String>(0)) {
+                    out = rows.flatten().collect();
+                }
+            }
+            out
+        };
+        for s in serials { self.cleanup_duplicate_tasks(&s); }
+    }
     /// Ambil tugas pending tertua untuk perangkat dan tandai sent.
     pub fn next_task(&self, serial: &str) -> Option<(i64, String, Value)> {
         let conn = self.0.lock().unwrap();
@@ -858,6 +932,13 @@ impl Db {
                 "SELECT COUNT(*) FROM connected_devices WHERE serial=?1",
                 params![serial], |r| r.get(0)).unwrap_or(0);
             dev["connected_total"] = json!(connected);
+            if let Ok((port, st, dist, src)) = conn.query_row(
+                "SELECT olt_port,olt_status,distance_m,rx_source FROM devices WHERE serial=?1",
+                params![serial], |r| Ok((r.get::<_,Option<i64>>(0)?, r.get::<_,Option<String>>(1)?,
+                    r.get::<_,Option<i64>>(2)?, r.get::<_,Option<String>>(3)?))) {
+                dev["olt_port"] = json!(port); dev["olt_status"] = json!(st);
+                dev["distance_m"] = json!(dist); dev["rx_source"] = json!(src);
+            }
             // Belum lengkap: data detail penting masih kosong.
             dev["incomplete"] = json!(
                 dev["rx_power"].is_null() || dev["pppoe_username"].is_null()
@@ -1808,7 +1889,7 @@ fn classify_ssids(conn: &Connection, serial: &str) -> (Vec<Value>, Vec<Value>) {
                 ("5", 1) => "5 GHz Voucher",
                 _ => "",
             };
-            let v = json!({"wlan_index": idx, "ssid": name,
+            let v = json!({"wlan_index": idx, "ssid": name, "enabled": true,
                            "label": if label.is_empty() {
                                format!("SSID lain ({} GHz, indeks {})",
                                        band.replace('.', ","), idx)
@@ -1946,7 +2027,7 @@ fn apply_params_tx(
                     }
                 }
                 "uptime_sec" | "pppoe_uptime_sec" => {
-                    if let Ok(v) = value.trim().parse::<i64>() {
+                    if let Some(v) = value.trim().parse::<i64>().ok().filter(|v| *v > 0) {
                         let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                         tx.execute(&sql, params![serial, v])?;
                     }
@@ -2045,7 +2126,23 @@ fn apply_connected_devices_tx(
             e.4 = ssid_index;
         }
     }
-    for (prefix, (mac, hostname, ip, interface, ssid_index, signal)) in groups {
+    // Gabung per MAC: Hosts memberi hostname/IP, AssociatedDevice
+    // memberi SSID/sinyal; terpisah keduanya tampil kosong sebagian.
+    let mut merged: Vec<(String,(String,String,String,String,Option<i64>,String))> = Vec::new();
+    for (prefix, v) in groups {
+        if !v.0.is_empty() {
+            if let Some(e) = merged.iter_mut().find(|(_, x)| x.0.eq_ignore_ascii_case(&v.0)) {
+                if e.1.1.is_empty() { e.1.1 = v.1.clone(); }
+                if e.1.2.is_empty() { e.1.2 = v.2.clone(); }
+                if e.1.3.is_empty() { e.1.3 = v.3.clone(); }
+                if e.1.4.is_none() { e.1.4 = v.4; }
+                if e.1.5.is_empty() { e.1.5 = v.5.clone(); }
+                continue;
+            }
+        }
+        merged.push((prefix, v));
+    }
+    for (prefix, (mac, hostname, ip, interface, ssid_index, signal)) in merged {
         if mac.is_empty() && hostname.is_empty() && ip.is_empty() {
             continue;
         }
@@ -2060,8 +2157,10 @@ fn apply_connected_devices_tx(
             "INSERT INTO connected_devices(serial,mac,hostname,ip,interface,ssid_index,signal,source,updated_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(serial,mac,hostname,ip) DO UPDATE SET
-               interface=excluded.interface, ssid_index=excluded.ssid_index,
-               signal=excluded.signal, source=excluded.source, updated_at=excluded.updated_at",
+               interface=excluded.interface,
+               ssid_index=COALESCE(excluded.ssid_index, connected_devices.ssid_index),
+               signal=CASE WHEN excluded.signal='' THEN connected_devices.signal ELSE excluded.signal END,
+               source=excluded.source, updated_at=excluded.updated_at",
             params![serial, mac, hostname, ip, iface, ssid_index, signal, prefix, now],
         )?;
     }

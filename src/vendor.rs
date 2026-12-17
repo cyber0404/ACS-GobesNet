@@ -280,7 +280,7 @@ pub const GENERIC: Profile = Profile {
     tx_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower"],
     temperature_paths: &["InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature", "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature"],
     pon_mode_paths: &["InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType", "InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode"],
-    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", "Device.WiFi.SSID.1.SSID"],
+    wlan_ssid_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"],
     wlan_password_paths: &["InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase", "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase", "Device.WiFi.AccessPoint.1.Security.KeyPassphrase"],
     pppoe_user_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username", "Device.PPP.Interface.1.Username"],
     pppoe_pass_paths: &["InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", "Device.PPP.Interface.1.Password"],

@@ -155,6 +155,7 @@ fn main() {
         session_rpc: Mutex::new(HashMap::new()),
     });
 
+    state.db.cleanup_all_duplicate_tasks();
     let cwmp_listener =
         TcpListener::bind(("0.0.0.0", cfg.cwmp_port)).expect("bind port CWMP");
     let api_listener =
@@ -180,12 +181,14 @@ fn main() {
         println!("Refresh data modem berkala tiap {} menit (bertahap).",
                  cfg.refresh_interval_min);
     }
+    { let st = state.clone();
+      std::thread::spawn(move || olt_poll_loop(st)); }
     let st = state.clone();
-    std::thread::spawn(move || serve(cwmp_listener, st, handle_cwmp));
-    serve(api_listener, state, handle_api);
+    std::thread::spawn(move || serve(cwmp_listener, st, handle_cwmp, true));
+    serve(api_listener, state, handle_api, false);
 }
 
-fn serve<F>(listener: TcpListener, state: Arc<State>, handler: F)
+fn serve<F>(listener: TcpListener, state: Arc<State>, handler: F, keep_alive: bool)
 where
     F: Fn(&State, &Request) -> Response + Send + Sync + 'static,
 {
@@ -195,13 +198,15 @@ where
             let state = state.clone();
             let handler = handler.clone();
             std::thread::spawn(move || {
-                let _ = handle_conn(stream, &state, &*handler);
+                let _ = handle_conn(stream, &state, &*handler, keep_alive);
             });
         }
     }
 }
 
 struct Request {
+    conn_serial: std::sync::Mutex<Option<String>>,
+    remote_addr: String,
     method: String,
     path: String,
     query: String,
@@ -271,96 +276,74 @@ impl Response {
     }
 }
 
-fn handle_conn<F>(mut stream: TcpStream, state: &State, handler: &F) -> std::io::Result<()>
-where
-    F: Fn(&State, &Request) -> Response,
-{
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(15)))?;
-    let remote_ip = stream
-        .peer_addr()
-        .map(|a| a.ip().to_string())
-        .unwrap_or_default();
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 8192];
-    let header_end;
+fn handle_conn<F>(mut stream: TcpStream, state: &State, handler: &F, keep_alive: bool) -> std::io::Result<()>
+where F: Fn(&State, &Request) -> Response {
+    // CWMP: satu sesi = satu koneksi TCP keep-alive (Inform -> RPC ->
+    // respons -> RPC ...). Connection: close memaksa modem membuka
+    // koneksi baru tiap RPC dan korelasi serial jatuh ke IP bersama
+    // NAT (semua modem satu IP) sehingga tugas tertukar antar modem.
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+    let remote_addr = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    let remote_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+    let conn_serial = std::sync::Mutex::new(None::<String>);
+    let mut buf: Vec<u8> = Vec::new();
     loop {
-        let n = stream.read(&mut tmp)?;
-        if n == 0 {
-            return Ok(());
+        let header_end;
+        loop {
+            if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") { header_end = pos + 4; break; }
+            let mut tmp = [0u8; 8192];
+            let n = match stream.read(&mut tmp) { Ok(0) | Err(_) => return Ok(()), Ok(n) => n };
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.len() > 65536 { return Ok(()); }
         }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = head.lines();
+        let first = lines.next().unwrap_or("");
+        let mut parts = first.split_whitespace();
+        let method = parts.next().unwrap_or("GET").to_string();
+        let target = parts.next().unwrap_or("/").to_string();
+        let (path, query) = match target.split_once('?') {
+            Some((p, q)) => (p.to_string(), q.to_string()),
+            None => (target.clone(), String::new()),
+        };
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
         }
-        if buf.len() > 65536 {
-            return Ok(());
+        let content_length: usize = headers.get("content-length")
+            .and_then(|v| v.parse().ok()).unwrap_or(0);
+        while buf.len() - header_end < content_length && buf.len() < 4_000_000 {
+            let mut tmp = [0u8; 8192];
+            let n = match stream.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => n };
+            buf.extend_from_slice(&tmp[..n]);
         }
-    }
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = head.lines();
-    let first = lines.next().unwrap_or("");
-    let mut parts = first.split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_string();
-    let target = parts.next().unwrap_or("/").to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target.clone(), String::new()),
-    };
-    let mut headers = HashMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        let body_end = (header_end + content_length).min(buf.len());
+        let body = String::from_utf8_lossy(&buf[header_end..body_end]).to_string();
+        buf.drain(..body_end);
+        let req = Request { conn_serial: std::sync::Mutex::new(
+                conn_serial.lock().unwrap().clone()),
+            remote_addr: remote_addr.clone(), method, path, query, headers, body,
+            remote_ip: remote_ip.clone() };
+        let resp = handler(state, &req);
+        if let Some(s) = req.conn_serial.lock().unwrap().clone() {
+            *conn_serial.lock().unwrap() = Some(s);
         }
+        let reason = match resp.status { 200=>"OK",201=>"Created",204=>"No Content",
+            400=>"Bad Request",401=>"Unauthorized",404=>"Not Found",_=>"Error" };
+        let mut out = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: {}\r\n",
+            resp.status, reason, resp.content_type,
+            resp.body_bytes.as_ref().map(|b| b.len()).unwrap_or(resp.body.len()),
+            if keep_alive { "keep-alive" } else { "close" });
+        for (k, v) in &resp.extra_headers { out.push_str(&format!("{}: {}\r\n", k, v)); }
+        out.push_str("\r\n");
+        stream.write_all(out.as_bytes())?;
+        match &resp.body_bytes { Some(bytes) => stream.write_all(bytes)?,
+            None => stream.write_all(resp.body.as_bytes())? }
+        stream.flush()?;
+        if !keep_alive { return Ok(()); }
     }
-    let content_length: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let mut body_bytes = buf[header_end..].to_vec();
-    while body_bytes.len() < content_length && body_bytes.len() < 4_000_000 {
-        let n = stream.read(&mut tmp)?;
-        if n == 0 {
-            break;
-        }
-        body_bytes.extend_from_slice(&tmp[..n]);
-    }
-    body_bytes.truncate(content_length);
-    let req = Request {
-        method,
-        path,
-        query,
-        headers,
-        body: String::from_utf8_lossy(&body_bytes).to_string(),
-        remote_ip,
-    };
-    let resp = handler(state, &req);
-    let reason = match resp.status {
-        200 => "OK",
-        201 => "Created",
-        204 => "No Content",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        _ => "Error",
-    };
-    let mut out = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        resp.status,
-        reason,
-        resp.content_type,
-        resp.body_bytes.as_ref().map(|b| b.len()).unwrap_or(resp.body.len())
-    );
-    for (k, v) in &resp.extra_headers {
-        out.push_str(&format!("{}: {}\r\n", k, v));
-    }
-    out.push_str("\r\n");
-    stream.write_all(out.as_bytes())?;
-    match &resp.body_bytes {
-        Some(bytes) => stream.write_all(bytes)?,
-        None => stream.write_all(resp.body.as_bytes())?,
-    }
-    stream.flush()
 }
 
 fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -410,6 +393,8 @@ fn query_param(query: &str, key: &str) -> String {
 // ---------------- CWMP ----------------
 
 fn serial_from_request(state: &State, req: &Request) -> Option<String> {
+    // 1) Sesi koneksi TCP ini (paling pasti, anti IP NAT bersama).
+    if let Some(s) = req.conn_serial.lock().unwrap().clone() { return Some(s); }
     if let Some(cookie) = req.headers.get("cookie") {
         for part in cookie.split(';') {
             let part = part.trim();
@@ -424,12 +409,13 @@ fn serial_from_request(state: &State, req: &Request) -> Option<String> {
     if let Some(s) = state.db.sent_serial_by_remote_ip(&req.remote_ip) {
         return Some(s);
     }
-    // Cadangan 2: peta IP->serial inform terakhir di memori.
-    if let Some(s) = state.ip_serial.lock().unwrap().get(&req.remote_ip).cloned() {
+    // Cadangan 2: peta alamat (IP:port NAT)->serial inform terakhir.
+    if let Some(s) = state.ip_serial.lock().unwrap().get(&req.remote_addr).cloned() {
         return Some(s);
     }
-    // Cadangan 3: DB, inform paling baru dari IP ini (tahan restart ACS).
-    state.db.serial_by_remote_ip(&req.remote_ip, 900)
+    // Cadangan 3: DB hanya bila IP ini unik satu modem baru-baru ini;
+    // IP NAT bersama tidak boleh menebak serial (tugas tertukar).
+    state.db.serial_by_unique_remote_ip(&req.remote_ip, 900)
 }
 
 /// Ekstrak nama parameter dari fault string 9005 modem, mis.
@@ -500,11 +486,9 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 &inform.params,
                 profile,
             );
-            state
-                .ip_serial
-                .lock()
-                .unwrap()
-                .insert(req.remote_ip.clone(), inform.serial.clone());
+            *req.conn_serial.lock().unwrap() = Some(inform.serial.clone());
+            state.ip_serial.lock().unwrap()
+                .insert(req.remote_addr.clone(), inform.serial.clone());
             // Log ringkas agar journalctl terlihat hidup (tanpa kredensial).
             println!(
                 "Inform {} {} dari {}",
@@ -831,7 +815,7 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
     {
         let mut counts = state.session_rpc.lock().unwrap();
         let n = counts.entry(serial.to_string()).or_insert(0);
-        if *n >= 60 {
+        if *n >= 120 {
             // Tutup sesi rapi; sisa tugas menunggu inform berikutnya.
             // Sesi CWMP tanpa akhir membuat sebagian CPE berhenti inform.
             println!("Sesi {} ditutup rapi sesudah {} RPC, sisa tugas menunggu inform berikutnya", serial, n);
@@ -1594,6 +1578,166 @@ fn snmp_get(host: &str, port: u16, community: &str, oids: &[&str]) -> Option<Vec
     if vals.is_empty() { None } else { Some(vals) }
 }
 
+
+// ---- Poller SNMP OLT HSGQ (cara KusumaVisionNMS, profil terbukti
+// Billing HSGQ_E04ID_50224): walk tabel ONU OLT tiap 5 menit,
+// RX/TX/status/port/jarak digabung ke modem by MAC. TR-069 tetap
+// untuk PPPoE/SSID/device/remote. Tanpa ACS_OLT_COMMUNITY: diam.
+fn olt_env() -> (String, u16, String) {
+    let host = std::env::var("ACS_OLT_HOST").ok().filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "10.243.48.8".into());
+    let port: u16 = std::env::var("ACS_OLT_PORT").ok()
+        .and_then(|v| v.parse().ok()).unwrap_or(161);
+    let community = std::env::var("ACS_OLT_COMMUNITY").unwrap_or_default();
+    (host, port, community)
+}
+fn olt_poll_loop(state: Arc<State>) {
+    loop {
+        let (host, port, community) = olt_env();
+        if !community.is_empty() {
+            match olt_poll_once(&state, &host, port, &community) {
+                Ok((total, matched)) => println!(
+                    "OLT SNMP {}: {} ONU terbaca, {} cocok modem ACS", host, total, matched),
+                Err(e) => println!("OLT SNMP {} gagal: {} (cek community/NAT MikroTik src STB .52)", host, e),
+            }
+            let _ = std::io::stdout().flush();
+        }
+        std::thread::sleep(std::time::Duration::from_secs(300));
+    }
+}
+fn olt_poll_once(state: &State, host: &str, port: u16, community: &str)
+    -> Result<(usize, usize), String> {
+    // OID profil HSGQ_E04ID_50224 terbukti Billing live 230 ONU.
+    let base = "1.3.6.1.4.1.50224.3.3";
+    let status = snmp_walk(host, port, community, &format!("{}.2.1.3", base))?;
+    let names = snmp_walk(host, port, community, &format!("{}.2.1.2", base)).unwrap_or_default();
+    let macs = snmp_walk(host, port, community, &format!("{}.2.1.7", base))?;
+    let dist = snmp_walk(host, port, community, &format!("{}.2.1.15", base)).unwrap_or_default();
+    let rx = snmp_walk(host, port, community, &format!("{}.3.1.4", base)).unwrap_or_default();
+    let tx = snmp_walk(host, port, community, &format!("{}.3.1.5", base)).unwrap_or_default();
+    let get = |m: &std::collections::HashMap<String,String>, k: &str| m.get(k).cloned();
+    let mut matched = 0usize;
+    for (idx, mac) in &macs {
+        // Kunci .0.0 dan dekode port basis 16777472 jarak 256 (Billing).
+        let first: i64 = idx.split('.').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let port_no = if first >= 16777472 { (first - 16777472) / 256 + 1 } else { 0 };
+        let st: i64 = get(&status, idx).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let power = |m: &std::collections::HashMap<String,String>| -> Option<f64> {
+            get(m, idx).and_then(|v| v.parse::<f64>().ok())
+                .map(|v| v / 100.0).filter(|v| (-45.0..=10.0).contains(v))
+        };
+        if state.db.apply_olt_onu(mac, &get(&names, idx).unwrap_or_default(), st,
+            port_no, power(&rx), power(&tx),
+            get(&dist, idx).and_then(|v| v.parse().ok())) { matched += 1; }
+    }
+    Ok((macs.len(), matched))
+}
+/// SNMPv2c GETNEXT walk satu subtree -> peta suffix-index -> nilai teks.
+fn snmp_walk(host: &str, port: u16, community: &str, base: &str)
+    -> Result<std::collections::HashMap<String, String>, String> {
+    use std::net::UdpSocket;
+    use std::time::Duration;
+    fn len(out: &mut Vec<u8>, n: usize) {
+        if n < 128 { out.push(n as u8); }
+        else if n < 256 { out.push(0x81); out.push(n as u8); }
+        else { out.push(0x82); out.push((n >> 8) as u8); out.push(n as u8); }
+    }
+    fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut o = vec![tag]; len(&mut o, body.len()); o.extend_from_slice(body); o
+    }
+    fn oid_enc(oid: &str) -> Vec<u8> {
+        let parts: Vec<u32> = oid.split('.').filter_map(|x| x.parse().ok()).collect();
+        let mut o = vec![(parts[0] * 40 + parts[1]) as u8];
+        for &v in &parts[2..] {
+            if v == 0 { o.push(0); continue; }
+            let mut stack = vec![]; let mut x = v;
+            while x > 0 { stack.push((x & 0x7f) as u8); x >>= 7; }
+            for (i, b) in stack.iter().rev().enumerate() {
+                o.push(if i + 1 < stack.len() { b | 0x80 } else { *b });
+            }
+        }
+        o
+    }
+    fn oid_dec(body: &[u8]) -> String {
+        if body.is_empty() { return String::new(); }
+        let mut parts = vec![(body[0] / 40) as u32, (body[0] % 40) as u32];
+        let mut cur: u32 = 0;
+        for &b in &body[1..] {
+            cur = (cur << 7) | (b & 0x7f) as u32;
+            if b & 0x80 == 0 { parts.push(cur); cur = 0; }
+        }
+        parts.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(".")
+    }
+    fn read_tlv(data: &[u8], mut i: usize) -> Option<(u8, usize, usize)> {
+        if i + 2 > data.len() { return None; }
+        let tag = data[i]; let mut l = data[i + 1] as usize; let mut hdr = 2;
+        if l & 0x80 != 0 {
+            let nb = (l & 0x7f) as usize;
+            if nb == 0 || nb > 3 || i + 2 + nb > data.len() { return None; }
+            l = data[i+2..i+2+nb].iter().fold(0usize, |a, b| a * 256 + *b as usize);
+            hdr = 2 + nb;
+        }
+        if i + hdr + l > data.len() { return None; }
+        let _ = &mut i;
+        Some((tag, i + hdr, l))
+    }
+    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    sock.set_read_timeout(Some(Duration::from_secs(3))).ok();
+    let mut out = std::collections::HashMap::new();
+    let mut cur = base.to_string();
+    for _ in 0..2000 {
+        let mut vb = tlv(0x06, &oid_enc(&cur));
+        vb.extend(tlv(0x05, &[]));
+        let mut pdu = tlv(0x02, &[0x2b]);
+        pdu.extend(tlv(0x02, &[0])); pdu.extend(tlv(0x02, &[0]));
+        pdu.extend(tlv(0x30, &tlv(0x30, &vb)));
+        let mut msg = tlv(0x02, &[1]);
+        msg.extend(tlv(0x04, community.as_bytes()));
+        msg.extend(tlv(0xa1, &pdu)); // GETNEXT
+        let msg = tlv(0x30, &msg);
+        sock.send_to(&msg, (host, port)).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 8192];
+        let (n, _) = sock.recv_from(&mut buf).map_err(|_| "timeout SNMP".to_string())?;
+        let data = &buf[..n];
+        // Cari varbind: OID lalu nilai sesudahnya.
+        let mut i = 0usize; let mut found: Option<(String, String)> = None;
+        while let Some((tag, start, l)) = read_tlv(data, i) {
+            if tag == 0x06 {
+                let oid = oid_dec(&data[start..start + l]);
+                if let Some((vtag, vstart, vl)) = read_tlv(data, start + l) {
+                    if oid.starts_with(&format!("{}.", base)) && vtag != 0x80 && vtag != 0x81 {
+                        let body = &data[vstart..vstart + vl];
+                        let val = if vtag == 0x04 {
+                            // MAC bisa biner 6 byte.
+                            if vl == 6 && body.iter().any(|b| *b < 9) {
+                                body.iter().map(|b| format!("{:02X}", b))
+                                    .collect::<Vec<_>>().join(":")
+                            } else { String::from_utf8_lossy(body).trim().to_string() }
+                        } else {
+                            let neg = vl > 0 && body[0] & 0x80 != 0;
+                            let mut v: i64 = if neg { -1 } else { 0 };
+                            for &b in body { v = (v << 8) | b as i64; }
+                            v.to_string()
+                        };
+                        found = Some((oid, val));
+                    }
+                }
+            }
+            i = if matches!(tag, 0x30 | 0xa2) { start } else { start + l };
+            if i >= data.len() { break; }
+        }
+        match found {
+            Some((oid, val)) => {
+                let suffix = oid[base.len() + 1..].to_string();
+                out.insert(suffix, val);
+                cur = oid;
+            }
+            None => break,
+        }
+    }
+    if out.is_empty() { Err(format!("walk {} kosong", base)) } else { Ok(out) }
+}
+
 fn handle_api(state: &State, req: &Request) -> Response {
     if req.method == "GET" && (req.path == "/" || req.path == "/panel") {
         let mut resp = Response::text(200, &panel::panel_html());
@@ -1925,7 +2069,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
                       "rx_attention": rx_attention,
                 "rx_attention_db": rx_att, "rx_critical_db": rx_crit,
                 "seen_24h": seen_24h, "offline_cluster": cluster},
-            "devices": devices,
+            "devices": devices, "all_devices": all,
         }));
     }
     if req.method == "GET" && req.path == "/api/stats" {
@@ -2126,6 +2270,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
             // Payload tugas menyimpan nilai yang akan dikirim ke modem
             // (termasuk sandi baru). Ia tidak pernah dikembalikan lewat API.
             if kind == "summon" {
+                state.db.cleanup_duplicate_tasks(&serial);
                 let (pc, mf, _) = state.db.device_profile_name(&serial).unwrap_or_default();
                 let profile = vendor::profile_for(&pc, &mf);
                 let made = state.db.create_summon_groups(
@@ -2137,8 +2282,10 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 state.db.audit(&actor, "task_summon", &serial,
                                &format!("{} kelompok summon", made));
                 spawn_connection_request(state, &serial);
+                let pending = state.db.open_task_count(&serial);
                 return Response::json(201, &json!({
-                    "ok": true, "task_id": made, "kind": kind, "groups": made}));
+                    "ok": true, "task_id": made, "kind": kind, "groups": made,
+                    "pending": pending}));
             }
             match state.db.create_task(&serial, kind, &body, &actor) {
                 Ok(id) => {
