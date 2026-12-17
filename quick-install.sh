@@ -30,7 +30,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCHIVE="$REPO_DIR/dist/gobesnet-acs-aarch64.tar.gz"
-ARCHIVE_SHA256="cbb8d0a4202f9a6b3cc68f72498ea8eb77ed5d787247c02071b40ed5e2a38696"
+ARCHIVE_SHA256="13601ac559194a1d40eb1adc62b279f2a29cc32d951254069ee33786fe2e3583"
 DRY_RUN="${QUICK_INSTALL_DRY_RUN:-0}"
 
 log() { echo "[quick-install $(date +%H:%M:%S)] $*"; }

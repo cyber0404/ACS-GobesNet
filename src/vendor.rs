@@ -441,7 +441,8 @@ impl Profile {
                 // pendek Huawei tidak habis sebelum data utama terbaca.
                 ("deviceinfo", vec!["InternetGatewayDevice.DeviceInfo.".into()]),
                 ("wan", vec!["InternetGatewayDevice.WANDevice.1.".into()]),
-                ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
+                ("wlan", (1..=8).flat_map(|i| ["SSID","Enable","TotalAssociations","Standard"].iter().map(move |leaf| format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}", i, leaf))).collect()),
+                ("wlanassoc", (1..=8).map(|i| format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.AssociatedDevice.", i)).collect()),
                 ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
                 ("lanhost", vec!["InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.".into()]),
                 ("laneth", vec!["InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.".into()]),
@@ -621,7 +622,8 @@ mod tests {
         let groups = HUAWEI.summon_groups(true);
         let paths: Vec<&String> = groups.iter().flat_map(|(_, v)| v).collect();
         for want in ["InternetGatewayDevice.WANDevice.1.",
-                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.",
+                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+                     "InternetGatewayDevice.LANDevice.1.WLANConfiguration.8.Enable",
                      "InternetGatewayDevice.LANDevice.1.Hosts.",
                      "InternetGatewayDevice.DeviceInfo.",
                      "InternetGatewayDevice.UserInterface."] {

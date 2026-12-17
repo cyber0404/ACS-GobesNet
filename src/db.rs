@@ -960,9 +960,12 @@ impl Db {
             dev["tx_power"] = json!(sanitize_optical("tx_power", dev["tx_power"].as_f64()));
             dev["temperature"] = json!(sanitize_optical("temperature", dev["temperature"].as_f64()));
             let connected: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM connected_devices WHERE serial=?1",
+                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!=''",
                 params![serial], |r| r.get(0)).unwrap_or(0);
             dev["connected_total"] = json!(connected);
+            if dev["wifi_clients_total"].as_i64().unwrap_or(0)==0 && connected>0 {
+                dev["wifi_clients_total"] = json!(connected);
+            }
             if let Ok((port, st, dist, src)) = conn.query_row(
                 "SELECT olt_port,olt_status,distance_m,rx_source FROM devices WHERE serial=?1",
                 params![serial], |r| Ok((r.get::<_,Option<i64>>(0)?, r.get::<_,Option<String>>(1)?,
@@ -1060,7 +1063,7 @@ impl Db {
         // BELUM terbukti di modem asli (kamus lama hanya menghitung jumlah).
         let mut conn_out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT mac,hostname,ip,interface,ssid_index,signal,source,updated_at FROM connected_devices WHERE serial=?1 ORDER BY hostname,mac",
+            "SELECT mac,MAX(hostname),MAX(ip),MAX(interface),MAX(ssid_index),MAX(signal),MAX(source),MAX(updated_at) FROM connected_devices WHERE serial=?1 GROUP BY UPPER(mac) ORDER BY hostname,mac",
         ) {
             if let Ok(rows) = stmt.query_map(params![serial], |r| {
                 Ok(json!({"mac": r.get::<_, String>(0)?, "hostname": r.get::<_, String>(1)?,
@@ -2240,6 +2243,8 @@ fn apply_connected_devices_tx(
             "INSERT INTO connected_devices(serial,mac,hostname,ip,interface,ssid_index,signal,source,updated_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(serial,mac,hostname,ip) DO UPDATE SET
+               hostname=CASE WHEN excluded.hostname='' THEN connected_devices.hostname ELSE excluded.hostname END,
+               ip=CASE WHEN excluded.ip='' THEN connected_devices.ip ELSE excluded.ip END,
                interface=excluded.interface,
                ssid_index=COALESCE(excluded.ssid_index, connected_devices.ssid_index),
                signal=CASE WHEN excluded.signal='' THEN connected_devices.signal ELSE excluded.signal END,

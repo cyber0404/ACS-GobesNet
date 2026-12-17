@@ -242,8 +242,8 @@ input[type=password]{-webkit-text-security:disc}
       </select>
     </div>
     <div class="tablewrap"><table>
-      <thead><tr><th>Status</th><th>Modem</th><th class="hide-m">PPPoE</th><th>RX</th>
-      <th class="hide-m">SSID (4: rumahan + voucher)</th><th>Device terhubung</th><th class="hide-m">Terakhir inform</th><th>Aksi</th></tr></thead>
+      <thead><tr><th>Status</th><th>Modem</th><th>PPPoE</th><th>RX</th>
+      <th>SSID (4: rumahan + voucher)</th><th>Device terhubung</th><th class="hide-m">Terakhir inform</th><th>Aksi</th></tr></thead>
       <tbody id="rows"><tr><td colspan="8" class="muted">Memuat...</td></tr></tbody>
     </table></div>
     <div class="filters" style="margin-top:10px"><button id="monPrev">‹ Sebelumnya</button>
@@ -821,7 +821,7 @@ async function load(){
   if(q) document.getElementById('rows').innerHTML =
     '<tr><td colspan="8" class="muted">Mencari “'+esc(q)+'”…</td></tr>';
   try{
-    const dash = await api('/api/dashboard?q=' + encodeURIComponent(q));
+    const dash = await Promise.race([api('/api/dashboard?q=' + encodeURIComponent(q)), new Promise((_,rej)=>setTimeout(()=>rej(new Error('pencarian timeout, coba lagi')),8000))]);
     if(seq !== loadSeq) return; // hasil basi, pencarian lebih baru menang
     lastDash = dash; const stats = dash.stats, devices = dash.devices;
     // Dashboard/alarm/peta dari SEMUA modem; search hanya Monitoring.
@@ -847,9 +847,9 @@ async function load(){
     rows.innerHTML = shown.map(d => `<tr>
       <td><span class="dot ${d.online?'on':'off'}"></span>${statusText(d)}${d.incomplete?'<div class="muted">belum lengkap</div>':''}</td>
       <td><b>${esc(d.name || d.product_class || '-')}</b><div class="muted">${esc(d.serial)} · ${esc(d.product_class)}${d.olt_port?' · PON '+d.olt_port:''}${d.distance_m?' · '+d.distance_m+' m':''}</div></td>
-      <td class="hide-m">${esc(['Connected','Disconnected','Connecting'].includes(d.pppoe_username)?'':d.pppoe_username)}<div class="muted">${esc(d.pppoe_status)}</div></td>
+      <td>${esc(['Connected','Disconnected','Connecting'].includes(d.pppoe_username)?'':d.pppoe_username)}<div class="muted">${esc(d.pppoe_status)}</div></td>
       <td>${fmtRx(d.rx_power)}${d.rx_power!==null&&d.rx_power<=rxCrit?'<div class="muted">kritis</div>':d.rx_power!==null&&d.rx_power<=rxAtt?'<div class="muted">perhatian</div>':''}</td>
-      <td class="hide-m">${fmtSsids(d)}</td>
+      <td>${fmtSsids(d)}</td>
       <td><b>${d.wifi_clients_total ?? 0}</b><div class="muted">WiFi${d.connected_total?` · ${d.connected_total} terdaftar`:''}</div></td>
       <td class="hide-m">${fmtTime(d.last_inform)}${d.online?'':'<div class="muted">offline '+fmtDur(d.offline_duration_sec)+'</div>'}</td>
       <td>${me && me.role==='viewer' ? '' : `<button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon</button>`}
