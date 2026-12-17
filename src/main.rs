@@ -182,7 +182,7 @@ fn main() {
         println!("Refresh data modem berkala tiap {} menit (bertahap).",
                  cfg.refresh_interval_min);
     }
-    { let st = state.clone(); std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(86400)); let _=st.db.prune(); }); }
+    { let st = state.clone(); std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(3600)); st.db.cleanup_all_duplicate_tasks(); let _=st.db.prune(); }); }
     { let st = state.clone();
       std::thread::spawn(move || olt_poll_loop(st)); }
     let st = state.clone();
@@ -474,6 +474,21 @@ fn continue_summon(state: &State, id: i64, payload: &Value, next: Vec<String>) -
     state.db.requeue_task_paths(id, payload, &next);
     true
 }
+/// Lanjut dengan antrean sisa eksplisit (bisect fault): paths=chunk
+/// berikutnya, remaining=sisa. Tanpa ini bisect mengulang daftar sama
+/// selamanya (spam fault 37/detik, DB membengkak).
+fn continue_summon_queue(state: &State, id: i64, payload: &Value,
+                         next: Vec<String>, remaining: Vec<String>) -> bool {
+    if next.is_empty() && remaining.is_empty() { return false; }
+    let (paths, rem) = if next.is_empty() { (remaining, Vec::new()) } else { (next, remaining) };
+    let mut p = payload.clone();
+    p["remaining"] = json!(rem);
+    state.db.requeue_task_paths(id, &p, &paths);
+    // requeue menghapus remaining; tulis ulang payload utuh.
+    let mut p2 = p.clone(); p2["paths"] = json!(paths);
+    state.db.update_task_payload(id, &p2);
+    true
+}
 
 fn handle_cwmp(state: &State, req: &Request) -> Response {
     if req.method != "POST" {
@@ -635,6 +650,22 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                     println!("Fault {} {} tugas #{} {}: {}", code, kind, id, serial, string);
                     let _ = std::io::stdout().flush();
                     state.db.audit("acs", "task_fault", &serial, &format!("{} {}", code, string));
+                    // Circuit breaker: maks 40 fault per tugas, lalu
+                    // berhenti + catat semua jalur tersisa ditolak
+                    // (backoff: summon berikut melewatinya).
+                    let fault_count = payload["fault_count"].as_i64().unwrap_or(0) + 1;
+                    if fault_count > 40 {
+                        let (pc2, mf2, _) = state.db.device_profile_name(&serial).unwrap_or_default();
+                        let key2 = crate::db::Db::profile_key(vendor::profile_for(&pc2,&mf2).name, &pc2);
+                        for p in payload_paths(&payload,"paths").iter().chain(payload_paths(&payload,"remaining").iter()) {
+                            state.db.record_rejected_path(&serial, &key2, p, &code, "circuit breaker fault berulang");
+                        }
+                        state.db.finish_task(id, "failed", "circuit breaker: fault berulang >40, jalur dicatat ditolak");
+                        return dispatch_next_task(state, &serial);
+                    }
+                    let mut payload = payload.clone();
+                    payload["fault_count"] = json!(fault_count);
+                    let payload = &payload;
                     let requested: Vec<String> = payload.get("paths")
                         .and_then(|v| v.as_array())
                         .map(|a| a.iter().filter_map(|v| v.as_str().map(|x| x.to_string())).collect())
@@ -665,15 +696,15 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                             next = if rest.len() == requested.len() { Vec::new() } else { rest };
                             note = format!("fault 9005: jalur {} dibuang", bad);
                         } else if requested.len() > 1 {
-                            // Belah dua berurutan dalam tugas yang sama.
+                            // Belah dua: coba separuh pertama, separuh
+                            // kedua masuk antrean remaining (bukan digabung
+                            // lagi jadi daftar sama = loop tak berujung).
                             let mid = requested.len() / 2;
-                            next = requested[..mid].to_vec();
+                            let first = requested[..mid].to_vec();
                             let mut tail = requested[mid..].to_vec();
                             tail.extend(remaining.iter().cloned());
-                            next.extend(tail);
                             note = "fault 9005 tanpa nama jalur: dibelah dua".into();
-                            // next sudah memuat remaining; jangan dobel di bawah
-                            let _ = continue_summon(state, id, &payload, next);
+                            let _ = continue_summon_queue(state, id, &payload, first, tail);
                             println!("Anti-fault 9005 {}: {}", serial, note);
                             let _ = std::io::stdout().flush();
                             return dispatch_next_task(state, &serial);
@@ -843,7 +874,7 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
     {
         let mut counts = state.session_rpc.lock().unwrap();
         let n = counts.entry(serial.to_string()).or_insert(0);
-        if *n >= 120 {
+        if *n >= 60 {
             // Tutup sesi rapi; sisa tugas menunggu inform berikutnya.
             // Sesi CWMP tanpa akhir membuat sebagian CPE berhenti inform.
             println!("Sesi {} ditutup rapi sesudah {} RPC, sisa tugas menunggu inform berikutnya", serial, n);
@@ -2135,6 +2166,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
             .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_crit).unwrap_or(false)).count();
         let rx_attention = all.iter()
             .filter(|d| d["rx_power"].as_f64().map(|v| v <= rx_att).unwrap_or(false)).count();
+        let rx_readable = all.iter().filter(|d| d["rx_power"].as_f64().is_some()).count();
         let cluster = if me.restricted() { 0 } else {
             let mut times: Vec<i64> = all.iter()
                 .filter(|d| d["online"] != true
@@ -2164,6 +2196,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
             "stats": {"total": all.len(), "online": online,
                       "offline": all.len() - online, "rx_critical": rx_critical,
                       "rx_attention": rx_attention,
+                      "rx_readable": rx_readable, "rx_unknown": all.len()-rx_readable,
                 "rx_attention_db": rx_att, "rx_critical_db": rx_crit,
                 "seen_24h": seen_24h, "offline_cluster": cluster},
             "area_summary": area_summary_of(&all, rx_crit),
@@ -2319,6 +2352,15 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 else if body[k].is_null() { Some(None) }
                 else { body[k].as_f64().map(Some) }
             };
+            let (la, lo) = (coord("latitude"), coord("longitude"));
+            let coord_ok = la.flatten().map(|x| (-90.0..=90.0).contains(&x)).unwrap_or(true)
+                && lo.flatten().map(|x| (-180.0..=180.0).contains(&x)).unwrap_or(true)
+                && (la.is_none() || lo.is_none() || la.flatten().is_some() == lo.flatten().is_some());
+            let text_ok = ["name","tag","billing_customer_id","odp"].iter()
+                .all(|k| body[*k].as_str().map(|s| s.len() <= 120).unwrap_or(body.get(*k).is_none() || body[*k].is_null()));
+            if !coord_ok || !text_ok {
+                return Response::json(400, &json!({"error": "koordinat/teks tidak valid (lat -90..90, lng -180..180, teks maks 120)"}));
+            }
             let ok = state.db.update_device_meta_full(
                 &serial,
                 body["name"].as_str(),
@@ -2352,8 +2394,8 @@ fn handle_api(state: &State, req: &Request) -> Response {
             let valid = match kind {
                 "summon" | "reboot" => true,
                 "set_ssid" => body["ssid"].as_str().map(|s| !s.is_empty() && s.len() <= 32).unwrap_or(false),
-                "set_wifi_password" => body["password"].as_str().map(|s| s.len() >= 8).unwrap_or(false),
-                "set_pppoe" => body["username"].as_str().map(|s| !s.is_empty()).unwrap_or(false),
+                "set_wifi_password" => body["password"].as_str().map(|s| (8..=63).contains(&s.len())).unwrap_or(false),
+                "set_pppoe" => body["username"].as_str().map(|s| !s.trim().is_empty() && s.len()<=128).unwrap_or(false),
                 _ => false,
             };
             if !valid {

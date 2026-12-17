@@ -122,6 +122,9 @@ td button{white-space:nowrap;margin:2px 0}
 .pager{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}.user-actions{position:sticky;right:0;background:var(--card);white-space:normal;min-width:210px}.user-actions button{margin:2px}.toast{position:fixed;left:50%;transform:translateX(-50%);top:18px;z-index:200;font-weight:700;font-size:15px;text-align:center;background:var(--card);color:var(--text);border:1px solid var(--accent);border-radius:12px;padding:12px 16px;box-shadow:0 14px 40px rgba(0,0,0,.4);display:none;max-width:min(440px,92vw)}
 .toast.show{display:block}
 input[type=password]{-webkit-text-security:disc}
+html[data-theme=light] .kv{background:var(--card2)}html[data-theme=light] .detail.sheet,html[data-theme=light] table{color:var(--text)}
+html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacity:.45;cursor:not-allowed}
+.loading{opacity:.55;pointer-events:none}
 .map-svg{width:100%;height:min(62vh,560px);background:linear-gradient(rgba(18,181,229,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(18,181,229,.05) 1px,transparent 1px),var(--bg);background-size:36px 36px;border:1px solid var(--line);border-radius:14px}
 .pin{cursor:pointer}.pin text{fill:var(--text);font-size:11px}
 @media(max-width:1200px){.dash-grid{grid-template-columns:1fr 1fr}}
@@ -638,13 +641,19 @@ function renderUnconf(devices){
   document.getElementById('unconfList').innerHTML=p.rows.length?p.rows.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b><div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':''}${d.incomplete&&!d.billing_customer_id?' + ':''}${!d.billing_customer_id?'belum pairing Billing':''} · inform ${fmtTime(d.last_inform)}</div></div><button onclick="showDetail('${esc(d.serial)}')">Detail</button></div>`).join(''):'<p class="muted">Tidak ada modem pada filter ini.</p>';
   document.getElementById('unconfCount').textContent=pagerText(p);
   document.getElementById('unconfPrev').disabled=p.page<=0;document.getElementById('unconfNext').disabled=p.page>=p.pages-1;}
+let auditSeq=0,auditTimer=null;
+async function fetchAudit(){const seq=++auditSeq;const q=document.getElementById('auditQ')?.value.trim()||'',kind=document.getElementById('auditKind')?.value||'tanpa_fault';
+  document.getElementById('auditList').innerHTML='<p class="muted">Mencari di server…</p>';
+  try{const rows=await api('/api/audit?limit=500&kind='+encodeURIComponent(kind)+'&q='+encodeURIComponent(q));
+    if(seq!==auditSeq)return; lastAudit=rows; renderAuditPage();
+  }catch(e){if(seq===auditSeq)document.getElementById('auditList').innerHTML='<p class="muted">Gagal memuat audit: '+esc(e.message)+'</p>';}}
 function renderAuditPage(){
-  const q=document.getElementById('auditQ')?.value.trim()||'',kind=document.getElementById('auditKind')?.value||'tanpa_fault';
+  const kind=document.getElementById('auditKind')?.value||'tanpa_fault';
   const isFault=r=>String(r.action).includes('fault');
-  const rows=lastAudit.filter(r=>(kind==='semua'||(kind==='fault'?isFault(r):!isFault(r)))&&[r.actor,r.action,r.serial,r.detail].join(' ').toLowerCase().includes(q.toLowerCase()));
+  const rows=lastAudit; // sudah difilter server (kind+q)
   const p=pageSlice(rows,auditPage);auditPage=p.page;
   document.getElementById('auditList').innerHTML=p.rows.length?`<table><thead><tr><th>Waktu</th><th>Pengguna</th><th>Aksi</th><th>Modem</th><th>Rincian</th></tr></thead><tbody>${p.rows.map(r=>`<tr><td>${fmtTime(r.created_at)}</td><td>${esc(r.actor)}</td><td>${esc(r.action)}</td><td>${esc(r.serial||'-')}</td><td>${esc(r.detail||'-')}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">Tidak ada log pada filter ini.</p>';
-  document.getElementById('auditCount').textContent=pagerText(p)+' · fault disembunyikan: '+lastAudit.filter(isFault).length;
+  document.getElementById('auditCount').textContent=pagerText(p)+(kind==='tanpa_fault'?' · fault disembunyikan server':'');
   document.getElementById('auditPrev').disabled=p.page<=0;document.getElementById('auditNext').disabled=p.page>=p.pages-1;}
 function renderDashboard(stats, devices, dash){ dash = dash || {};
   rxAtt = Math.min(-20, Math.max(-30, stats.rx_attention_db ?? -27)); rxCrit = Math.min(-25, Math.max(-32, stats.rx_critical_db ?? -28)); if(rxCrit>=rxAtt) rxCrit=rxAtt-1;
@@ -676,17 +685,19 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     <text x="20" y="16" fill="var(--muted)" font-size="11">puncak ${maxB} modem/jam · 24 jam terakhir</text></svg>`;
   // Donat status
   const warn = devices.filter(d=>d.online && d.rx_power!==null && d.rx_power<=rxAtt).length;
-  const ok = devices.filter(d=>d.online && !(d.rx_power!==null && d.rx_power<=rxAtt)).length;
+  const unknownOn = devices.filter(d=>d.online && (d.rx_power===null||d.rx_power===undefined)).length;
+  const ok = devices.filter(d=>d.online && d.rx_power!==null && d.rx_power!==undefined && d.rx_power>rxAtt).length;
   const off = devices.filter(d=>!d.online).length;
   const tot = Math.max(1, stats.total);
   const C = 2*Math.PI*52; let acc = 0;
   const seg = (v,color)=>{ const len=v/tot*C, el=`<circle cx="70" cy="70" r="52" fill="none" stroke="${color}" stroke-width="20" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-acc}" transform="rotate(-90 70 70)"/>`; acc+=len; return el; };
   document.getElementById('donutChart').innerHTML =
-   `<div class="donut-wrap"><svg viewBox="0 0 140 140" style="width:140px;height:140px">${seg(ok,'var(--green)')}${seg(warn,'var(--warn)')}${seg(off,'var(--danger)')}
+   `<div class="donut-wrap"><svg viewBox="0 0 140 140" style="width:140px;height:140px">${seg(ok,'var(--green)')}${seg(warn,'var(--warn)')}${seg(unknownOn,'#7d8aa0')}${seg(off,'var(--danger)')}
     <text x="70" y="68" text-anchor="middle" fill="var(--text)" font-size="24" font-weight="800">${stats.total}</text>
     <text x="70" y="86" text-anchor="middle" fill="var(--muted)" font-size="10">Total ONU</text></svg>
     <div class="legend"><div><i style="background:var(--green)"></i>Online, RX normal ${ok}</div>
     <div><i style="background:var(--warn)"></i>Online, perhatian/kritis RX ${warn}</div>
+    <div><i style="background:#7d8aa0"></i>Online, RX belum terbaca ${unknownOn}</div>
     <div><i style="background:var(--danger)"></i>Offline ${off}</div></div></div>`;
   // Inventory model
   const byModel = {};
@@ -729,6 +740,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     [`Perhatian (${String(rxCrit).replace('.',',')} s.d. ${String(rxAtt).replace('.',',')} dB)`,band(rxCrit,rxAtt),'var(--warn)'],
     [`Kritis (≤ ${String(rxCrit).replace('.',',')} dB)`,band(-99,rxCrit),'var(--danger)']]
     .map(([l,v,c])=>`<div class="inv-row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${c};margin-right:7px"></i>${l}</span><b>${v}</b></div>`).join('')
+    + `<div class="inv-row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#7d8aa0;margin-right:7px"></i>Belum terbaca</span><b>${stats.rx_unknown ?? (stats.total-rx.length)}</b></div>`
     + `<div class="muted" style="margin-top:8px">${rx.length} dari ${stats.total} modem RX-nya terbaca</div>`
    : '<p class="muted">RX belum terbaca dari modem mana pun.</p>';
   lastDevices = devices; lastDash = dash;
@@ -762,7 +774,7 @@ async function renderExtraViews(stats, devices, dash){
   renderOdp(); renderMap();
   if(me && me.role==='admin'){
     try{
-      lastAudit = await api('/api/audit?limit=500'); renderAuditPage();
+      await fetchAudit();
     }catch(e){}
   }
 }
@@ -791,7 +803,7 @@ document.getElementById('odpSave').addEventListener('click', async () => {
 document.getElementById('mapFilter').addEventListener('change', renderMap);
 [['alarmQ','input',()=>{alarmPage=0;renderAlarmPage()}],['alarmSev','change',()=>{alarmPage=0;renderAlarmPage()}],
 ['unconfQ','input',()=>{unconfPage=0;renderUnconf(lastDevices)}],['unconfReason','change',()=>{unconfPage=0;renderUnconf(lastDevices)}],
-['mapQ','input',()=>{mapPage=0;renderMap()}],['auditQ','input',()=>{auditPage=0;renderAuditPage()}],['auditKind','change',()=>{auditPage=0;renderAuditPage()}]]
+['mapQ','input',()=>{mapPage=0;renderMap()}],['auditQ','input',()=>{auditPage=0;clearTimeout(auditTimer);auditTimer=setTimeout(fetchAudit,250)}],['auditKind','change',()=>{auditPage=0;fetchAudit()}]]
 .forEach(([id,ev,fn])=>document.getElementById(id)?.addEventListener(ev,fn));
 document.getElementById('alarmPrev').addEventListener('click',()=>{alarmPage--;renderAlarmPage()});
 document.getElementById('alarmNext').addEventListener('click',()=>{alarmPage++;renderAlarmPage()});
@@ -868,7 +880,9 @@ let loadSeq = 0;
 async function load(){
   const seq = ++loadSeq;
   const q = document.getElementById('q').value.trim();
-  if(q) document.getElementById('rows').innerHTML =
+  const refreshBtn=document.getElementById('refresh'); if(refreshBtn){refreshBtn.disabled=true;refreshBtn.textContent='Memuat…';}
+  document.getElementById('monCount').textContent='Memuat data…';
+  if(q && !lastDevices.length) document.getElementById('rows').innerHTML =
     '<tr><td colspan="8" class="muted">Mencari “'+esc(q)+'”…</td></tr>';
   try{
     const dash = await Promise.race([api('/api/dashboard?q=' + encodeURIComponent(q)), new Promise((_,rej)=>setTimeout(()=>rej(new Error('pencarian timeout, coba lagi')),8000))]);
@@ -906,9 +920,9 @@ async function load(){
       <button onclick="showDetail('${esc(d.serial)}')">Detail</button></td>
     </tr>`).join('');
   }catch(e){
-    if(seq === loadSeq)
-      document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Gagal memuat: ' + esc(e.message) + '</td></tr>';
-  }
+    if(seq === loadSeq){document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Gagal memuat: ' + esc(e.message) + ' — klik Refresh untuk coba lagi.</td></tr>';
+      document.getElementById('monCount').textContent='Gagal memuat';}
+  }finally{ if(seq===loadSeq){const b=document.getElementById('refresh'); if(b){b.disabled=false;b.textContent='Refresh';}} }
 }
 let openDetailSerial = null;
 async function showDetail(serial){
@@ -1014,6 +1028,10 @@ function rxGraph(hist){
   </svg>`;
 }
 async function saveMeta(serial){
+  const latV=document.getElementById('editLat').value.trim(),lngV=document.getElementById('editLng').value.trim();
+  const lat=latV===''?null:parseFloat(latV.replace(',','.')),lng=lngV===''?null:parseFloat(lngV.replace(',','.'));
+  if((lat!==null&&!(lat>=-90&&lat<=90))||(lng!==null&&!(lng>=-180&&lng<=180))){alert('Latitude -90..90, longitude -180..180.');return;}
+  if((lat===null)!==(lng===null)){alert('Latitude dan longitude isi dua-duanya atau kosongkan dua-duanya.');return;}
   await api('/api/devices/' + encodeURIComponent(serial), {method:'PATCH', body: JSON.stringify({
     name: document.getElementById('editName').value.trim(),
     tag: document.getElementById('editTag').value.trim(),
@@ -1049,12 +1067,12 @@ document.getElementById('monPrev').addEventListener('click',()=>{monPage=Math.ma
 document.getElementById('monNext').addEventListener('click',()=>{monPage++;load();});
 document.querySelectorAll('#filters [data-filter]').forEach(b =>
   b.addEventListener('click', () => {
-    activeFilter = b.dataset.filter;
+    activeFilter = b.dataset.filter; monPage=0;
     document.querySelectorAll('#filters [data-filter]').forEach(x =>
       x.classList.toggle('active', x === b));
     load();
   }));
-document.getElementById('sort').addEventListener('change', load);
+document.getElementById('sort').addEventListener('change', ()=>{monPage=0;load();});
 document.getElementById('exportCsv').addEventListener('click', () =>
   download('/api/export.csv','acs-gobesnet-modem.csv').catch(e=>alert('Export gagal: '+e.message)));
 document.getElementById('backupDb').addEventListener('click', async () => {
@@ -1117,18 +1135,19 @@ async function showUsers(){
   (tanpa pengguna, backup, export, kredensial PPPoE). Viewer: hanya lihat.
   Area/tag: teknisi/viewer hanya melihat modem dengan tag itu (kosong = semua area).
   Akun baru/reset wajib ganti password saat login pertama.</div>
-  <table><thead><tr><th>Username</th><th>Peran</th><th>Area/tag</th><th>Aktif</th><th>Login terakhir</th><th></th></tr></thead><tbody>
+  <table><thead><tr><th>Username</th><th>Password</th><th>Peran</th><th>Area/tag</th><th>Aktif</th><th>Login terakhir</th><th></th></tr></thead><tbody>
   ${users.map(u=>`<tr>
-    <td><b>${esc(u.username)}</b>${u.must_change?'<div class="muted">wajib ganti password</div>':''}</td>
+    <td><b>${esc(u.username)}</b>${me&&u.username===me.username?'<div class="muted">akun Anda</div>':''}${u.must_change?'<div class="muted">wajib ganti password</div>':''}</td>
+    <td class="muted">••••••••</td>
     <td><select id="role-${esc(u.username)}">
       ${['admin','teknisi','viewer'].map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${r}</option>`).join('')}
     </select></td>
     <td><input type="text" id="areas-${esc(u.username)}" value="${esc(u.areas||'')}" placeholder="mis. RT015,RT016"></td>
-    <td><input type="checkbox" id="active-${esc(u.username)}" ${u.active?'checked':''}></td>
+    <td><input type="checkbox" id="active-${esc(u.username)}" ${u.active?'checked':''} ${me&&u.username===me.username?'disabled title="Tidak bisa menonaktifkan akun sendiri"':''}></td>
     <td>${fmtTime(u.last_login)}</td>
     <td class="user-actions"><button onclick="saveUser('${esc(u.username)}')">Edit/Simpan</button>
     <button onclick="resetUser('${esc(u.username)}')">Reset password</button>
-    <button class="danger" onclick="deleteUser('${esc(u.username)}')">Hapus</button></td>
+    ${me&&u.username===me.username?'<span class="muted">tidak bisa hapus diri</span>':`<button class="danger" onclick="deleteUser('${esc(u.username)}')">Hapus</button>`}</td>
   </tr>`).join('')}
   </tbody></table>
   <h3>Tambah pengguna</h3>
@@ -1146,7 +1165,7 @@ async function showUsers(){
 async function addUser(){
   const username = document.getElementById('newUser').value.trim();
   const password = document.getElementById('newPass').value;
-  if(!username || password.length < 8){ alert('Username wajib, password awal minimal 8 karakter.'); return; }
+  if(!/^[A-Za-z0-9._-]{3,32}$/.test(username) || password.length < 8){ alert('Username 3-32 karakter huruf/angka/titik/strip/garis bawah, password minimal 8.'); return; }
   await api('/api/users', {method:'POST', body: JSON.stringify({
     username, password,
     role: document.getElementById('newRole').value,
@@ -1172,6 +1191,7 @@ async function resetUser(username){
   showUsers();
 }
 async function deleteUser(username){
+  if(me&&username===me.username){alert('Tidak bisa menghapus akun sendiri.');return;}
   if(!await askConfirm('Hapus pengguna ' + username + '? Sesi loginnya langsung berakhir.',{title:'Hapus pengguna',ok:'Ya, hapus'})) return;
   await api('/api/users/' + encodeURIComponent(username), {method:'DELETE'});
   showUsers();

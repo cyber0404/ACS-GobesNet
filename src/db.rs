@@ -352,6 +352,15 @@ impl Db {
         true
     }
     pub fn audit(&self, actor: &str, action: &str, serial: &str, detail: &str) {
+        // Dedupe spam fault: entri sama per modem maks 1 per 10 menit.
+        if action.contains("fault") {
+            if let Ok(conn) = self.0.lock() {
+                let recent: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action=?1 AND serial=?2 AND detail=?3 AND created_at>=?4",
+                    params![action, serial, detail, now_unix()-600], |r| r.get(0)).unwrap_or(0);
+                if recent > 0 { return; }
+            }
+        }
         if let Ok(conn) = self.0.lock() {
             let _ = conn.execute(
                 "INSERT INTO audit_log(actor,action,serial,detail,created_at) VALUES(?1,?2,?3,?4,?5)",
@@ -463,6 +472,12 @@ impl Db {
         created_by: &str,
     ) -> rusqlite::Result<i64> {
         let conn = self.0.lock().unwrap();
+        // Dedupe: tugas terbuka identik tidak didobelkan.
+        if let Ok(id) = conn.query_row(
+            "SELECT id FROM tasks WHERE serial=?1 AND kind=?2 AND payload=?3 AND status IN ('pending','sent') ORDER BY id LIMIT 1",
+            params![serial, kind, payload.to_string()], |r| r.get::<_, i64>(0)) {
+            return Ok(id);
+        }
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at) VALUES(?1,?2,?3,'pending',?4,?5)",
             params![serial, kind, payload.to_string(), created_by, now_unix()],
@@ -1031,7 +1046,7 @@ impl Db {
                 }
                 dev["pppoe_username"] = Value::Null;
             }
-            dev["rx_power"] = json!(sanitize_optical("rx_power", dev["rx_power"].as_f64()));
+            dev["rx_power"] = json!(sanitize_rx_profile(dev["rx_power"].as_f64(), dev["profile"].as_str().unwrap_or("")));
             dev["tx_power"] = json!(sanitize_optical("tx_power", dev["tx_power"].as_f64()));
             dev["temperature"] = json!(sanitize_optical("temperature", dev["temperature"].as_f64()));
             let stale_hours:i64=conn.query_row("SELECT value FROM settings WHERE key='device_stale_hours'",[],|r|r.get::<_,String>(0)).ok().and_then(|v|v.parse().ok()).unwrap_or(24).clamp(1,720); let stale_before = now_unix() - stale_hours*3600;
@@ -1320,8 +1335,8 @@ impl Db {
 
     pub fn audit_list_filtered(&self, limit: i64, kind: &str, q: &str) -> Vec<Value> {
         let conn = self.0.lock().unwrap(); let mut out=Vec::new();
-        let like = format!("%{}%", q.trim().to_ascii_lowercase());
-        if let Ok(mut stmt)=conn.prepare("SELECT id,actor,action,serial,detail,created_at FROM audit_log WHERE (?2='semua' OR (?2='fault' AND action LIKE '%fault%') OR (?2='tanpa_fault' AND action NOT LIKE '%fault%')) AND (?3='%%' OR lower(actor||' '||action||' '||serial||' '||detail) LIKE ?3) ORDER BY id DESC LIMIT ?1") {
+        let esc=q.trim().to_ascii_lowercase().replace("\\","\\\\").replace("%","\\%").replace("_","\\_"); let like = format!("%{}%", esc);
+        if let Ok(mut stmt)=conn.prepare("SELECT id,actor,action,serial,detail,created_at FROM audit_log WHERE (?2='semua' OR (?2='fault' AND action LIKE '%fault%') OR (?2='tanpa_fault' AND action NOT LIKE '%fault%')) AND (?3='%%' OR lower(actor||' '||action||' '||serial||' '||detail) LIKE ?3 ESCAPE '\\') ORDER BY id DESC LIMIT ?1") {
             if let Ok(rows)=stmt.query_map(params![limit.clamp(1,500),kind,like],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"actor":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,"serial":r.get::<_,String>(3)?,"detail":r.get::<_,String>(4)?,"created_at":r.get::<_,i64>(5)?}))) { out=rows.flatten().collect(); }
         } out
     }
@@ -1348,13 +1363,15 @@ impl Db {
         let mut run=|name:&str,sql:&str,arg:i64|{deleted[name]=json!(c.execute(sql,params![arg]).unwrap_or(0));};
         run("audit","DELETE FROM audit_log WHERE created_at<?1",now-audit_days*86400);
         run("audit_cap","DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 20000)",0);
+        run("audit_fault_cap","DELETE FROM audit_log WHERE action LIKE '%fault%' AND id NOT IN (SELECT id FROM audit_log WHERE action LIKE '%fault%' ORDER BY id DESC LIMIT 2000)",0);
+        run("audit_fault_old","DELETE FROM audit_log WHERE action LIKE '%fault%' AND created_at<?1",now-7*86400);
         run("tasks","DELETE FROM tasks WHERE status IN ('done','failed') AND COALESCE(finished_at,created_at)<?1",now-task_days*86400);
         run("tasks_cap","DELETE FROM tasks WHERE status IN ('done','failed') AND id NOT IN (SELECT id FROM tasks WHERE status IN ('done','failed') ORDER BY id DESC LIMIT 10000)",0);
         run("inform_log","DELETE FROM inform_log WHERE created_at<?1",now-30*86400);
         run("rx_history","DELETE FROM rx_history WHERE created_at<?1",now-30*86400);
         run("connected_stale","DELETE FROM connected_devices WHERE updated_at<?1",now-(stale_hours.max(24)*7)*3600);
         run("sessions","DELETE FROM sessions WHERE last_seen<?1",now-30*86400);
-        let _=c.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
+        let _=c.execute_batch("PRAGMA optimize; PRAGMA incremental_vacuum(2000); PRAGMA wal_checkpoint(TRUNCATE);");
         json!({"ok":true,"deleted":deleted})
     }
     pub fn rx_thresholds(&self) -> (f64, f64) {
@@ -1407,9 +1424,9 @@ impl Db {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        let rx_vals: Vec<f64> = conn.prepare("SELECT rx_power FROM devices WHERE rx_power IS NOT NULL")
-            .and_then(|mut st| st.query_map([], |r| r.get::<_,f64>(0))
-                .map(|rows| rows.flatten().filter_map(|v| sanitize_optical("rx_power", Some(v))).collect()))
+        let rx_vals: Vec<f64> = conn.prepare("SELECT rx_power,COALESCE(profile,'') FROM devices WHERE rx_power IS NOT NULL")
+            .and_then(|mut st| st.query_map([], |r| Ok((r.get::<_,f64>(0)?, r.get::<_,String>(1)?)))
+                .map(|rows| rows.flatten().filter_map(|(v,p)| sanitize_rx_profile(Some(v), &p)).collect()))
             .unwrap_or_default();
         let rx_critical: i64 = rx_vals.iter().filter(|v| **v <= rx_critical_db).count() as i64;
         let pending: i64 = conn
@@ -1441,7 +1458,7 @@ impl Db {
                    "SELECT COUNT(*) FROM devices WHERE last_inform>=?1",
                    params![now_unix()-86400], |r| r.get::<_,i64>(0)).unwrap_or(0),
                "tasks_open": pending,
-               "rx_attention_db": rx_attention_db, "rx_critical_db": rx_critical_db})
+               "rx_readable": rx_vals.len(), "rx_unknown": total - rx_vals.len() as i64, "rx_attention_db": rx_attention_db, "rx_critical_db": rx_critical_db})
     }
 
     /// Riwayat tugas global (semua modem): berhasil/gagal, siapa, kapan.
@@ -2202,7 +2219,7 @@ fn apply_params_tx(
         if !non_best_ppp { if let Some(col) = profile.column_for(name) {
             match col {
                 "rx_power" | "tx_power" | "temperature" => {
-                    if let Some(v) = normalize_optical(col, value) {
+                    if let Some(v) = normalize_optical_profile(col, value, profile.name) {
                         let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                         tx.execute(&sql, params![serial, v])?;
                         if col == "rx_power" {
@@ -2390,12 +2407,20 @@ pub fn parse_optical(raw: &str) -> Result<f64, std::num::ParseFloatError> {
 ///   ditolak (None) agar tidak tampil angka karangan.
 /// - TX: wajar -10..+10 dBm; skala 0,01 dan 0,0001 (17480 -> 1,748).
 /// - Suhu: wajar 0..90 C; skala 0,1 dan 0,01. 12727 ditolak.
-pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
+pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> { normalize_optical_profile(col, raw, "") }
+pub fn normalize_optical_profile(col: &str, raw: &str, profile: &str) -> Option<f64> {
     let v: f64 = raw.trim().parse().ok()?;
     let in_range = |x: f64, lo: f64, hi: f64| (lo..=hi).contains(&x);
     match col {
         "rx_power" => {
             if in_range(v, -45.0, -0.1) { return Some(v); }
+            // Non-Huawei (ZTE/FH/Nokia/XPON, cara TR069-RUST): nilai
+            // positif bulat = SFF-8472 satuan 0,1 uW, dBm=10log10(v)-40.
+            // 36..45 -> -24,4..-23,5 (bukan -36..-45 salah skala).
+            if profile != "huawei" && v >= 1.0 && v <= 2000.0 && v.fract() == 0.0 {
+                let dbm = 10.0 * v.log10() - 40.0;
+                if in_range(dbm, -40.0, -8.0) { return Some((dbm*10.0).round()/10.0); }
+            }
             if in_range(v, 0.0, 45.0) && v != 0.0 { return Some(-v); }
             let c = v / 100.0;
             if in_range(c, -45.0, -5.0) { return Some(c); }
@@ -2431,6 +2456,16 @@ pub fn normalize_optical(col: &str, raw: &str) -> Option<f64> {
 /// tampil di API/panel/Billing.
 pub fn sanitize_optical(col: &str, v: Option<f64>) -> Option<f64> {
     v.and_then(|x| normalize_optical(col, &x.to_string()))
+}
+/// Nilai lama non-Huawei -33..-45 adalah besaran SFF tersimpan salah
+/// tanda; pulihkan ke dBm SFF sampai summon berikutnya menimpa.
+pub fn sanitize_rx_profile(v: Option<f64>, profile: &str) -> Option<f64> {
+    let x = v?;
+    if profile != "huawei" && (-45.0..=-33.0).contains(&x) {
+        let dbm = 10.0 * (-x).log10() - 40.0;
+        return Some((dbm*10.0).round()/10.0);
+    }
+    sanitize_optical("rx_power", v)
 }
 
 #[cfg(test)]
@@ -2511,11 +2546,12 @@ mod tests {
     #[test]
     fn normalisasi_optik_nilai_live() {
         // Bukti live: RX positif 36/83/57/27/93, TX 17480, suhu 12727.
-        assert_eq!(normalize_optical("rx_power", "36"), Some(-36.0));
-        assert_eq!(normalize_optical("rx_power", "27"), Some(-27.0));
-        assert_eq!(normalize_optical("rx_power", "83"), None);
-        assert_eq!(normalize_optical("rx_power", "93"), None);
-        assert_eq!(normalize_optical("rx_power", "57"), None);
+        // Non-Huawei SFF 0,1uW: 36->-24,4 45->-23,5 (bukan -36/-45).
+        assert_eq!(normalize_optical("rx_power", "36"), Some(-24.4));
+        assert_eq!(normalize_optical("rx_power", "45"), Some(-23.5));
+        assert_eq!(normalize_optical_profile("rx_power", "36", "huawei"), Some(-36.0));
+        assert_eq!(sanitize_rx_profile(Some(-36.0), "zte"), Some(-24.4));
+        assert_eq!(sanitize_rx_profile(Some(-36.0), "huawei"), Some(-36.0));
         assert_eq!(normalize_optical("rx_power", "-23.5"), Some(-23.5));
         assert_eq!(normalize_optical("rx_power", "-2350"), Some(-23.5));
         assert_eq!(normalize_optical("tx_power", "17480"), Some(1.748));
