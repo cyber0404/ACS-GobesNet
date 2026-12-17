@@ -248,11 +248,21 @@ pub fn get_parameter_names(id: &str, path: &str, next_level: bool) -> String {
 }
 
 pub fn set_parameter_values(id: &str, pairs: &[(String, String)]) -> String {
+    let typed: Vec<(String, String, String)> = pairs.iter()
+        .map(|(n, v)| (n.clone(), v.clone(), "xsd:string".to_string())).collect();
+    set_parameter_values_typed(id, &typed)
+}
+
+/// SetParameterValues dengan tipe xsd per parameter: sebagian modem
+/// menolak PeriodicInformEnable/Interval bila dikirim xsd:string.
+pub fn set_parameter_values_typed(id: &str, pairs: &[(String, String, String)]) -> String {
     let mut structs = String::new();
-    for (name, value) in pairs {
+    for (name, value, ptype) in pairs {
+        let ptype = if ptype.starts_with("xsd:") { ptype.as_str() } else { "xsd:string" };
         structs.push_str(&format!(
-            "<ParameterValueStruct><Name>{}</Name><Value xsi:type=\"xsd:string\">{}</Value></ParameterValueStruct>",
+            "<ParameterValueStruct><Name>{}</Name><Value xsi:type=\"{}\">{}</Value></ParameterValueStruct>",
             xml_escape(name),
+            ptype,
             xml_escape(value)
         ));
     }

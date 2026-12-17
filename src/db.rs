@@ -311,7 +311,8 @@ impl Db {
         let _=conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_devices_last_inform ON devices(last_inform DESC);
             CREATE INDEX IF NOT EXISTS idx_wifi_ssid ON wifi_associations(ssid);
             CREATE INDEX IF NOT EXISTS idx_connected_serial_updated ON connected_devices(serial,updated_at);
-            CREATE INDEX IF NOT EXISTS idx_params_ssid ON device_params(serial,name) WHERE name LIKE '%.SSID';");
+            CREATE INDEX IF NOT EXISTS idx_params_ssid ON device_params(serial,name) WHERE name LIKE '%.SSID';
+            CREATE INDEX IF NOT EXISTS idx_inform_created ON inform_log(created_at);");
         // Pulihkan baris SSID lama yang teracuni Enable bersarang:
         // tentukan ulang enabled HANYA dari daun langsung yang tersimpan
         // di device_params; tanpa daun langsung, enabled=-1 (tampil).
@@ -584,7 +585,9 @@ impl Db {
         // sesi CWMP habis — akar "test reboot tidak terreboot".
         let priority = match kind {
             "reboot" => 100, "factory_reset" => 90,
-            "set_ssid" | "set_wifi_password" | "set_pppoe" | "set" => 50,
+            // Portal/panel ganti SSID/password harus menyalip summon,
+            // discovery, dan sinkron CR dalam sesi CWMP yang sama.
+            "set_ssid" | "set_wifi_password" | "set_pppoe" | "set" => 80,
             _ => 0,
         };
         if let Ok(id) = conn.query_row(
@@ -1626,14 +1629,116 @@ impl Db {
         true
     }
 
-    pub fn connection_request(&self, serial: &str) -> Option<(String, String, String)> {
+    /// URL + kredensial CR modem + IP WAN PPPoE (cadangan host CR bila
+    /// modem melaporkan URL berhost LAN yang tidak terjangkau ACS).
+    pub fn connection_request(&self, serial: &str)
+        -> Option<(String, String, String, String)> {
         let conn = self.0.lock().unwrap();
         conn.query_row(
             "SELECT COALESCE(connection_request_url,''),COALESCE(cr_username,''),
-                    COALESCE(cr_password,'') FROM devices WHERE serial=?1",
-            params![serial], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+                    COALESCE(cr_password,''),COALESCE(wan_ip,'')
+             FROM devices WHERE serial=?1",
+            params![serial], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                                     r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
             .optional().ok().flatten()
-            .filter(|(url, _, _)| url.starts_with("http://"))
+            .filter(|(url, _, _, _)| url.starts_with("http://"))
+    }
+
+    /// Kredensial Connection Request yang ACS provision ke semua modem
+    /// (adopsi auto_cr_sync TR069-RUST): tanpa ini ACS tidak tahu sandi
+    /// CR bawaan modem, summon gagal auth, dan tugas portal menunggu
+    /// inform berkala ±5 menit. Env STB menang; selain itu dibuat acak
+    /// sekali dan disimpan di settings (tidak pernah tampil di panel).
+    pub fn cr_credentials(&self) -> (String, String) {
+        let env_u = std::env::var("ACS_CR_USERNAME").unwrap_or_default();
+        let env_p = std::env::var("ACS_CR_PASSWORD").unwrap_or_default();
+        if !env_u.trim().is_empty() && !env_p.trim().is_empty() {
+            return (env_u.trim().to_string(), env_p);
+        }
+        let conn = self.0.lock().unwrap();
+        let get = |k: &str| conn.query_row(
+            "SELECT value FROM settings WHERE key=?1", params![k],
+            |r| r.get::<_, String>(0)).ok().unwrap_or_default();
+        let mut user = get("cr_username");
+        let mut pass = get("cr_password");
+        if user.trim().is_empty() {
+            user = "gobesnet".to_string();
+            let _ = conn.execute(
+                "INSERT INTO settings(key,value) VALUES('cr_username',?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![user]);
+        }
+        if pass.trim().is_empty() {
+            pass = crate::auth::random_password();
+            let _ = conn.execute(
+                "INSERT INTO settings(key,value) VALUES('cr_password',?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![pass]);
+        }
+        (user, pass)
+    }
+
+    /// Antrekan sinkron kredensial CR + inform berkala 60 detik bila
+    /// modem belum memegang kredensial ACS. Dieksekusi pada sesi inform
+    /// berjalan; sesudahnya summon instan dan fallback maks 60 detik.
+    pub fn ensure_cr_sync(&self, serial: &str) -> bool {
+        let (user, pass) = self.cr_credentials();
+        {
+            let conn = self.0.lock().unwrap();
+            let cur: Option<(String, String)> = conn.query_row(
+                "SELECT COALESCE(cr_username,''),COALESCE(cr_password,'')
+                 FROM devices WHERE serial=?1", params![serial],
+                |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+            match cur {
+                Some((u, p)) if u == user && p == pass => return false,
+                None => return false,
+                _ => {}
+            }
+            // Satu tugas sinkron terbuka saja; payload memuat sandi,
+            // kenali dari penanda cr_sync, bukan dari isi payload.
+            let open: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='set'
+                 AND status IN ('pending','sent')
+                 AND payload LIKE '%\"cr_sync\":true%'",
+                params![serial], |r| r.get(0)).unwrap_or(0);
+            if open > 0 { return false; }
+            // Modem yang menolak jalur CR tidak diantrekan ulang tiap
+            // inform: jeda 1 jam sesudah sinkron gagal.
+            let recent_fail: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='set'
+                 AND status='failed' AND finished_at >= ?2
+                 AND payload LIKE '%\"cr_sync\":true%'",
+                params![serial, now_unix() - 3600], |r| r.get(0)).unwrap_or(0);
+            if recent_fail > 0 { return false; }
+        }
+        let payload = json!({"cr_sync": true, "pairs": [
+            {"name": "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername",
+             "value": user, "type": "xsd:string"},
+            {"name": "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword",
+             "value": pass, "type": "xsd:string"},
+            {"name": "InternetGatewayDevice.ManagementServer.PeriodicInformEnable",
+             "value": "true", "type": "xsd:boolean"},
+            {"name": "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
+             "value": "60", "type": "xsd:unsignedInt"},
+        ]});
+        self.create_task_priority(serial, "set", &payload, "acs-auto", 60).is_ok()
+    }
+
+    /// Catat kredensial CR terpasang sesudah modem menerima sinkron.
+    pub fn mark_cr_synced(&self, serial: &str) {
+        let (user, pass) = self.cr_credentials();
+        if let Ok(conn) = self.0.lock() {
+            let _ = conn.execute(
+                "UPDATE devices SET cr_username=?2, cr_password=?3 WHERE serial=?1",
+                params![serial, user, pass]);
+        }
+    }
+
+    pub fn has_pending_task(&self, serial: &str) -> bool {
+        let conn = self.0.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE serial=?1 AND status IN ('pending','sent')",
+            params![serial], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
     }
 
     pub fn stats(&self) -> Value {
@@ -2519,6 +2624,13 @@ fn apply_params_tx(
                     if matches!(value.trim(), ""|"."|"-"|"0.0.0.0"|"00:00:00:00:00:00") {
                         continue;
                     }
+                    // Modem melaporkan sandi CR tersamar: jangan timpa
+                    // kredensial asli tersimpan (summon jadi gagal auth
+                    // dan sinkron CR berputar tiap inform).
+                    if col == "cr_password"
+                        && value.trim().chars().all(|c| c == '*' || c == '•') {
+                        continue;
+                    }
                     let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1", col);
                     tx.execute(&sql, params![serial, value])?;
                 }
@@ -3095,5 +3207,36 @@ mod tests {
         // Prune kedua idempoten.
         assert_eq!(db.prune()["fault_rows"],2000);
         let _=std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cr_sync_sekali_lalu_tidak_dobel() {
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("HG8145V5", "Huawei");
+        db.upsert_inform("Huawei", "001E10", "HG8145V5", "HWCR001", profile.name,
+            &["2 PERIODIC".into()], "10.0.0.2",
+            &[("InternetGatewayDevice.ManagementServer.ConnectionRequestURL".into(),
+               "http://10.10.0.5:7547/cr".into())], profile).unwrap();
+        // Sinkron diantrekan sekali, tidak dobel saat inform berikutnya.
+        assert!(db.ensure_cr_sync("HWCR001"));
+        assert!(!db.ensure_cr_sync("HWCR001"));
+        let (id, kind, payload) = db.next_task("HWCR001").unwrap();
+        assert_eq!(kind, "set");
+        assert_eq!(payload["cr_sync"], true);
+        let pairs = payload["pairs"].as_array().unwrap();
+        assert!(pairs.iter().any(|x| x["name"].as_str().unwrap()
+            .ends_with("PeriodicInformInterval") && x["value"] == "60"
+            && x["type"] == "xsd:unsignedInt"));
+        db.finish_task(id, "done", "ok");
+        db.mark_cr_synced("HWCR001");
+        assert!(!db.ensure_cr_sync("HWCR001"), "sudah sinkron, jangan antre lagi");
+        // Laporan sandi tersamar tidak menimpa kredensial tersimpan.
+        db.apply_params("HWCR001",
+            &[("InternetGatewayDevice.ManagementServer.ConnectionRequestPassword".into(),
+               "********".into())], profile).unwrap();
+        let (_, _, pass, _) = db.connection_request("HWCR001").unwrap();
+        assert_eq!(pass, db.cr_credentials().1);
+        assert!(!db.ensure_cr_sync("HWCR001"));
+        let _ = std::fs::remove_file(path);
     }
 }
