@@ -777,27 +777,89 @@ fn spawn_connection_request(state: &State, serial: &str) {
     };
     let serial = serial.to_string();
     std::thread::spawn(move || {
-        match connection_request(&url, &user, &pass) {
-            Ok(code) => println!("Connection request {} -> HTTP {}", serial, code),
-            Err(e) => println!("Connection request {} gagal ({}), tugas menunggu inform", serial, e),
+        // Cara TR069-RUST: coba ulang, modem cooldown CR sesudah 401.
+        let mut last = String::new();
+        for attempt in 1..=3 {
+            match connection_request(&url, &user, &pass) {
+                Ok(code) if code < 400 => {
+                    println!("Connection request {} -> HTTP {} (percobaan {})", serial, code, attempt);
+                    let _ = std::io::stdout().flush(); return;
+                }
+                Ok(code) => last = format!("HTTP {}", code),
+                Err(e) => last = e,
+            }
+            if attempt < 3 { std::thread::sleep(std::time::Duration::from_secs(3)); }
         }
+        println!("Connection request {} gagal ({}), tugas menunggu inform berkala", serial, last);
         let _ = std::io::stdout().flush();
     });
 }
 
-fn cr_get(hostport: &str, path: &str, auth: Option<&str>) -> Result<(u16, String), String> {
-    let mut stream = TcpStream::connect(hostport).map_err(|e| e.to_string())?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(5))).ok();
+
+/// Baca satu respons HTTP dari socket yang sama (keep-alive).
+/// Huawei menolak/cooldown CR bila request terauth datang di socket
+/// baru (cara lama Connection: close) — TR069-RUST memakai ulang
+/// socket yang sama, itu yang ditiru di sini.
+fn cr_read_response(stream: &mut TcpStream) -> Result<(u16, String), String> {
+    use std::io::Read as _;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 { return Err("koneksi CR ditutup modem".into()); }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > 65536 { return Err("respons CR terlalu besar".into()); }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let code: u16 = head.split_whitespace().nth(1)
+        .and_then(|c| c.parse().ok()).unwrap_or(0);
+    let lower = head.to_ascii_lowercase();
+    let mut body_len = lower.lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+    if lower.contains("transfer-encoding: chunked") { body_len = 0; }
+    while buf.len() - header_end < body_len {
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok((code, head))
+}
+
+fn cr_send(stream: &mut TcpStream, hostport: &str, path: &str,
+           auth: Option<&str>) -> Result<(u16, String), String> {
     let auth_line = auth.map(|a| format!("Authorization: {}\r\n", a)).unwrap_or_default();
-    let req = format!("GET {} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
+    let req = format!("GET {} HTTP/1.1\r\nHost: {}\r\n{}Connection: keep-alive\r\n\r\n",
                       path, hostport, auth_line);
     stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    let mut resp = String::new();
-    stream.read_to_string(&mut resp).map_err(|e| e.to_string())?;
-    let code: u16 = resp.split_whitespace().nth(1)
-        .and_then(|c| c.parse().ok()).unwrap_or(0);
-    Ok((code, resp))
+    cr_read_response(stream)
+}
+
+/// Ambil field Digest dari header, menghormati koma di dalam tanda
+/// kutip (qop="auth,auth-int" tidak boleh terpotong jadi "auth).
+fn digest_field(header: &str, key: &str) -> String {
+    let lower = header.to_ascii_lowercase();
+    let needle = format!("{}=", key);
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find(&needle) {
+        let start = from + pos;
+        // Pastikan awal kata (bukan akhir field lain).
+        if start == 0 || matches!(lower.as_bytes()[start-1], b' ' | b',' | b':') {
+            let rest = &header[start + needle.len()..];
+            let rest = rest.trim_start();
+            if let Some(q) = rest.strip_prefix('"') {
+                if let Some(end) = q.find('"') { return q[..end].to_string(); }
+            } else {
+                return rest.split(|c| c == ',' || c == ' ' || c == '\r')
+                    .next().unwrap_or("").trim().to_string();
+            }
+        }
+        from = start + needle.len();
+    }
+    String::new()
 }
 
 fn connection_request(url: &str, user: &str, pass: &str) -> Result<u16, String> {
@@ -806,44 +868,41 @@ fn connection_request(url: &str, user: &str, pass: &str) -> Result<u16, String> 
         Some((h, p)) => (h.to_string(), format!("/{}", p)),
         None => (rest.to_string(), "/".to_string()),
     };
-    let (code, resp) = cr_get(&hostport, &path, None)?;
-    if code != 401 || user.is_empty() {
-        return Ok(code);
-    }
-    let lower = resp.to_ascii_lowercase();
-    if lower.contains("digest") {
-        let grab = |key: &str| -> String {
-            for part in resp.split(',') {
-                let part = part.trim();
-                if let Some(v) = part.to_ascii_lowercase().strip_prefix(&format!("{}=", key)) {
-                    let _ = v;
-                }
-                if part.to_ascii_lowercase().starts_with(&format!("{}=", key)) {
-                    return part[key.len()+1..].trim().trim_matches('"').to_string();
-                }
-            }
-            String::new()
-        };
-        // Header WWW-Authenticate bisa satu baris; ambil realm/nonce/qop.
-        let line = resp.lines().find(|l| l.to_ascii_lowercase()
-            .starts_with("www-authenticate:")).unwrap_or("");
-        let grab2 = |key: &str| -> String {
-            for part in line.split(',') {
-                let part = part.trim().trim_start_matches("WWW-Authenticate:")
-                    .trim().trim_start_matches("Digest").trim();
-                if part.to_ascii_lowercase().starts_with(&format!("{}=", key)) {
-                    return part[key.len()+1..].trim().trim_matches('"').to_string();
-                }
-            }
-            String::new()
-        };
-        let realm = grab2("realm");
-        let nonce = grab2("nonce");
-        let qop = grab2("qop");
-        let _ = grab;
-        let ha1 = auth::md5_hex(format!("{}:{}:{}", user, realm, pass).as_bytes());
-        let ha2 = auth::md5_hex(format!("GET:{}", path).as_bytes());
+    // Kredensial: yang dilaporkan modem, atau env global bila Imam
+    // mengisinya di STB (ACS_CR_USERNAME/ACS_CR_PASSWORD).
+    let (user, pass) = if user.trim().is_empty() || pass.trim().is_empty()
+        || pass.chars().all(|c| c == '*') {
+        (std::env::var("ACS_CR_USERNAME").unwrap_or_else(|_| user.to_string()),
+         std::env::var("ACS_CR_PASSWORD").unwrap_or_else(|_| pass.to_string()))
+    } else { (user.to_string(), pass.to_string()) };
+    let addr: std::net::SocketAddr = hostport.parse()
+        .or_else(|_| {
+            use std::net::ToSocketAddrs as _;
+            hostport.to_socket_addrs().map_err(|e| e.to_string())?
+                .next().ok_or_else(|| "alamat CR tidak ter-resolve".to_string())
+        })?;
+    let mut stream = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    let (code, resp) = cr_send(&mut stream, &hostport, &path, None)?;
+    if code != 401 { return Ok(code); }
+    let line = resp.lines().find(|l| l.to_ascii_lowercase()
+        .starts_with("www-authenticate:")).unwrap_or("").to_string();
+    if line.to_ascii_lowercase().contains("digest") {
+        let realm = digest_field(&line, "realm");
+        let nonce = digest_field(&line, "nonce");
+        let opaque = digest_field(&line, "opaque");
+        let algorithm = digest_field(&line, "algorithm");
+        let qop_raw = digest_field(&line, "qop");
+        let qop = if qop_raw.split(',').any(|q| q.trim() == "auth") { "auth" }
+                  else { "" };
         let (nc, cnonce) = ("00000001", "gobesnet");
+        let mut ha1 = auth::md5_hex(format!("{}:{}:{}", user, realm, pass).as_bytes());
+        if algorithm.eq_ignore_ascii_case("MD5-sess") {
+            ha1 = auth::md5_hex(format!("{}:{}:{}", ha1, nonce, cnonce).as_bytes());
+        }
+        let ha2 = auth::md5_hex(format!("GET:{}", path).as_bytes());
         let response = if qop.is_empty() {
             auth::md5_hex(format!("{}:{}:{}", ha1, nonce, ha2).as_bytes())
         } else {
@@ -852,15 +911,16 @@ fn connection_request(url: &str, user: &str, pass: &str) -> Result<u16, String> 
         let mut authz = format!(
             "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{}\", response=\"{}\"",
             user, realm, nonce, path, response);
+        if !algorithm.is_empty() { authz.push_str(&format!(", algorithm={}", algorithm)); }
+        if !opaque.is_empty() { authz.push_str(&format!(", opaque=\"{}\"", opaque)); }
         if !qop.is_empty() {
             authz.push_str(&format!(", qop={}, nc={}, cnonce=\"{}\"", qop, nc, cnonce));
         }
-        let (code2, _) = cr_get(&hostport, &path, Some(&authz))?;
+        let (code2, _) = cr_send(&mut stream, &hostport, &path, Some(&authz))?;
         return Ok(code2);
     }
-    // Basic auth fallback.
     let basic = base64_encode(format!("{}:{}", user, pass).as_bytes());
-    let (code2, _) = cr_get(&hostport, &path, Some(&format!("Basic {}", basic)))?;
+    let (code2, _) = cr_send(&mut stream, &hostport, &path, Some(&format!("Basic {}", basic)))?;
     Ok(code2)
 }
 
@@ -932,20 +992,10 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
             // Saring jalur yang sudah dipelajari ditolak sejak tugas dibuat.
             let key = crate::db::Db::profile_key(profile.name, &pc);
             let rejected = state.db.rejected_paths_for(serial, &key);
-            let wlan = state.db.wlan_indices(serial);
+            // Jangan saring indeks WLAN dari param_names: discovery
+            // parsial (hanya 1/5) membuang SSID 4/8 voucher selamanya.
             let paths: Vec<String> = paths.into_iter()
-                .filter(|x| !rejected.contains(x))
-                .filter(|x| {
-                    if wlan.is_empty() { return true; }
-                    let seg: Vec<&str> = x.split('.').collect();
-                    for w in seg.windows(2) {
-                        if w[0]=="WLANConfiguration" {
-                            return w[1].parse::<i64>()
-                                .map(|i| wlan.contains(&i)).unwrap_or(true);
-                        }
-                    }
-                    true
-                }).collect();
+                .filter(|x| !rejected.contains(x)).collect();
             if paths.is_empty() {
                 state.db.finish_task(id, "done", "semua jalur kelompok ini sudah dipelajari ditolak");
                 return dispatch_next_task(state, serial);
@@ -954,7 +1004,11 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
             // jalur daun maks 20 per RPC. Sisa modul disimpan di
             // payload tugas yang sama (remaining).
             let chunk_len = if paths[0].ends_with('.') { 1 }
-                else { paths.iter().take_while(|x| !x.ends_with('.')).count().min(20) };
+                else if paths[0].contains("WLANConfiguration.") {
+                    // Daun SSID per indeks (SSID/Enable/TotalAssociations):
+                    // fault indeks tak ada tidak membunuh indeks lain.
+                    3.min(paths.len())
+                } else { paths.iter().take_while(|x| !x.ends_with('.')).count().min(20) };
             let (chunk, rest) = paths.split_at(chunk_len);
             let mut p2 = payload.clone();
             p2["paths"] = json!(chunk);
@@ -971,7 +1025,8 @@ fn dispatch_next_task(state: &State, serial: &str) -> Response {
             let _ = std::io::stdout().flush();
             cwmp::get_parameter_names(&rpc_id, path, true)
         }
-        "reboot" => cwmp::reboot(&rpc_id),
+        "reboot" => { println!("Eksekusi tugas #{} REBOOT {}", id, serial);
+                let _ = std::io::stdout().flush(); cwmp::reboot(&rpc_id) }
         "factory_reset" => cwmp::factory_reset(&rpc_id),
         "set_ssid" => {
             let ssid = payload["ssid"].as_str().unwrap_or("");
@@ -2470,4 +2525,16 @@ fn redact_secrets(log: &str) -> String {
         }
         out
     }).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod cr_tests {
+    #[test]
+    fn digest_field_qop_koma_dalam_kutip() {
+        let h = "WWW-Authenticate: Digest realm=\"Huawei\", nonce=\"abc\", qop=\"auth,auth-int\", opaque=\"xyz\", algorithm=MD5-sess";
+        assert_eq!(super::digest_field(h, "realm"), "Huawei");
+        assert_eq!(super::digest_field(h, "qop"), "auth,auth-int");
+        assert_eq!(super::digest_field(h, "opaque"), "xyz");
+        assert_eq!(super::digest_field(h, "algorithm"), "MD5-sess");
+    }
 }

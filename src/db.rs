@@ -473,14 +473,25 @@ impl Db {
     ) -> rusqlite::Result<i64> {
         let conn = self.0.lock().unwrap();
         // Dedupe: tugas terbuka identik tidak didobelkan.
+        // Reboot perintah manusia/Billing harus jalan duluan, jangan
+        // antre di belakang summon/refresh (prioritas 5/10) sampai
+        // sesi CWMP habis — akar "test reboot tidak terreboot".
+        let priority = match kind {
+            "reboot" => 100, "factory_reset" => 90,
+            "set_ssid" | "set_wifi_password" | "set_pppoe" | "set" => 50,
+            _ => 0,
+        };
         if let Ok(id) = conn.query_row(
             "SELECT id FROM tasks WHERE serial=?1 AND kind=?2 AND payload=?3 AND status IN ('pending','sent') ORDER BY id LIMIT 1",
             params![serial, kind, payload.to_string()], |r| r.get::<_, i64>(0)) {
+            let _ = conn.execute(
+                "UPDATE tasks SET priority=MAX(priority,?2) WHERE id=?1 AND status='pending'",
+                params![id, priority]);
             return Ok(id);
         }
         conn.execute(
-            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at) VALUES(?1,?2,?3,'pending',?4,?5)",
-            params![serial, kind, payload.to_string(), created_by, now_unix()],
+            "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority) VALUES(?1,?2,?3,'pending',?4,?5,?6)",
+            params![serial, kind, payload.to_string(), created_by, now_unix(), priority],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -501,7 +512,9 @@ impl Db {
             let conn = self.0.lock().unwrap();
             let row = conn.query_row(
                 "SELECT (rx_power IS NULL OR ssid_24 IS NULL OR pppoe_username IS NULL
-                        OR temperature IS NULL OR uptime_sec IS NULL),
+                        OR temperature IS NULL OR uptime_sec IS NULL
+                        OR (SELECT COUNT(*) FROM wifi_associations w
+                            WHERE w.serial=devices.serial AND w.ssid!='') < 4),
                         product_class, manufacturer
                  FROM devices WHERE serial=?1",
                 params![serial],
@@ -559,7 +572,17 @@ impl Db {
              SELECT path FROM rejected_paths WHERE profile_key=?2
              GROUP BY path HAVING COUNT(DISTINCT serial) >= 1") {
             if let Ok(rows) = stmt.query_map(params![serial, profile_key], |r| r.get::<_, String>(0)) {
-                for row in rows.flatten() { out.insert(row); }
+                for row in rows.flatten() {
+                    // Daun SSID/Enable/TotalAssociations jangan pernah
+                    // diracuni permanen: satu fault grup daun lama
+                    // membuat SSID 4/8 HG/F670L hilang selamanya.
+                    let seg: Vec<&str> = row.split('.').collect();
+                    let wlan_leaf = seg.windows(2).any(|w| w[0]=="WLANConfiguration"
+                        && w[1].parse::<i64>().is_ok())
+                        && matches!(seg.last().copied().unwrap_or(""),
+                            "SSID"|"Enable"|"TotalAssociations");
+                    if !wlan_leaf { out.insert(row); }
+                }
             }
         }
         out
@@ -976,7 +999,12 @@ impl Db {
 
     pub fn list_devices(&self, query: &str) -> Vec<Value> {
         let conn = self.0.lock().unwrap();
-        let like = format!("%{}%", query);
+        // SSID voucher Imam bernama ...-VOC, bukan kata "voucher":
+        // cari "voucher"/"voc" harus ketemu, bukan 0.
+        let ql = query.trim().to_ascii_lowercase();
+        let like = if ql == "voucher" || ql == "voc" {
+            "%vo%".to_string()
+        } else { format!("%{}%", query) };
         let mut stmt = match conn.prepare(
             "SELECT serial,manufacturer,product_class,profile,firmware,last_inform,rx_power,tx_power,temperature,pppoe_username,pppoe_status,wan_ip,ssid_24,ssid_5,uptime_sec,name,tag,billing_customer_id,device_serial,mac_address,vlan_id,pon_mode,access_type,pppoe_uptime_sec,(SELECT COALESCE(SUM(count),0) FROM wifi_associations w WHERE w.serial=devices.serial ),pppoe_previous,pppoe_changed_at,latitude,longitude,odp,created_at
              FROM devices
@@ -2578,10 +2606,13 @@ mod tests {
         let text = detail.to_string();
         assert!(!text.contains("rahasia123"), "sandi bocor: {}", text);
 
+        // Search "voucher" ketemu SSID bernama -VOC/Voucher.
+        assert_eq!(db.list_devices("voucher").len(), 1);
+        // Reboot harus mendahului summon yang sudah antre.
+        db.create_summon_groups("HWTC001", profile, "HG8145V5", true, "acs-auto");
         let id = db.create_task("HWTC001", "reboot", &json!({}), "uji").unwrap();
         let (tid, kind, _) = db.next_task("HWTC001").unwrap();
         assert_eq!((tid, kind.as_str()), (id, "reboot"));
-        assert!(db.next_task("HWTC001").is_none());
         assert_eq!(db.sent_task("HWTC001").unwrap().0, id);
         db.finish_task(id, "done", "ok");
         assert!(db.sent_task("HWTC001").is_none());

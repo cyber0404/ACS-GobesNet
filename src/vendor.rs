@@ -446,8 +446,8 @@ impl Profile {
                 // Huawei sehingga SSID 58 HG8145V5 kosong; parent subtree
                 // mengembalikan SSID/Enable/TotalAssociations/AssociatedDevice
                 // yang didukung saja. Fallback .1. -> .1.SSID di main.rs.
-                ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
                 ("wlan-ssid", (1..=8).flat_map(|i| [format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.Enable",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations",i)]).collect()),
+                ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
                 ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
                 ("lanhost", vec!["InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.".into()]),
                 ("laneth", vec!["InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.".into()]),
@@ -479,8 +479,8 @@ impl Profile {
         wan.sort(); wan.dedup();
         let mut groups: Vec<(&'static str, Vec<String>)> = vec![
             ("wan", wan),
-            ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
             ("wlan-ssid", (1..=8).flat_map(|i| [format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.SSID",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.Enable",i),format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.TotalAssociations",i)]).collect()),
+            ("wlan", vec!["InternetGatewayDevice.LANDevice.1.WLANConfiguration.".into()]),
             ("hosts", vec!["InternetGatewayDevice.LANDevice.1.Hosts.".into()]),
             ("identitas", vec![
                 "InternetGatewayDevice.DeviceInfo.".into(),
