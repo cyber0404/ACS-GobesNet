@@ -2174,6 +2174,9 @@ fn olt_info_state(state:&State) -> Value {
             "host": o["host"], "sys_name": o["name"],
             "pon_count": o["pon_count"], "onu_total": o["onu_total"],
             "onu_online": o["onu_online"], "last_poll": o["last_poll"],
+            "sys_descr": o["sys_descr"], "sys_name_olt": o["sys_name"],
+            "sys_uptime_sec": o["sys_uptime_sec"], "firmware": o["firmware"],
+            "last_latency_ms": o["last_latency_ms"], "alarms": o["alarms"],
             "note": if !err.is_empty() { format!("Polling SNMP gagal: {} (cek community/NAT)", err) }
                 else if !polled { "Menunggu polling SNMP pertama (maks 5 menit) atau klik Sinkron sekarang.".into() }
                 else { String::new() }});
@@ -2393,6 +2396,47 @@ fn olt_poll_host(state: &State, olt_id: i64, host: &str, port: u16, community: &
             "rx_power": power(&rx), "tx_power": power(&tx),
             "distance_m": get(&dist, idx).and_then(|v| v.parse::<i64>().ok()),
             "serial": serial.unwrap_or_default()}));
+    }
+    // Sistem OLT (sysDescr/firmware/uptime) + interface PON/uplink/
+    // SFP/trafik via MIB-II standar, best-effort: gagal di sini
+    // tidak membatalkan data ONU yang sudah terbaca.
+    let t0 = std::time::Instant::now();
+    if let Some(vals) = snmp_get(host, port, community,
+        &["1.3.6.1.2.1.1.1.0", "1.3.6.1.2.1.1.3.0", "1.3.6.1.2.1.1.5.0"]) {
+        let ticks: i64 = vals.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+        state.db.save_olt_system(olt_id, vals.first().map(|x| x.as_str()).unwrap_or(""),
+            vals.get(2).map(|x| x.as_str()).unwrap_or(""), ticks / 100,
+            t0.elapsed().as_millis() as i64);
+    }
+    let ifbase = "1.3.6.1.2.1.2.2.1";
+    if let Ok(descr) = snmp_walk(host, port, community, &format!("{}.2", ifbase)) {
+        let oper = snmp_walk(host, port, community, &format!("{}.8", ifbase)).unwrap_or_default();
+        let speed = snmp_walk(host, port, community, &format!("{}.5", ifbase)).unwrap_or_default();
+        let in_oct = snmp_walk(host, port, community, &format!("{}.10", ifbase)).unwrap_or_default();
+        let out_oct = snmp_walk(host, port, community, &format!("{}.16", ifbase)).unwrap_or_default();
+        let in_err = snmp_walk(host, port, community, &format!("{}.14", ifbase)).unwrap_or_default();
+        let out_err = snmp_walk(host, port, community, &format!("{}.20", ifbase)).unwrap_or_default();
+        // Suhu SFP/sensor ENTITY-SENSOR-MIB (best-effort, jujur kosong
+        // bila OLT tidak mengeksposnya).
+        let sensors = snmp_walk(host, port, community,
+            "1.3.6.1.2.1.99.1.1.1.4").unwrap_or_default();
+        let num = |m: &std::collections::HashMap<String,String>, k: &str|
+            m.get(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+        let ports: Vec<Value> = descr.iter().map(|(idx, name)| {
+            let low = name.to_ascii_lowercase();
+            let kind = if low.contains("pon") { "pon" }
+                else if low.contains("ge") || low.contains("eth") || low.contains("uplink") { "uplink" }
+                else { "other" };
+            json!({"if_index": idx, "name": name, "kind": kind,
+                "oper_status": num(&oper, idx),
+                "speed_mbps": num(&speed, idx) / 1_000_000,
+                "in_octets": num(&in_oct, idx), "out_octets": num(&out_oct, idx),
+                "in_errors": num(&in_err, idx), "out_errors": num(&out_err, idx),
+                "sfp_temp_c": sensors.get(idx).and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| (-40.0..=120.0).contains(v)),
+                "sfp_rx": Value::Null, "sfp_tx": Value::Null})
+        }).collect();
+        state.db.save_olt_ports(olt_id, &ports);
     }
     // Sinkron tersimpan: PON otomatis mengikuti port terbaca (4/8).
     state.db.save_olt_poll(olt_id, &onus, "");
@@ -2914,12 +2958,93 @@ fn handle_api(state: &State, req: &Request) -> Response {
             None => Response::json(400,&json!({"ok":false,"error":"belum ada device OLT dengan community; tambah lewat + Tambah Device OLT"})),
         };
     }
+    if req.path == "/api/olt-devices/test" && req.method=="POST" {
+        // Test SNMP satu klik: coba host tersimpan + fallback, ukur
+        // latensi, tampilkan sysDescr/uptime/nama atau error per host.
+        if !me.is_admin() { return forbidden("test SNMP khusus admin"); }
+        let id:i64=query_param(&req.query,"id").parse().unwrap_or(0);
+        let target = if id>0 { state.db.olt_snmp_by_id(id).map(|(h,p,c)|(id,h,p,c)) }
+            else { state.db.olt_snmp_devices().into_iter().next() };
+        return match target {
+            Some((oid,host,port,community)) => {
+                let mut hosts=vec![host.clone()];
+                for h in ["192.168.200.2","10.243.48.8"] { if !hosts.iter().any(|x|x==h){hosts.push(h.into());} }
+                let mut attempts=Vec::new(); let mut found=None;
+                for h in &hosts {
+                    let t0=std::time::Instant::now();
+                    match snmp_get(h,port,&community,&["1.3.6.1.2.1.1.1.0","1.3.6.1.2.1.1.3.0","1.3.6.1.2.1.1.5.0"]) {
+                        Some(vals)=>{
+                            let ms=t0.elapsed().as_millis() as i64;
+                            let ticks:i64=vals.get(1).and_then(|v|v.parse().ok()).unwrap_or(0);
+                            attempts.push(json!({"host":h,"ok":true,"latency_ms":ms}));
+                            state.db.save_olt_system(oid,vals.first().map(|x|x.as_str()).unwrap_or(""),
+                                vals.get(2).map(|x|x.as_str()).unwrap_or(""),ticks/100,ms);
+                            if h!=&host { state.db.set_olt_host(oid,h); }
+                            found=Some(json!({"host":h,"latency_ms":ms,
+                                "sys_descr":vals.first().cloned().unwrap_or_default(),
+                                "sys_uptime_sec":ticks/100,
+                                "sys_name":vals.get(2).cloned().unwrap_or_default()}));
+                            break;
+                        }
+                        None=>attempts.push(json!({"host":h,"ok":false,
+                            "error":"timeout/tidak menjawab SNMP (cek community/NAT UDP 161/ACL)"})),
+                    }
+                }
+                state.db.audit(&actor,"olt_snmp_test","",&format!("id {} {}",oid,if found.is_some(){"ok"}else{"gagal"}));
+                match found {
+                    Some(f)=>Response::json(200,&json!({"ok":true,"result":f,"attempts":attempts})),
+                    None=>Response::json(502,&json!({"ok":false,"attempts":attempts,
+                        "error":"Semua host timeout SNMP. Cek: SNMP aktif di OLT, community benar, MikroTik meneruskan UDP 161 dari STB ACS .52, ACL OLT."})),
+                }
+            }
+            None=>Response::json(400,&json!({"ok":false,"error":"belum ada device OLT dengan community"})),
+        };
+    }
+    if req.method=="GET" && req.path=="/api/olt-devices/backup" {
+        // Backup konfigurasi SmartOLT (tanpa community) + snapshot
+        // PON/ONU/interface/histori, untuk restore/audit manual.
+        if !me.is_admin() { return forbidden("backup OLT khusus admin"); }
+        let id:i64=query_param(&req.query,"id").parse().unwrap_or(0);
+        let devs=state.db.list_olt_devices();
+        let sel:Vec<Value>=devs.into_iter().filter(|o|id<=0||o["id"].as_i64()==Some(id)).collect();
+        if sel.is_empty() { return Response::json(404,&json!({"error":"device OLT tidak ditemukan"})); }
+        state.db.audit(&actor,"olt_backup","",&id.to_string());
+        let body=json!({"app":"ACS Gobes Net SmartOLT","exported_at":crate::db::now_unix(),
+            "note":"Community SNMP sengaja tidak ikut backup; isi ulang manual saat restore.",
+            "olt_devices":sel});
+        return Response::download("application/json","smartolt-backup.json",
+            serde_json::to_vec_pretty(&body).unwrap_or_default());
+    }
+    if req.method=="GET" && req.path=="/api/olt-devices/export.csv" {
+        if !me.is_admin() { return forbidden("export OLT khusus admin"); }
+        let id:i64=query_param(&req.query,"id").parse().unwrap_or(0);
+        let mut csv=String::from("olt,pon,onu,serial,mac,pelanggan,pppoe,status,rx_dbm,tx_dbm,jarak_olt_m,odp,jarak_odp_m,terdaftar\n");
+        let esc=|v:&str| format!("\"{}\"",v.replace('"',"\"\""));
+        for o in state.db.list_olt_devices() {
+            if id>0 && o["id"].as_i64()!=Some(id) { continue; }
+            for u in o["onus"].as_array().cloned().unwrap_or_default() {
+                csv.push_str(&format!("{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                    esc(o["name"].as_str().unwrap_or("")),u["port"],
+                    esc(u["name"].as_str().unwrap_or("")),esc(u["serial"].as_str().unwrap_or("")),
+                    esc(u["mac"].as_str().unwrap_or("")),esc(u["customer"].as_str().unwrap_or("")),
+                    esc(u["pppoe_username"].as_str().unwrap_or("")),esc(u["status"].as_str().unwrap_or("")),
+                    u["rx_power"].as_f64().map(|v|v.to_string()).unwrap_or_default(),
+                    u["tx_power"].as_f64().map(|v|v.to_string()).unwrap_or_default(),
+                    u["distance_olt_m"].as_i64().map(|v|v.to_string()).unwrap_or_default(),
+                    esc(u["odp"].as_str().unwrap_or("")),
+                    u["distance_odp_m"].as_i64().map(|v|v.to_string()).unwrap_or_default(),
+                    if u["registered"]==true{"ya"}else{"belum"}));
+            }
+        }
+        state.db.audit(&actor,"olt_export_csv","",&id.to_string());
+        return Response::download("text/csv; charset=utf-8","smartolt-onu.csv",csv.into_bytes());
+    }
     if req.path == "/api/olt-devices" {
         if req.method=="GET" { return Response::json(200,&json!(state.db.list_olt_devices())); }
         if !me.is_admin() { return forbidden("kelola OLT khusus admin"); }
         if req.method=="POST" {
             let body:Value=serde_json::from_str(&req.body).unwrap_or_else(|_|json!({}));
-            let ok=state.db.upsert_olt_device(body["id"].as_i64().unwrap_or(0),body["name"].as_str().unwrap_or(""),body["model"].as_str().unwrap_or(""),body["host"].as_str().unwrap_or(""),body["port"].as_i64().unwrap_or(161),body["community"].as_str().unwrap_or(""),body["location"].as_str().unwrap_or(""),body["enabled"].as_bool().unwrap_or(true));
+            let ok=state.db.upsert_olt_device(body["id"].as_i64().unwrap_or(0),body["name"].as_str().unwrap_or(""),body["model"].as_str().unwrap_or(""),body["host"].as_str().unwrap_or(""),body["port"].as_i64().unwrap_or(161),body["community"].as_str().unwrap_or(""),body["location"].as_str().unwrap_or(""),body["enabled"].as_bool().unwrap_or(true),body["pon_capacity"].as_i64().unwrap_or(64));
             if ok {state.db.audit(&actor,"olt_device_upsert","",body["name"].as_str().unwrap_or(""));}
             return Response::json(if ok{200}else{400},&json!({"ok":ok,"error":if ok{Value::Null}else{json!("nama/host/port OLT tidak valid")}}));
         }

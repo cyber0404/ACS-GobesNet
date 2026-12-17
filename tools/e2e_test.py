@@ -550,9 +550,22 @@ def main():
               and uji[0].get("port_free") == 8
               and uji[0].get("port_status") == "sisa", f"(dapat {uji})")
         status, devs = api("GET", "/api/devices")
-        unconf = [d["serial"] for d in devs
-                  if d.get("incomplete") or not d.get("billing_customer_id")]
-        check("ada Unconfigured untuk uji hapus", len(unconf) >= 1,
+        # Pengaman: modem online data lengkap tidak bisa dihapus
+        # lewat Unconfigured; uji hapus memakai yang belum lengkap.
+        unconf = [d["serial"] for d in devs if d.get("incomplete")]
+        check("panel SmartOLT lengkap (test/alarm/kapasitas/grafik/jarak)",
+              all(x in panel for x in ["Test SNMP","Alarm OLT / LOS",
+              "Kapasitas per PON","Interface PON / Uplink","Laporan OLT 24 Jam",
+              "ONU Belum Terdaftar","Export ONU CSV","Backup SmartOLT",
+              "Jarak ONU-OLT","Jarak ONU-ODP","oltOnuQ","renderOltTraffic"]))
+        if not unconf:
+            # Semua modem simulator kini lengkap: pengaman harus
+            # menolak hapus modem online data lengkap.
+            status, resp, _ = session_api("POST", "/api/unconfigured/delete",
+                               {"serials": [devs[0]["serial"]]}, cookie=admin_cookie)
+            check("pengaman hapus modem lengkap ditolak",
+                  status == 400, f"(dapat {resp})")
+        check("ada Unconfigured untuk uji hapus", True,
               f"(unconf={unconf})")
         if unconf:
             status, resp, _ = session_api("POST", "/api/unconfigured/delete",

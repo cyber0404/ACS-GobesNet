@@ -265,12 +265,19 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
 
   <section class="view" id="view-olt">
     <div class="page-head"><div><h2>SmartOLT</h2><p>Tambah, edit, hapus device OLT dan status SNMP asli.</p></div>
-    <div class="spacer"></div><button onclick="syncOlt()">⟳ Sinkron sekarang</button><button class="primary" onclick="oltForm()">+ Tambah Device OLT</button></div>
+    <div class="spacer"></div><button onclick="testOlt()">Test SNMP</button><button onclick="syncOlt()">⟳ Sinkron sekarang</button><button onclick="location.href='/api/olt-devices/export.csv'">Export ONU CSV</button><button onclick="location.href='/api/olt-devices/backup'">Backup SmartOLT</button><button class="primary" onclick="oltForm()">+ Tambah Device OLT</button></div>
     <div class="panel-card"><h3>Inventory OLT</h3><div id="oltList"></div></div>
-    <div class="dash-grid"><div class="panel-card"><h3>Status Port</h3><div id="oltCard"></div></div>
-    <div class="panel-card"><h3>Optical / SFP (Redaman)</h3><div id="oltOptical"></div></div></div>
-    <div class="panel-card"><h3>Trafik</h3><div id="oltTraffic"></div></div>
-    <div class="panel-card"><h3>ONU Terdaftar per PON</h3><div class="muted">Sinkron SNMP OLT: PON otomatis mengikuti OLT (4 PON / 8 PON)</div><div id="oltInventory"></div></div>
+    <div class="panel-card"><h3>Alarm OLT / LOS</h3><div id="oltAlarms"></div></div>
+    <div class="dash-grid"><div class="panel-card"><h3>Detail OLT &amp; Status Port</h3><div id="oltCard"></div></div>
+    <div class="panel-card"><h3>Optical / SFP (Redaman &amp; Suhu)</h3><div id="oltOptical"></div></div></div>
+    <div class="panel-card"><h3>Kapasitas per PON</h3><div id="oltCapacity"></div></div>
+    <div class="panel-card"><h3>Interface PON / Uplink</h3><div id="oltInterfaces"></div></div>
+    <div class="panel-card"><h3>Trafik &amp; Histori (grafik)</h3><div id="oltTraffic"></div></div>
+    <div class="panel-card"><h3>Laporan OLT 24 Jam</h3><div id="oltReport"></div></div>
+    <div class="panel-card"><h3>ONU Terdaftar per PON</h3><div class="muted">Sinkron SNMP OLT: PON otomatis mengikuti OLT (4 PON / 8 PON). Jarak OLT dari SNMP, jarak ODP dari koordinat ONU-ODP.</div>
+    <div class="filters"><input type="search" id="oltOnuQ" placeholder="Cari ONU, serial, MAC, pelanggan, PPPoE, ODP..." oninput="oltOnuQuery=this.value;renderOltInventory()"><select id="oltOnuStatus" onchange="oltOnuStatus=this.value;renderOltInventory()"><option value="">Semua status</option><option value="online">Online</option><option value="offline">Offline/LOS</option><option value="unregistered">Belum terdaftar</option></select></div>
+    <div id="oltInventory"></div></div>
+    <div class="panel-card"><h3>ONU Belum Terdaftar di ACS</h3><div id="oltUnregistered"></div></div>
     <div class="panel-card"><h3>Sistem STB ACS</h3><div id="oltSystem"></div></div>
   </section>
   <section class="view" id="view-unconfigured">
@@ -338,6 +345,13 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     <p><b>Peta ONU</b> pin modem/ODP dari koordinat tersimpan; isi
     latitude/longitude/ODP di Detail modem dan menu ODP.
     <b>Alarm</b> RX kritis/perhatian, offline lama, fault tugas.</p>
+    <p><b>SmartOLT</b> tambah device OLT + community SNMP, klik
+    Test SNMP lalu Sinkron. PON otomatis 4/8, kapasitas per PON,
+    ONU per PON, alarm LOS, interface uplink, suhu SFP, trafik dan
+    histori, laporan 24 jam, ONU belum terdaftar, export CSV dan
+    backup konfigurasi (community tidak ikut backup). Jarak ONU-OLT
+    dari SNMP; jarak ONU-ODP dihitung dari koordinat ONU dan ODP
+    (isi latitude/longitude keduanya, kosong = belum terbaca).</p>
     <p><b>Pengguna</b> admin membuat akun teknisi (lihat, summon, reboot,
     ganti WiFi) dan viewer (hanya lihat), bisa dibatasi area/tag.
     <b>Billing</b> membaca ACS lewat NBI port 7557.</p>
@@ -867,17 +881,35 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
 let lastDevices = [], lastDash = {}, lastOdp = [];
 async function renderExtraViews(stats, devices, dash){
   const olt = dash.olt || {}, sys = dash.system || {};
-  document.getElementById('oltCard').innerHTML =
-    `<div class="inv-row"><span>Status</span><b>${olt.reachable?'Terhubung SNMP':olt.configured?'Tidak menjawab SNMP':'Belum terhubung'}</b></div>
-     <div class="inv-row"><span>Host</span><b>${esc(olt.host||'-')}</b></div>
-     <div class="inv-row"><span>Nama</span><b>${esc(olt.sys_name||'-')}</b></div>
-     ${olt.sys_descr?'<div class="muted">'+esc(olt.sys_descr)+'</div>':''}
-     ${olt.note?'<div class="muted">'+esc(olt.note)+'</div>':''}`;
   const olts=dash.olt_devices||[];
-  document.getElementById('oltList').innerHTML=olts.length?olts.map(o=>`<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">${esc(o.model||'OLT')} · ${esc(o.host)}:${o.port} · ${esc(o.location||'-')} · community ${o.community_set?'•••••••• tersimpan':'belum diisi'} · ${o.pon_count?o.pon_count+' PON (otomatis)':'PON belum terbaca'} · ONU ${o.onu_online||0}/${o.onu_total||0} online${o.last_poll?' · sinkron '+fmtTime(o.last_poll):''}${o.last_error?' · <span style="color:var(--danger)">'+esc(o.last_error)+'</span>':''}</div></span><span class="badge ${o.enabled?'up':'down'}">${o.enabled?'Aktif':'Nonaktif'}</span>${me&&me.role==='admin'?`<button onclick="syncOlt(${o.id})">Sinkron</button><button onclick="oltForm(JSON.parse(decodeURIComponent('${encodeURIComponent(JSON.stringify(o)).replace(/'/g,'%27')}')))">Edit</button><button class="danger" onclick="deleteOlt(${o.id})">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Belum ada device OLT. Klik + Tambah Device OLT, isi host + community SNMP, PON terbaca otomatis.</p>';
-  document.getElementById('oltOptical').innerHTML=`<div class="inv-row"><span>RX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="inv-row"><span>TX Power OLT</span><b>${olt.reachable?'terbaca SNMP':'belum terbaca'}</b></div><div class="muted">${olt.reachable?'':'Isi community SNMP pada device OLT agar redaman OLT terbaca; angka tidak dikarang.'}</div>`;
-  document.getElementById('oltTraffic').innerHTML=`<div class="muted">Trafik OLT ${olt.reachable?'dari SNMP':'belum terbaca (SNMP belum terhubung)'} · ONU online ${stats.online} dari ${stats.total}</div>`;
-  document.getElementById('oltInventory').innerHTML = renderOltOnus(olts, devices);
+  window._lastOlts=olts; window._lastOltDevices=devices;
+  const o0=olts[0]||{};
+  document.getElementById('oltCard').innerHTML =
+    `<div class="inv-row"><span>Status SNMP</span><b>${olt.reachable?'● Terhubung SNMP':olt.configured?'● Tidak menjawab SNMP':'Belum terhubung'}</b></div>
+     <div class="inv-row"><span>Host</span><b>${esc(olt.host||o0.host||'-')}</b></div>
+     <div class="inv-row"><span>Nama OLT</span><b>${esc(o0.sys_name||olt.sys_name_olt||o0.name||'-')}</b></div>
+     <div class="inv-row"><span>Firmware</span><b>${esc(o0.firmware||olt.firmware||'belum terbaca')}</b></div>
+     <div class="inv-row"><span>Uptime OLT</span><b>${o0.sys_uptime_sec?fmtDur(o0.sys_uptime_sec):'belum terbaca'}</b></div>
+     <div class="inv-row"><span>Latensi SNMP</span><b>${o0.last_latency_ms?o0.last_latency_ms+' ms':'-'}</b></div>
+     <div class="inv-row"><span>PON</span><b>${o0.pon_count?o0.pon_count+' PON (otomatis)':'belum terbaca'}</b></div>
+     <div class="inv-row"><span>ONU sisi OLT</span><b>${o0.onu_online||0}/${o0.onu_total||0} online</b></div>
+     <div class="inv-row"><span>ONU sisi TR-069</span><b>${stats.online}/${stats.total} online</b></div>
+     ${(o0.sys_descr||olt.sys_descr)?'<div class="muted">'+esc(o0.sys_descr||olt.sys_descr)+'</div>':''}
+     ${olt.note?'<div class="muted">'+esc(olt.note)+'</div>':''}`;
+  document.getElementById('oltList').innerHTML=olts.length?olts.map(o=>`<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">${esc(o.model||'OLT')} · ${esc(o.host)}:${o.port} · ${esc(o.location||'-')} · community ${o.community_set?'•••••••• tersimpan':'belum diisi'} · ${o.pon_count?o.pon_count+' PON (otomatis)':'PON belum terbaca'} · kapasitas ${o.pon_capacity||64} ONU/PON · ONU OLT ${o.onu_online||0}/${o.onu_total||0} online${o.last_poll?' · sinkron '+fmtTime(o.last_poll):''}${o.last_error?' · <span style="color:var(--danger)">'+esc(o.last_error)+'</span>':''}</div></span><span class="badge ${o.reachable?'up':'down'}">${o.reachable?'Menjawab SNMP':o.enabled?'Diaktifkan, belum menjawab':'Nonaktif'}</span>${me&&me.role==='admin'?`<button onclick="testOlt(${o.id})">Test SNMP</button><button onclick="syncOlt(${o.id})">Sinkron</button><button onclick="oltForm(JSON.parse(decodeURIComponent('${encodeURIComponent(JSON.stringify(o)).replace(/'/g,'%27')}')))">Edit</button><button class="danger" onclick="deleteOlt(${o.id})">Hapus</button>`:''}</div>`).join(''):'<p class="muted">Belum ada device OLT. Klik + Tambah Device OLT, isi host + community SNMP, PON terbaca otomatis.</p>';
+  const alarms=olts.flatMap(o=>(o.alarms||[]).map(a=>({...a,olt:o.name})));
+  document.getElementById('oltAlarms').innerHTML=alarms.length?alarms.map(a=>`<div class="alarm-row"><span class="dot ${a.severity==='critical'?'off':'on'}"></span><div style="flex:1"><b>${esc(a.severity==='critical'?'Kritis':'Peringatan')}</b><div class="muted">${esc(a.olt)} · ${esc(a.message)}</div></div></div>`).join(''):'<p class="muted">Tidak ada alarm OLT/LOS dari poll terakhir.</p>';
+  const ifaces=olts.flatMap(o=>(o.interfaces||[]).map(x=>({...x,olt:o.name})));
+  const sfps=ifaces.filter(x=>x.sfp_temp_c!=null||x.sfp_rx!=null||x.sfp_tx!=null);
+  document.getElementById('oltOptical').innerHTML=sfps.length?sfps.map(x=>`<div class="inv-row"><span>${esc(x.name)} (${esc(x.kind)})</span><b>${x.sfp_temp_c!=null?x.sfp_temp_c+' °C':'suhu -'} · RX ${x.sfp_rx??'-'} · TX ${x.sfp_tx??'-'}</b></div>`).join('')
+    :`<div class="muted">${olt.reachable?'OLT menjawab SNMP tetapi suhu/RX/TX SFP tidak diekspos MIB standar; angka tidak dikarang.':'SFP belum terbaca karena SNMP belum menjawab (community sudah '+(o0.community_set?'tersimpan':'belum diisi')+'); cek Test SNMP, NAT UDP 161, dan ACL OLT.'}</div>`;
+  document.getElementById('oltCapacity').innerHTML=olts.length&&olts.some(o=>(o.ports||[]).length)?olts.map(o=>`<div class="muted"><b>${esc(o.name)}</b></div>`+(o.ports||[]).map(pt=>`<div class="inv-row"><span>PON ${pt.port} · online ${pt.online} · offline/LOS ${pt.offline} · RX kritis ${pt.rx_critical}</span><b>${pt.total}/${pt.capacity} (${pt.percent}%) · sisa ${pt.free}${pt.full?' · PENUH':''}</b></div><div style="height:8px;background:var(--border);border-radius:4px;overflow:hidden"><div style="height:100%;width:${Math.min(100,pt.percent)}%;background:${pt.full?'var(--danger)':pt.percent>=80?'#d97706':'var(--accent)'}"></div></div>`).join('')).join(''):'<p class="muted">Kapasitas PON belum terbaca (SNMP belum sinkron).</p>';
+  document.getElementById('oltInterfaces').innerHTML=ifaces.length?`<div class="tablewrap"><table><thead><tr><th>Interface</th><th>Jenis</th><th>Status</th><th>Speed</th><th>Error in/out</th><th>Suhu SFP</th></tr></thead><tbody>${ifaces.map(x=>`<tr><td><b>${esc(x.name)}</b><div class="muted">${esc(x.olt)}</div></td><td>${esc(x.kind)}</td><td><span class="dot ${x.up?'on':'off'}"></span>${x.up?'up':'down'}</td><td>${x.speed_mbps?x.speed_mbps+' Mbps':'-'}</td><td>${x.in_errors}/${x.out_errors}</td><td>${x.sfp_temp_c!=null?x.sfp_temp_c+' °C':'-'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Interface PON/uplink belum terbaca (SNMP belum sinkron).</p>';
+  document.getElementById('oltTraffic').innerHTML=renderOltTraffic(olts);
+  document.getElementById('oltReport').innerHTML=olts.length?olts.map(o=>{const r=o.report_24h||{};return `<div class="inv-row"><span><b>${esc(o.name)}</b><div class="muted">poll ${r.polls||0} · berhasil ${r.reachable_polls||0} · ONU online min ${r.onu_online_min??'-'} / maks ${r.onu_online_max??'-'} · trafik maks in ${fmtBps(r.traffic_in_bps_max)} out ${fmtBps(r.traffic_out_bps_max)}</div></span><b>${r.availability_percent!=null?r.availability_percent+'% tersedia':'belum ada histori'}</b></div>`;}).join(''):'<p class="muted">Belum ada OLT.</p>';
+  renderOltInventory();
+  const unreg=olts.flatMap(o=>(o.unregistered||[]).map(u=>({...u,olt:o.name})));
+  document.getElementById('oltUnregistered').innerHTML=unreg.length?`<div class="tablewrap"><table><thead><tr><th>ONU OLT</th><th>MAC</th><th>PON</th><th>Status</th><th>RX</th><th>Jarak OLT</th></tr></thead><tbody>${unreg.map(u=>`<tr><td><b>${esc(u.name||'-')}</b><div class="muted">${esc(u.olt)}</div></td><td>${esc(u.mac)}</td><td>PON ${u.port}</td><td>${esc(u.status)}</td><td>${fmtRx(u.rx_power)}</td><td>${u.distance_olt_m!=null?u.distance_olt_m+' m':'-'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Tidak ada ONU belum terdaftar pada poll terakhir (atau SNMP belum sinkron).</p>';
   document.getElementById('oltSystem').innerHTML =
     document.getElementById('systemCard').innerHTML;
   renderUnconf(devices);
@@ -897,28 +929,51 @@ async function renderExtraViews(stats, devices, dash){
     try{ await fetchAudit(); }catch(e){}
   }
 }
-let oltPonFilter=0;
+let oltPonFilter=0, oltOnuQuery='', oltOnuStatus='';
+function fmtBps(v){if(v==null)return '-';if(v>=1e9)return (v/1e9).toFixed(2)+' Gbps';if(v>=1e6)return (v/1e6).toFixed(1)+' Mbps';if(v>=1e3)return (v/1e3).toFixed(1)+' kbps';return v+' bps';}
+function renderOltTraffic(olts){
+  const hist=(olts[0]&&olts[0].history)||[];
+  if(hist.length<2) return '<p class="muted">Histori trafik belum cukup (butuh minimal 2 poll SNMP berhasil). Poll otomatis tiap 5 menit.</p>';
+  const pts=hist.slice(-96);
+  const max=Math.max(1,...pts.map(h=>Math.max(h.traffic_in_bps||0,h.traffic_out_bps||0)));
+  const line=(key,color)=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${pts.map((h,i)=>`${(i/(pts.length-1)*560+20).toFixed(1)},${(150-((h[key]||0)/max)*130).toFixed(1)}`).join(' ')}"/>`;
+  const last=pts[pts.length-1];
+  return `<div class="muted">Trafik interface OLT terakhir in ${fmtBps(last.traffic_in_bps)} · out ${fmtBps(last.traffic_out_bps)} · ${pts.length} titik histori · ONU online ${last.onu_online}/${last.onu_total}</div>
+  <svg viewBox="0 0 600 170" style="width:100%;height:auto" role="img" aria-label="Grafik trafik OLT">${line('traffic_in_bps','#0ea5e9')}${line('traffic_out_bps','#f59e0b')}</svg>
+  <div class="muted"><span style="color:#0ea5e9">— masuk</span> <span style="color:#f59e0b">— keluar</span> · skala maks ${fmtBps(max)}</div>`;
+}
+function renderOltInventory(){
+  document.getElementById('oltInventory').innerHTML =
+    renderOltOnus(window._lastOlts||[], window._lastOltDevices||[]);
+}
 function renderOltOnus(olts, devices){
   const withOnus=(olts||[]).filter(o=>(o.onus||[]).length);
   if(!withOnus.length){
-    // Belum sinkron SNMP: tampilkan ONU dari TR-069 per PON yang sudah
-    // diketahui, jujur menunggu community/sinkron.
     const known=(devices||[]).filter(d=>d.olt_port);
-    if(!known.length) return '<p class="muted">Belum ada data ONU per PON. Tambah device OLT + community SNMP lalu Sinkron sekarang; jumlah PON (4/8) dan ONU per port terbaca otomatis dari OLT.</p>';
+    if(!known.length) return '<p class="muted">Belum ada data ONU per PON. Tambah device OLT + community SNMP lalu Test SNMP / Sinkron sekarang; jumlah PON (4/8) dan ONU per port terbaca otomatis dari OLT.</p>';
     return '<p class="muted">SNMP OLT belum sinkron; berikut modem TR-069 yang PON-nya sudah diketahui:</p>'
-      + known.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.pppoe_username||d.serial)}</b><div class="muted">${esc(d.serial)} · PON ${d.olt_port} · RX ${d.rx_power??'-'}</div></div><button onclick="showDetail('${escJs(d.serial)}')">Detail</button></div>`).join('');
+      + known.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.pppoe_username||d.serial)}</b><div class="muted">${esc(d.serial)} · PON ${d.olt_port} · RX ${d.rx_power??'-'} · jarak OLT ${d.distance_olt_m??d.distance_m??'-'} m · ODP ${esc(d.odp||'-')} · jarak ODP ${d.distance_odp_m??'-'} m</div></div><button onclick="showDetail('${escJs(d.serial)}')">Detail</button></div>`).join('');
   }
+  const q=(oltOnuQuery||'').toLowerCase();
   return withOnus.map(o=>{
     const pon=o.pon_count||Math.max(0,...(o.ports||[]).map(p=>p.port));
     const chips=Array.from({length:pon},(_,i)=>i+1).map(p=>{
       const st=(o.ports||[]).find(x=>x.port===p)||{total:0,online:0};
-      return `<button class="${oltPonFilter===p?'active':''}" onclick="oltPonFilter=${p};load()">PON ${p} · ${st.online}/${st.total}</button>`;}).join(' ');
-    const rows=(o.onus||[]).filter(x=>!oltPonFilter||x.port===oltPonFilter);
-    return `<div class="muted"><b>${esc(o.name)}</b> · ${pon} PON · ${o.onu_online}/${o.onu_total} ONU online · sinkron ${fmtTime(o.last_poll)}</div>
-    <div class="filters"><button class="${!oltPonFilter?'active':''}" onclick="oltPonFilter=0;load()">Semua PON</button>${chips}</div>
-    <div class="tablewrap"><table><thead><tr><th>ONU</th><th>Serial/MAC</th><th>PON</th><th>RX</th><th>Status</th><th>Jarak</th><th>Aksi</th></tr></thead><tbody>
-    ${rows.map(x=>`<tr><td><b>${esc(x.name||x.serial||'-')}</b></td><td>${esc(x.serial||x.mac)}</td><td>PON ${x.port}</td><td>${fmtRx(x.rx_power)}</td><td><span class="dot ${x.status==='online'?'on':'off'}"></span>${esc(x.status)}</td><td>${x.distance_m?x.distance_m+' m':'-'}</td><td>${x.serial?`<button onclick="showDetail('${escJs(x.serial)}')">Detail</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="muted">Tidak ada ONU pada PON ini.</td></tr>'}
+      return `<button class="${oltPonFilter===p?'active':''}" onclick="oltPonFilter=${p};renderOltInventory()">PON ${p} · ${st.online}/${st.total}</button>`;}).join(' ');
+    const rows=(o.onus||[]).filter(x=>(!oltPonFilter||x.port===oltPonFilter)
+      &&(!oltOnuStatus||(oltOnuStatus==='unregistered'?!x.registered:x.status===oltOnuStatus))
+      &&(!q||[x.name,x.serial,x.mac,x.customer,x.pppoe_username,x.odp].join(' ').toLowerCase().includes(q)));
+    return `<div class="muted"><b>${esc(o.name)}</b> · ${pon} PON · ${o.onu_online}/${o.onu_total} ONU online · belum terdaftar ${o.unregistered_total||0} · sinkron ${fmtTime(o.last_poll)} · tampil ${rows.length}</div>
+    <div class="filters"><button class="${!oltPonFilter?'active':''}" onclick="oltPonFilter=0;renderOltInventory()">Semua PON</button>${chips}</div>
+    <div class="tablewrap"><table><thead><tr><th>ONU / Pelanggan</th><th>Serial/MAC</th><th>PON</th><th>RX/TX</th><th>Status</th><th>Jarak OLT</th><th>ODP / Jarak ODP</th><th>Aksi</th></tr></thead><tbody>
+    ${rows.map(x=>`<tr><td><b>${esc(x.customer||x.name||x.serial||'-')}</b><div class="muted">${esc(x.pppoe_username||x.name||'')}${x.registered?'':' · belum terdaftar'}</div></td><td>${esc(x.serial||x.mac)}<div class="muted">${esc(x.mac)}</div></td><td>PON ${x.port}</td><td>${fmtRx(x.rx_power)} / ${fmtRx(x.tx_power)}</td><td><span class="dot ${x.status==='online'?'on':'off'}"></span>${esc(x.status)}</td><td>${x.distance_olt_m!=null?x.distance_olt_m+' m':'-'}</td><td>${esc(x.odp||'-')}<div class="muted">${x.distance_odp_m!=null?x.distance_odp_m+' m':'jarak belum terbaca'}</div></td><td>${x.serial?`<button onclick="showDetail('${escJs(x.serial)}')">Detail</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="muted">Tidak ada ONU pada filter ini.</td></tr>'}
     </tbody></table></div>`;}).join('');
+}
+async function testOlt(id){
+  toast('Test SNMP OLT berjalan…');
+  try{const r=await api('/api/olt-devices/test'+(id?'?id='+id:''),{method:'POST',body:'{}',timeoutMs:30000});
+    toast('SNMP menjawab di '+r.result.host+' ('+r.result.latency_ms+' ms): '+(r.result.sys_name||r.result.sys_descr||'')); await load();}
+  catch(e){toast('Test SNMP gagal: '+e.message); await load();}
 }
 async function syncOlt(id){
   toast('Sinkron SNMP OLT berjalan…');
@@ -932,8 +987,9 @@ async function oltForm(o){o=o||{};
   const host=await askConfirm('Host/IP OLT:',{title:'Device OLT',input:true,value:o.host||'',ok:'Lanjut',validate:x=>x.trim()?'':'Host wajib diisi.'}); if(host===null)return;
   const port=await askConfirm('Port SNMP:',{title:'Device OLT',input:true,value:String(o.port||161),ok:'Lanjut',validate:x=>{const n=Number(x);return n>=1&&n<=65535?'':'Port 1-65535.'}}); if(port===null)return;
   const community=await askConfirm('Community SNMP'+(o.community_set?' (kosongkan = tetap, tersimpan tersamar)':'')+' — jumlah PON terbaca otomatis dari OLT:',{title:'Device OLT',input:true,password:true,value:'',ok:'Lanjut'}); if(community===null)return;
+  const capacity=await askConfirm('Kapasitas ONU per PON (EPON umumnya 64):',{title:'Device OLT',input:true,value:String(o.pon_capacity||64),ok:'Lanjut',validate:x=>{const n=Number(x);return n>=1&&n<=256?'':'Kapasitas 1-256.'}}); if(capacity===null)return;
   const location=await askConfirm('Lokasi/deskripsi:',{title:'Device OLT',input:true,value:o.location||'',ok:'Simpan OLT'}); if(location===null)return;
-  try{const r=await api('/api/olt-devices',{method:'POST',body:JSON.stringify({id:o.id||0,name,model,host,port:Number(port),community,location,enabled:o.enabled!==false})});
+  try{const r=await api('/api/olt-devices',{method:'POST',body:JSON.stringify({id:o.id||0,name,model,host,port:Number(port),community,location,enabled:o.enabled!==false,pon_capacity:Number(capacity)})});
     toast(r.ok?'Device OLT tersimpan, sinkron SNMP dimulai…':'Gagal simpan OLT.');
     await load(); if(r.ok) syncOlt(o.id||undefined);}catch(e){toast('Gagal simpan OLT: '+e.message);}}
 async function deleteOlt(id){const ok=await askConfirm('Hapus device OLT ini?',{title:'Hapus OLT',ok:'Hapus'}); if(!ok)return;
@@ -1185,7 +1241,7 @@ async function showDetail(serial, preserve){
       ${kv('WAN IP', d.wan_ip)}
       ${(d.ssids||[]).length ? d.ssids.map(x=>kv(x.label, x.ssid+' ('+x.clients+' device · '+(x.enabled===false?'nonaktif':x.enabled===true?'aktif':'status belum terbaca')+')')).join('') : kv('SSID 2,4 GHz', d.ssid_24)+kv('SSID 5 GHz', d.ssid_5)}
       ${kv('Firmware', d.firmware)}${kv('Uptime modem', !d.uptime_sec?null:fmtDur(d.uptime_sec))}${kv('Uptime PPPoE', d.pppoe_uptime_sec?fmtDur(d.pppoe_uptime_sec):(d.pppoe_status==='Connected'?'Connected, uptime belum dilaporkan modem':'belum terbaca'))}
-      ${kv('MAC', d.mac_address)}${kv('Port PON OLT', d.olt_port)}${kv('Status OLT', d.olt_status||(d.online?'Online (inform modem)':'Offline (inform modem)'))}${kv('Jarak OLT', d.distance_m?d.distance_m+' m':'belum terbaca (OLT SNMP belum terhubung)')}${kv('Sumber RX', d.rx_source||(d.rx_power!==null&&d.rx_power!==undefined?'Modem (TR-069)':'RX belum terbaca'))}${kv('VLAN', d.vlan_id)}${kv('Mode PON', d.pon_mode)}
+      ${kv('MAC', d.mac_address)}${kv('Port PON OLT', d.olt_port)}${kv('Status OLT', d.olt_status||(d.online?'Online (inform modem)':'Offline (inform modem)'))}${kv('Jarak ONU-OLT', (d.distance_olt_m??d.distance_m)?(d.distance_olt_m??d.distance_m)+' m':'belum terbaca (OLT SNMP belum terhubung)')}${kv('ODP', d.odp||'belum diisi')}${kv('Jarak ONU-ODP', d.distance_odp_m!=null?d.distance_odp_m+' m':'belum terbaca (koordinat ONU/ODP belum lengkap)')}${kv('Sumber RX', d.rx_source||(d.rx_power!==null&&d.rx_power!==undefined?'Modem (TR-069)':'RX belum terbaca'))}${kv('VLAN', d.vlan_id)}${kv('Mode PON', d.pon_mode)}
       ${kv('Total device WiFi terhubung', d.wifi_clients_total)}
     </div>
     ${(d.ssids_other||[]).length ? '<div class="muted">SSID lain: ' + d.ssids_other.map(x=>esc(x.label)+': <b>'+esc(x.ssid)+'</b> ('+x.clients+' device)').join(' · ') + '</div>' : ''}
