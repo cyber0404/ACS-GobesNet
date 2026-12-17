@@ -127,14 +127,17 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
 .loading{opacity:.55;pointer-events:none}
 .map-svg{width:100%;height:min(62vh,560px);background:linear-gradient(rgba(18,181,229,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(18,181,229,.05) 1px,transparent 1px),var(--bg);background-size:36px 36px;border:1px solid var(--line);border-radius:14px}
 .pin{cursor:pointer}.pin text{fill:var(--text);font-size:11px}
+.confirm-error{display:none;background:#4a1712;border:1px solid var(--danger);color:#ffb4ab;border-radius:10px;padding:9px 11px;font-size:13px;margin:8px 0;text-align:left}
+.tablewrap table{min-width:780px}
 @media(max-width:1200px){.dash-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:980px){.sidebar{width:202px;padding:12px 8px}.side-brand{flex-wrap:wrap}.side-brand .brand-logo{width:92px}.topbar{gap:7px;padding:10px 12px}.topbar input[type=search]{order:5;flex:1 1 100%;max-width:none;min-width:0}.topbar .chip{max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}main{padding:14px 12px}}
 @media(max-width:1100px){.hide-m{display:none}th,td{padding:8px 7px;font-size:13px}}
 @media(max-width:860px){.sidebar{position:fixed;z-index:45;left:0;top:0;transform:translateX(-100%);transition:transform .2s}.sidebar.open{transform:none;box-shadow:0 0 60px rgba(0,0,0,.5)}.menu-btn{display:inline-block}.dash-grid{grid-template-columns:1fr}}
 @media(max-width:640px){main{padding:12px}.topbar{padding:10px 12px}.hero h1{font-size:20px}.stat-card .num{font-size:27px}.filters button{padding:7px 9px;font-size:12px}}
 </style>
 </head>
 <body>
-<div class="login show" id="loginScreen">
+<div class="login" id="loginScreen">
   <form class="login-card" id="loginForm">
     <div class="brand-logo" role="img" aria-label="Logo Gobes.Net"></div>
     <h1>ACS Gobes Net</h1>
@@ -215,7 +218,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     <p>Pantau modem pelanggan TR-069, redaman RX, PPPoE, SSID rumahan &amp; voucher, dan device terhubung secara terpusat. Terhubung ke Billing.</p></div>
     <div class="cards" id="stats"></div>
     <div class="dash-grid">
-      <div class="panel-card"><h3>Tren Inform Modem (24 jam)</h3><div class="muted">Jumlah modem inform terakhir per jam, dari data asli ACS</div><div id="trendChart"></div></div>
+      <div class="panel-card"><h3>Tren Inform Modem (24 jam)</h3><div class="muted">Modem berbeda yang inform per jam (log inform asli, bukan inform terakhir)</div><div id="trendChart"></div></div>
       <div class="panel-card"><h3>Status ONU</h3><div class="muted">Online RX normal / online perhatian RX / offline (jumlah = total ONU)</div><div id="donutChart"></div></div>
       <div class="panel-card"><h3>Inventory Model</h3><div class="muted">Modem per model terbanyak</div><div id="inventoryList"></div></div>
     </div>
@@ -246,7 +249,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     </div>
     <div class="tablewrap"><table>
       <thead><tr><th>Status</th><th>Modem</th><th>PPPoE</th><th>RX</th>
-      <th>SSID (4: rumahan + voucher)</th><th>Device terhubung</th><th class="hide-m">Terakhir inform</th><th>Aksi</th></tr></thead>
+      <th>SSID aktif (maks. 4: rumahan + voucher)</th><th>Device terhubung</th><th class="hide-m">Terakhir inform</th><th>Aksi</th></tr></thead>
       <tbody id="rows"><tr><td colspan="8" class="muted">Memuat...</td></tr></tbody>
     </table></div>
     <div class="filters" style="margin-top:10px"><button id="monPrev">‹ Sebelumnya</button>
@@ -265,8 +268,8 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     <div class="panel-card"><h3>Sistem STB ACS</h3><div id="oltSystem"></div></div></div>
   </section>
   <section class="view" id="view-unconfigured">
-    <div class="page-head"><div><h2>Unconfigured</h2><p>Definisi: data modem belum lengkap ATAU belum pairing Billing. Satu modem bisa masuk dua sebab, total dihitung sekali.</p></div></div>
-    <div class="cards" id="unconfCards"></div><div class="panel-card"><div class="filters"><input type="search" id="unconfQ" placeholder="Cari serial, nama, model, PPPoE..."><select id="unconfReason"><option value="semua">Semua sebab</option><option value="incomplete">Data belum lengkap</option><option value="billing">Belum pairing Billing</option><option value="both">Dua-duanya</option></select></div><div id="unconfList"></div><div class="pager"><button id="unconfPrev">‹ Sebelumnya</button><span class="muted" id="unconfCount"></span><button id="unconfNext">Berikutnya ›</button></div></div>
+    <div class="page-head"><div><h2>Unconfigured</h2><p>Definisi: data modem belum lengkap ATAU belum dipasangkan ID pelanggan Billing (pairing). Belum pairing bukan berarti modem rusak; satu modem bisa masuk dua sebab, total dihitung sekali.</p></div></div>
+    <div class="cards" id="unconfCards"></div><div class="panel-card"><div class="filters"><input type="search" id="unconfQ" placeholder="Cari serial, nama, model, PPPoE..."><select id="unconfReason"><option value="semua">Semua sebab</option><option value="incomplete">Data belum lengkap</option><option value="billing">Belum dipasangkan ID Billing</option><option value="both">Dua-duanya</option></select></div><div id="unconfList"></div><div class="pager"><button id="unconfPrev">‹ Sebelumnya</button><span class="muted" id="unconfCount"></span><button id="unconfNext">Berikutnya ›</button></div></div>
   </section>
   <section class="view" id="view-peta">
     <div class="page-head"><div><h2>Peta ONU &amp; ODP</h2><p>Pin dari koordinat yang benar-benar tersimpan. Modem tanpa koordinat tidak dikarang posisinya.</p></div>
@@ -329,7 +332,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
 <div class="overlay" id="overlay"></div><div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="confirm" id="confirmBox" role="dialog" aria-modal="true"><div class="confirm-card">
 <h2 id="confirmTitle">Konfirmasi</h2><p id="confirmText"></p>
-<input type="text" id="confirmInput" style="display:none" autocomplete="off">
+<input type="text" id="confirmInput" style="display:none" autocomplete="off"><div class="confirm-error" id="confirmError"></div>
 <div class="confirm-actions"><button id="confirmCancel">Batal</button>
 <button class="primary" id="confirmOk">Ya, lanjutkan</button></div></div></div>
 <script>
@@ -511,8 +514,9 @@ function toast(msg){const el=document.getElementById('toast');el.textContent=msg
  el.classList.add('show');clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>el.classList.remove('show'),8000);}
 const esc = s => String(s ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let confirmResolve=null;
-function askConfirm(text,opts){opts=opts||{};
+let confirmResolve=null, confirmValidate=null;
+function askConfirm(text,opts){opts=opts||{}; confirmValidate=opts.validate||null;
+ document.getElementById('confirmError').style.display='none';
  document.getElementById('confirmTitle').textContent=opts.title||'Konfirmasi';
  document.getElementById('confirmText').textContent=text;
  const input=document.getElementById('confirmInput');
@@ -527,7 +531,9 @@ function closeConfirm(v){document.getElementById('confirmBox').classList.remove(
 document.getElementById('confirmCancel').addEventListener('click',()=>closeConfirm(null));
 document.getElementById('confirmOk').addEventListener('click',()=>{
  const i=document.getElementById('confirmInput');
- closeConfirm(i.style.display==='none'?true:i.value);});
+ const v=i.style.display==='none'?true:i.value;
+ if(confirmValidate){const msg=confirmValidate(v); if(msg){const e=document.getElementById('confirmError');e.textContent=msg;e.style.display='block';i.focus();return;}}
+ closeConfirm(v);});
 document.getElementById('confirmInput').addEventListener('keydown',e=>{
  if(e.key==='Enter')document.getElementById('confirmOk').click();});
 let sheetStack=[];
@@ -601,11 +607,18 @@ async function download(path, filename){
   alert('Unduhan ' + filename + ' dimulai (' + Math.round(blob.size/1024) + ' KB).');
 }
 
-function switchView(name){
+const VIEW_NAMES=['dashboard','olt','unconfigured','monitoring','alarm','peta','odp','audit','pengaturan','panduan'];
+function switchView(name,fromHash){
+  if(!VIEW_NAMES.includes(name)) name='dashboard';
+  if(name==='alarm'){alarmPage=0;const q=document.getElementById('alarmQ');if(q)q.value='';const sev=document.getElementById('alarmSev');if(sev)sev.value='semua';renderAlarmPage();}
+  if(name==='audit'){auditPage=0;const q=document.getElementById('auditQ');if(q)q.value='';const k=document.getElementById('auditKind');if(k)k.value='tanpa_fault';}
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active', v.id==='view-'+name));
   document.querySelectorAll('.nav-item[data-view]').forEach(b=>b.classList.toggle('active', b.dataset.view===name));
   document.getElementById('sidebar').classList.remove('open');
+  if(!fromHash && location.hash!=='#/'+name) history.replaceState(null,'','#/'+name);
+  if(name==='audit') fetchAudit();
 }
+window.addEventListener('hashchange',()=>switchView((location.hash||'').replace('#/',''),true));
 document.querySelectorAll('.nav-item[data-view]').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.view)));
 document.querySelectorAll('[data-goto]').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.goto)));
 document.getElementById('menuBtn').addEventListener('click',()=>
@@ -620,7 +633,7 @@ function alarmsOf(devices){
   return out.sort((a,b)=>({critical:0,major:1,warning:2}[a.sev]-{critical:0,major:1,warning:2}[b.sev]));
 }
 const alarmRow = a => `<div class="alarm-row"><span class="sev ${a.sev}">${a.sev}</span>
-  <div style="flex:1;min-width:0"><b>${esc(a.label)}</b> · ${esc(a.d.name||a.d.product_class||'-')}
+  <div style="flex:1;min-width:0"><b>${esc(a.label)}</b> · ${esc(a.d.name||a.d.pppoe_username||a.d.product_class||'-')}
   <div class="muted">${esc(a.d.serial)} · ${esc(a.msg)} · inform ${fmtTime(a.d.last_inform)}</div></div>
   <button onclick="showDetail('${esc(a.d.serial)}')">Detail</button></div>`;
 function renderAlarmPage(){
@@ -634,11 +647,11 @@ function renderAlarmPage(){
 function renderUnconf(devices){
   const all=devices.filter(d=>d.incomplete||!d.billing_customer_id);
   const inc=all.filter(d=>d.incomplete).length,bill=all.filter(d=>!d.billing_customer_id).length,both=all.filter(d=>d.incomplete&&!d.billing_customer_id).length;
-  document.getElementById('unconfCards').innerHTML=[['Total Unconfigured',all.length],['Data belum lengkap',inc],['Belum pairing Billing',bill],['Dua-duanya',both]].map(([l,v])=>`<div class="stat-card"><div class="lbl">${l}</div><div class="num">${v}</div></div>`).join('');
+  document.getElementById('unconfCards').innerHTML=[['Total Unconfigured',all.length],['Data belum lengkap',inc],['Belum dipasangkan ID Billing',bill],['Dua-duanya',both]].map(([l,v])=>`<div class="stat-card"><div class="lbl">${l}</div><div class="num">${v}</div></div>`).join('');
   const q=document.getElementById('unconfQ')?.value.trim()||'',reason=document.getElementById('unconfReason')?.value||'semua';
   const rows=all.filter(d=>matchQ(d,q)&&(reason==='semua'||(reason==='incomplete'&&d.incomplete)||(reason==='billing'&&!d.billing_customer_id)||(reason==='both'&&d.incomplete&&!d.billing_customer_id)));
   const p=pageSlice(rows,unconfPage);unconfPage=p.page;
-  document.getElementById('unconfList').innerHTML=p.rows.length?p.rows.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b><div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':''}${d.incomplete&&!d.billing_customer_id?' + ':''}${!d.billing_customer_id?'belum pairing Billing':''} · inform ${fmtTime(d.last_inform)}</div></div><button onclick="showDetail('${esc(d.serial)}')">Detail</button></div>`).join(''):'<p class="muted">Tidak ada modem pada filter ini.</p>';
+  document.getElementById('unconfList').innerHTML=p.rows.length?p.rows.map(d=>`<div class="alarm-row"><span class="dot ${d.online?'on':'off'}"></span><div style="flex:1"><b>${esc(d.name||d.product_class||'-')}</b><div class="muted">${esc(d.serial)} · ${d.incomplete?'data belum lengkap':''}${d.incomplete&&!d.billing_customer_id?' + ':''}${!d.billing_customer_id?'belum dipasangkan ID Billing':''} · inform ${fmtTime(d.last_inform)}</div></div><button onclick="showDetail('${esc(d.serial)}')">Detail</button></div>`).join(''):'<p class="muted">Tidak ada modem pada filter ini.</p>';
   document.getElementById('unconfCount').textContent=pagerText(p);
   document.getElementById('unconfPrev').disabled=p.page<=0;document.getElementById('unconfNext').disabled=p.page>=p.pages-1;}
 let auditSeq=0,auditTimer=null;
@@ -660,7 +673,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
   document.getElementById('attentionFilter').textContent='Perhatian RX ≤ '+String(rxAtt).replace('.',',')+' dB';document.getElementById('warningFilter').textContent='Warning RX '+String(rxCrit).replace('.',',')+' s.d. '+String(rxAtt).replace('.',',')+' dB';
   const alarmsAll = alarmsOf(devices).concat((dash.failed_tasks||[]).map(t=>({
     sev:'major', label:'Fault tugas '+t.kind,
-    d:{name:t.name||t.product_class, serial:t.serial, last_inform:t.finished_at||t.created_at},
+    d:{name:t.name||t.pppoe_username||t.product_class, pppoe_username:t.pppoe_username, serial:t.serial, last_inform:t.finished_at||t.created_at},
     msg:(t.result||'gagal').slice(0,90)})));
   const pct = stats.total ? (stats.online/stats.total*100).toFixed(1).replace('.',',') : '0';
   document.getElementById('stats').innerHTML =
@@ -675,14 +688,14 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
   document.getElementById('sideStats').textContent =
     'Total '+stats.total+' · Online '+stats.online+' · Offline '+stats.offline;
   // Tren inform 24 jam dari last_inform asli
-  const now = Math.floor(Date.now()/1000), buckets = new Array(24).fill(0);
-  devices.forEach(d=>{ const h = Math.floor((now-(d.last_inform||0))/3600);
-    if(h>=0 && h<24) buckets[23-h]++; });
+  const buckets = Array.isArray(dash.inform_trend)&&dash.inform_trend.length===24 ? dash.inform_trend : new Array(24).fill(0);
   const maxB = Math.max(...buckets, 1);
-  const pts = buckets.map((v,i)=>((i/(23)*560+20).toFixed(1))+','+(118-(v/maxB)*92).toFixed(1)).join(' ');
+  const pts = buckets.map((v,i)=>((i/(23)*560+20).toFixed(1))+','+(108-(v/maxB)*82).toFixed(1)).join(' ');
+  const dots = buckets.map((v,i)=>`<circle cx="${(i/(23)*560+20).toFixed(1)}" cy="${(108-(v/maxB)*82).toFixed(1)}" r="3" fill="var(--accent)"><title>${23-i} jam lalu: ${v} modem inform</title></circle>`).join('');
   document.getElementById('trendChart').innerHTML =
-   `<svg viewBox="0 0 600 140" style="width:100%"><polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>
-    <text x="20" y="16" fill="var(--muted)" font-size="11">puncak ${maxB} modem/jam · 24 jam terakhir</text></svg>`;
+   `<svg viewBox="0 0 600 140" style="width:100%"><polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${pts}"/>${dots}
+    <text x="20" y="16" fill="var(--muted)" font-size="11">puncak ${maxB} modem berbeda/jam</text>
+    <text x="20" y="132" fill="var(--muted)" font-size="11">-23 jam</text><text x="520" y="132" fill="var(--muted)" font-size="11">sekarang</text></svg>`;
   // Donat status
   const warn = devices.filter(d=>d.online && d.rx_power!==null && d.rx_power<=rxAtt).length;
   const unknownOn = devices.filter(d=>d.online && (d.rx_power===null||d.rx_power===undefined)).length;
@@ -701,7 +714,7 @@ function renderDashboard(stats, devices, dash){ dash = dash || {};
     <div><i style="background:var(--danger)"></i>Offline ${off}</div></div></div>`;
   // Inventory model
   const byModel = {};
-  devices.forEach(d=>{ const k=d.product_class||'Tidak diketahui'; byModel[k]=(byModel[k]||0)+1; });
+  devices.forEach(d=>{ const k=d.model||d.product_class||'Tidak diketahui'; byModel[k]=(byModel[k]||0)+1; });
   // Semua model ditampilkan (bukan 6 teratas): jumlah inventory harus
   // sama total ONU (206 dari 226 pernah tampil karena model kecil
   // terpotong slice). Baris total menegaskan angkanya.
@@ -772,10 +785,8 @@ async function renderExtraViews(stats, devices, dash){
      <div class="inv-row"><span>Host OLT</span><b>${esc(olt.host||'-')}</b></div>`;
   try{ lastOdp = await api('/api/odp'); }catch(e){ lastOdp = []; }
   renderOdp(); renderMap();
-  if(me && me.role==='admin'){
-    try{
-      await fetchAudit();
-    }catch(e){}
+  if(me && me.role==='admin' && document.getElementById('view-audit').classList.contains('active')){
+    try{ await fetchAudit(); }catch(e){}
   }
 }
 function renderOdp(){
@@ -793,12 +804,15 @@ async function deleteOdp(name){
 }
 document.getElementById('odpSave').addEventListener('click', async () => {
   const num = id => { const v=document.getElementById(id).value.trim();
-    return v==='' ? null : parseFloat(v.replace(',','.')); };
-  await api('/api/odp', {method:'POST', body: JSON.stringify({
-    name: document.getElementById('odpName').value.trim(),
-    latitude: num('odpLat'), longitude: num('odpLng'),
+    return v==='' ? null : Number(v.replace(',','.')); };
+  const name=document.getElementById('odpName').value.trim(), lat=num('odpLat'), lng=num('odpLng');
+  if(!name){alert('Nama ODP wajib diisi.');document.getElementById('odpName').focus();return;}
+  if((lat===null)!==(lng===null)){alert('Latitude dan longitude ODP isi dua-duanya atau kosongkan dua-duanya.');return;}
+  if(lat!==null&&(!Number.isFinite(lat)||lat<-90||lat>90)){alert('Latitude ODP harus angka -90 sampai 90.');return;}
+  if(lng!==null&&(!Number.isFinite(lng)||lng<-180||lng>180)){alert('Longitude ODP harus angka -180 sampai 180.');return;}
+  try{ await api('/api/odp', {method:'POST', body: JSON.stringify({name,latitude:lat,longitude:lng,
     tag: document.getElementById('odpTag').value.trim()})});
-  alert('ODP tersimpan.'); load();
+  alert('ODP tersimpan.'); load(); }catch(e){alert('ODP gagal disimpan: '+e.message);}
 });
 document.getElementById('mapFilter').addEventListener('change', renderMap);
 [['alarmQ','input',()=>{alarmPage=0;renderAlarmPage()}],['alarmSev','change',()=>{alarmPage=0;renderAlarmPage()}],
@@ -816,8 +830,8 @@ document.getElementById('auditNext').addEventListener('click',()=>{auditPage++;r
 document.getElementById('settingsUsers').addEventListener('click',()=>document.getElementById('usersBtn').click());
 document.getElementById('settingsUpdate').addEventListener('click',()=>document.getElementById('updateBtn').click());
 document.getElementById('settingsBackup').addEventListener('click',()=>document.getElementById('backupDb').click());
-document.getElementById('settingsPrune').addEventListener('click',async()=>{if(!await askConfirm('Pruning audit/tugas/log lama sekarang? Data modem tidak dihapus.',{title:'Pruning DB',ok:'Ya, pruning'}))return;const r=await api('/api/settings/prune',{method:'POST',body:'{}'});alert('Pruning selesai: '+JSON.stringify(r.deleted));load();});
-document.getElementById('settingsRetention').addEventListener('click',async()=>{const cur=await api('/api/settings');const a=await askConfirm('Retensi audit (hari):',{title:'Retensi DB',input:true,value:String(cur.audit_retention_days||90),ok:'Lanjut'});if(a===null)return;const t=await askConfirm('Retensi tugas selesai (hari):',{title:'Retensi DB',input:true,value:String(cur.task_retention_days||30),ok:'Lanjut'});if(t===null)return;const h=await askConfirm('Device stale sesudah (jam):',{title:'Retensi DB',input:true,value:String(cur.device_stale_hours||24),ok:'Simpan'});if(h===null)return;await api('/api/settings',{method:'PATCH',body:JSON.stringify({rx_attention_db:cur.rx_attention_db,rx_critical_db:cur.rx_critical_db,audit_retention_days:parseInt(a),task_retention_days:parseInt(t),device_stale_hours:parseInt(h)})});alert('Retensi tersimpan.');load();});
+document.getElementById('settingsPrune').addEventListener('click',async()=>{if(!await askConfirm('Pruning audit/tugas/log lama sekarang? Data modem tidak dihapus.',{title:'Pruning DB',ok:'Ya, pruning'}))return;const r=await api('/api/settings/prune',{method:'POST',body:'{}'});alert('Pruning selesai.');load();});
+document.getElementById('settingsRetention').addEventListener('click',async()=>{const cur=await api('/api/settings');const a=await askConfirm('Retensi audit (hari):',{title:'Retensi DB',input:true,value:String(cur.audit_retention_days||90),ok:'Lanjut',validate:v=>/^\d+$/.test(v.trim())&&+v>=7&&+v<=365?'':'Retensi audit harus angka 7–365 hari.'});if(a===null)return;const t=await askConfirm('Retensi tugas selesai (hari):',{title:'Retensi DB',input:true,value:String(cur.task_retention_days||30),ok:'Lanjut',validate:v=>/^\d+$/.test(v.trim())&&+v>=3&&+v<=365?'':'Retensi tugas harus angka 3–365 hari.'});if(t===null)return;const h=await askConfirm('Device stale sesudah (jam):',{title:'Retensi DB',input:true,value:String(cur.device_stale_hours||24),ok:'Simpan',validate:v=>/^\d+$/.test(v.trim())&&+v>=1&&+v<=720?'':'Device stale harus angka 1–720 jam.'});if(h===null)return;await api('/api/settings',{method:'PATCH',body:JSON.stringify({rx_attention_db:cur.rx_attention_db,rx_critical_db:cur.rx_critical_db,audit_retention_days:parseInt(a),task_retention_days:parseInt(t),device_stale_hours:parseInt(h)})});alert('Retensi tersimpan.');load();});
 document.getElementById('settingsRx').addEventListener('click', () =>
   document.getElementById('rxSettingsBtn').click());
 document.getElementById('settingsTheme').addEventListener('click', () =>
@@ -876,6 +890,32 @@ function renderMap(){
     <div class="muted">${mapped.length} modem terpetakan · ${lastOdp.length} ODP · garis = modem ke ODP-nya</div>`;
 }
 
+let lastMonDevices=[];
+function renderMonitoring(){
+const rows = document.getElementById('rows');
+const shownAll = applyFilterSort(lastMonDevices);
+const pages = Math.max(1, Math.ceil(shownAll.length / MON_PER));
+monPage = Math.min(Math.max(0,monPage), pages - 1);
+const shown = shownAll.slice(monPage*MON_PER, (monPage+1)*MON_PER);
+document.getElementById('monCount').textContent =
+  'Menampilkan ' + (shownAll.length ? (monPage*MON_PER+1) : 0) + '–' +
+  (monPage*MON_PER+shown.length) + ' dari ' + shownAll.length +
+  ' modem · halaman ' + (monPage+1) + '/' + pages;
+document.getElementById('monPrev').disabled = monPage <= 0;
+document.getElementById('monNext').disabled = monPage >= pages - 1;
+if(!shown.length){ rows.innerHTML = '<tr><td colspan="8" class="muted">Tidak ada modem pada filter/pencarian ini.</td></tr>'; return; }
+rows.innerHTML = shown.map(d => `<tr>
+  <td><span class="dot ${d.online?'on':'off'}"></span>${statusText(d)}${d.incomplete?'<div class="muted">belum lengkap</div>':''}</td>
+  <td><b>${esc(d.name || d.product_class || '-')}</b><div class="muted">${esc(d.serial)} · ${esc(d.product_class)}${d.olt_port?' · PON '+d.olt_port:''}${d.distance_m?' · '+d.distance_m+' m':''}</div></td>
+  <td>${esc(['Connected','Disconnected','Connecting'].includes(d.pppoe_username)?'':d.pppoe_username)}<div class="muted">${esc(d.pppoe_status)}</div></td>
+  <td>${fmtRx(d.rx_power)}${d.rx_power!==null&&d.rx_power<=rxCrit?'<div class="muted">kritis</div>':d.rx_power!==null&&d.rx_power<=rxAtt?'<div class="muted">perhatian</div>':''}</td>
+  <td>${fmtSsids(d)}</td>
+  <td><b>${d.wifi_clients_total ?? 0}</b><div class="muted">WiFi${d.connected_total?` · ${d.connected_total} terdaftar`:''}</div></td>
+  <td class="hide-m">${fmtTime(d.last_inform)}${d.online?'':'<div class="muted">offline '+fmtDur(d.offline_duration_sec)+'</div>'}</td>
+  <td>${me && me.role==='viewer' ? '' : `<button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon</button>`}
+  <button onclick="showDetail('${esc(d.serial)}')">Detail</button></td>
+</tr>`).join('');
+}
 let loadSeq = 0;
 async function load(){
   const seq = ++loadSeq;
@@ -896,29 +936,8 @@ async function load(){
       banner.textContent = 'Peringatan: ' + stats.offline_cluster +
         ' modem offline berdekatan waktunya — dugaan gangguan area/OLT/listrik. Periksa OLT dan area terdampak.';
     } else banner.style.display = 'none';
-    const rows = document.getElementById('rows');
-    const shownAll = applyFilterSort(devices);
-    const pages = Math.max(1, Math.ceil(shownAll.length / MON_PER));
-    monPage = Math.min(Math.max(0,monPage), pages - 1);
-    const shown = shownAll.slice(monPage*MON_PER, (monPage+1)*MON_PER);
-    document.getElementById('monCount').textContent =
-      'Menampilkan ' + (shownAll.length ? (monPage*MON_PER+1) : 0) + '–' +
-      (monPage*MON_PER+shown.length) + ' dari ' + shownAll.length +
-      ' modem · halaman ' + (monPage+1) + '/' + pages;
-    document.getElementById('monPrev').disabled = monPage <= 0;
-    document.getElementById('monNext').disabled = monPage >= pages - 1;
-    if(!shown.length){ rows.innerHTML = '<tr><td colspan="8" class="muted">Tidak ada modem pada filter/pencarian ini.</td></tr>'; return; }
-    rows.innerHTML = shown.map(d => `<tr>
-      <td><span class="dot ${d.online?'on':'off'}"></span>${statusText(d)}${d.incomplete?'<div class="muted">belum lengkap</div>':''}</td>
-      <td><b>${esc(d.name || d.product_class || '-')}</b><div class="muted">${esc(d.serial)} · ${esc(d.product_class)}${d.olt_port?' · PON '+d.olt_port:''}${d.distance_m?' · '+d.distance_m+' m':''}</div></td>
-      <td>${esc(['Connected','Disconnected','Connecting'].includes(d.pppoe_username)?'':d.pppoe_username)}<div class="muted">${esc(d.pppoe_status)}</div></td>
-      <td>${fmtRx(d.rx_power)}${d.rx_power!==null&&d.rx_power<=rxCrit?'<div class="muted">kritis</div>':d.rx_power!==null&&d.rx_power<=rxAtt?'<div class="muted">perhatian</div>':''}</td>
-      <td>${fmtSsids(d)}</td>
-      <td><b>${d.wifi_clients_total ?? 0}</b><div class="muted">WiFi${d.connected_total?` · ${d.connected_total} terdaftar`:''}</div></td>
-      <td class="hide-m">${fmtTime(d.last_inform)}${d.online?'':'<div class="muted">offline '+fmtDur(d.offline_duration_sec)+'</div>'}</td>
-      <td>${me && me.role==='viewer' ? '' : `<button class="primary" data-summon="${esc(d.serial)}" onclick="task('${esc(d.serial)}','summon')">Summon</button>`}
-      <button onclick="showDetail('${esc(d.serial)}')">Detail</button></td>
-    </tr>`).join('');
+    lastMonDevices = devices;
+    renderMonitoring();
   }catch(e){
     if(seq === loadSeq){document.getElementById('rows').innerHTML = '<tr><td colspan="8" class="muted">Gagal memuat: ' + esc(e.message) + ' — klik Refresh untuk coba lagi.</td></tr>';
       document.getElementById('monCount').textContent='Gagal memuat';}
@@ -965,7 +984,7 @@ async function showDetail(serial){
     <button class="primary" onclick="saveMeta('${esc(d.serial)}')">Simpan nama/tag/pairing</button>
     <h3>Ganti SSID / sandi WiFi per SSID</h3>
     <div class="actions">
-      ${(d.ssids||[]).map(x=>`<span><button onclick="setSsid('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}')">Nama ${esc(x.label)}</button>
+      ${(d.ssids||[]).map(x=>`<span><button onclick="setSsid('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}',decodeURIComponent('${encodeURIComponent(x.ssid)}'))">Nama ${esc(x.label)}</button>
       <button onclick="setWifiPass('${esc(d.serial)}',${x.wlan_index},'${esc(x.label)}')">Sandi ${esc(x.label)}</button></span>`).join('')}
     </div>
     <div class="actions">
@@ -1002,16 +1021,17 @@ async function task(serial, kind, extra){
 async function confirmReboot(serial){
   if(await askConfirm('Reboot modem '+serial+' sekarang? Pelanggan akan terputus sebentar.',
       {title:'Reboot modem',ok:'Ya, reboot'})) task(serial,'reboot');}
-async function setSsid(serial, idx, label){
+async function setSsid(serial, idx, label, current){
   const v = await askConfirm('Nama SSID baru untuk '+(label||'SSID')+':',
-    {title:'Ganti nama SSID',input:true,ok:'Simpan SSID'});
-  if(v) task(serial,'set_ssid',{ssid:v, wlan_index:idx});}
+    {title:'Ganti nama SSID',input:true,value:current||'',ok:'Simpan SSID',
+     validate:x=>x.trim()&&x.trim().length<=32?'':'Nama SSID wajib diisi, maksimal 32 karakter.'});
+  if(v!==null) task(serial,'set_ssid',{ssid:v.trim(), wlan_index:idx});}
 async function setWifiPass(serial, idx, label){
   const v = await askConfirm('Sandi WiFi baru untuk '+(label||'SSID')+
     ' (min. 8 karakter). Device pelanggan harus login ulang.',
-    {title:'Ganti sandi WiFi',input:true,password:true,ok:'Simpan sandi'});
-  if(v && v.length>=8) task(serial,'set_wifi_password',{password:v, wlan_index:idx});
-  else if(v) alert('Sandi minimal 8 karakter.');}
+    {title:'Ganti sandi WiFi',input:true,password:true,ok:'Simpan sandi',
+     validate:x=>x.length>=8&&x.length<=63?'':'Sandi WiFi harus 8–63 karakter.'});
+  if(v!==null) task(serial,'set_wifi_password',{password:v, wlan_index:idx});}
 function rxGraph(hist){
   if(hist.length < 2) return '<p class="muted">Sampel RX belum cukup untuk grafik (terkumpul tiap summon/inform detail).</p>';
   const vals = hist.map(h=>h.rx_power);
@@ -1029,50 +1049,73 @@ function rxGraph(hist){
 }
 async function saveMeta(serial){
   const latV=document.getElementById('editLat').value.trim(),lngV=document.getElementById('editLng').value.trim();
-  const lat=latV===''?null:parseFloat(latV.replace(',','.')),lng=lngV===''?null:parseFloat(lngV.replace(',','.'));
+  const lat=latV===''?null:Number(latV.replace(',','.')),lng=lngV===''?null:Number(lngV.replace(',','.'));
+  if((lat!==null&&!Number.isFinite(lat))||(lng!==null&&!Number.isFinite(lng))){alert('Latitude/longitude harus angka.');return;}
   if((lat!==null&&!(lat>=-90&&lat<=90))||(lng!==null&&!(lng>=-180&&lng<=180))){alert('Latitude -90..90, longitude -180..180.');return;}
   if((lat===null)!==(lng===null)){alert('Latitude dan longitude isi dua-duanya atau kosongkan dua-duanya.');return;}
-  await api('/api/devices/' + encodeURIComponent(serial), {method:'PATCH', body: JSON.stringify({
+  try{ await api('/api/devices/' + encodeURIComponent(serial), {method:'PATCH', body: JSON.stringify({
     name: document.getElementById('editName').value.trim(),
     tag: document.getElementById('editTag').value.trim(),
     billing_customer_id: document.getElementById('editBilling').value.trim(),
     latitude: document.getElementById('editLat').value.trim()==='' ? null
-      : parseFloat(document.getElementById('editLat').value.replace(',','.')),
+      : lat,
     longitude: document.getElementById('editLng').value.trim()==='' ? null
-      : parseFloat(document.getElementById('editLng').value.replace(',','.')),
+      : lng,
     odp: document.getElementById('editOdp').value.trim()
-  })});
+  })}); }catch(e){alert('Gagal menyimpan: '+e.message);return;}
   alert('Nama/tag/pairing Billing tersimpan.');
   load(); showDetail(serial);
 }
+let histRows=[],histPage=0;
 async function showHistory(){
-  const el = document.getElementById('history');
-  const tasks = await api('/api/tasks?limit=30');
-  openSheet(el);
-  el.innerHTML = '<h2>Riwayat tugas semua modem</h2><div class="muted">30 tugas terbaru</div>' + (tasks.length
-    ? `<table><thead><tr><th>#</th><th>Modem</th><th>Tugas</th><th>Status</th><th>Oleh</th><th>Dibuat</th><th>Selesai</th></tr></thead><tbody>
-       ${tasks.map(t=>`<tr><td>${t.id}</td><td>${esc(t.name||t.product_class||t.serial)}<div class="muted">${esc(t.serial)}</div></td><td>${esc(t.kind)}</td><td>${esc(t.status)}</td><td>${esc(t.created_by)}</td><td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.finished_at)}</td></tr>`).join('')}
-       </tbody></table>`
-    : '<p class="muted">Belum ada tugas.</p>');
+  const el = document.getElementById('history'); openSheet(el);
+  el.innerHTML='<h2>Riwayat tugas semua modem</h2><p class="muted">Memuat riwayat…</p>';
+  histRows = await api('/api/tasks?limit=500'); histPage=0; renderHistory();
+}
+function renderHistory(){
+  const el=document.getElementById('history');
+  const q=(document.getElementById('histQ')?.value||'').trim().toLowerCase();
+  const st=document.getElementById('histStatus')?.value||'semua';
+  const kind=document.getElementById('histKind')?.value||'semua';
+  const rows=histRows.filter(t=>(st==='semua'||t.status===st)&&(kind==='semua'||t.kind===kind)&&
+    (!q||[t.serial,t.name,t.product_class,t.kind,t.status,t.created_by,t.result].join(' ').toLowerCase().includes(q)));
+  const p=pageSlice(rows,histPage);histPage=p.page;
+  const kinds=[...new Set(histRows.map(t=>t.kind))].sort();
+  el.innerHTML=`<h2>Riwayat tugas semua modem</h2>
+  <div class="filters"><input type="search" id="histQ" placeholder="Cari serial, nama, hasil..." value="${esc(q)}">
+  <select id="histStatus"><option value="semua">Semua status</option>${['pending','sent','done','failed'].map(x=>`<option ${st===x?'selected':''}>${x}</option>`).join('')}</select>
+  <select id="histKind"><option value="semua">Semua tugas</option>${kinds.map(x=>`<option ${kind===x?'selected':''}>${esc(x)}</option>`).join('')}</select></div>
+  ${p.rows.length?`<table><thead><tr><th>#</th><th>Modem</th><th>Tugas</th><th>Status</th><th>Oleh</th><th>Dibuat</th><th>Selesai</th><th>Hasil</th></tr></thead><tbody>
+  ${p.rows.map(t=>`<tr><td>${t.id}</td><td>${esc(t.name||t.pppoe_username||t.product_class||t.serial)}<div class="muted">${esc(t.serial)}</div></td><td>${esc(t.kind)}</td><td>${esc(t.status)}</td><td>${esc(t.created_by)}</td><td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.finished_at)}</td><td>${esc(t.result||'-')}</td></tr>`).join('')}
+  </tbody></table>`:'<p class="muted">Tidak ada tugas pada filter ini.</p>'}
+  <div class="pager"><button id="histPrev">‹ Sebelumnya</button><span class="muted">${pagerText(p)}</span><button id="histNext">Berikutnya ›</button></div>`;
+  document.getElementById('histQ').addEventListener('input',e=>{histPage=0;const v=e.target.value;renderHistory();const n=document.getElementById('histQ');n.focus();n.setSelectionRange(v.length,v.length);});
+  document.getElementById('histStatus').addEventListener('change',()=>{histPage=0;renderHistory();});
+  document.getElementById('histKind').addEventListener('change',()=>{histPage=0;renderHistory();});
+  document.getElementById('histPrev').disabled=p.page<=0;document.getElementById('histNext').disabled=p.page>=p.pages-1;
+  document.getElementById('histPrev').addEventListener('click',()=>{histPage--;renderHistory();});
+  document.getElementById('histNext').addEventListener('click',()=>{histPage++;renderHistory();});
 }
 let timer;
-document.getElementById('q').addEventListener('input', () => { monPage = 0;
+function resetMonFilter(){activeFilter='semua';monPage=0;
+ document.querySelectorAll('#filters [data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='semua'));}
+document.getElementById('q').addEventListener('input', () => { resetMonFilter();
   if(document.getElementById('q').value.trim()) switchView('monitoring');
   clearTimeout(timer); timer = setTimeout(load, 200); });
 document.getElementById('q').addEventListener('keydown', e => {
-  if(e.key === 'Enter'){ e.preventDefault(); monPage = 0;
+  if(e.key === 'Enter'){ e.preventDefault(); resetMonFilter(); switchView('monitoring');
     clearTimeout(timer); load(); } });
 document.getElementById('refresh').addEventListener('click', load);
-document.getElementById('monPrev').addEventListener('click',()=>{monPage=Math.max(0,monPage-1);load();});
-document.getElementById('monNext').addEventListener('click',()=>{monPage++;load();});
+document.getElementById('monPrev').addEventListener('click',()=>{monPage=Math.max(0,monPage-1);renderMonitoring();});
+document.getElementById('monNext').addEventListener('click',()=>{monPage++;renderMonitoring();});
 document.querySelectorAll('#filters [data-filter]').forEach(b =>
   b.addEventListener('click', () => {
     activeFilter = b.dataset.filter; monPage=0;
     document.querySelectorAll('#filters [data-filter]').forEach(x =>
       x.classList.toggle('active', x === b));
-    load();
+    if(lastMonDevices.length) renderMonitoring(); else load();
   }));
-document.getElementById('sort').addEventListener('change', ()=>{monPage=0;load();});
+document.getElementById('sort').addEventListener('change', ()=>{monPage=0;if(lastMonDevices.length)renderMonitoring();else load();});
 document.getElementById('exportCsv').addEventListener('click', () =>
   download('/api/export.csv','acs-gobesnet-modem.csv').catch(e=>alert('Export gagal: '+e.message)));
 document.getElementById('backupDb').addEventListener('click', async () => {
@@ -1096,7 +1139,7 @@ document.getElementById('firmwareBtn').addEventListener('click', async () => {
   openSheet(el);
   el.innerHTML = '<h2>Ringkasan firmware per model</h2>' + (rows.length
     ? `<table><thead><tr><th>Model</th><th>Firmware</th><th>Jumlah modem</th></tr></thead><tbody>
-       ${rows.map(r=>`<tr><td>${esc(r.product_class)}</td><td>${esc(r.firmware)}</td><td>${r.count}</td></tr>`).join('')}
+       ${rows.map(r=>`<tr><td>${esc(r.model||r.product_class)}</td><td>${esc(r.firmware)}</td><td>${r.count}</td></tr>`).join('')}
        </tbody></table>` : '<p class="muted">Belum ada modem.</p>');
 });
 document.getElementById('areaBtn').addEventListener('click', async () => {
@@ -1139,14 +1182,14 @@ async function showUsers(){
   ${users.map(u=>`<tr>
     <td><b>${esc(u.username)}</b>${me&&u.username===me.username?'<div class="muted">akun Anda</div>':''}${u.must_change?'<div class="muted">wajib ganti password</div>':''}</td>
     <td class="muted">••••••••</td>
-    <td><select id="role-${esc(u.username)}">
+    <td><select id="role-${esc(u.username)}" ${me&&u.username===me.username?'disabled title="Tidak bisa mengubah peran akun sendiri"':''}>
       ${['admin','teknisi','viewer'].map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${r}</option>`).join('')}
     </select></td>
     <td><input type="text" id="areas-${esc(u.username)}" value="${esc(u.areas||'')}" placeholder="mis. RT015,RT016"></td>
     <td><input type="checkbox" id="active-${esc(u.username)}" ${u.active?'checked':''} ${me&&u.username===me.username?'disabled title="Tidak bisa menonaktifkan akun sendiri"':''}></td>
     <td>${fmtTime(u.last_login)}</td>
     <td class="user-actions"><button onclick="saveUser('${esc(u.username)}')">Edit/Simpan</button>
-    <button onclick="resetUser('${esc(u.username)}')">Reset password</button>
+    ${me&&u.username===me.username?'<span class="muted">ganti sandi sendiri lewat login</span>':`<button onclick="resetUser('${esc(u.username)}')">Reset password</button>`}
     ${me&&u.username===me.username?'<span class="muted">tidak bisa hapus diri</span>':`<button class="danger" onclick="deleteUser('${esc(u.username)}')">Hapus</button>`}</td>
   </tr>`).join('')}
   </tbody></table>
@@ -1174,17 +1217,18 @@ async function addUser(){
   showUsers();
 }
 async function saveUser(username){
-  await api('/api/users/' + encodeURIComponent(username), {method:'PATCH', body: JSON.stringify({
+  if(me&&username===me.username && document.getElementById('role-'+username).value!==me.role){alert('Tidak bisa mengubah peran akun sendiri.');return;}
+  try{ await api('/api/users/' + encodeURIComponent(username), {method:'PATCH', body: JSON.stringify({
     role: document.getElementById('role-' + username).value,
     areas: document.getElementById('areas-' + username).value.trim(),
-    active: document.getElementById('active-' + username).checked})});
+    active: document.getElementById('active-' + username).checked})}); }catch(e){alert('Gagal menyimpan pengguna: '+e.message);return;}
   alert('Pengguna ' + username + ' tersimpan.');
   showUsers();
 }
 async function resetUser(username){
-  const password = await askConfirm('Password baru untuk ' + username + ' (min. 8 karakter). Ia wajib ganti saat login berikutnya:',{title:'Reset password',input:true,password:true,ok:'Reset'});
-  if(!password) return;
-  if(password.length < 8){ alert('Password minimal 8 karakter.'); return; }
+  if(me&&username===me.username){alert('Tidak bisa reset password akun sendiri dari menu ini.');return;}
+  const password = await askConfirm('Password baru untuk ' + username + ' (min. 8 karakter). Ia wajib ganti saat login berikutnya:',{title:'Reset password',input:true,password:true,ok:'Reset',validate:v=>v.length>=8?'':'Password minimal 8 karakter.'});
+  if(password===null) return;
   await api('/api/users/' + encodeURIComponent(username) + '/reset-password',
     {method:'POST', body: JSON.stringify({password})});
   alert('Password ' + username + ' direset.');
@@ -1240,10 +1284,10 @@ document.getElementById('updateBtn').addEventListener('click', async () => {
 document.getElementById('rxSettingsBtn').addEventListener('click', async () => {
   const cur = await api('/api/settings');
   const att = await askConfirm('Ambang Perhatian RX dalam dB (mis. -27):',
-    {title:'Ambang RX', input:true, value:String(cur.rx_attention_db), ok:'Lanjut'});
+    {title:'Ambang RX', input:true, value:String(cur.rx_attention_db), ok:'Lanjut', validate:v=>{const n=Number(v.replace(',','.'));return Number.isFinite(n)&&n>=-30&&n<=-20?'':'Ambang perhatian harus angka -30 sampai -20 dB.';}});
   if(att === null) return;
   const crit = await askConfirm('Ambang RX Kritis dalam dB (mis. -28):',
-    {title:'Ambang RX', input:true, value:String(cur.rx_critical_db), ok:'Simpan'});
+    {title:'Ambang RX', input:true, value:String(cur.rx_critical_db), ok:'Simpan', validate:v=>{const n=Number(v.replace(',','.'));const a=Number(att.replace(',','.'));return Number.isFinite(n)&&n>=-32&&n<=-25&&n<a?'':'Ambang kritis harus angka -32 sampai -25 dB dan lebih kecil dari ambang perhatian.';}});
   if(crit === null) return;
   await api('/api/settings', {method:'PATCH', body: JSON.stringify({
     rx_attention_db: parseFloat(att.replace(',','.')),
@@ -1274,6 +1318,7 @@ document.getElementById('logout').addEventListener('click', async () => {
   if(!me) ensureLogin();
   else if(me.must_change) showChange();
   else { hideLogin(); setPanelVisible(true); }
+  switchView((location.hash||'').replace('#/','')||'dashboard',true);
   load();
 })();
 setInterval(async () => {

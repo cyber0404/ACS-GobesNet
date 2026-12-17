@@ -95,6 +95,8 @@ function makeWorld(storedToken) {
       return reply(200, body);
     },
     setInterval: () => 0, MutationObserver: class { observe() {} },
+    addEventListener: () => {}, location: { hash: '#/monitoring' },
+    history: { replaceState: (a,b,url) => { sandbox.location.hash = url; } },
     alert: () => {}, confirm: () => true, prompt: () => { throw new Error('prompt tidak boleh dipakai untuk token'); },
     URL: { createObjectURL: () => '', revokeObjectURL: () => {} },
   };
@@ -146,6 +148,7 @@ async function submit(world, username, password) {
   // Skenario 2: sesi lama masih valid -> langsung panel, tanpa login.
   w = makeWorld('admin');
   await tick(); await tick();
+  check('routing hash monitoring dipertahankan', w.sandbox.location.hash === '#/monitoring');
   check('sesi valid: panel langsung tampil', !w.el('loginScreen').classList.contains('show')
     && w.el('app').style.display === 'block'
     && /Total/.test(w.el('stats').innerHTML));

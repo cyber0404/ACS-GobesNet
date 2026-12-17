@@ -1998,6 +1998,13 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 if target == me.username && body["active"].as_bool() == Some(false) {
                     return Response::json(400, &json!({"error": "tidak bisa menonaktifkan akun sendiri"}));
                 }
+                if target == me.username {
+                    if let Some(role)=body["role"].as_str(){
+                        if role != me.role {
+                            return Response::json(400, &json!({"error": "tidak bisa mengubah peran akun sendiri"}));
+                        }
+                    }
+                }
                 return match state.db.update_user(
                     &target, body["role"].as_str(),
                     body["areas"].as_str().map(|a| a.trim()),
@@ -2011,6 +2018,9 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 };
             }
             if req.method == "POST" && segments.len() == 4 && segments[3] == "reset-password" {
+                if target == me.username {
+                    return Response::json(400, &json!({"error": "tidak bisa reset password akun sendiri dari menu Pengguna"}));
+                }
                 let body: Value = serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}));
                 let password = body["password"].as_str().unwrap_or("");
                 if password.len() < 8 {
@@ -2191,7 +2201,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
         return Response::json(200, &json!({
             "system": system_info(),
             "olt": olt_info(),
-            "failed_tasks": failed_tasks,
+            "failed_tasks": failed_tasks, "inform_trend": state.db.inform_trend_24h(),
             "cwmp_port": state.cfg.cwmp_port, "api_port": state.cfg.api_port,
             "refresh_interval_min": state.cfg.refresh_interval_min,
             "audit_retention_days": state.db.retention_settings().0,
@@ -2261,7 +2271,7 @@ fn handle_api(state: &State, req: &Request) -> Response {
     }
     if req.method == "GET" && req.path == "/api/tasks" {
         let limit: i64 = query_param(&req.query, "limit").parse().unwrap_or(100);
-        let tasks: Vec<Value> = state.db.tasks_global(limit).into_iter()
+        let tasks: Vec<Value> = state.db.tasks_global_filtered(limit,&query_param(&req.query,"q"),&query_param(&req.query,"status"),&query_param(&req.query,"kind")).into_iter()
             .filter(|t| me.area_allowed(
                 state.db.device_tag(t["serial"].as_str().unwrap_or(""))
                     .as_deref().unwrap_or("")))
@@ -2284,14 +2294,14 @@ fn handle_api(state: &State, req: &Request) -> Response {
             "serial,model,nama,pppoe,status,rx_db,ssid_rumahan_24,ssid_rumahan_5,ssid_voucher_24,ssid_voucher_5,device_wifi,terakhir_inform\r\n");
         for d in state.db.list_devices("") {
             let ssids = d["ssids"].as_array().cloned().unwrap_or_default();
-            let ssid_at = |i: usize| ssids.get(i)
+            let ssid_at = |label:&str| ssids.iter().find(|x|x["label"]==label)
                 .map(|x| x["ssid"].clone()).unwrap_or(Value::Null);
             csv.push_str(&[
                 esc(&d["serial"]), esc(&d["product_class"]), esc(&d["name"]),
                 esc(&d["pppoe_username"]),
                 esc(&json!(if d["online"].as_bool() == Some(true) { "online" } else { "offline" })),
-                esc(&d["rx_power"]), esc(&ssid_at(0)), esc(&ssid_at(1)),
-                esc(&ssid_at(2)), esc(&ssid_at(3)),
+                esc(&d["rx_power"]), esc(&ssid_at("2,4 GHz Rumahan")), esc(&ssid_at("5 GHz Rumahan")),
+                esc(&ssid_at("2,4 GHz Voucher")), esc(&ssid_at("5 GHz Voucher")),
                 esc(&d["wifi_clients_total"]), esc(&d["last_inform"]),
             ].join(","));
             csv.push_str("\r\n");

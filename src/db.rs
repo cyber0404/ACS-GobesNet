@@ -620,6 +620,9 @@ impl Db {
         let payload = json!({"kind": "summon", "group": group, "paths": paths,
                              "retry": true, "auto": created_by == "acs-auto"});
         let conn = self.0.lock().unwrap();
+        let open:i64=conn.query_row("SELECT COUNT(*) FROM tasks WHERE serial=?1 AND kind='summon' AND payload=?2 AND status IN ('pending','sent')",
+            params![serial,payload.to_string()],|r|r.get(0)).unwrap_or(0);
+        if open>0{return false;}
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
              VALUES(?1,'summon',?2,'pending',?3,?4,10)",
@@ -962,6 +965,8 @@ impl Db {
     pub fn create_task_priority(&self, serial: &str, kind: &str, payload: &Value,
                                 created_by: &str, priority: i64) -> rusqlite::Result<i64> {
         let conn = self.0.lock().unwrap();
+        if let Ok(id)=conn.query_row("SELECT id FROM tasks WHERE serial=?1 AND kind=?2 AND payload=?3 AND status IN ('pending','sent') ORDER BY id LIMIT 1",
+            params![serial,kind,payload.to_string()],|r|r.get::<_,i64>(0)){return Ok(id);}
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
              VALUES(?1,?2,?3,'pending',?4,?5,?6)",
@@ -1032,12 +1037,16 @@ impl Db {
             let enabled_ssids = ssids_for(&conn, &serial);
             // Kolom lama ssid_24/ssid_5 mengikuti SSID AKTIF pertama per
             // band; SSID nonaktif tidak bocor ke API/Billing.
+            dev["model"] = json!(normalize_model(dev["product_class"].as_str().unwrap_or("")));
             dev["ssid_24"] = enabled_ssids.iter()
-                .find(|x| x["band"] == "2.4").map(|x| x["ssid"].clone())
+                .find(|x| x["label"] == "2,4 GHz Rumahan").map(|x| x["ssid"].clone())
                 .unwrap_or(Value::Null);
             dev["ssid_5"] = enabled_ssids.iter()
-                .find(|x| x["band"] == "5").map(|x| x["ssid"].clone())
+                .find(|x| x["label"] == "5 GHz Rumahan").map(|x| x["ssid"].clone())
                 .unwrap_or(Value::Null);
+            if let (Some(up),Some(pp))=(dev["uptime_sec"].as_i64(),dev["pppoe_uptime_sec"].as_i64()){
+                if pp>up+300{dev["pppoe_uptime_sec"]=Value::Null;}
+            }
             dev["ssids"] = json!(enabled_ssids);
             if matches!(dev["pppoe_username"].as_str().unwrap_or("").trim(),
                 "Connected"|"Disconnected"|"Connecting"|"Unconfigured"|"Error"|""|"."|"-") {
@@ -1058,9 +1067,14 @@ impl Db {
                 params![serial, stale_before], |r| r.get(0)).unwrap_or(0);
             dev["connected_total"] = json!(connected);
             dev["connected_stale_total"] = json!(stale_connected);
-            if dev["wifi_clients_total"].as_i64().unwrap_or(0)==0 && connected>0 {
-                dev["wifi_clients_total"] = json!(connected);
-            }
+            let connected_wifi:i64=conn.query_row(
+                "SELECT COUNT(DISTINCT UPPER(mac)) FROM connected_devices WHERE serial=?1 AND mac!='' AND ssid_index IS NOT NULL AND updated_at>=?2",
+                params![serial,stale_before],|r|r.get(0)).unwrap_or(0);
+            dev["connected_wifi_total"]=json!(connected_wifi);
+            // Total WiFi harus sama jumlah device per SSID yang tampil.
+            let assoc_sum:i64=enabled_ssids.iter().chain(ssids_other_for(&conn,&serial).iter())
+                .map(|x|x["clients"].as_i64().unwrap_or(0).max(0)).sum();
+            dev["wifi_clients_total"]=json!(if assoc_sum>0{assoc_sum}else{connected_wifi});
             if let Ok((port, st, dist, src)) = conn.query_row(
                 "SELECT olt_port,olt_status,distance_m,rx_source FROM devices WHERE serial=?1",
                 params![serial], |r| Ok((r.get::<_,Option<i64>>(0)?, r.get::<_,Option<String>>(1)?,
@@ -1499,12 +1513,28 @@ impl Db {
     }
 
     /// Riwayat tugas global (semua modem): berhasil/gagal, siapa, kapan.
+    pub fn inform_trend_24h(&self)->Vec<i64>{
+        let conn=self.0.lock().unwrap();let now=now_unix();let mut out=vec![0i64;24];
+        if let Ok(mut stmt)=conn.prepare("SELECT CAST((?1-created_at)/3600 AS INTEGER) h,COUNT(DISTINCT serial) FROM inform_log WHERE created_at>?1-86400 AND created_at<=?1 GROUP BY h"){
+            if let Ok(rows)=stmt.query_map(params![now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))){
+                for (h,n) in rows.flatten(){if (0..24).contains(&h){out[(23-h) as usize]=n;}}
+            }
+        }out
+    }
+    pub fn tasks_global_filtered(&self,limit:i64,q:&str,status:&str,kind:&str)->Vec<Value>{
+        let q=q.trim().to_ascii_lowercase();
+        self.tasks_global(limit.clamp(1,500)).into_iter().filter(|t|
+            (status.is_empty()||status=="semua"||t["status"]==status)&&
+            (kind.is_empty()||kind=="semua"||t["kind"]==kind)&&
+            (q.is_empty()||format!("{} {} {} {} {} {}",t["serial"],t["name"],t["product_class"],t["kind"],t["created_by"],t["result"]).to_ascii_lowercase().contains(&q))
+        ).collect()
+    }
     pub fn tasks_global(&self, limit: i64) -> Vec<Value> {
         let conn = self.0.lock().unwrap();
         let mut out = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT t.id,t.serial,t.kind,t.status,t.result,t.created_by,t.created_at,t.finished_at,
-                    COALESCE(d.name,''),COALESCE(d.product_class,'')
+                    COALESCE(d.name,''),COALESCE(d.product_class,''),COALESCE(d.pppoe_username,'')
              FROM tasks t LEFT JOIN devices d ON d.serial=t.serial
              ORDER BY t.id DESC LIMIT ?1",
         ) {
@@ -1515,7 +1545,7 @@ impl Db {
                     "result": r.get::<_, String>(4)?, "created_by": r.get::<_, String>(5)?,
                     "created_at": r.get::<_, i64>(6)?,
                     "finished_at": r.get::<_, Option<i64>>(7)?,
-                    "name": r.get::<_, String>(8)?, "product_class": r.get::<_, String>(9)?,
+                    "name": r.get::<_, String>(8)?, "product_class": normalize_model(&r.get::<_, String>(9)?), "model": normalize_model(&r.get::<_, String>(9)?), "pppoe_username": r.get::<_, String>(10)?,
                 }))
             }) {
                 out = rows.flatten().collect();
@@ -1546,19 +1576,16 @@ impl Db {
     /// Ringkasan firmware per model.
     pub fn firmware_summary(&self) -> Vec<Value> {
         let conn = self.0.lock().unwrap();
-        let mut out = Vec::new();
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT product_class, COALESCE(firmware,'-'), COUNT(*) FROM devices
-             GROUP BY product_class, firmware ORDER BY product_class, COUNT(*) DESC",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok(json!({"product_class": r.get::<_, String>(0)?,
-                          "firmware": r.get::<_, String>(1)?,
-                          "count": r.get::<_, i64>(2)?}))
-            }) {
-                out = rows.flatten().collect();
+        let mut map:std::collections::BTreeMap<(String,String),i64>=Default::default();
+        if let Ok(mut stmt)=conn.prepare("SELECT product_class,COALESCE(firmware,'-'),COUNT(*) FROM devices GROUP BY product_class,firmware"){
+            if let Ok(rows)=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))){
+                for (pc,fw,n) in rows.flatten(){*map.entry((normalize_model(&pc),fw)).or_default()+=n;}
             }
         }
+        let mut out:Vec<Value>=map.into_iter().map(|((model,firmware),count)|
+            json!({"product_class":model.clone(),"model":model,"firmware":firmware,"count":count})).collect();
+        out.sort_by(|a,b|a["model"].as_str().cmp(&b["model"].as_str())
+            .then(b["count"].as_i64().cmp(&a["count"].as_i64())));
         out
     }
 
@@ -2062,6 +2089,12 @@ impl Db {
 
 }
 
+pub fn normalize_model(raw:&str)->String{
+ let mut m=raw.trim().to_ascii_uppercase().replace('_'," ");
+ for suf in [" XPON"," GPON"," EPON"]{ if let Some(x)=m.strip_suffix(suf){m=x.trim().to_string();} }
+ if let Some(x)=m.strip_prefix("S-"){ if x.chars().next().map(|c|c.is_ascii_alphanumeric()).unwrap_or(false){m=x.to_string();} }
+ if m.is_empty(){"Tidak diketahui".into()}else{m}
+}
 /// SSID terisi per modem, urut indeks WLAN, berlabel rumahan/voucher
 /// menurut urutan terisi (lihat vendor::SSID_LABELS) + jumlah device
 /// terhubung per SSID.
@@ -2099,34 +2132,39 @@ fn ssid_band(idx: i64, name: &str, stored: &str) -> &'static str {
 /// kedua Voucher. Sisanya masuk ssids_other (detail saja).
 fn classify_ssids(conn: &Connection, serial: &str) -> (Vec<Value>, Vec<Value>) {
     let rows = ssid_rows(conn, serial);
-    let mut primary: Vec<Value> = Vec::new();
-    let mut other: Vec<Value> = Vec::new();
-    for band in ["2.4", "5"] {
-        let mut rank = 0usize;
-        for (idx, name, count, stored) in &rows {
-            if ssid_band(*idx, name, stored) != band { continue; }
-            let label = match (band, rank) {
-                ("2.4", 0) => "2,4 GHz Rumahan",
-                ("5", 0) => "5 GHz Rumahan",
-                ("2.4", 1) => "2,4 GHz Voucher",
-                ("5", 1) => "5 GHz Voucher",
-                _ => "",
-            };
-            let v = json!({"wlan_index": idx, "ssid": name, "enabled": true,
-                           "label": if label.is_empty() {
-                               format!("SSID lain ({} GHz, indeks {})",
-                                       band.replace('.', ","), idx)
-                           } else { label.to_string() },
-                           "band": band, "clients": count});
-            if rank < 2 { primary.push(v); } else { other.push(v); }
-            rank += 1;
+    // Slot Imam tetap: rumahan/voucher x 2,4/5. Nama VOC/voucher dan
+    // band laporan modem menang atas urutan enable; jadi voucher 5 GHz
+    // tidak berubah jadi rumahan hanya karena rumahan 5 GHz nonaktif.
+    let slots=[("2.4",false,"2,4 GHz Rumahan"),("5",false,"5 GHz Rumahan"),
+               ("2.4",true,"2,4 GHz Voucher"),("5",true,"5 GHz Voucher")];
+    let mut used=[false;4]; let mut primary=Vec::new(); let mut other=Vec::new();
+    for (idx,name,count,stored) in &rows {
+        let band=ssid_band(*idx,name,stored);
+        let low=name.to_ascii_lowercase();
+        let voucher_hint=low.contains("voucher")||low.contains("-voc")||low.contains("_voc")||low.ends_with("voc");
+        let index_slot=match idx{1=>Some(0),2=>Some(2),3=>Some(2),5=>Some(1),6=>Some(3),_=>None};
+        let mut best:Option<(i64,usize)>=None;
+        for (i,(sb,sv,_)) in slots.iter().enumerate(){
+            if used[i]{continue;}
+            let mut score=0i64;
+            if *sb==band{score+=40;}else{score-=40;}
+            if voucher_hint{score+=if *sv{50}else{-50};}
+            if index_slot==Some(i){score+=15;}
+            if best.map(|(bs,_)|score>bs).unwrap_or(true){best=Some((score,i));}
+        }
+        match best{
+            Some((score,i)) if score>0=>{
+                used[i]=true;
+                primary.push(json!({"wlan_index":idx,"ssid":name,"enabled":true,
+                    "label":slots[i].2,"band":slots[i].0,"clients":count,"slot":i}));
+            }
+            _=>other.push(json!({"wlan_index":idx,"ssid":name,"enabled":true,
+                "label":format!("SSID lain ({} GHz, indeks {})",band.replace('.',","),idx),
+                "band":band,"clients":count})),
         }
     }
-    // Urutan tampil label Imam: 2,4 Rumahan, 5 Rumahan, 2,4 Voucher, 5 Voucher.
-    let order = ["2,4 GHz Rumahan", "5 GHz Rumahan", "2,4 GHz Voucher", "5 GHz Voucher"];
-    primary.sort_by_key(|v| order.iter()
-        .position(|l| *l == v["label"].as_str().unwrap_or("")).unwrap_or(9));
-    (primary, other)
+    primary.sort_by_key(|v|v["slot"].as_i64().unwrap_or(9));
+    (primary,other)
 }
 
 fn ssids_for(conn: &Connection, serial: &str) -> Vec<Value> {
@@ -2648,6 +2686,31 @@ mod tests {
         assert!(!d.to_string().contains("VoucherMati"));
         assert!(db.list_devices("VoucherMati").is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn audit_sisa_voucher5_model_uptime_tren() {
+        assert_eq!(normalize_model("GM630 XPON"),"GM630");
+        assert_eq!(normalize_model("S-F670L XPON"),"F670L");
+        let (db,path)=temp_db();
+        let profile=crate::vendor::profile_for("HG8145V5","Huawei");
+        let w=|i:i64,leaf:&str|format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}.{}",i,leaf);
+        db.upsert_inform("Huawei","001E10","HG8145V5","HWTC099",profile.name,
+          &["2 PERIODIC".into()],"192.168.4.109",
+          &[(w(1,"SSID"),"Rumah".into()),(w(1,"Enable"),"1".into()),(w(1,"TotalAssociations"),"2".into()),
+            (w(6,"SSID"),"Rumah-VOC-5G".into()),(w(6,"Enable"),"1".into()),(w(6,"TotalAssociations"),"3".into()),
+            ("InternetGatewayDevice.DeviceInfo.UpTime".into(),"3600".into()),
+            ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Uptime".into(),"7200".into())],
+          profile).unwrap();
+        let d=db.device_detail("HWTC099").unwrap();
+        let labels:Vec<&str>=d["ssids"].as_array().unwrap().iter().map(|x|x["label"].as_str().unwrap()).collect();
+        assert_eq!(labels,["2,4 GHz Rumahan","5 GHz Voucher"]);
+        assert!(d["ssid_5"].is_null());
+        assert_eq!(d["wifi_clients_total"],5);
+        assert!(d["pppoe_uptime_sec"].is_null());
+        db.record_inform("HWTC099","HG8145V5",&["2 PERIODIC".into()],"192.168.4.109");
+        assert_eq!(db.inform_trend_24h()[23],1);
+        let _=std::fs::remove_file(path);
     }
 
     #[test]
