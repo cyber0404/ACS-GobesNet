@@ -249,7 +249,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     </div>
     <div class="tablewrap"><table>
       <thead><tr><th>Status</th><th>Modem</th><th>PPPoE</th><th>RX</th>
-      <th>SSID aktif (maks. 4: rumahan + voucher)</th><th>Device terhubung</th><th class="hide-m">Terakhir inform</th><th>Aksi</th></tr></thead>
+      <th>Semua SSID</th><th>Device terhubung</th><th class="hide-m">Terakhir inform</th><th>Aksi</th></tr></thead>
       <tbody id="rows"><tr><td colspan="8" class="muted">Memuat...</td></tr></tbody>
     </table></div>
     <div class="filters" style="margin-top:10px"><button id="monPrev">‹ Sebelumnya</button>
@@ -308,7 +308,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
     <div class="page-head"><div><h2>Panduan</h2><p>Cara memakai ACS Gobes Net.</p></div></div>
     <div class="panel-card">
     <p><b>Dashboard</b> ringkasan total/online/RX/alarm. <b>Monitoring ONU</b>
-    daftar modem: RX dB, PPPoE, SSID yang enable saja (rumahan+voucher),
+    daftar modem: RX dB, PPPoE, semua SSID rumahan+voucher,
     device terhubung, Summon/Detail/Reboot/ganti SSID &amp; sandi WiFi.</p>
     <p><b>Peta ONU</b> pin modem/ODP dari koordinat tersimpan; isi
     latitude/longitude/ODP di Detail modem dan menu ODP.
