@@ -1,0 +1,9 @@
+[Unit]
+Description=Pantau pemicu update satu klik ACS Gobes Net dari panel
+
+[Path]
+PathExists=/opt/gobesnet-acs/data/update-request
+Unit=gobesnet-acs-update.service
+
+[Install]
+WantedBy=multi-user.target

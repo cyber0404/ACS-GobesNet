@@ -1763,23 +1763,57 @@ fn handle_api(state: &State, req: &Request) -> Response {
 
     if req.path == "/api/update" && req.method == "POST" {
         if !me.is_admin() { return forbidden("update khusus admin"); }
-        state.db.audit(&actor, "update_satu_klik", "", "");
-        return match std::process::Command::new("sudo")
-            .args(["-n", "/opt/gobesnet-acs/update.sh"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()).spawn() {
-            Ok(_) => Response::json(202, &json!({"ok": true,
-                "message": "Update dimulai. Panel mungkin terputus sesaat saat service restart; muat ulang 1-2 menit lagi."})),
+        // JANGAN sudo dari service ini: unit memakai NoNewPrivileges=true
+        // sehingga sudo setuid selalu gagal diam-diam (akar bug 03.30/03.32).
+        // Panel cukup menulis file pemicu di folder data (boleh ditulis
+        // service); unit systemd .path di STB yang memulai update.sh
+        // sebagai root. Status/log ditulis update.sh dan dipolling panel.
+        let data_dir = std::path::Path::new(&state.cfg.db_path)
+            .parent().map(|d| d.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let trigger = data_dir.join("update-request");
+        if trigger.exists() {
+            return Response::json(409, &json!({"error":
+                "update sudah antre/berjalan; tunggu statusnya selesai"}));
+        }
+        let tmp = data_dir.join("update-request.tmp");
+        let write = std::fs::write(&tmp, format!("diminta {} oleh {}\n", db::now_unix(), actor))
+            .and_then(|_| std::fs::rename(&tmp, &trigger));
+        return match write {
+            Ok(()) => {
+                state.db.audit(&actor, "update_satu_klik", "", "");
+                Response::json(202, &json!({"ok": true, "state": "antre",
+                    "message": "Update antre. Status dan log tampil di panel ini."}))
+            }
             Err(e) => Response::json(500, &json!({"error":
-                format!("tidak bisa memulai update: {e}. Manual: git pull && sudo bash quick-install.sh")})),
+                format!("tidak bisa menulis pemicu update: {e}")})),
         };
     }
     if req.path == "/api/update/status" && req.method == "GET" {
         if !me.is_admin() { return forbidden("update khusus admin"); }
-        let log = std::fs::read_to_string("/opt/gobesnet-acs/update.log").unwrap_or_default();
-        let tail: Vec<&str> = log.lines().rev().take(30).collect();
-        return Response::json(200, &json!({"log":
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")}));
+        let data_dir = std::path::Path::new(&state.cfg.db_path)
+            .parent().map(|d| d.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let prefix = data_dir.parent().map(|d| d.to_path_buf()).unwrap_or(data_dir.clone());
+        let status = std::fs::read_to_string(prefix.join("update-status.txt"))
+            .unwrap_or_default();
+        let mut state_name = "belum_pernah".to_string();
+        let mut message = String::new();
+        let mut updated = String::new();
+        for line in status.lines() {
+            if let Some(v) = line.strip_prefix("state=") { state_name = v.trim().into(); }
+            if let Some(v) = line.strip_prefix("message=") { message = v.trim().into(); }
+            if let Some(v) = line.strip_prefix("updated=") { updated = v.trim().into(); }
+        }
+        if data_dir.join("update-request").exists() && state_name != "berjalan" {
+            state_name = "antre".into();
+            if message.is_empty() { message = "menunggu unit update systemd".into(); }
+        }
+        let log = std::fs::read_to_string(prefix.join("update.log")).unwrap_or_default();
+        let tail: Vec<&str> = log.lines().rev().take(40).collect();
+        return Response::json(200, &json!({"state": state_name,
+            "message": message, "updated": updated,
+            "log": tail.into_iter().rev().collect::<Vec<_>>().join("\n")}));
     }
     if req.path == "/api/settings" {
         if !me.is_admin() {

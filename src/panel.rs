@@ -312,6 +312,7 @@ td button{white-space:nowrap;margin:2px 0}
   <section class="detail" id="history" style="display:none"></section>
   <section class="detail" id="firmware" style="display:none"></section>
   <section class="detail" id="report" style="display:none"></section>
+  <section class="detail" id="updateSheet" style="display:none"></section>
   <section class="detail" id="detail"></section>
 </main>
 <footer>ACS Gobes Net · <em>Created by Cyber004</em></footer>
@@ -1058,11 +1059,46 @@ async function deleteUser(username){
   await api('/api/users/' + encodeURIComponent(username), {method:'DELETE'});
   showUsers();
 }
+let updatePollTimer = null;
+async function showUpdateStatus(firstMsg){
+  const el = document.getElementById('updateSheet');
+  el.innerHTML = '<h2>Update satu klik</h2><p id="updateState"></p>' +
+    '<pre id="updateLog" style="white-space:pre-wrap;max-height:46vh;overflow:auto;font-size:12px"></pre>';
+  document.getElementById('updateState').textContent = firstMsg || '';
+  openSheet(el);
+  const tick = async () => {
+    try {
+      const st = await api('/api/update/status');
+      const el = document.getElementById('updateState');
+      const lg = document.getElementById('updateLog');
+      if(!el || !lg){ clearInterval(updatePollTimer); return; }
+      const label = {antre:'Antre — menunggu unit update…', berjalan:'Berjalan…',
+        berhasil:'BERHASIL', gagal:'GAGAL', rollback:'ROLLBACK (versi lama dipulihkan)',
+        belum_pernah:'Belum pernah update'}[st.state] || st.state;
+      el.textContent = label + (st.message ? ' — ' + st.message : '') +
+        (st.updated ? ' (' + st.updated + ')' : '');
+      lg.textContent = st.log || '(log belum ada)';
+      lg.scrollTop = lg.scrollHeight;
+      if(st.state === 'berhasil'){ clearInterval(updatePollTimer);
+        el.textContent += ' Panel dimuat ulang…';
+        setTimeout(() => location.reload(), 2500); }
+      if(st.state === 'gagal' || st.state === 'rollback')
+        clearInterval(updatePollTimer);
+    } catch(e) {
+      const el = document.getElementById('updateState');
+      if(el) el.textContent = 'Panel terputus (service restart?) — mencoba lagi…';
+    }
+  };
+  clearInterval(updatePollTimer);
+  tick(); updatePollTimer = setInterval(tick, 3000);
+}
 document.getElementById('updateBtn').addEventListener('click', async () => {
   const ok = await askConfirm('Update ACS dari GitHub sekarang? Arsip diverifikasi SHA256, binary & database dibackup dulu, rollback otomatis bila health gagal. Panel terputus sesaat saat restart.', {title:'Update satu klik', ok:'Update sekarang'});
   if (!ok) return;
-  try { const r = await api('/api/update', {method:'POST'}); alert(r.message || 'Update dimulai.'); }
-  catch (e) { alert('Gagal memulai update: ' + e.message); }
+  try {
+    const r = await api('/api/update', {method:'POST'});
+    showUpdateStatus(r.message || 'Update antre.');
+  } catch (e) { alert('Gagal memulai update: ' + e.message); }
 });
 document.getElementById('rxSettingsBtn').addEventListener('click', async () => {
   const cur = await api('/api/settings');

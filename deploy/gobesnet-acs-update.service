@@ -1,0 +1,12 @@
+[Unit]
+Description=Update satu klik ACS Gobes Net (dipicu panel lewat file pemicu)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root memang diperlukan: memasang binary/unit dan restart service.
+# Panel tidak pernah menjalankan ini langsung (NoNewPrivileges di unit
+# panel membuat sudo gagal); panel hanya menulis data/update-request.
+ExecStart=/opt/gobesnet-acs/update.sh
+TimeoutStartSec=900

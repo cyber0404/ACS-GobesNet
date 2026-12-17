@@ -69,13 +69,17 @@ log "backup pra-pasang: $pre"
 install -m 0755 "$SRC_DIR/gobesnet-acs" "$PREFIX/gobesnet-acs"
 install -m 0755 "$SRC_DIR/gobesnet-acs-backup.sh" "$PREFIX/gobesnet-acs-backup.sh"
 [ -f "$SRC_DIR/update.sh" ] && install -m 0755 -o root -g root "$SRC_DIR/update.sh" "$PREFIX/update.sh" || true
-# Update satu klik panel: pengguna service hanya boleh menjalankan
-# script update tetap ini sebagai root, tanpa argumen bebas.
-if command -v sudo >/dev/null 2>&1 && [ -f "$PREFIX/update.sh" ]; then
-  printf '%s ALL=(root) NOPASSWD: %s/update.sh\n' "$SERVICE_USER" "$PREFIX" > /etc/sudoers.d/gobesnet-acs-update
-  chmod 440 /etc/sudoers.d/gobesnet-acs-update
-  visudo -cf /etc/sudoers.d/gobesnet-acs-update >/dev/null 2>&1 || rm -f /etc/sudoers.d/gobesnet-acs-update
-fi
+# Update satu klik panel TANPA sudo: unit panel memakai
+# NoNewPrivileges=true sehingga sudo setuid dari panel selalu gagal
+# diam-diam (bug 2026-12-17). Panel menulis data/update-request;
+# unit .path systemd memulai gobesnet-acs-update.service sebagai root.
+rm -f /etc/sudoers.d/gobesnet-acs-update
+[ -f "$SRC_DIR/gobesnet-acs-update.service" ] && \
+  install -m 0644 "$SRC_DIR/gobesnet-acs-update.service" /etc/systemd/system/gobesnet-acs-update.service || true
+[ -f "$SRC_DIR/gobesnet-acs-update.path" ] && \
+  install -m 0644 "$SRC_DIR/gobesnet-acs-update.path" /etc/systemd/system/gobesnet-acs-update.path || true
+touch "$PREFIX/update.log" "$PREFIX/update-status.txt"
+chmod 644 "$PREFIX/update.log" "$PREFIX/update-status.txt"
 install -m 0644 "$SRC_DIR/gobesnet-acs.service" /etc/systemd/system/gobesnet-acs.service
 install -m 0644 "$SRC_DIR/gobesnet-acs-backup.service" /etc/systemd/system/gobesnet-acs-backup.service
 install -m 0644 "$SRC_DIR/gobesnet-acs-backup.timer" /etc/systemd/system/gobesnet-acs-backup.timer
@@ -120,6 +124,9 @@ else
 fi
 chmod 600 "$CONFIG_FILE"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
+# update.sh dijalankan root oleh unit update; jangan bisa diubah service.
+chown root:root "$PREFIX/update.sh" 2>/dev/null || true
+chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
 chown root:"$SERVICE_USER" "$CONFIG_FILE" || true
 
 # Akun admin pertama: hanya bila belum ada pengguna sama sekali.
@@ -137,11 +144,15 @@ else
     || log "PERINGATAN: ensure-admin gagal; cek journal sesudah service jalan"
 fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$PREFIX"
+chown root:root "$PREFIX/update.sh" 2>/dev/null || true
+chmod 755 "$PREFIX/update.sh" 2>/dev/null || true
+chmod 644 "$PREFIX/update.log" "$PREFIX/update-status.txt" 2>/dev/null || true
 
 systemctl daemon-reload
-systemctl enable gobesnet-acs.service gobesnet-acs-backup.timer >/dev/null
+systemctl enable gobesnet-acs.service gobesnet-acs-backup.timer gobesnet-acs-update.path >/dev/null
 systemctl restart gobesnet-acs.service
 systemctl start gobesnet-acs-backup.timer
+systemctl restart gobesnet-acs-update.path || systemctl start gobesnet-acs-update.path
 
 # Verifikasi port mendengarkan + panel/health menjawab.
 ok=1
