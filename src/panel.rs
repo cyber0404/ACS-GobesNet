@@ -282,7 +282,7 @@ html[data-theme=light] .side-foot{background:var(--card2)}button:disabled{opacit
       <button id="unconfClearMark">Batalkan tanda</button>
       <button class="danger" id="unconfDeleteMarked">Hapus yang ditandai (0)</button>
       <button class="danger" id="unconfDeleteAll">Hapus semua Unconfigured</button>
-      <span class="muted">Hapus hanya data di ACS ini. Modem tidak direset/tidak dihapus; modem yang masih mengarah ke ACS akan inform lagi dan muncul kembali.</span>
+      <span class="muted">Hapus hanya data di ACS ini (diarsipkan 30 hari, pulih otomatis bila modem inform lagi). Modem online data lengkap tidak ikut terhapus. Modem tidak direset/tidak dihapus.</span>
     </div>
     <div id="unconfList"></div><div class="pager"><button id="unconfPrev">‹ Sebelumnya</button><span class="muted" id="unconfCount"></span><button id="unconfNext">Berikutnya ›</button></div></div>
   </section>
@@ -1130,7 +1130,8 @@ async function load(){
   loadBusy = true;
   const seq = ++loadSeq;
   const q = document.getElementById('q').value.trim();
-  const refreshBtn=document.getElementById('refresh'); if(refreshBtn){refreshBtn.disabled=true;refreshBtn.textContent='Memuat…';}
+  const refreshBtn=document.getElementById('refresh'); if(refreshBtn){refreshBtn.disabled=true;refreshBtn.textContent='Memuat…';
+    setTimeout(()=>{const b=document.getElementById('refresh'); if(b&&b.disabled){b.disabled=false;b.textContent='Muat ulang'; loadBusy=false;}},25000);}
   document.getElementById('monCount').textContent='Memuat data…';
   if(q && !lastDevices.length) document.getElementById('rows').innerHTML =
     '<tr><td colspan="8" class="muted">Mencari “'+esc(q)+'”…</td></tr>';

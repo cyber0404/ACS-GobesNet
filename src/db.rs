@@ -350,6 +350,13 @@ impl Db {
             let _ = conn.execute(
                 "ALTER TABLE wifi_associations ADD COLUMN band TEXT NOT NULL DEFAULT ''", []);
         }
+        // Arsip hapus Unconfigured: data modem yang dihapus disimpan
+        // 30 hari dan dipulihkan otomatis bila modem inform lagi,
+        // agar hapus massal tidak menghilangkan RX/PPPoE/SSID armada.
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS deleted_archive (
+               serial TEXT PRIMARY KEY, payload TEXT NOT NULL,
+               deleted_at INTEGER NOT NULL DEFAULT 0);");
         // Kolom daun parameter: cukup tambah kolomnya di sini (cepat).
         // Backfill + indeksnya di migrate_heavy() latar: backfill lama
         // meng-UPDATE 100rb+ baris satu-satu TANPA transaksi sebelum
@@ -874,8 +881,13 @@ impl Db {
                 params![serial], |r| r.get::<_, bool>(0)).unwrap_or(true);
             (open, recent_done, rx_missing)
         };
+        let severe = rx_missing && {
+            let conn = self.lock_conn();
+            conn.query_row("SELECT pppoe_username IS NULL AND ssid_24 IS NULL FROM devices WHERE serial=?1",
+                params![serial], |r| r.get::<_, bool>(0)).unwrap_or(false)
+        };
         let mut made = 0;
-        if open == 0 && recent_done == 0 {
+        if open == 0 && (recent_done == 0 || severe) {
             let profile = crate::vendor::profile_for(&pc, &mf);
             made += self.create_summon_groups(serial, profile, &pc, include_optical, "acs-auto");
         }
@@ -978,8 +990,9 @@ impl Db {
         let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO tasks(serial,kind,payload,status,created_by,created_at,priority)
-             VALUES(?1,'summon',?2,'pending',?3,?4,5)",
-            params![serial, payload.to_string(), created_by, now_unix()])
+             VALUES(?1,'summon',?2,'pending',?3,?4,?5)",
+            params![serial, payload.to_string(), created_by, now_unix(),
+                    if created_by == "acs-auto" { 70 } else { 65 }])
             .map(|n| n as i64).unwrap_or(0)
     }
 
@@ -1379,6 +1392,48 @@ impl Db {
         let mut deleted = 0usize;
         if let Ok(tx) = conn.transaction() {
             for serial in serials {
+                // Arsip dulu sebelum hapus (pulih otomatis saat inform).
+                {
+                    let cols = ["serial","manufacturer","oui","product_class","profile","firmware","last_inform","rx_power","tx_power","temperature","pppoe_username","pppoe_status","wan_ip","ssid_24","ssid_5","uptime_sec","name","tag","billing_customer_id","device_serial","mac_address","vlan_id","pon_mode","access_type","pppoe_uptime_sec","latitude","longitude","odp","connection_request_url","cr_username","cr_password","olt_port","olt_status","distance_m","rx_source"];
+                    let mut dev = serde_json::Map::new();
+                    if let Ok(mut st) = tx.prepare(&format!(
+                        "SELECT {} FROM devices WHERE serial=?1", cols.join(","))) {
+                        if let Ok(row) = st.query_row(params![serial], |r| {
+                            let mut m = serde_json::Map::new();
+                            for (i,c) in cols.iter().enumerate() {
+                                let v: rusqlite::types::Value = r.get(i)?;
+                                m.insert(c.to_string(), match v {
+                                    rusqlite::types::Value::Null => Value::Null,
+                                    rusqlite::types::Value::Integer(x) => json!(x),
+                                    rusqlite::types::Value::Real(x) => json!(x),
+                                    rusqlite::types::Value::Text(x) => json!(x),
+                                    rusqlite::types::Value::Blob(_) => Value::Null,
+                                });
+                            }
+                            Ok(m)
+                        }) { dev = row; }
+                    }
+                    if !dev.is_empty() {
+                        let params_list: Vec<Value> = tx.prepare(
+                            "SELECT name,value,updated_at FROM device_params WHERE serial=?1")
+                            .and_then(|mut st| st.query_map(params![serial],
+                                |r| Ok(json!([r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?])))
+                                .map(|rows| rows.flatten().collect()))
+                            .unwrap_or_default();
+                        let wifi: Vec<Value> = tx.prepare(
+                            "SELECT wlan_index,count,ssid,band,enabled,source,updated_at FROM wifi_associations WHERE serial=?1")
+                            .and_then(|mut st| st.query_map(params![serial],
+                                |r| Ok(json!([r.get::<_,i64>(0)?, r.get::<_,i64>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,i64>(4)?, r.get::<_,String>(5)?, r.get::<_,i64>(6)?])))
+                                .map(|rows| rows.flatten().collect()))
+                            .unwrap_or_default();
+                        let payload = json!({"device": Value::Object(dev),
+                            "params": params_list, "wifi": wifi});
+                        let _ = tx.execute(
+                            "INSERT OR REPLACE INTO deleted_archive(serial,payload,deleted_at)
+                             VALUES(?1,?2,?3)",
+                            params![serial, payload.to_string(), now_unix()]);
+                    }
+                }
                 for table in ["device_params", "wifi_associations", "connected_devices",
                               "rx_history", "tasks", "rejected_paths", "param_names",
                               "inform_log"] {
@@ -1399,6 +1454,85 @@ impl Db {
             if let Ok(mut c) = self.list_cache.lock() { *c = None; }
         }
         deleted
+    }
+
+    /// Pulihkan arsip hapus bila modem inform lagi: kolom ringkasan,
+    /// parameter mentah, dan SSID kembali, jadi RX/PPPoE/SSID tidak
+    /// hilang sesudah hapus Unconfigured. True bila dipulihkan.
+    pub fn restore_archived(&self, serial: &str) -> bool {
+        let mut conn = self.lock_conn();
+        let payload: Option<String> = conn.query_row(
+            "SELECT payload FROM deleted_archive WHERE serial=?1",
+            params![serial], |r| r.get(0)).optional().ok().flatten();
+        let Some(payload) = payload else { return false };
+        let Ok(v) = serde_json::from_str::<Value>(&payload) else { return false };
+        let dev = &v["device"];
+        if dev.is_null() { return false; }
+        let Ok(tx) = conn.transaction() else { return false };
+        let cols = ["manufacturer","oui","product_class","profile","firmware","rx_power","tx_power","temperature","pppoe_username","pppoe_status","wan_ip","ssid_24","ssid_5","uptime_sec","name","tag","billing_customer_id","device_serial","mac_address","vlan_id","pon_mode","access_type","pppoe_uptime_sec","latitude","longitude","odp","connection_request_url","cr_username","cr_password","olt_port","olt_status","distance_m","rx_source"];
+        for c in cols {
+            let val = &dev[c];
+            if val.is_null() { continue; }
+            let sql = format!("UPDATE devices SET {}=?2 WHERE serial=?1 AND ({} IS NULL OR {}='')", c, c, c);
+            // Kolom numerik: syarat kosong teks tidak berlaku, pakai IS NULL saja.
+            let sql = if matches!(c, "rx_power"|"tx_power"|"temperature"|"uptime_sec"|"pppoe_uptime_sec"|"latitude"|"longitude"|"olt_port"|"distance_m") {
+                format!("UPDATE devices SET {}=?2 WHERE serial=?1 AND {} IS NULL", c, c)
+            } else { sql };
+            match val {
+                Value::String(x) if !x.is_empty() => { let _ = tx.execute(&sql, params![serial, x]); }
+                Value::Number(x) => {
+                    if let Some(f) = x.as_f64() { let _ = tx.execute(&sql, params![serial, f]); }
+                }
+                _ => {}
+            }
+        }
+        if let Some(arr) = v["params"].as_array() {
+            for row in arr {
+                if let (Some(n), Some(val)) = (row[0].as_str(), row[1].as_str()) {
+                    let _ = tx.execute(
+                        "INSERT OR IGNORE INTO device_params(serial,name,value,updated_at,leaf)
+                         VALUES(?1,?2,?3,?4,?5)",
+                        params![serial, n, val, row[2].as_i64().unwrap_or(0),
+                                n.rsplit('.').next().unwrap_or("")]);
+                }
+            }
+        }
+        if let Some(arr) = v["wifi"].as_array() {
+            for row in arr {
+                let _ = tx.execute(
+                    "INSERT OR IGNORE INTO wifi_associations(serial,wlan_index,count,ssid,band,enabled,source,updated_at)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![serial, row[0].as_i64().unwrap_or(0), row[1].as_i64().unwrap_or(0),
+                            row[2].as_str().unwrap_or(""), row[3].as_str().unwrap_or(""),
+                            row[4].as_i64().unwrap_or(-1), row[5].as_str().unwrap_or(""),
+                            row[6].as_i64().unwrap_or(0)]);
+            }
+        }
+        let _ = tx.execute("DELETE FROM deleted_archive WHERE serial=?1", params![serial]);
+        let ok = tx.commit().is_ok();
+        if ok { if let Ok(mut c) = self.list_cache.lock() { *c = None; } }
+        ok
+    }
+
+    /// Kandidat pemulihan: modem online data kosong (RX/PPPoE/SSID
+    /// hilang, mis. sesudah hapus massal) tanpa summon terbuka.
+    pub fn recovery_candidates(&self, limit: i64) -> Vec<String> {
+        let conn = self.lock_conn();
+        let mut out = Vec::new();
+        if let Ok(mut st) = conn.prepare(
+            "SELECT serial FROM devices
+             WHERE last_inform >= ?1
+               AND (rx_power IS NULL OR pppoe_username IS NULL OR ssid_24 IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.serial=devices.serial
+                    AND t.kind IN ('summon','get') AND t.status IN ('pending','sent'))
+             ORDER BY last_inform DESC LIMIT ?2") {
+            if let Ok(rows) = st.query_map(
+                params![now_unix() - ONLINE_WINDOW_SEC, limit.clamp(1, 100)],
+                |r| r.get::<_, String>(0)) {
+                out = rows.flatten().collect();
+            }
+        }
+        out
     }
 
     /// Tugas dengan prioritas (retry setParameterValues anti-fault).
@@ -2043,6 +2177,7 @@ impl Db {
         run("tasks_cap","DELETE FROM tasks WHERE status IN ('done','failed') AND id NOT IN (SELECT id FROM tasks WHERE status IN ('done','failed') ORDER BY id DESC LIMIT 10000)",0);
         run("inform_log","DELETE FROM inform_log WHERE created_at<?1",now-30*86400);
         run("rx_history","DELETE FROM rx_history WHERE created_at<?1",now-30*86400);
+        run("deleted_archive","DELETE FROM deleted_archive WHERE deleted_at<?1",now-30*86400);
         run("connected_stale","DELETE FROM connected_devices WHERE updated_at<?1",now-(stale_hours.max(24)*7)*3600);
         run("sessions","DELETE FROM sessions WHERE last_seen<?1",now-30*86400);
         // Indeks dedupe fault dibuat SESUDAH purge (murah di tabel kecil;
@@ -3708,7 +3843,35 @@ mod tests {
         assert_eq!(pick_rx_candidate(&[(0,-27.0),(2,-25.69)]), Some(-27.0));
     }
 
-    #[test]
+        #[test]
+    fn hapus_massal_pulih_saat_inform_dan_kandidat_pemulihan() {
+        // Regresi 2026-12-18: hapus semua Unconfigured (belum pairing)
+        // menghapus armada, RX terbaca 4/219. Data terhapus diarsipkan
+        // dan pulih saat modem inform lagi; modem data kosong online
+        // masuk kandidat summon pemulihan.
+        let (db, path) = temp_db();
+        let profile = crate::vendor::profile_for("HG8145V5", "Huawei");
+        db.upsert_inform("Huawei", "001E10", "HG8145V5", "HWTCREC1",
+            profile.name, &["2 PERIODIC".into()], "192.168.4.100",
+            &[(profile.rx_power.into(), "27".into()),
+              (profile.pppoe_username.into(), "@MDM-REC".into()),
+              (profile.ssid_24.into(), "REC-24".into())], profile).unwrap();
+        assert_eq!(db.delete_devices(&["HWTCREC1".to_string()]), 1);
+        assert_eq!(db.list_devices("").len(), 0);
+        // Modem inform lagi (data kosong) -> kandidat pemulihan.
+        db.record_inform("HWTCREC1", "HG8145V5", &["2 PERIODIC".into()], "192.168.4.100");
+        assert!(db.recovery_candidates(30).contains(&"HWTCREC1".to_string()));
+        // Arsip dipulihkan: RX/PPPoE/SSID kembali tanpa summon.
+        assert!(db.restore_archived("HWTCREC1"));
+        let d = &db.list_devices("")[0];
+        assert_eq!(d["rx_power"], -25.69);
+        assert_eq!(d["pppoe_username"], "@MDM-REC");
+        assert_eq!(d["ssid_24"], "REC-24");
+        assert!(!db.restore_archived("HWTCREC1"), "arsip sekali pakai");
+        let _ = std::fs::remove_file(path);
+    }
+
+#[test]
     fn hapus_unconfigured_hanya_data_acs() {
         let (db, path) = temp_db();
         let profile = crate::vendor::profile_for("HG8145V5", "Huawei");

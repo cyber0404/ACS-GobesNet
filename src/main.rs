@@ -188,6 +188,27 @@ fn main() {
         println!("Refresh data modem berkala tiap {} menit (bertahap).",
                  cfg.refresh_interval_min);
     }
+    { let st = state.clone(); std::thread::spawn(move || loop {
+        // Pemulihan data kosong (mis. sesudah hapus massal): tiap
+        // menit antrekan summon modem online RX/PPPoE/SSID kosong
+        // (maks 30, bertahap) + Connection Request bergiliran, agar
+        // data kembali dalam menit, bukan menunggu refresh 6 jam.
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let cands = st.db.recovery_candidates(30);
+        for (i, serial) in cands.iter().enumerate() {
+            if st.db.ensure_auto_summon_optical(serial, st.cfg.summon_optical) {
+                let st2 = st.clone(); let serial2 = serial.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(i as u64 * 2));
+                    spawn_connection_request(&st2, &serial2);
+                });
+            }
+        }
+        if !cands.is_empty() {
+            println!("Pemulihan: {} modem data kosong diantrekan summon", cands.len());
+            let _ = std::io::stdout().flush();
+        }
+    }); }
     { let st = state.clone(); std::thread::spawn(move || {
         // Tunda prune pertama: jangan berebut CPU/DB dengan startup
         // + migrasi latar + inform modem sesudah restart.
@@ -549,6 +570,10 @@ fn handle_cwmp(state: &State, req: &Request) -> Response {
                 &inform.params,
                 profile,
             );
+            if state.db.restore_archived(&inform.serial) {
+                println!("Data arsip {} dipulihkan sesudah inform lagi", inform.serial);
+                let _ = std::io::stdout().flush();
+            }
             *req.conn_serial.lock().unwrap_or_else(|e| e.into_inner()) = Some(inform.serial.clone());
             state.ip_serial.lock().unwrap_or_else(|e| e.into_inner())
                 .insert(req.remote_addr.clone(), inform.serial.clone());
@@ -2895,11 +2920,16 @@ fn handle_api(state: &State, req: &Request) -> Response {
                 let inc = d["incomplete"].as_bool() == Some(true);
                 let bill = d["billing_customer_id"].as_str()
                     .map(|x| x.trim().is_empty()).unwrap_or(true);
+                // Pengaman armada: modem online data LENGKAP tidak
+                // pernah terhapus lewat Unconfigured walau belum
+                // pairing Billing (sebab "semua"/"billing" dulu
+                // menghapus 227 modem sekaligus, RX tinggal 4).
+                let online = d["online"].as_bool() == Some(true);
                 match reason {
                     "incomplete" => inc,
-                    "billing" => bill,
+                    "billing" => bill && !online,
                     "both" => inc && bill,
-                    _ => inc || bill,
+                    _ => inc || (bill && !online),
                 }
             })
             .filter_map(|d| d["serial"].as_str().map(|x| x.to_string()))
