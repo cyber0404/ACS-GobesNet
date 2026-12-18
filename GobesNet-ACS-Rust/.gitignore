@@ -1,0 +1,9 @@
+/target
+*.db
+*.db-wal
+*.db-shm
+custom-logo.*
+/acs_files
+.env
+*.bak*
+dist/rust-acs-linux-*

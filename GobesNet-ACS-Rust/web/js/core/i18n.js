@@ -1,0 +1,119 @@
+import { en as commonEn } from './locales/common.js';
+import { en as pagesEn } from './locales/pages.js';
+import { en as deviceEn } from './locales/device.js';
+import { en as settingsEn } from './locales/settings.js';
+import { en as actionsEn } from './locales/actions.js';
+import { en as serverEn, patterns as serverPatterns } from './locales/server.js';
+
+export const SUPPORTED_LANGUAGES = ['id', 'en'];
+export const LANGUAGE_STORAGE_KEY = 'rust_acs_lang';
+
+const EN = {
+  ...commonEn,
+  ...pagesEn,
+  ...deviceEn,
+  ...settingsEn,
+  ...actionsEn,
+  ...serverEn,
+};
+
+function readSavedLanguage() {
+  try {
+    const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    if (SUPPORTED_LANGUAGES.includes(saved)) return saved;
+  } catch (_) {}
+  return 'id';
+}
+
+let currentLanguage = readSavedLanguage();
+
+export function getLanguage() {
+  return currentLanguage;
+}
+
+function interpolate(template, vars) {
+  if (!vars) return template;
+  return String(template).replace(/\{(\w+)\}/g, (match, name) => (
+    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+  ));
+}
+
+export function t(key, vars) {
+  const source = String(key ?? '');
+  const template = currentLanguage === 'en' ? (EN[source] ?? source) : source;
+  return interpolate(template, vars);
+}
+
+export function translateServerText(text) {
+  if (!text || currentLanguage !== 'en') return text;
+  const source = String(text);
+  if (Object.prototype.hasOwnProperty.call(EN, source)) {
+    return EN[source];
+  }
+  for (const [pattern, replacement] of serverPatterns) {
+    if (pattern.test(source)) {
+      pattern.lastIndex = 0;
+      return source.replace(pattern, replacement);
+    }
+  }
+  return source;
+}
+
+export function setLanguage(language) {
+  if (!SUPPORTED_LANGUAGES.includes(language)) return;
+  currentLanguage = language;
+  try {
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+  } catch (_) {}
+  document.documentElement.lang = language;
+  applyStaticTranslations();
+  updateLanguageLabels();
+}
+
+export function toggleLanguage() {
+  return currentLanguage === 'id' ? 'en' : 'id';
+}
+
+export function applyStaticTranslations(root = document) {
+  document.documentElement.lang = currentLanguage;
+
+  root.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  root.querySelectorAll('[data-i18n-html]').forEach((el) => {
+    el.innerHTML = t(el.dataset.i18nHtml);
+  });
+  root.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    el.setAttribute('placeholder', t(el.dataset.i18nPlaceholder));
+  });
+  root.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    el.setAttribute('title', t(el.dataset.i18nTitle));
+  });
+  root.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
+    el.setAttribute('aria-label', t(el.dataset.i18nAriaLabel));
+  });
+  updateLanguageLabels(root);
+}
+
+export function updateLanguageLabels(root = document) {
+  const label = currentLanguage === 'en' ? 'EN' : 'ID';
+  root.querySelectorAll('[data-lang-label]').forEach((el) => {
+    el.textContent = label;
+  });
+}
+
+export function localeCode() {
+  return currentLanguage === 'en' ? 'en-US' : 'id-ID';
+}
+
+export function formatDateTime(value) {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString(localeCode());
+}
+
+export function initI18n() {
+  document.documentElement.lang = currentLanguage;
+  applyStaticTranslations();
+}

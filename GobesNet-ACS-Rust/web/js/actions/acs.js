@@ -1,0 +1,219 @@
+import { $, api, toast } from '../core/api.js';
+import { state } from '../core/state.js';
+import { refresh } from '../core/actions.js';
+import { t } from '../core/i18n.js';
+
+let searchTimer;
+
+const SCRIPT_TEMPLATES = {
+  vp_rx: [
+    'RXPower',
+    'let d = declare("InternetGatewayDevice.WANDevice.*.X_CMCC_EponInterfaceConfig.RXPower", {value: 1});\nreturn {writable: false, value: [d.value[0], "xsd:string"]};',
+  ],
+  vp_temp: [
+    'temp',
+    'let d = declare("InternetGatewayDevice.WANDevice.*.X_CMCC_EponInterfaceConfig.TransceiverTemperature", {value: 1});\nreturn {writable: false, value: [d.value[0], "xsd:string"]};',
+  ],
+  vp_ssid: [
+    'WlanSSID',
+    'let d = declare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", {value: 1});\nreturn {writable: true, value: [d.value[0], "xsd:string"]};',
+  ],
+  vp_pppoe: [
+    'pppoeUsername',
+    'let d = declare("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.*.WANPPPConnection.*.Username", {value: 1});\nreturn {writable: true, value: [d.value[0], "xsd:string"]};',
+  ],
+  prov_60s: [
+    'inform-60s',
+    'declare("InternetGatewayDevice.ManagementServer.PeriodicInformEnable", null, {value: true});\ndeclare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", null, {value: 60});',
+  ],
+  prov_ref: [
+    'auto-refresh',
+    'const now = Date.now();\ndeclare("InternetGatewayDevice.WANDevice.1.*", {value: now});\ndeclare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.*", {value: now});',
+  ],
+};
+
+function syncPresetVisual() {
+  const eventsInput = $('#pr_ev');
+  if (!eventsInput) return;
+
+  eventsInput.value = $('#pr_ev_sel').value;
+
+  const actionType = $('#pr_act_type').value;
+  const targetName = $('#pr_act_name').value;
+  const targetValue = $('#pr_act_val').value;
+
+  let configurations;
+  if (actionType === 'value') {
+    configurations = [{ type: 'value', name: targetName, value: targetValue }];
+  } else if (actionType === 'provision') {
+    configurations = [{ type: 'provision', name: targetName }];
+  } else {
+    configurations = [{ type: 'add_tag', tag: targetName }];
+  }
+
+  $('#pr_cfg').value = JSON.stringify(configurations);
+}
+
+function setFieldValue(selector, value) {
+  const field = $(selector);
+  if (field) field.value = value;
+}
+
+export const acsActions = {
+  'set-acs-tab': async (el) => {
+    state.acsTab = el.dataset.tab || 'vparams';
+    await refresh();
+  },
+
+  'set-acs-task-page': async (el) => {
+    const page = parseInt(el.dataset.page || '1', 10);
+    if (!Number.isFinite(page) || page < 1 || page === state.acsTaskPage) return;
+    state.acsTaskPage = page;
+    await refresh();
+  },
+
+  'set-acs-task-limit': async (el) => {
+    const limit = parseInt(el.value || '25', 10);
+    if (![25, 50, 100].includes(limit)) return;
+    state.acsTaskLimit = limit;
+    state.acsTaskPage = 1;
+    await refresh();
+  },
+
+  'apply-acs-template': (el) => {
+    const template = SCRIPT_TEMPLATES[el.dataset.template];
+    if (!template) return;
+    setFieldValue('#acs_s_id', template[0]);
+    setFieldValue('#acs_s_code', template[1]);
+    toast(t('Template diterapkan'));
+  },
+
+  'reset-acs-form': () => {
+    setFieldValue('#acs_s_id', '');
+    setFieldValue('#acs_s_code', '');
+  },
+
+  'edit-acs-script': (el) => {
+    const kind = el.dataset.kind;
+    const list = kind === 'vparams' ? state.acsVparams : state.acsProvisions;
+    const item = list.find((entry) => entry._id === el.dataset.id);
+    if (!item) return;
+
+    setFieldValue('#acs_s_id', item._id);
+    setFieldValue('#acs_s_code', item.script || '');
+  },
+
+  'save-acs-script': async (el) => {
+    const kind = el.dataset.kind;
+    const endpoint = kind === 'vparams' ? '/api/acs/virtual_parameters' : '/api/acs/provisions';
+
+    const result = await api(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({
+        _id: $('#acs_s_id').value,
+        script: $('#acs_s_code').value,
+      }),
+    });
+
+    if (result.ok) {
+      toast(t('Script tersimpan'));
+      await refresh();
+    } else {
+      toast(result.error || t('Gagal menyimpan'), 'error');
+    }
+  },
+
+  'delete-acs-item': async (el) => {
+    const kind = el.dataset.kind;
+    const id = el.dataset.id;
+    if (!confirm(t('Hapus "{id}"?', { id }))) return;
+
+    const endpoints = {
+      vparams: '/api/acs/virtual_parameters/',
+      provisions: '/api/acs/provisions/',
+      presets: '/api/acs/presets/',
+      files: '/api/acs/files/',
+    };
+    const endpoint = endpoints[kind];
+    if (!endpoint) return;
+
+    await fetch(endpoint + encodeURIComponent(id), { method: 'DELETE' });
+    toast(t('Item dihapus'));
+    await refresh();
+  },
+
+  'search-acs': (el) => {
+    state.acsSearch = el.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => refresh(), 250);
+  },
+
+  'apply-preset-template': (el) => {
+    const template = el.dataset.template;
+
+    if (template === 'inform60') {
+      setFieldValue('#pr_id', 'inform-60s');
+      setFieldValue('#pr_ev_sel', '{"2 PERIODIC":true}');
+      setFieldValue('#pr_act_type', 'value');
+      setFieldValue('#pr_act_name', 'InternetGatewayDevice.ManagementServer.PeriodicInformInterval');
+      setFieldValue('#pr_act_val', '60');
+    } else if (template === 'bootstrap') {
+      setFieldValue('#pr_id', 'bootstrap');
+      setFieldValue('#pr_ev_sel', '{"0 BOOTSTRAP":true}');
+      setFieldValue('#pr_act_type', 'provision');
+      setFieldValue('#pr_act_name', 'bootstrap');
+      setFieldValue('#pr_act_val', '');
+    } else if (template === 'tag_zte') {
+      setFieldValue('#pr_id', 'auto-tag-zte');
+      setFieldValue('#pr_ev_sel', '{"0 BOOTSTRAP":true}');
+      setFieldValue('#pr_act_type', 'add_tag');
+      setFieldValue('#pr_act_name', 'ZTE');
+      setFieldValue('#pr_act_val', '');
+    }
+
+    syncPresetVisual();
+    toast(t('Template preset diterapkan'));
+  },
+
+  'sync-preset-visual': () => {
+    syncPresetVisual();
+  },
+
+  'edit-acs-preset': (el) => {
+    const index = parseInt(el.dataset.index || '0', 10);
+    const preset = state.acsPresets[index];
+    if (!preset) return;
+
+    setFieldValue('#pr_id', preset._id);
+    setFieldValue('#pr_ch', preset.channel || '');
+    setFieldValue('#pr_w', preset.weight || 0);
+    setFieldValue('#pr_pre', preset.precondition || '');
+    setFieldValue('#pr_ev', JSON.stringify(preset.events || {}));
+    setFieldValue('#pr_cfg', JSON.stringify(preset.configurations || []));
+  },
+
+  'save-acs-preset': async () => {
+    try {
+      const result = await api('/api/acs/presets', {
+        method: 'POST',
+        body: JSON.stringify({
+          _id: $('#pr_id').value,
+          channel: $('#pr_ch').value,
+          weight: parseInt($('#pr_w').value || '0', 10),
+          precondition: $('#pr_pre').value,
+          events: JSON.parse($('#pr_ev').value || '{}'),
+          configurations: JSON.parse($('#pr_cfg').value || '[]'),
+        }),
+      });
+
+      if (result.ok) {
+        toast(t('Preset disimpan'));
+        await refresh();
+      } else {
+        toast(result.error || t('Gagal menyimpan preset'), 'error');
+      }
+    } catch (_) {
+      toast(t('Format JSON Events / Configurations tidak valid'), 'error');
+    }
+  },
+};

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220" viewBox="0 0 220 220">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#00f5b8"/>
+    </linearGradient>
+  </defs>
+  <rect width="220" height="220" rx="36" fill="#07101d"/>
+  <circle cx="110" cy="110" r="86" fill="none" stroke="url(#g)" stroke-width="4" opacity=".35"/>
+  <path d="M118 34 62 122h42l-8 64 70-100h-46l18-52z" fill="url(#g)"/>
+  <text x="110" y="194" text-anchor="middle" font-family="Arial, sans-serif" font-size="26" font-weight="700" fill="url(#g)">Rust-ACS</text>
+</svg>

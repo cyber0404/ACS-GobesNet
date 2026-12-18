@@ -1,0 +1,141 @@
+import { state } from './state.js';
+
+const FILTERS = new Set(['all', 'online', 'offline', 'crit', 'zte', 'ciot', 'huawei', 'zicg', 'nokia', 'fiberhome']);
+const SORTS = new Set(['pppoe_asc', 'serial_asc', 'online_first', 'rx_worst', 'inform_desc']);
+const LIMITS = new Set([25, 50, 100]);
+const DETAIL_TABS = new Set(['summary', 'wan', 'wlan', 'lan', 'user', 'diag', 'params', 'tasks']);
+const ACS_TABS = new Set(['vparams', 'provisions', 'presets', 'files', 'tasks']);
+const SIMPLE_PAGES = new Set(['dashboard', 'devices', 'faults', 'acs', 'settings', 'import', 'profiles']);
+
+function parsePositiveInt(raw, fallback = 1) {
+  const value = parseInt(raw || '', 10);
+  return Number.isFinite(value) && value >= 1 ? value : fallback;
+}
+
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch (_) {
+    return value;
+  }
+}
+
+export function applyStateFromLocation() {
+  const rawPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+
+  if (rawPath === '/' || rawPath === '/dashboard') {
+    state.page = 'dashboard';
+    state.deviceId = null;
+    return;
+  }
+
+  if (rawPath.startsWith('/devices/')) {
+    const idPart = rawPath.slice('/devices/'.length);
+    state.page = 'detail';
+    state.deviceId = idPart ? safeDecode(idPart) : null;
+    const tab = params.get('tab');
+    state.tab = DETAIL_TABS.has(tab) ? tab : 'summary';
+    return;
+  }
+
+  if (rawPath === '/devices') {
+    state.page = 'devices';
+    state.deviceId = null;
+    state.devSearch = params.get('q') || '';
+    const filter = params.get('filter');
+    state.devFilter = FILTERS.has(filter) ? filter : 'all';
+    const sort = params.get('sort');
+    state.devSort = SORTS.has(sort) ? sort : 'pppoe_asc';
+    state.devPage = parsePositiveInt(params.get('page'), 1);
+    const limit = parseInt(params.get('limit') || '25', 10);
+    state.devLimit = LIMITS.has(limit) ? limit : 25;
+    return;
+  }
+
+  if (rawPath === '/acs') {
+    state.page = 'acs';
+    state.deviceId = null;
+    const tab = params.get('tab');
+    state.acsTab = ACS_TABS.has(tab) ? tab : 'vparams';
+    return;
+  }
+
+  if (rawPath === '/faults') {
+    state.page = 'faults';
+    state.deviceId = null;
+    state.faultPage = parsePositiveInt(params.get('page'), 1);
+    return;
+  }
+
+  const simple = rawPath.slice(1);
+  if (SIMPLE_PAGES.has(simple)) {
+    state.page = simple;
+    state.deviceId = null;
+    if (simple === 'devices') {
+      state.devSearch = '';
+      state.devFilter = 'all';
+      state.devSort = 'pppoe_asc';
+      state.devPage = 1;
+    }
+    return;
+  }
+
+  state.page = 'dashboard';
+  state.deviceId = null;
+}
+
+export function serializeStateToUrl() {
+  const params = new URLSearchParams();
+  let path = '/dashboard';
+
+  switch (state.page) {
+    case 'devices':
+      path = '/devices';
+      if (state.devSearch.trim()) params.set('q', state.devSearch.trim());
+      if (state.devFilter !== 'all') params.set('filter', state.devFilter);
+      if (state.devSort !== 'pppoe_asc') params.set('sort', state.devSort);
+      if (state.devPage > 1) params.set('page', String(state.devPage));
+      if (state.devLimit !== 25) params.set('limit', String(state.devLimit));
+      break;
+    case 'detail':
+      path = state.deviceId ? `/devices/${encodeURIComponent(state.deviceId)}` : '/devices';
+      if (state.deviceId && state.tab !== 'summary') params.set('tab', state.tab);
+      break;
+    case 'acs':
+      path = '/acs';
+      if (state.acsTab !== 'vparams') params.set('tab', state.acsTab);
+      break;
+    case 'faults':
+      path = '/faults';
+      if (state.faultPage > 1) params.set('page', String(state.faultPage));
+      break;
+    case 'settings':
+      path = '/settings';
+      break;
+    case 'import':
+      path = '/import';
+      break;
+    case 'profiles':
+      path = '/profiles';
+      break;
+    default:
+      path = '/dashboard';
+  }
+
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+export function syncUrlFromState({ replace = false } = {}) {
+  const target = serializeStateToUrl();
+  const current = window.location.pathname + window.location.search;
+  if (target === current) return;
+
+  const targetPath = target.split('?')[0];
+  if (replace || window.location.pathname === targetPath) {
+    window.history.replaceState({}, '', target);
+  } else {
+    window.history.pushState({}, '', target);
+  }
+}

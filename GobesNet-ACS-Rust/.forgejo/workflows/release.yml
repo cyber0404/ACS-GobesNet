@@ -1,0 +1,61 @@
+name: Release (Forgejo)
+
+# Forgejo membaca .forgejo/workflows lebih dulu dan mengabaikan .github/workflows.
+# Workflow ini sengaja tidak memakai field `permissions:` karena tidak didukung Forgejo.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Label runner Forgejo native/host (tanpa Docker). Sesuaikan bila runner
+    # kamu memakai label lain, mis. `native` atau `self-hosted`.
+    runs-on: host
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | \
+              sh -s -- -y --profile minimal --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo --version
+
+      - name: Build release binary
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --release --locked
+
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64|amd64) bin_arch="x86_64" ;;
+            aarch64|arm64) bin_arch="aarch64" ;;
+            *) echo "Arsitektur tidak didukung: $arch" >&2; exit 1 ;;
+          esac
+
+          mkdir -p dist/release
+          asset="dist/release/rust-acs-linux-$bin_arch"
+          cp target/release/rust-acs "$asset"
+          chmod 0755 "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+
+      - name: Upload to Forgejo Release
+        if: startsWith(forgejo.ref, 'refs/tags/v')
+        uses: https://code.forgejo.org/actions/forgejo-release@v2.13.4
+        with:
+          direction: upload
+          url: http://127.0.0.1:3000
+          repo: cyber0404/ACS-GobesNet
+          token: ${{ forgejo.token }}
+          tag: ${{ forgejo.ref_name }}
+          release-dir: dist/release
+          override: true

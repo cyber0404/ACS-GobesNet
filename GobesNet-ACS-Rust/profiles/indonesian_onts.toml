@@ -1,0 +1,539 @@
+# ==============================================================================
+# Rust-ACS — Indonesian Market ONT / ONU Vendor Profiles
+# Extracted from production server 192.168.8.89 (39 VirtualParameters)
+# + Additional Indonesian ISP ONT models (ZTE, Huawei, Nokia, FiberHome, CIOT,
+#   ZICG, RTEG, Tenda, TP-Link, VSOL, CDATA, TR-181)
+# ==============================================================================
+
+[[profiles]]
+id = "zte"
+name = "ZTE (F460, F477/V2, F609/V9, F660, F663NV3A/V9, F670L, F673AV9)"
+match_manufacturers = ["ZTE", "ZTE Corporation", "ZXHN"]
+match_models = ["F460", "F470", "F477", "F609", "F620", "F623", "F660", "F6610", "F663", "F670", "F673", "F680", "F689"]
+match_ouis = ["F4B5AA", "D49E04", "18132D", "4413D0", "C0FD84", "94BF80", "44FB5A", "88D274", "9C6F52", "90869B", "1C2704", "309935", "30CC21", "B4DEDF", "E8A1F8", "F4E4AD", "E4CA12", "D49E09", "80B07B", "E447B3", "086083", "D49E05", "24D3F2", "48A74E", "38E1AA"]
+rx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower",
+]
+tx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
+]
+temperature_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature",
+]
+pon_mode_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.PONMode",
+]
+wlan_ssid_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+]
+wlan_password_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey",
+]
+wlan_standard_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Standard",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.X_ZTE-COM_Standard",
+]
+associated_mac_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceMACAddress",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_MACAddress",
+]
+associated_ip_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceIPAddress",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_IPAddress",
+]
+associated_name_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_AssociatedDeviceName",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceName",
+]
+associated_rssi_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_RSSI",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_RSSI",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRssi",
+]
+associated_snr_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_SNR",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_SNR",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceSNR",
+]
+associated_noise_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_Noise",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_Noise",
+]
+associated_radio_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_Radio",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_OperatingFrequencyBand",
+]
+associated_mode_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_ClientMode",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceMode",
+]
+associated_rate_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRate",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.LastDataTransmitRate",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_ClientDataRate",
+]
+associated_auth_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceAuthenticationState",
+]
+pppoe_user_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username",
+]
+pppoe_pass_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Password",
+]
+pppoe_ip_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.ExternalIPAddress",
+]
+vlan_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ZTE-COM_VLANID",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ZTE-COM_VlanID",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CT-COM_VlanID",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID",
+]
+active_devices_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
+    "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries",
+]
+uptime_paths = [
+    "InternetGatewayDevice.DeviceInfo.UpTime",
+]
+super_admin_user_paths = [
+    "InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserName",
+    "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Username",
+]
+super_admin_pass_paths = [
+    "InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserPassword",
+    "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Password",
+]
+
+[[profiles]]
+id = "huawei"
+name = "Huawei (HG8245H/H5, HG8546M, HS8145C5, HG8145V5/X6, EG8141A5, EG8145V5)"
+match_manufacturers = ["Huawei", "Huawei Technologies"]
+match_models = ["HG8245", "HG8546", "HG8145", "HG8346", "HG8247", "HS8145", "HS8545", "HS8546", "HN8145", "EG8141", "EG8145", "EG8041", "K562"]
+match_ouis = ["00259E", "4846FB", "00E0FC", "286ED4", "54A51B", "04F938", "346BD3", "88E3AB", "F4E3FB", "AC853D", "70723C", "D46AA8", "E0247F", "4C5499", "00464B"]
+rx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.RXPower",
+]
+tx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
+]
+temperature_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
+]
+pon_mode_paths = [
+    "InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode",
+    "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+]
+wlan_ssid_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+]
+wlan_password_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.PreSharedKey",
+]
+wlan_standard_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Standard",
+]
+associated_mac_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceMACAddress",
+]
+associated_ip_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceIPAddress",
+]
+associated_name_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_HW_AssociatedDevicedescriptions",
+]
+associated_rssi_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRssi",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_HW_AssociatedDeviceRssi",
+]
+associated_snr_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceSNR",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_HW_AssociatedDeviceSNR",
+]
+associated_noise_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.Noise",
+]
+associated_radio_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRadio",
+]
+associated_mode_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_HW_AssociatedDeviceMode",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_HW_WLAN_ClientMode",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceStandard",
+]
+associated_rate_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRate",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.LastDataTransmitRate",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_HW_AssociatedDeviceRate",
+]
+associated_auth_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceAuthenticationState",
+]
+pppoe_user_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username",
+]
+pppoe_pass_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Password",
+]
+pppoe_ip_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.ExternalIPAddress",
+]
+vlan_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.X_HW_VLAN",
+]
+active_devices_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
+    "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries",
+]
+uptime_paths = [
+    "InternetGatewayDevice.DeviceInfo.UpTime",
+]
+super_admin_user_paths = [
+    "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.UserName",
+    "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.UserName",
+]
+super_admin_pass_paths = [
+    "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.Password",
+    "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.Password",
+]
+
+[[profiles]]
+id = "fiberhome"
+name = "FiberHome (AN5506, HG6243C, HG6145D2/F, HG6821T, SR1041F)"
+match_manufacturers = ["FiberHome", "FH", "Wuhan FiberHome"]
+match_models = ["AN5506", "HG6243", "HG6143", "HG6145", "HG6245", "HG6821", "SR1041"]
+match_ouis = ["001D0F", "0475F5", "7054F5", "C85A9F", "E067B3"]
+rx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
+]
+tx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.TXPower",
+]
+temperature_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.TransceiverTemperature",
+]
+pon_mode_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+]
+wlan_ssid_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+]
+wlan_password_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
+]
+pppoe_user_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username",
+]
+pppoe_pass_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+]
+pppoe_ip_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
+]
+vlan_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_FH_VLAN",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID",
+]
+active_devices_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
+    "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries",
+]
+uptime_paths = [
+    "InternetGatewayDevice.DeviceInfo.UpTime",
+]
+super_admin_user_paths = [
+    "InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebSuperUsername",
+    "InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebUsername",
+]
+super_admin_pass_paths = [
+    "InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebSuperPassword",
+    "InternetGatewayDevice.DeviceInfo.X_FH_Account.X_FH_WebUserInfo.WebPassword",
+]
+
+[[profiles]]
+id = "nokia"
+name = "Nokia / Alcatel-Lucent (G-140W-F, G-240W-F, G-2425G-A, G-2426G-A)"
+match_manufacturers = ["Nokia", "ALCL", "Alcatel-Lucent", "ALU"]
+match_models = ["G-240W", "G-2425", "G-2426", "G-140W", "G-1425", "G-240G"]
+match_ouis = ["001915", "306893", "7062B8", "A47AA4", "D0768F"]
+rx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_ALU-COM_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_NOKIA_GponInterfaceConfig.RXPower",
+    "Device.Optical.Interface.1.X_ALU-COM_RxPower",
+]
+tx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_NOKIA_GponInterfaceConfig.TXPower",
+]
+temperature_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_NOKIA_GponInterfaceConfig.TransceiverTemperature",
+]
+pon_mode_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+]
+wlan_ssid_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+    "Device.WiFi.SSID.1.SSID",
+]
+wlan_password_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
+    "Device.WiFi.AccessPoint.1.Security.KeyPassphrase",
+]
+pppoe_user_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
+    "Device.PPP.Interface.1.Username",
+]
+pppoe_pass_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+    "Device.PPP.Interface.1.Password",
+]
+pppoe_ip_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
+    "Device.IP.Interface.1.IPv4Address.1.IPAddress",
+]
+vlan_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ALU_COM_VlanID",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID",
+]
+active_devices_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
+    "Device.WiFi.AccessPoint.1.AssociatedDeviceNumberOfEntries",
+]
+uptime_paths = [
+    "InternetGatewayDevice.DeviceInfo.UpTime",
+    "Device.DeviceInfo.UpTime",
+]
+super_admin_user_paths = [
+    "InternetGatewayDevice.User.1.Username",
+]
+super_admin_pass_paths = [
+    "InternetGatewayDevice.User.1.Password",
+]
+
+[[profiles]]
+id = "ciot_xpon"
+name = "CIOT / ZICG / RTEG / CMCC / VSOL / CDATA XPON (GM220-S, GM630, F609V9, F650, FF663008, M63X)"
+match_manufacturers = ["CIOT", "ZICG", "RTEG", "CMCC", "VSOL", "CDATA", "Raisecom", "BDCOM"]
+match_models = ["GM220", "GM630", "F609V9", "F650", "FF663", "M63X", "V280", "FD5", "ONT", "XPON"]
+match_ouis = ["1C25E1", "442295", "14ADCA", "D47EE4", "FCF29F", "A09B12", "2C3341", "44E6B0", "C0D0FF", "94FF61", "B4E46B", "68D482", "84C9C6", "082E27"]
+rx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower",
+]
+tx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
+]
+temperature_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
+]
+pon_mode_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+]
+wlan_ssid_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+]
+wlan_password_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
+]
+pppoe_user_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1.Username",
+]
+pppoe_pass_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+]
+pppoe_ip_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
+]
+vlan_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CT-COM_VlanID",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID",
+]
+active_devices_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
+    "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries",
+]
+uptime_paths = [
+    "InternetGatewayDevice.DeviceInfo.UpTime",
+]
+super_admin_user_paths = [
+    "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Username",
+    "InternetGatewayDevice.DeviceInfo.X_CT-COM_TeleComAccount.Username",
+    "InternetGatewayDevice.X_CU_Function.Web.UserName",
+]
+super_admin_pass_paths = [
+    "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Password",
+    "InternetGatewayDevice.DeviceInfo.X_CT-COM_TeleComAccount.Password",
+    "InternetGatewayDevice.X_CU_Function.Web.UserPassword",
+]
+
+[[profiles]]
+id = "generic"
+name = "Generic TR-098 / TR-181 (TP-Link, Tenda, Netlink, Hioso, Lainnya)"
+match_manufacturers = []
+match_models = []
+match_ouis = []
+rx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower",
+]
+tx_power_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TXPower",
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower",
+]
+temperature_paths = [
+    "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TransceiverTemperature",
+    "InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TransceiverTemperature",
+]
+pon_mode_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType",
+    "InternetGatewayDevice.DeviceInfo.X_HW_UpPortMode",
+]
+wlan_ssid_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
+    "Device.WiFi.SSID.1.SSID",
+]
+wlan_password_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase",
+    "Device.WiFi.AccessPoint.1.Security.KeyPassphrase",
+]
+wlan_standard_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Standard",
+]
+associated_mac_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceMACAddress",
+]
+associated_ip_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceIPAddress",
+]
+associated_name_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceName",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_AssociatedDeviceName",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_HW_AssociatedDevicedescriptions",
+]
+associated_rssi_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRssi",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_RSSI",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_RSSI",
+]
+associated_snr_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceSNR",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_SNR",
+]
+associated_noise_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.Noise",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_Noise",
+]
+associated_radio_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRadio",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.X_ZTE-COM_WLAN_Radio",
+]
+associated_mode_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceMode",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceStandard",
+]
+associated_rate_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceRate",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.LastDataTransmitRate",
+]
+associated_auth_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.AssociatedDevice.1.AssociatedDeviceAuthenticationState",
+]
+pppoe_user_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username",
+    "Device.PPP.Interface.1.Username",
+]
+pppoe_pass_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+    "Device.PPP.Interface.1.Password",
+]
+pppoe_ip_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress",
+    "Device.IP.Interface.1.IPv4Address.1.IPAddress",
+]
+vlan_paths = [
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_HW_VLAN",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ZTE-COM_VLANID",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ZTE-COM_VlanID",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_CMCC_VLANIDMark",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.VLANID",
+]
+active_devices_paths = [
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations",
+    "InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries",
+    "Device.WiFi.AccessPoint.1.AssociatedDeviceNumberOfEntries",
+]
+uptime_paths = [
+    "InternetGatewayDevice.DeviceInfo.UpTime",
+    "Device.DeviceInfo.UpTime",
+]
+super_admin_user_paths = [
+    "InternetGatewayDevice.X_TDTC_UserInterface.X_TDTC_WebUserInfo.AdminName",
+    "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.UserName",
+    "InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserName",
+    "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Username",
+]
+super_admin_pass_paths = [
+    "InternetGatewayDevice.X_TDTC_UserInterface.X_TDTC_WebUserInfo.AdminPassword",
+    "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.Password",
+    "InternetGatewayDevice.UserInterface.X_ZTE-COM_WebUserInfo.UserPassword",
+    "InternetGatewayDevice.DeviceInfo.X_CMCC_TeleComAccount.Password",
+]

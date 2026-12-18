@@ -1,0 +1,136 @@
+import { api } from '../core/api.js';
+import { icon } from '../core/icons.js';
+import { t } from '../core/i18n.js';
+import { renderPagination } from '../core/pagination.js';
+import { state } from '../core/state.js';
+import { esc } from '../core/utils.js';
+
+function decodeXmlEntities(value) {
+  return String(value || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function tagContent(xml, tag) {
+  const match = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i').exec(xml || '');
+  if (!match) return '';
+  return decodeXmlEntities(match[1].replace(/<[^>]+>/g, '')).trim();
+}
+
+function parseFaultDetail(detail) {
+  const xml = String(detail || '');
+  const entries = [];
+  const blockRe = /<SetParameterValuesFault\b[^>]*>([\s\S]*?)<\/SetParameterValuesFault>/gi;
+  let match;
+  while ((match = blockRe.exec(xml))) {
+    const block = match[1];
+    const name = tagContent(block, 'ParameterName');
+    const code = tagContent(block, 'FaultCode');
+    const message = tagContent(block, 'FaultString');
+    if (name || code || message) entries.push({ name, code, message });
+  }
+  return entries;
+}
+
+function renderFaultParams(entries) {
+  if (!entries.length) return '';
+  const seen = new Set();
+  const rows = [];
+  for (const entry of entries) {
+    const name = (entry.name || '').trim();
+    const key = `${name}|${entry.code}|${entry.message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = name || t('ParameterName kosong (perangkat tidak menyebutkan nama parameter)');
+    rows.push(`
+      <div class="fault-param">
+        <code>${esc(label)}</code>
+        ${entry.code ? `<span class="tag tag-off">${esc(entry.code)}</span>` : ''}
+        ${entry.message ? `<span class="muted fs-115">${esc(entry.message)}</span>` : ''}
+      </div>`);
+  }
+  return `<div class="fault-param-list">${rows.join('')}</div>`;
+}
+
+function renderFaultDetail(detail, hasParams) {
+  const raw = String(detail || '').trim();
+  if (!raw) return '';
+  const pretty = raw.includes('<')
+    ? raw.replace(/\r\n/g, '\n').replace(/>\s*</g, '>\n<')
+    : raw;
+  const summary = hasParams ? t('Lihat detail fault XML') : t('Lihat detail');
+  return `<details class="fault-detail"><summary>${summary}</summary><pre>${esc(pretty)}</pre></details>`;
+}
+
+export async function renderFaults(view) {
+  const pageData = await api(`/api/faults?page=${state.faultPage}&limit=${state.faultLimit}`);
+  const list = pageData.items || [];
+  const total = pageData.total || 0;
+  state.faultPage = pageData.page || 1;
+
+  const rows = list.map((fault) => {
+    const entries = parseFaultDetail(fault.detail);
+    return `
+    <tr>
+      <td class="mono">${esc(fault.created_at)}</td>
+      <td class="mono wrap-anywhere">${esc(fault.device_id)}</td>
+      <td><span class="tag tag-off">${esc(fault.code)}</span></td>
+      <td class="wrap">
+        <div class="fault-message">
+          <div>${esc(fault.message)}</div>
+          ${renderFaultParams(entries)}
+          ${renderFaultDetail(fault.detail, entries.length > 0)}
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+
+  const pagination = renderPagination({
+    page: state.faultPage,
+    totalPages: pageData.total_pages || 0,
+    total,
+    limit: state.faultLimit,
+    action: 'set-fault-page',
+    limitChange: 'set-fault-limit',
+  });
+
+  view.innerHTML = `
+    <div class="page faults-page">
+      <header class="page-header">
+        <div class="page-header-copy">
+          <h1>${t('Riwayat fault')}</h1>
+          <p>${t('Catatan kegagalan CWMP yang diterima dari perangkat terdaftar, termasuk parameter yang ditolak perangkat.')}</p>
+        </div>
+        <div class="page-header-actions">
+          <span class="page-count">${t('{count} catatan', { count: total })}</span>
+          ${total > 0
+            ? `<button type="button" class="btn btn-danger btn-sm" data-action="clear-faults">
+                ${icon('trash', 'icon-sm')} ${t('Bersihkan riwayat')}
+              </button>`
+            : ''}
+        </div>
+      </header>
+
+      <section class="panel panel-flush">
+        ${total === 0
+          ? `<p class="empty-state good">${t('Tidak ada fault tercatat.')}</p>`
+          : `<div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>${t('Waktu')}</th>
+                    <th>${t('Device')}</th>
+                    <th>${t('Code')}</th>
+                    <th>${t('Message / parameter')}</th>
+                  </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+            ${pagination}`}
+      </section>
+    </div>`;
+}

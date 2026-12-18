@@ -1,0 +1,87 @@
+import { $ } from './api.js';
+import { refresh } from './actions.js';
+import { AUTO_POLL_OPTIONS, state } from './state.js';
+import { t } from './i18n.js';
+
+let autoPollTimer = null;
+
+export function formatPollInterval(ms) {
+  return ms >= 60000
+    ? t('{n} mnt', { n: Math.round(ms / 60000) })
+    : t('{n} dtk', { n: Math.round(ms / 1000) });
+}
+
+function persistAutoPoll() {
+  try {
+    localStorage.setItem('rust_acs_auto_poll_on', String(state.autoPollOn));
+    localStorage.setItem('rust_acs_auto_poll_ms', String(state.autoPollMs));
+  } catch (_) {}
+}
+
+export function updateAutoPollUi() {
+  const button = $('#autoPollBtn');
+  const label = $('#autoPollLabel');
+  const select = $('#dashRefreshSelect');
+  const intervalLabel = formatPollInterval(state.autoPollMs);
+
+  if (button) {
+    button.title = state.autoPollOn
+      ? t('Jeda muat ulang otomatis ({interval})', { interval: intervalLabel })
+      : t('Aktifkan muat ulang otomatis ({interval})', { interval: intervalLabel });
+  }
+
+  if (select) {
+    select.value = String(state.autoPollOn ? state.autoPollMs : 0);
+  }
+
+  if (!button || !label) return;
+
+  const selectedCount = state.selectedDeviceIds.size;
+  const heldBySelection = state.page === 'devices' && selectedCount > 0;
+  const paused = !state.autoPollOn || heldBySelection;
+
+  button.classList.toggle('paused', paused);
+
+  if (!state.autoPollOn) {
+    label.textContent = t('Manual');
+  } else if (heldBySelection) {
+    label.textContent = t('Dijeda ({count} dipilih)', { count: selectedCount });
+  } else {
+    label.textContent = t('Auto {interval}', { interval: intervalLabel });
+  }
+}
+
+export function startAutoPoll() {
+  if (autoPollTimer) clearTimeout(autoPollTimer);
+
+  const tick = async () => {
+    autoPollTimer = setTimeout(tick, state.autoPollMs);
+    if (!state.autoPollOn) return;
+    if (state.page === 'devices' && state.selectedDeviceIds.size > 0) return;
+    if (state.page === 'dashboard' || state.page === 'devices') await refresh();
+  };
+
+  autoPollTimer = setTimeout(tick, state.autoPollMs);
+}
+
+export function setAutoPollEnabled(enabled) {
+  state.autoPollOn = enabled;
+  persistAutoPoll();
+  startAutoPoll();
+  updateAutoPollUi();
+}
+
+export function setAutoPollInterval(ms) {
+  if (!AUTO_POLL_OPTIONS.some((option) => option.ms === ms)) return;
+
+  if (ms === 0) {
+    setAutoPollEnabled(false);
+    return;
+  }
+
+  state.autoPollMs = ms;
+  state.autoPollOn = true;
+  persistAutoPoll();
+  startAutoPoll();
+  updateAutoPollUi();
+}
