@@ -1,14 +1,14 @@
-import { api } from '../../core/api.js?v=0.1.14';
-import { icon } from '../../core/icons.js?v=0.1.14';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.1.14';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.1.14';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.1.14';
-import { renderBrandingSection } from './sections/branding.js?v=0.1.14';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.1.14';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.1.14';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.1.14';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.1.14';
-import { esc } from '../../core/utils.js?v=0.1.14';
+import { api } from '../../core/api.js?v=0.1.15';
+import { icon } from '../../core/icons.js?v=0.1.15';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.1.15';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.1.15';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.1.15';
+import { renderBrandingSection } from './sections/branding.js?v=0.1.15';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.1.15';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.1.15';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.1.15';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.1.15';
+import { esc } from '../../core/utils.js?v=0.1.15';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Operasional'), t('Refresh, interval & redaman')],
@@ -100,12 +100,11 @@ export async function renderSettings(view) {
             ${renderBulkAccountSection(settings, profiles)}
           `)}
           ${renderTabPanel('vendor', activeTab, renderVendorProfilesSection(profiles))}
-          ${renderTabPanel('data', activeTab, `            <section class="panel settings-section">
+          ${renderTabPanel('data', activeTab, `            <section class="panel settings-span-12 settings-data-audit">
               <h2>Data & Audit</h2>
               <p>Backup database SQLite dan riwayat aksi admin terakhir. Backup berisi data perangkat, simpan di tempat aman.</p>
-              <p><a class="btn btn-ghost btn-sm" href="/api/backup.db" download>Download backup DB</a>
-              <a class="btn btn-ghost btn-sm" href="/api/devices/export.csv" download>Export semua perangkat CSV</a></p>
-              ${(audit.items || []).length ? `<div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Aksi</th><th>Target</th><th>Detail</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(formatDateTime(a.created_at))}</td><td>${esc(a.action)}</td><td class="mono">${esc(a.target || '-')}</td><td>${esc(a.detail || '-')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Belum ada audit log.</p>'}
+              <div class="settings-data-actions"><a class="btn btn-ghost btn-sm" href="/api/backup.db" download>Download backup DB</a><a class="btn btn-ghost btn-sm" href="/api/devices/export.csv" download>Export semua perangkat CSV</a></div>
+              ${(audit.items || []).length ? `<div class="table-wrap settings-audit-table"><table><thead><tr><th>Waktu</th><th>Aksi</th><th>Target</th><th>Detail</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(formatDateTime(a.created_at))}</td><td>${esc(a.action)}</td><td class="mono">${esc(a.target || '-')}</td><td>${esc(a.detail || '-')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Belum ada audit log.</p>'}
             </section>
           `)}
         </div>

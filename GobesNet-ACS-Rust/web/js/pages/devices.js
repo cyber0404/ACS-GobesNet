@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.1.14';
-import { icon } from '../core/icons.js?v=0.1.14';
-import { t } from '../core/i18n.js?v=0.1.14';
-import { renderPagination } from '../core/pagination.js?v=0.1.14';
-import { state } from '../core/state.js?v=0.1.14';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.1.14';
+import { api } from '../core/api.js?v=0.1.15';
+import { icon } from '../core/icons.js?v=0.1.15';
+import { t } from '../core/i18n.js?v=0.1.15';
+import { renderPagination } from '../core/pagination.js?v=0.1.15';
+import { state } from '../core/state.js?v=0.1.15';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.1.15';
 
 const FILTERS = [
   ['all', t('Semua')],

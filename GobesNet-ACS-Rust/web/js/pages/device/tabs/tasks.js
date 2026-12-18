@@ -1,5 +1,5 @@
-import { esc } from '../../../core/utils.js?v=0.1.14';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.14';
+import { esc } from '../../../core/utils.js?v=0.1.15';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.15';
 
 export function renderTasksTab({ tasks }) {
   return `

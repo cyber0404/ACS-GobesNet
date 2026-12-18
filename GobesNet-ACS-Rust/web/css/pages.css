@@ -876,6 +876,18 @@
 .settings-span-6 { grid-column: span 6; }
 .settings-span-7 { grid-column: span 7; }
 .settings-span-12 { grid-column: span 12; }
+/* Panel tanpa kelas span tidak boleh menyempit jadi 1 kolom grid */
+.settings-layout > .panel:not([class*="settings-span-"]) { grid-column: span 12; }
+.settings-layout > .panel { min-width: 0; }
+.settings-data-audit { min-width: 0; overflow: hidden; }
+.settings-data-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.settings-data-actions .btn { white-space: normal; text-align: center; }
+.settings-audit-table { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.settings-audit-table table { min-width: 720px; }
+@media (max-width: 640px) {
+  .settings-data-actions .btn { flex: 1 1 100%; }
+  .settings-audit-table table { min-width: 640px; }
+}
 
 .vendor-profile-item {
   display: flex;

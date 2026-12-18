@@ -1,12 +1,12 @@
-import { esc } from '../../../core/utils.js?v=0.1.14';
-import { icon } from '../../../core/icons.js?v=0.1.14';
-import { t } from '../../../core/i18n.js?v=0.1.14';
+import { esc } from '../../../core/utils.js?v=0.1.15';
+import { icon } from '../../../core/icons.js?v=0.1.15';
+import { t } from '../../../core/i18n.js?v=0.1.15';
 import {
   collectPortMappings,
   collectWanSlots,
   isPortMappingEnabled,
   pickLeaf,
-} from '../derive.js?v=0.1.14';
+} from '../derive.js?v=0.1.15';
 
 const WAN_SLOTS = [1, 2, 3, 4];
 const WLAN_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];

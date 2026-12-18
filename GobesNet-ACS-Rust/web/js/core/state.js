@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.1.14';
+import { t } from './i18n.js?v=0.1.15';
 
 function readLocalStorage(key, fallback) {
   try {
