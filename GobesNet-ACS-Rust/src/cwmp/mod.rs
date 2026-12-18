@@ -40,6 +40,7 @@ pub struct CwmpSession {
     pub active_task_payload: Option<serde_json::Value>,
     pub data_model: String,
     pub vendor_profile: String,
+    pub last_seen: i64,
 }
 
 fn unsupported_key(device_id: &str) -> String {
@@ -485,6 +486,16 @@ pub async fn cwmp_handler(
 
     let msg = xml::parse_cwmp_xml(&body);
     let existing_sid = extract_sid(&headers);
+    if let Some(sid) = &existing_sid {
+        if let Ok(mut sessions) = state.sessions.lock() {
+            if let Some(sess) = sessions.get_mut(sid) {
+                sess.last_seen = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+            }
+        }
+    }
 
     match msg {
         xml::CwmpMessage::Inform(inf) => {
@@ -939,6 +950,7 @@ pub async fn cwmp_handler(
                     active_task_payload: None,
                     data_model,
                     vendor_profile: tel.vendor_profile,
+                    last_seen: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),
                 },
             );
 
@@ -965,12 +977,15 @@ pub async fn cwmp_handler(
                         );
                     }
                     if let Ok(Some(mut dev)) = state.db.get_device(&sess.device_id) {
-                        let prune_prefixes: Vec<String> = sess
+                        let prune_prefixes: Vec<String> = if params.is_empty() {
+                            Vec::new() // empty/partial reply must not erase cached SSID/PPPoE/hosts
+                        } else { sess
                             .active_task_paths
                             .iter()
                             .map(|p| p.trim().to_string())
                             .filter(|p| !p.is_empty() && p.ends_with('.'))
-                            .collect();
+                            .collect()
+                        };
                         let mut merged = state
                             .db
                             .get_device_params_map(&sess.device_id)

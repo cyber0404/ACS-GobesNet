@@ -46,12 +46,12 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
           <small class="muted"> ${esc(shortBand(wlan.band))}</small>
           ${wlan.synthetic ? `<span class="tag tag-warn">${t('Belum terbaca')}</span>` : `<span class="tag ${wlan.enabled ? 'tag-on' : 'tag-warn'}">${wlan.enabled ? t('Aktif') : t('Nonaktif')}</span>`}
         </td>
-        <td>${editCell(wlan.base + '.Enable', wlan.leaves.Enable)}</td>
-        <td>${editCell(wlan.base + '.SSID', wlan.leaves.SSID)}</td>
-        <td>${editCell(wlan.base + '.' + passLeaf, passValue)}</td>
-        <td>${editCell(wlan.base + '.BeaconType', wlan.leaves.BeaconType)}</td>
-        <td>${editCell(wlan.base + '.Channel', wlan.leaves.Channel)}</td>
-        <td>${editCell(wlan.base + '.TransmitPower', wlan.leaves.TransmitPower)}</td>
+        <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Enable', wlan.leaves.Enable)}</td>
+        <td>${wlan.synthetic ? esc(wlan.ssid || '-') : editCell(wlan.base + '.SSID', wlan.leaves.SSID)}</td>
+        <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.' + passLeaf, passValue ? '••••••' : '')}</td>
+        <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.BeaconType', wlan.leaves.BeaconType)}</td>
+        <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Channel', wlan.leaves.Channel)}</td>
+        <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.TransmitPower', wlan.leaves.TransmitPower)}</td>
         <td class="mono">${esc(
           wlan.leaves.TotalAssociations
           || wlan.leaves.AssociatedDeviceNumberOfEntries
@@ -85,12 +85,10 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
       </tr>`;
   }).join('');
 
-  const maxWlanSlot = Math.max(8, ...wlans.map((wlan) => wlan.idx));
-  const wlanOptions = Array.from({ length: maxWlanSlot }, (_, i) => i + 1).map((n) => {
-    const band = wlanMap[n]?.band || (n >= 5 ? '5GHz' : '2.4GHz');
-    return `
-    <option value="${n}" ${n === 2 ? 'selected' : ''}>WLAN ${n} (${band})</option>`;
-  }).join('');
+  const realWlans = wlans.filter((wlan) => !wlan.synthetic);
+  const defaultSlot = (realWlans.find((wlan) => !wlan.enabled) || realWlans[0])?.idx;
+  const wlanOptions = realWlans.map((wlan) => `
+    <option value="${wlan.idx}" ${wlan.idx === defaultSlot ? 'selected' : ''} data-current-ssid="${esc(wlan.ssid || '')}" data-enabled="${wlan.enabled ? '1' : '0'}">WLAN ${wlan.idx} (${esc(shortBand(wlan.band))}) · ${esc(wlan.ssid || '-')} · ${wlan.enabled ? t('Aktif') : t('Nonaktif')}</option>`).join('');
 
   return `
     <div class="row-between gap-bottom">
@@ -143,7 +141,7 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
         </div>
         <div class="field">
           <label for="qw_pass">${t('Password (kosongkan jika open)')}</label>
-          <input id="qw_pass" class="mono" placeholder="${t('Minimal 8 karakter')}">
+          <input id="qw_pass" type="password" autocomplete="new-password" class="mono" placeholder="${t('Minimal 8 karakter')}">
         </div>
       </div>
       <div class="row-wrap">

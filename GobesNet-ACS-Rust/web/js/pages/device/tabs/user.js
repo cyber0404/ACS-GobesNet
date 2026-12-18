@@ -63,7 +63,7 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
   });
 
   state.detectedUserPaths = detected.map((item) => item[1]);
-  const rows = detected.length > 0 ? detected : KNOWN_USERS.slice(0, 6);
+  const rows = detected;
   const hasWanUser = detected.some(([, path]) => path.toLowerCase().includes('wanuser'));
 
   return `
@@ -91,7 +91,7 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
         </div>
         <div class="field">
           <label for="u_pass">${t('Password baru')}</label>
-          <input id="u_pass" class="mono" placeholder="${t('Masukkan password login ONT baru')}">
+          <input id="u_pass" type="password" autocomplete="new-password" class="mono" placeholder="${t('Masukkan password login ONT baru')}">
         </div>
       </div>
       <button
@@ -99,7 +99,7 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
         class="btn btn-sm"
         data-action="submit-quick-user"
         data-id="${esc(device.id)}"
-        data-vendor="${esc(device.vendor_profile)}">
+        data-vendor="${esc(device.vendor_profile)}" ${detected.length === 0 ? 'disabled' : ''}>
         ${icon('save', 'icon-sm')} ${t('Terapkan ke ONT & Summon')}
       </button>
     </div>
@@ -115,10 +115,10 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
           </tr>
         </thead>
         <tbody>
-          ${rows.map(([label, path]) => `
+          ${rows.length === 0 ? `<tr><td colspan="3" class="empty-state">${t('Parameter akun belum terbaca. Refresh perangkat dulu; form dinonaktifkan agar tidak mengirim ke path tebakan.')}</td></tr>` : rows.map(([label, path]) => `
             <tr>
               <td><strong>${esc(label)}</strong></td>
-              <td>${editCell(path, pmap[path])}</td>
+              <td>${editCell(path, /pass/i.test(path) && pmap[path] ? '••••••' : pmap[path])}</td>
               <td class="mono muted fs-11">${esc(path)}</td>
             </tr>`).join('')}
         </tbody>

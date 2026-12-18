@@ -935,13 +935,13 @@ impl Db {
         let conn = self.conn();
         // Dedupe identical read tasks already queued/running for this device.
         // Auto-refresh on every Inform previously created paired duplicates.
-        if task_type == "get_params" {
+        if matches!(task_type, "get_params" | "set_params" | "reboot") {
             let existing: Option<String> = conn
                 .query_row(
-                    "SELECT id FROM tasks WHERE device_id = ?1 AND task_type = 'get_params' \
+                    "SELECT id FROM tasks WHERE device_id = ?1 AND task_type = ?3 \
                      AND payload = ?2 AND status IN ('pending','running') \
                      ORDER BY created_at ASC LIMIT 1",
-                    params![device_id, payload.to_string()],
+                    params![device_id, payload.to_string(), task_type],
                     |r| r.get(0),
                 )
                 .ok();
@@ -961,31 +961,41 @@ impl Db {
 
     pub fn pop_next_pending_task(&self, device_id: &str) -> Result<Option<TaskRecord>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, device_id, task_type, payload, status, result, created_at
-             FROM tasks WHERE device_id = ?1 AND status = 'pending'
-             ORDER BY created_at ASC LIMIT 1",
-        )?;
-        let task = stmt
-            .query_row(params![device_id], |r| {
-                Ok(TaskRecord {
-                    id: r.get(0)?,
-                    device_id: r.get(1)?,
-                    task_type: r.get(2)?,
-                    payload: r.get(3)?,
-                    status: r.get(4)?,
-                    result: r.get(5)?,
-                    created_at: r.get(6)?,
-                })
-            })
+        // Atomic claim: concurrent Inform sessions cannot take the same task.
+        let task = conn
+            .query_row(
+                "UPDATE tasks SET status = 'running', updated_at = ?2 \
+                 WHERE id = (SELECT id FROM tasks WHERE device_id = ?1 AND status = 'pending' \
+                             ORDER BY created_at ASC LIMIT 1) AND status = 'pending' \
+                 RETURNING id, device_id, task_type, payload, status, result, created_at",
+                params![device_id, now_rfc3339()],
+                |r| {
+                    Ok(TaskRecord {
+                        id: r.get(0)?,
+                        device_id: r.get(1)?,
+                        task_type: r.get(2)?,
+                        payload: r.get(3)?,
+                        status: r.get(4)?,
+                        result: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                },
+            )
             .ok();
-        if let Some(ref t) = task {
-            conn.execute(
-                "UPDATE tasks SET status = 'running', updated_at = ?1 WHERE id = ?2",
-                params![now_rfc3339(), t.id],
-            )?;
-        }
         Ok(task)
+    }
+
+    pub fn reset_stale_running_tasks(&self, max_age_secs: i64) -> Result<usize> {
+        let conn = self.conn();
+        let cutoff = (OffsetDateTime::now_utc() - time::Duration::seconds(max_age_secs))
+            .format(&Rfc3339)
+            .unwrap_or_default();
+        let changed = conn.execute(
+            "UPDATE tasks SET status = 'pending', updated_at = ?1 \
+             WHERE status = 'running' AND updated_at < ?2",
+            params![now_rfc3339(), cutoff],
+        )?;
+        Ok(changed)
     }
 
     pub fn finish_task(&self, task_id: &str, status: &str, result: &str) -> Result<()> {

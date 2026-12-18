@@ -100,8 +100,13 @@ export const deviceDetailActions = {
     const id = el.dataset.id;
     const path = el.dataset.path;
     const currentValue = el.dataset.value || '';
-    const newValue = prompt(t('Edit parameter:\n{path}', { path }), currentValue);
-    if (newValue === null) return;
+    const sensitive = /pass(word|phrase)?/i.test(path);
+    const newValue = prompt(
+      sensitive ? t('Masukkan nilai baru (kosong = batal):\n{path}', { path }) : t('Edit parameter:\n{path}', { path }),
+      sensitive ? '' : currentValue,
+    );
+    if (newValue === null || newValue === currentValue) return;
+    if (sensitive && (!newValue || /^•+$/.test(newValue))) return;
 
     const result = await api(`/api/devices/${encodeURIComponent(id)}/params`, {
       method: 'POST',
@@ -380,15 +385,24 @@ export const deviceDetailActions = {
     const enable = $('#qw_en')?.value || 'true';
     const ssid = ($('#qw_ssid')?.value || '').trim();
     const security = $('#qw_sec')?.value || 'None';
-    const password = ($('#qw_pass')?.value || '').trim();
+    const password = $('#qw_pass')?.value || '';
+    const slotOption = $('#qw_slot')?.selectedOptions?.[0];
+    if (!slotOption) { toast(t('Slot WLAN belum terbaca; refresh perangkat dulu'), 'error'); return; }
+    if (!ssid || new TextEncoder().encode(ssid).length > 32) { toast(t('SSID wajib 1-32 byte'), 'error'); return; }
+    if (security !== 'None' && security !== 'Basic' && (password.length < 8 || password.length > 63)) {
+      toast(t('Password WPA wajib 8-63 karakter'), 'error'); return;
+    }
+    if (slotOption.dataset.enabled === '1' && !confirm(t('WLAN {slot} sekarang SSID "{current}" dan Aktif. Ganti menjadi "{next}"?', {
+      slot, current: slotOption.dataset.currentSsid || '-', next: ssid,
+    }))) return;
     const base = `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${slot}`;
 
     const updates = [
       { name: `${base}.Enable`, value: enable, param_type: 'xsd:boolean' },
       { name: `${base}.BeaconType`, value: security, param_type: 'xsd:string' },
     ];
-    if (ssid) updates.push({ name: `${base}.SSID`, value: ssid, param_type: 'xsd:string' });
-    if (security !== 'None' && security !== 'Basic' && password) {
+    updates.push({ name: `${base}.SSID`, value: ssid, param_type: 'xsd:string' });
+    if (security !== 'None' && security !== 'Basic') {
       updates.push({ name: `${base}.PreSharedKey.1.KeyPassphrase`, value: password, param_type: 'xsd:string' });
     }
 
@@ -412,7 +426,7 @@ export const deviceDetailActions = {
     const vendor = el.dataset.vendor;
     const role = $('#u_role').value;
     const username = ($('#u_name').value || '').trim();
-    const password = ($('#u_pass').value || '').trim();
+    const password = $('#u_pass').value || '';
 
     if (!username && !password) {
       toast(t('Isi username atau password baru terlebih dahulu'));
@@ -420,7 +434,7 @@ export const deviceDetailActions = {
     }
 
     const detected = state.detectedUserPaths || [];
-    const pickPath = (candidates) => candidates.find((candidate) => detected.includes(candidate)) || candidates[0];
+    const pickPath = (candidates) => candidates.find((candidate) => detected.includes(candidate));
     const updates = [];
 
     if (role === 'wan') {
@@ -492,6 +506,10 @@ export const deviceDetailActions = {
       if (password) updates.push({ name: pickPath(passCandidates), value: password });
     }
 
+    if (updates.length === 0 || updates.some((u) => !u.name)) {
+      toast(t('Path akun untuk role ini belum terbaca; refresh perangkat dulu'), 'error');
+      return;
+    }
     const result = await api(`/api/devices/${encodeURIComponent(id)}/params`, {
       method: 'POST',
       body: JSON.stringify({ params: updates, summon: true }),

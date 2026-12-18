@@ -264,7 +264,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
         </div>
         <div class="field">
           <label for="aw_pass">${t('PPPoE Password')}</label>
-          <input id="aw_pass" class="mono" placeholder="${t('password')}">
+          <input id="aw_pass" type="password" autocomplete="new-password" class="mono" placeholder="${t('password')}">
         </div>
         <div class="field field-stack">
           <label class="checkbox-row">

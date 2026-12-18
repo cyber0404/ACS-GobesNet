@@ -82,6 +82,7 @@ export const deviceActions = {
 
   'filter-devices': async (el) => {
     state.devFilter = el.dataset.filter || 'all';
+    state.selectedDeviceIds.clear();
     state.devPage = 1;
     await refresh();
   },
@@ -114,6 +115,7 @@ export const deviceActions = {
 
   'sort-devices': async (el) => {
     state.devSort = el.value;
+    state.selectedDeviceIds.clear();
     state.devPage = 1;
     try {
       localStorage.setItem('dev_sort', state.devSort);
@@ -123,6 +125,7 @@ export const deviceActions = {
 
   'search-devices': (el) => {
     state.devSearch = el.value;
+    state.selectedDeviceIds.clear();
     state.devPage = 1;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => refresh(), 250);

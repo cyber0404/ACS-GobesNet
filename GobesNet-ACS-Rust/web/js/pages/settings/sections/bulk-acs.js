@@ -47,7 +47,7 @@ export function renderBulkAcsSection(settings, profiles) {
             <label for="s_acs_user">${t('ACS username / password (opsional)')}</label>
             <div class="row">
               <input id="s_acs_user" class="mono" placeholder="${t('Username')}" value="${esc(settings.bulk_acs_user || '')}">
-              <input id="s_acs_pass" type="password" class="mono" placeholder="${t('Password')}" value="" placeholder="Kosongkan bila tidak diganti">
+              <input id="s_acs_pass" type="password" class="mono" value="" placeholder="Kosongkan bila tidak diganti">
             </div>
           </div>
         </div>

@@ -1345,6 +1345,24 @@ async fn set_device_params(
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
     };
+    if req.params.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Parameter kosong" })));
+    }
+    for p in &req.params {
+        let lower = p.name.to_lowercase();
+        let masked = !p.value.is_empty() && p.value.chars().all(|c| c == '•');
+        if p.name.trim().is_empty() || masked {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Nilai masker/kosong tidak boleh dikirim ke ONT" })));
+        }
+        if lower.ends_with(".ssid") && (p.value.is_empty() || p.value.len() > 32) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "SSID wajib 1-32 byte" })));
+        }
+        if (lower.contains("keypassphrase") || lower.ends_with(".presharedkey"))
+            && !(8..=63).contains(&p.value.chars().count())
+        {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password WiFi harus 8-63 karakter" })));
+        }
+    }
     let items: Vec<serde_json::Value> = req
         .params
         .into_iter()

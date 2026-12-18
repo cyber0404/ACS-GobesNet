@@ -58,6 +58,9 @@ export async function api(url, options = {}) {
   if (response.status === 401 && !url.startsWith('/api/auth/')) {
     showLoginOverlay();
   }
-
+  if (!response.ok && data && typeof data === 'object' && !Array.isArray(data)) {
+    data.ok = false;
+    if (!data.error) data.error = `Server error (${response.status})`;
+  }
   return data;
 }

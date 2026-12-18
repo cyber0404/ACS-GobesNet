@@ -67,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
         vendor: vendor_engine.clone(),
         sessions: Arc::new(Mutex::new(HashMap::new())),
     };
+    let cwmp_sessions = cwmp_state.sessions.clone();
     let cwmp_app = Router::new()
         .route("/", any(cwmp::cwmp_handler))
         .route("/{*path}", any(cwmp::cwmp_handler))
@@ -100,8 +101,15 @@ async fn main() -> anyhow::Result<()> {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
+            {
+                let cutoff = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) - 300;
+                if let Ok(mut sessions) = cwmp_sessions.lock() {
+                    sessions.retain(|_, s| s.last_seen >= cutoff);
+                }
+            }
             let db = checkpoint_db.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                let _ = db.reset_stale_running_tasks(300);
                 let _ = db.checkpoint_wal();
             })
             .await;
