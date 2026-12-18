@@ -17,6 +17,7 @@ const FILTERS = [
   ['zicg', 'ZICG'],
   ['nokia', 'Nokia'],
   ['fiberhome', 'FiberHome'],
+  ['other', t('Lainnya')],
 ];
 
 const SORTS = [

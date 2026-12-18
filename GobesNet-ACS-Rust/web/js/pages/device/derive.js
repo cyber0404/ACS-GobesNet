@@ -432,6 +432,8 @@ const DEFAULT_WIFI_LEAF_PATHS = {
     'X_HW_AssociatedDeviceDataRate',
     'X_HW_WLAN_ClientDataRate',
     'AssociatedDeviceRate',
+    'NegotiatedRate',
+    'X_HW_NegotiatedRate',
     'LastDataTransmitRate',
     'X_ZTE-COM_WLAN_ClientTxRate',
     'X_ZTE-COM_TXRate',
@@ -610,22 +612,37 @@ export function getWifiSummary(params, profile = null) {
     if (mac !== '-' && seenMac.has(macKey)) return;
     if (mac !== '-') seenMac.add(macKey);
 
+    // Huawei HG8145V5 melaporkan client lewat Hosts.Host.* dengan
+    // Layer2Interface menunjuk WLANConfiguration.N, plus X_HW_RSSI dan
+    // NegotiatedRate di leaf host yang sama. Petakan semuanya, jangan
+    // tampilkan kosong padahal parameternya ada.
+    const layer2 = String(host.Layer2Interface || host['X_HW_Layer2Interface'] || '');
+    const wlanMatch = layer2.match(/WLANConfiguration\.(\d+)/);
+    const hostWlanIdx = wlanMatch ? parseInt(wlanMatch[1], 10) : null;
+    const hostWlan = hostWlanIdx != null ? wlanByIdx[hostWlanIdx] : null;
+    const pickHost = (names) => {
+      for (const name of names) {
+        const hit = Object.keys(host).find((k) => k.toLowerCase() === name.toLowerCase());
+        if (hit && String(host[hit]).trim() !== '') return String(host[hit]);
+      }
+      return '';
+    };
     associated.push({
-      wlan: loneActiveWlan ? loneActiveWlan.idx : null,
+      wlan: hostWlanIdx ?? (loneActiveWlan ? loneActiveWlan.idx : null),
       idx: host.idx,
       fromHost: true,
       mac,
       ip: host.IPAddress || '',
       name: host.HostName || '',
       hostName: host.HostName || '',
-      rssi: '',
-      snr: '',
-      radio: loneActiveWlan ? loneActiveWlan.band : onlyActiveBand,
-      mode: '',
-      rate: '',
+      rssi: pickHost(['X_HW_RSSI', 'RSSI', 'X_HW_AssociatedDeviceRssi']),
+      snr: pickHost(['X_HW_SNR', 'SNR']),
+      radio: hostWlan ? hostWlan.band : (loneActiveWlan ? loneActiveWlan.band : onlyActiveBand),
+      mode: normalizeClientMode(pickHost(['X_HW_Mode', 'Mode', 'Standard']) || (hostWlan ? hostWlan.standard : '')),
+      rate: pickHost(['NegotiatedRate', 'X_HW_NegotiatedRate', 'Rate', 'LastDataTransmitRate']),
       auth: '1',
       isConnected: true,
-      ssid: loneActiveWlan ? loneActiveWlan.ssid : '',
+      ssid: hostWlan ? hostWlan.ssid : (loneActiveWlan ? loneActiveWlan.ssid : ''),
     });
   });
 

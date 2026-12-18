@@ -15,7 +15,7 @@ function tokenize(value) {
 
 function cleanSubtitle(brandName, subtitle) {
   const cleanName = String(brandName || '').trim();
-  const cleanSubtitle = String(subtitle || '').trim();
+  const cleanSubtitle = String(subtitle || '').replace(/\s+/g, ' ').trim();
   if (!cleanSubtitle) return '';
 
   const nameTokens = new Set(tokenize(cleanName));
@@ -25,7 +25,7 @@ function cleanSubtitle(brandName, subtitle) {
 
 export async function syncBranding() {
   const settings = await api('/api/settings');
-  const brandName = String(settings.brand_name || 'Rust-ACS').trim();
+  const brandName = String(settings.brand_name || 'Gobes Net ACS').replace(/\s+/g, ' ').trim() || 'Gobes Net ACS';
   const brandSubtitle = cleanSubtitle(brandName, settings.brand_subtitle);
 
   const title = $('#brandTitle');

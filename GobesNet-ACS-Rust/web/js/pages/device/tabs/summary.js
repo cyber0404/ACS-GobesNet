@@ -216,8 +216,9 @@ function maskConnectionRequestUrl(raw) {
 
 function rxHistoryHtml(items) {
   const values = (items || []).map((x) => Number(x.rx_power)).filter(Number.isFinite);
-  if (values.length < 2) return '<span class="muted">Belum cukup data histori</span>';
+  if (values.length === 0) return '<span class="muted">Belum ada data histori RX</span>';
+  if (values.length === 1) return `<span class="rx-history"><svg viewBox="0 0 100 32" aria-label="Grafik histori RX" style="width:220px;height:40px;vertical-align:middle"><circle cx="50" cy="16" r="3" fill="currentColor"/></svg> <span class="mono">1 titik · ${values[0].toFixed(1)} dBm</span></span>`;
   const min = Math.min(...values), max = Math.max(...values), span = Math.max(1, max - min);
   const points = values.map((v, i) => `${(i / (values.length - 1) * 100).toFixed(1)},${(28 - ((v - min) / span * 24)).toFixed(1)}`).join(' ');
-  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-label="Grafik histori RX" style="width:160px;height:32px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${values.length} titik · ${min.toFixed(1)} s/d ${max.toFixed(1)} dBm</span></span>`;
+  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-label="Grafik histori RX" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${values.length} titik · ${min.toFixed(1)} s/d ${max.toFixed(1)} dBm</span></span>`;
 }

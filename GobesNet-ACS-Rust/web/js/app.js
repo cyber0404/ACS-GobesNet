@@ -93,6 +93,19 @@ async function renderPage() {
 
   const view = $('#view');
   const renderer = PAGES[state.page] || renderDashboard;
+  // Indikator loading: isi lama tidak boleh tertinggal tanpa tanda saat
+  // transisi menu lambat. Muncul bila render >150ms, hilang sesudah selesai.
+  view.setAttribute('aria-busy', 'true');
+  const loadingTimer = setTimeout(() => {
+    if (!document.getElementById('pageLoading')) {
+      const el = document.createElement('div');
+      el.id = 'pageLoading';
+      el.className = 'page-loading';
+      el.setAttribute('role', 'status');
+      el.textContent = t('Memuat…');
+      view.prepend(el);
+    }
+  }, 150);
 
   try {
     await renderer(view);
@@ -105,6 +118,9 @@ async function renderPage() {
     toast(t('Gagal memuat halaman'), 'error');
   }
 
+  clearTimeout(loadingTimer);
+  document.getElementById('pageLoading')?.remove();
+  view.removeAttribute('aria-busy');
   syncUrlFromState();
   restoreFocusState();
   updateAutoPollUi();
@@ -216,7 +232,7 @@ function bindEvents() {
 function startClock() {
   const update = () => {
     const clock = $('#clock');
-    if (clock) clock.textContent = new Date().toLocaleString(localeCode());
+    if (clock) clock.textContent = new Date().toLocaleString(localeCode(), { timeZone: 'Asia/Jakarta', hour12: false }) + ' WIB';
   };
   update();
   setInterval(update, 1000);

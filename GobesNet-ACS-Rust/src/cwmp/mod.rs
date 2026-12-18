@@ -865,10 +865,18 @@ pub async fn cwmp_handler(
                 .unwrap_or(true);
             let pending = state.db.list_tasks(Some(&device_id)).unwrap_or_default();
             let has_pending_get = pending.iter().any(|t| (t.status == "pending" || t.status == "running") && t.task_type == "get_params");
-            if !has_pending_get && auto_refresh_on {
-                let full_refresh = is_new
-                    || record.rx_power.is_none()
-                    || inf.events.iter().any(|ev| ev.contains("0 BOOTSTRAP") || ev.contains("1 BOOT"));
+            let full_refresh = is_new
+                || record.rx_power.is_none()
+                || inf.events.iter().any(|ev| ev.contains("0 BOOTSTRAP") || ev.contains("1 BOOT"));
+            // Throttle telemetri rutin: inform 60 detik tidak boleh mengantre
+            // get_params subtree penuh tiap menit untuk semua modem sekaligus
+            // (gelombang antrean + lonjakan RAM/CPU). Maksimal sekali per
+            // 5 menit per perangkat; full/boot/missing-RX tetap segera.
+            let recent_get = pending.iter().any(|t| {
+                t.task_type == "get_params"
+                    && crate::db::is_recent_rfc3339(&t.created_at, 300)
+            });
+            if !has_pending_get && auto_refresh_on && (full_refresh || !recent_get) {
                 let subtrees = if full_refresh {
                     state.vendor.refresh_subtrees_for(&data_model)
                 } else {
@@ -1304,15 +1312,37 @@ pub async fn cwmp_handler(
         xml::CwmpMessage::Fault { code, message, .. } => {
             if let Some(sid) = existing_sid {
                 if let Some(sess) = state.sessions.lock().unwrap().get(&sid).cloned() {
-                    let is_optional_get_9005 = code.trim() == "9005"
+                    // 9002 = internal error CPE (mis. HG8145V5 menolak subtree
+                    // besar). Untuk get_params perlakukan seperti subtree
+                    // opsional: pisahkan path agar yang sehat tetap terbaca,
+                    // path tunggal yang gagal dipelajari sebagai unsupported,
+                    // dan jangan catat fault berulang tiap inform.
+                    let is_optional_get_9005 = (code.trim() == "9005" || code.trim() == "9002")
                         && sess.active_task_type.as_deref() == Some("get_params");
                     if is_optional_get_9005 {
-                        mark_unsupported_subtrees(&state.db, &sess.device_id, &sess.active_task_paths);
+                        // 9002 multi-path: jangan tandai semua unsupported,
+                        // pecah dulu; hanya path tunggal yang gagal dipelajari.
+                        if !(code.trim() == "9002" && sess.active_task_paths.len() > 1) {
+                            mark_unsupported_subtrees(&state.db, &sess.device_id, &sess.active_task_paths);
+                        }
                         if let Some(tid) = sess.active_task_id {
                             let _ = state.db.finish_task(
                                 &tid,
                                 "done",
                                 "Skipped: subtree opsional tidak didukung model ONT ini",
+                            );
+                        }
+                        if code.trim() == "9002" && sess.active_task_paths.len() > 1 {
+                            for path in &sess.active_task_paths {
+                                let _ = state.db.enqueue_task(
+                                    &sess.device_id,
+                                    "get_params",
+                                    &serde_json::json!({ "paths": [path] }),
+                                );
+                            }
+                            info!(
+                                "CWMP 9002 get_params dipecah per path on {}: {:?}",
+                                sess.device_id, sess.active_task_paths
                             );
                         }
                         // Instant fallback dalam sesi CWMP yang sama jika parent WLANConfiguration. ditolak

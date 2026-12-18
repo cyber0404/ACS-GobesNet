@@ -27,11 +27,19 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
       ${icon('edit', 'icon-sm')}
     </button>`;
 
-  const editCell = (path, value) => `
+  const editCell = (path, value) => {
+    const raw = value === undefined || value === null ? '' : String(value);
+    const isEnable = /(^|\.)Enable$/.test(path) || path.endsWith('Enable');
+    const display = raw === '' ? '-'
+      : isEnable && ['1', 'true', 'yes'].includes(raw.trim().toLowerCase()) ? t('Aktif')
+      : isEnable && ['0', 'false', 'no'].includes(raw.trim().toLowerCase()) ? t('Nonaktif')
+      : raw;
+    return `
     <span class="edit-cell">
       ${editButton(path, value)}
-      <span class="mono">${value !== undefined && value !== '' ? esc(value) : '-'}</span>
+      <span class="mono">${esc(display)}</span>
     </span>`;
+  };
 
   const webIp = device.pppoe_ip || device.ip_address || '';
   const wans = collectWanSlots(params);

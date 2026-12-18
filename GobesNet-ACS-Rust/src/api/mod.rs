@@ -2673,7 +2673,13 @@ fn serve_asset(path: &str) -> impl IntoResponse {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+                [
+                    (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                    // Aset UI tertanam di binary: jangan biarkan browser/CDN
+                    // menyajikan JS lama sesudah upgrade (fitur baru hilang,
+                    // password lama tampil plaintext dari cache).
+                    (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate".to_string()),
+                ],
                 content.data.into_owned(),
             )
                 .into_response()

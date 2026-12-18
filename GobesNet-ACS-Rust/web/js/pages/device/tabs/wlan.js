@@ -62,7 +62,7 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
       </tr>`;
   }).join('');
 
-  const hasHostFallback = associated.some((item) => item.fromHost);
+  const hasHostFallback = associated.some((item) => item.fromHost) && !associated.some((item) => item.rssi || item.rate);
   const assocRows = associated.map((item) => {
     const displayName = item.name || item.hostName || (item.fromHost ? t('Tanpa nama') : '-');
     const rssi = item.rssi !== '' ? `${item.rssi} dBm` : '-';

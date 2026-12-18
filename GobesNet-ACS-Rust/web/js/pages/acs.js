@@ -1,6 +1,6 @@
 import { api } from '../core/api.js';
 import { icon } from '../core/icons.js';
-import { t } from '../core/i18n.js';
+import { formatDateTime, t } from '../core/i18n.js';
 import { renderPagination } from '../core/pagination.js';
 import { state } from '../core/state.js';
 import { esc } from '../core/utils.js';
@@ -355,7 +355,7 @@ function renderTasks(tasksPage) {
               ? `<tr><td colspan="5" class="empty-state">${t('Belum ada task.')}</td></tr>`
               : tasks.map((task) => `
                   <tr>
-                    <td class="mono">${esc(task.created_at)}</td>
+                    <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                     <td class="mono">${esc(task.device_id)}</td>
                     <td><strong>${esc(task.task_type)}</strong></td>
                     <td><span class="tag tag-info">${esc(task.status)}</span></td>

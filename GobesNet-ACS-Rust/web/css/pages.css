@@ -1672,3 +1672,6 @@
   .table-wrap table { min-width: 0; }
   .table-wrap th, .table-wrap td { white-space: normal; overflow-wrap: anywhere; }
 }
+
+.page-loading{position:sticky;top:0;z-index:20;padding:10px 14px;margin-bottom:12px;border-radius:10px;background:var(--accent,#2563eb);color:#fff;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+.rx-history{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}

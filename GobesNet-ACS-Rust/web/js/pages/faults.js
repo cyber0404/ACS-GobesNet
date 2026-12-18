@@ -1,6 +1,6 @@
 import { api } from '../core/api.js';
 import { icon } from '../core/icons.js';
-import { t } from '../core/i18n.js';
+import { formatDateTime, t } from '../core/i18n.js';
 import { renderPagination } from '../core/pagination.js';
 import { state } from '../core/state.js';
 import { esc } from '../core/utils.js';
@@ -75,7 +75,7 @@ export async function renderFaults(view) {
     const entries = parseFaultDetail(fault.detail);
     return `
     <tr>
-      <td class="mono">${esc(fault.created_at)}</td>
+      <td class="mono">${esc(formatDateTime(fault.created_at))}</td>
       <td class="mono wrap-anywhere">${esc(fault.device_id)}</td>
       <td><span class="tag tag-off">${esc(fault.code)}</span></td>
       <td class="wrap">

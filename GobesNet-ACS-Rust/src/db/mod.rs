@@ -16,6 +16,23 @@ const DEVICE_COLUMNS: &str = "id, oui, manufacturer, product_class, model_name, 
     rx_power, tx_power, temperature, pon_mode, wlan_ssid, wlan_password, \
     pppoe_username, pppoe_ip, wan_mac, vlan_id, active_devices, uptime_seconds";
 const ONLINE_WINDOW_SQL: &str = "last_inform != '' AND julianday(last_inform) >= julianday('now','-10 minutes')";
+// Kategori vendor eksklusif: manufacturer menang atas vendor_profile, satu
+// perangkat tepat satu chip, jumlah semua chip vendor = total perangkat.
+// (Sebelumnya ZICG berprofil CIOT terhitung dua kali, chip > total.)
+const VENDOR_KEY_SQL: &str = "CASE \
+    WHEN lower(manufacturer) LIKE '%zicg%' OR lower(id) LIKE '%zicg%' THEN 'zicg' \
+    WHEN lower(manufacturer) LIKE '%huawei%' THEN 'huawei' \
+    WHEN lower(manufacturer) LIKE '%zte%' THEN 'zte' \
+    WHEN lower(manufacturer) LIKE '%nokia%' THEN 'nokia' \
+    WHEN lower(manufacturer) LIKE '%fiberhome%' OR lower(manufacturer) LIKE '%fiber home%' THEN 'fiberhome' \
+    WHEN lower(manufacturer) LIKE '%ciot%' THEN 'ciot' \
+    WHEN lower(vendor_profile) LIKE '%huawei%' THEN 'huawei' \
+    WHEN lower(vendor_profile) LIKE '%zte%' THEN 'zte' \
+    WHEN lower(vendor_profile) LIKE '%nokia%' THEN 'nokia' \
+    WHEN lower(vendor_profile) LIKE '%fiberhome%' THEN 'fiberhome' \
+    WHEN lower(vendor_profile) LIKE '%zicg%' THEN 'zicg' \
+    WHEN lower(vendor_profile) LIKE '%ciot%' THEN 'ciot' \
+    ELSE 'other' END";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RxThresholds {
@@ -374,12 +391,10 @@ fn device_filter_counts(conn: &Connection, thresholds: RxThresholds) -> Result<H
     )?;
     counts.insert("incomplete".to_string(), incomplete);
 
-    for key in ["zte", "ciot", "huawei", "zicg", "nokia", "fiberhome"] {
-        let pat = format!("%{key}%");
+    for key in ["zte", "ciot", "huawei", "zicg", "nokia", "fiberhome", "other"] {
         let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM devices \
-             WHERE lower(manufacturer) LIKE ?1 OR lower(vendor_profile) LIKE ?1",
-            params![pat],
+            &format!("SELECT COUNT(*) FROM devices WHERE ({VENDOR_KEY_SQL}) = ?1"),
+            params![key],
             |r| r.get(0),
         )?;
         counts.insert(key.to_string(), count);
@@ -798,10 +813,9 @@ impl Db {
         }
 
         if !vendor.is_empty() {
-            let pat = format!("%{vendor}%");
-            clauses.push("(lower(manufacturer) LIKE ? OR lower(vendor_profile) LIKE ?)".to_string());
-            values.push(SqlValue::Text(pat.clone()));
-            values.push(SqlValue::Text(pat));
+            // Filter memakai kategori eksklusif yang sama dengan chip hitungan.
+            clauses.push(format!("(({VENDOR_KEY_SQL}) = ?)"));
+            values.push(SqlValue::Text(vendor.clone()));
         }
 
         let where_sql = if clauses.is_empty() {
@@ -1703,6 +1717,29 @@ mod tests {
         db.backup_database(backup.to_str().unwrap()).unwrap();
         assert!(std::fs::metadata(&backup).unwrap().len() > 0);
         let _ = std::fs::remove_file(backup);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn vendor_chips_are_exclusive_and_sum_to_total() {
+        let path = std::env::temp_dir().join(format!("rust-acs-vendor-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mut zicg = sample_device("ZICG-1");
+        zicg.manufacturer = "ZICG".into();
+        zicg.vendor_profile = "ciot".into();
+        db.upsert_device_inform(&zicg, &HashMap::new()).unwrap();
+        let mut hw = sample_device("HW-1");
+        hw.manufacturer = "Huawei".into();
+        hw.vendor_profile = "huawei".into();
+        db.upsert_device_inform(&hw, &HashMap::new()).unwrap();
+        let page = db.list_devices_page(&DeviceListQuery::default()).unwrap();
+        assert_eq!(page.counts["all"], 2);
+        assert_eq!(page.counts["zicg"], 1);
+        assert_eq!(page.counts["ciot"], 0);
+        assert_eq!(page.counts["huawei"], 1);
+        let sum: i64 = ["zte","ciot","huawei","zicg","nokia","fiberhome","other"].iter().map(|k| page.counts[*k]).sum();
+        assert_eq!(sum, page.counts["all"]);
+        let filtered = db.list_devices_page(&DeviceListQuery { vendor: Some("ciot".into()), ..Default::default() }).unwrap();
+        assert_eq!(filtered.page.total, 0);
         let _ = std::fs::remove_file(path);
     }
 }

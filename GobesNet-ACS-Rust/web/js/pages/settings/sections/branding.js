@@ -17,11 +17,11 @@ export function renderBrandingSection(settings) {
         <div class="form-grid">
           <div class="field">
             <label for="s_brand_name">${t('Nama brand')}</label>
-            <input id="s_brand_name" value="${esc(settings.brand_name || 'Gobes Net ACS')}">
+            <input id="s_brand_name" value="${esc(String(settings.brand_name || 'Gobes Net ACS').replace(/\s+/g, ' ').trim())}">
           </div>
           <div class="field">
             <label for="s_brand_subtitle">${t('Subjudul brand')}</label>
-            <input id="s_brand_subtitle" value="${esc(settings.brand_subtitle || t('Panel administrasi'))}">
+            <input id="s_brand_subtitle" value="${esc(String(settings.brand_subtitle || t('Panel administrasi')).replace(/\s+/g, ' ').trim())}">
           </div>
         </div>
         <p class="field-hint">${t('Nama brand tampil sekali di navigasi atas. Subjudul dipakai bila tidak mengulang kata pada nama brand.')}</p>
