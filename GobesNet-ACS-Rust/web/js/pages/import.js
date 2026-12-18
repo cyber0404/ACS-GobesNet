@@ -1,5 +1,5 @@
-import { icon } from '../core/icons.js?v=0.1.13';
-import { t } from '../core/i18n.js?v=0.1.13';
+import { icon } from '../core/icons.js?v=0.1.14';
+import { t } from '../core/i18n.js?v=0.1.14';
 
 export function renderImport(view) {
   view.innerHTML = `

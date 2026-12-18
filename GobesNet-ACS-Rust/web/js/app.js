@@ -1,28 +1,28 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.1.13';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.13';
-import { checkAuth, login } from './core/auth.js?v=0.1.13';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.1.13';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.13';
-import { pageTitles, state } from './core/state.js?v=0.1.13';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.13';
-import { esc } from './core/utils.js?v=0.1.13';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.13';
+import { $, setPageLoading, toast } from './core/api.js?v=0.1.14';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.14';
+import { checkAuth, login } from './core/auth.js?v=0.1.14';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.1.14';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.14';
+import { pageTitles, state } from './core/state.js?v=0.1.14';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.14';
+import { esc } from './core/utils.js?v=0.1.14';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.14';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.1.13';
-import { renderDevices } from './pages/devices.js?v=0.1.13';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.1.13';
-import { renderAcs } from './pages/acs.js?v=0.1.13';
-import { renderFaults } from './pages/faults.js?v=0.1.13';
-import { renderSettings } from './pages/settings/index.js?v=0.1.13';
-import { renderImport } from './pages/import.js?v=0.1.13';
-import { renderProfiles } from './pages/profiles.js?v=0.1.13';
+import { renderDashboard } from './pages/dashboard.js?v=0.1.14';
+import { renderDevices } from './pages/devices.js?v=0.1.14';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.1.14';
+import { renderAcs } from './pages/acs.js?v=0.1.14';
+import { renderFaults } from './pages/faults.js?v=0.1.14';
+import { renderSettings } from './pages/settings/index.js?v=0.1.14';
+import { renderImport } from './pages/import.js?v=0.1.14';
+import { renderProfiles } from './pages/profiles.js?v=0.1.14';
 
-import { acsActions } from './actions/acs.js?v=0.1.13';
-import { appActions } from './actions/app.js?v=0.1.13';
-import { deviceActions } from './actions/devices.js?v=0.1.13';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.1.13';
-import { faultsActions, importActions } from './actions/misc.js?v=0.1.13';
-import { settingsActions } from './actions/settings.js?v=0.1.13';
+import { acsActions } from './actions/acs.js?v=0.1.14';
+import { appActions } from './actions/app.js?v=0.1.14';
+import { deviceActions } from './actions/devices.js?v=0.1.14';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.1.14';
+import { faultsActions, importActions } from './actions/misc.js?v=0.1.14';
+import { settingsActions } from './actions/settings.js?v=0.1.14';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -36,6 +36,7 @@ const PAGES = {
 };
 
 let focusSnapshot = null;
+let renderGeneration = 0;
 
 function captureFocusState() {
   const element = document.activeElement;
@@ -87,18 +88,27 @@ function updateChrome() {
 }
 
 async function renderPage(options = {}) {
+  const generation = ++renderGeneration;
   syncUrlFromState();
   captureFocusState();
   updateChrome();
 
   const view = $('#view');
   const renderer = PAGES[state.page] || renderDashboard;
-  // Loading seketika, tanpa jeda: isi lama tidak boleh tampil tanpa tanda.
+  // Skeleton menggantikan isi lama sinkron, lalu beri browser dua frame
+  // untuk benar-benar melukisnya sebelum fetch dimulai. Tanpa ini klik
+  // menu/filter/detail bisa terlihat masih menampilkan konten lama.
   setPageLoading(true, { skeleton: Boolean(options.skeleton) });
+  if (options.skeleton) {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (generation !== renderGeneration) return;
+  }
 
   try {
     await renderer(view);
+    if (generation !== renderGeneration) return;
   } catch (error) {
+    if (generation !== renderGeneration) return;
     console.error(error);
     view.innerHTML = `
       <section class="card">

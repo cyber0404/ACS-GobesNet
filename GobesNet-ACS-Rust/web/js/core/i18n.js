@@ -1,9 +1,9 @@
-import { en as commonEn } from './locales/common.js?v=0.1.13';
-import { en as pagesEn } from './locales/pages.js?v=0.1.13';
-import { en as deviceEn } from './locales/device.js?v=0.1.13';
-import { en as settingsEn } from './locales/settings.js?v=0.1.13';
-import { en as actionsEn } from './locales/actions.js?v=0.1.13';
-import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.1.13';
+import { en as commonEn } from './locales/common.js?v=0.1.14';
+import { en as pagesEn } from './locales/pages.js?v=0.1.14';
+import { en as deviceEn } from './locales/device.js?v=0.1.14';
+import { en as settingsEn } from './locales/settings.js?v=0.1.14';
+import { en as actionsEn } from './locales/actions.js?v=0.1.14';
+import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.1.14';
 
 export const SUPPORTED_LANGUAGES = ['id', 'en'];
 export const LANGUAGE_STORAGE_KEY = 'rust_acs_lang';

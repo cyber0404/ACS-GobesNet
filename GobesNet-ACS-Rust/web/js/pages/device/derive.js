@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.1.13';
+import { t } from '../../core/i18n.js?v=0.1.14';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -562,11 +562,40 @@ export function getWifiSummary(params, profile = null, device = null) {
       expectedMaxIdx = Math.max(expectedMaxIdx, parseInt(layer2Match[1], 10));
     }
   });
+  // Backend detail/list mengirim wlan_ssids lengkap 1..=tertinggi
+  // (mis. WLAN4 Belum terbaca di antara WLAN3 dan WLAN5). Gabungkan
+  // entri itu ke daftar slot, bukan hanya ambil indeks tertingginya,
+  // supaya Ringkasan tidak pernah kehilangan slot yang daftar/tab tampilkan.
+  const backendWlans = [];
   (device?.wlan_ssids || []).forEach((entry) => {
-    const match = String(entry).match(/WLAN\s*(\d+)/i);
-    if (match) expectedMaxIdx = Math.max(expectedMaxIdx, parseInt(match[1], 10));
+    const text = String(entry);
+    const match = text.match(/WLAN\s*(\d+)\s*:\s*(.*?)\s*\((Aktif|Nonaktif|Belum terbaca)\)\s*$/i);
+    if (!match) {
+      const loose = text.match(/WLAN\s*(\d+)/i);
+      if (loose) expectedMaxIdx = Math.max(expectedMaxIdx, parseInt(loose[1], 10));
+      return;
+    }
+    const idx = parseInt(match[1], 10);
+    expectedMaxIdx = Math.max(expectedMaxIdx, idx);
+    const status = match[3].toLowerCase();
+    backendWlans.push({
+      base: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${idx}`,
+      idx,
+      band: idx >= 5 ? '5GHz' : '2.4GHz',
+      enabled: status === 'aktif',
+      ssid: match[2] === '(kosong)' ? '' : match[2],
+      leaves: { Enable: status === 'aktif' ? 'true' : 'false', SSID: match[2] === '(kosong)' ? '' : match[2], BeaconType: 'None' },
+      synthetic: status === 'belum terbaca',
+      fromBackend: true,
+    });
   });
-  const allWlans = withAllWlanSlots(wlans, expectedMaxIdx);
+  const mergedWlans = [...backendWlans];
+  wlans.forEach((wlan) => {
+    const at = mergedWlans.findIndex((item) => item.idx === wlan.idx);
+    if (at >= 0) mergedWlans[at] = { ...mergedWlans[at], ...wlan, synthetic: false };
+    else mergedWlans.push(wlan);
+  });
+  const allWlans = withAllWlanSlots(mergedWlans, expectedMaxIdx);
 
   const hostByMac = {};
   Object.values(hostMap).forEach((host) => {

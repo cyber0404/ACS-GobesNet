@@ -1,6 +1,23 @@
-import { t, translateServerText } from './i18n.js?v=0.1.13';
+import { t, translateServerText } from './i18n.js?v=0.1.14';
 
 export const $ = (selector) => document.querySelector(selector);
+export const APP_VERSION = '0.1.14';
+let versionReloading = false;
+
+// SPA yang sudah terbuka sebelum deploy tidak memuat modul baru hanya
+// karena server berganti. Setiap respons API membawa X-App-Version;
+// bila beda, muat ulang sekali agar UI lama tidak terus berjalan.
+export function checkServerVersion(serverVersion) {
+  if (!serverVersion || serverVersion === APP_VERSION || versionReloading) return false;
+  try {
+    const key = `rust_acs_version_reload_${serverVersion}`;
+    if (sessionStorage.getItem(key)) return false;
+    sessionStorage.setItem(key, '1');
+  } catch (_) {}
+  versionReloading = true;
+  window.location.reload();
+  return true;
+}
 
 let toastTimer;
 
@@ -86,6 +103,9 @@ export async function api(url, options = {}) {
     ...options,
   });
 
+  if (checkServerVersion(response.headers.get('x-app-version'))) {
+    return { ok: false, error: 'Memuat versi baru…' };
+  }
   let data = {};
   try {
     data = await response.json();

@@ -299,7 +299,12 @@ async fn require_admin_auth(
             }
         }
     }
-    next.run(req).await
+    let mut response = next.run(req).await.into_response();
+    response.headers_mut().insert(
+        "x-app-version",
+        env!("CARGO_PKG_VERSION").parse().unwrap(),
+    );
+    response
 }
 
 async fn run_blocking<T, F>(f: F) -> Result<T, String>
