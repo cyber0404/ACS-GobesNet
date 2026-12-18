@@ -1,4 +1,4 @@
-import { translateServerText } from './i18n.js?v=0.1.11';
+import { t, translateServerText } from './i18n.js?v=0.1.12';
 
 export const $ = (selector) => document.querySelector(selector);
 
@@ -34,6 +34,27 @@ export function hideLoginOverlay() {
   const overlay = $('#loginOverlay');
   if (overlay) overlay.classList.remove('open');
   document.body.classList.remove('auth-locked');
+}
+
+// Loading selalu tampil seketika saat transisi/filter/search fetch, supaya
+// konten lama tidak pernah tampil tanpa tanda sedang dimuat ulang.
+export function setPageLoading(on) {
+  const view = $('#view');
+  if (!view) return;
+  if (on) {
+    view.setAttribute('aria-busy', 'true');
+    if (!document.getElementById('pageLoading')) {
+      const el = document.createElement('div');
+      el.id = 'pageLoading';
+      el.className = 'page-loading';
+      el.setAttribute('role', 'status');
+      el.textContent = t('Memuat…');
+      view.prepend(el);
+    }
+  } else {
+    document.getElementById('pageLoading')?.remove();
+    view.removeAttribute('aria-busy');
+  }
 }
 
 export async function api(url, options = {}) {

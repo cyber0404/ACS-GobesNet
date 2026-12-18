@@ -227,6 +227,11 @@ fn audit(st: &ApiState, action: &str, target: &str, detail: &str) {
     let _ = st.db.add_audit_log("admin", action, target, detail);
 }
 
+fn audit_actor(st: &ApiState, actor: &str, action: &str, target: &str, detail: &str) {
+    let actor: String = actor.chars().take(64).collect();
+    let _ = st.db.add_audit_log(&actor, action, target, detail);
+}
+
 fn redact_task_payload(payload: &str) -> String {
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(payload) else { return payload.to_string() };
     fn walk(v: &mut serde_json::Value) {
@@ -2426,6 +2431,7 @@ async fn auth_login(
     let u = s.get("admin_user").map(|v| v.as_str()).unwrap_or("admin");
     let p = s.get("admin_pass").map(|v| v.as_str()).unwrap_or("admin123");
     if req.username == u && req.password == p {
+        audit_actor(&st, &req.username, "login", "panel", &format!("Login berhasil dari {}", peer.ip()));
         st.login_limits.lock().unwrap().remove(&attempt_key);
         let tok = uuid::Uuid::new_v4().to_string();
         st.auth_tokens.lock().unwrap().insert(tok.clone(), Instant::now() + Duration::from_secs(86400));
@@ -2456,6 +2462,7 @@ async fn auth_login(
                 locked_now = true;
             }
         }
+        audit_actor(&st, &req.username, if locked_now { "login_locked" } else { "login_failed" }, "panel", &format!("Login gagal dari {}", peer.ip()));
         if locked_now {
             let mut h = HeaderMap::new();
             h.insert(
@@ -2482,7 +2489,10 @@ async fn auth_login(
 
 async fn auth_logout(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
     if let Some(tok) = extract_auth_cookie(&headers) {
-        st.auth_tokens.lock().unwrap().remove(&tok);
+        let existed = st.auth_tokens.lock().unwrap().remove(&tok).is_some();
+        if existed {
+            audit(&st, "logout", "panel", "Logout dari panel");
+        }
     }
     let mut h = HeaderMap::new();
     h.insert(

@@ -1,14 +1,15 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.1.11';
-import { icon } from '../../../core/icons.js?v=0.1.11';
-import { state } from '../../../core/state.js?v=0.1.11';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.11';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.1.12';
+import { icon } from '../../../core/icons.js?v=0.1.12';
+import { state } from '../../../core/state.js?v=0.1.12';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.12';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   rxQuality,
   shortBand,
-} from '../derive.js?v=0.1.11';
+  withAllWlanSlots,
+} from '../derive.js?v=0.1.12';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -87,12 +88,11 @@ export function renderSummaryTab({
     ? `${t('{count} aktif', { count: activeMappings.length })}${mappingNames.length ? ` · ${mappingNames.join(', ')}` : ''}`
     : '-';
 
-  const activeSsidTags = wifi.wlans.length > 0
-    ? wifi.wlans.map((wlan) => `
+  const allWlans = withAllWlanSlots(wifi.wlans);
+  const activeSsidTags = allWlans.map((wlan) => `
         <span class="detail-tag">
-          WLAN ${wlan.idx} · ${esc(wlan.ssid || '(kosong)')} · ${esc(shortBand(wlan.band))} · ${wlan.enabled ? t('Aktif') : t('Nonaktif')}
-        </span>`).join('')
-    : '<span class="muted">-</span>';
+          WLAN ${wlan.idx} · ${esc(wlan.ssid || '(kosong)')} · ${esc(shortBand(wlan.band))} · ${wlan.synthetic ? t('Belum terbaca') : wlan.enabled ? t('Aktif') : t('Nonaktif')}
+        </span>`).join('');
 
   const bandSummary = bandBreakdownHtml(wifi.clientsByBand);
   const vlanValue = primaryVlan.value
@@ -142,7 +142,7 @@ export function renderSummaryTab({
     ${infoRow(t('Semua SSID'), `<div class="detail-tag-row">${activeSsidTags}</div>`)}
     ${infoRow(t('Client WiFi Terhubung'), `<strong>${t('{count} client', { count: esc(wifi.activeClientCount) })}</strong>`)}
     ${infoRow(t('Distribusi Band'), bandSummary)}
-    ${infoRow(t('Total SSID'), t('{count} SSID ({active} aktif)', { count: esc(wifi.wlans.length), active: esc(wifi.activeWlans.length) }))}`;
+    ${infoRow(t('Total SSID'), t('{count} SSID ({active} aktif)', { count: esc(allWlans.length), active: esc(wifi.activeWlans.length) }))}`;
 
   const tags = device.tags || [];
   const tagItems = tags.length > 0

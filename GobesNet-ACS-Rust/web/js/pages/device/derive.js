@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.1.11';
+import { t } from '../../core/i18n.js?v=0.1.12';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -472,6 +472,28 @@ function wifiLeafAliases(profile, profileKey, defaults) {
   return merged;
 }
 
+// Semua slot WLAN harus tampil di ringkasan dan tab WLAN dengan daftar yang
+// sama. Slot yang belum terbaca (mis. WLAN4 HG8145V5) ditandai synthetic
+// "Belum terbaca", bukan disembunyikan dan bukan dikarang aktif/nonaktif.
+export function withAllWlanSlots(wlans = []) {
+  const byIdx = {};
+  wlans.forEach((wlan) => { byIdx[wlan.idx] = wlan; });
+  const maxIdx = Math.max(4, ...wlans.map((wlan) => wlan.idx || 0));
+  const all = [];
+  for (let i = 1; i <= maxIdx; i++) {
+    all.push(byIdx[i] || {
+      base: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}`,
+      idx: i,
+      band: i >= 5 ? '5GHz' : '2.4GHz',
+      enabled: false,
+      ssid: '',
+      leaves: { Enable: 'false', SSID: '', BeaconType: 'None' },
+      synthetic: true,
+    });
+  }
+  return all;
+}
+
 export function getWifiSummary(params, profile = null) {
   const aliases = {
     wlanStandard: wifiLeafAliases(profile, 'wlan_standard_paths', DEFAULT_WIFI_LEAF_PATHS.wlanStandard),
@@ -647,7 +669,7 @@ export function getWifiSummary(params, profile = null) {
   });
 
   const clientsByBand = { '2.4GHz': 0, '5GHz': 0, unknown: 0 };
-  associated.forEach((client) => {
+  associated.filter((client) => client.isConnected).forEach((client) => {
     if (!client.radio) {
       clientsByBand.unknown += 1;
       return;
@@ -661,7 +683,7 @@ export function getWifiSummary(params, profile = null) {
     associated,
     activeWlans,
     clientsByBand,
-    activeClientCount: associated.length,
+    activeClientCount: associated.filter((client) => client.isConnected).length,
   };
 }
 

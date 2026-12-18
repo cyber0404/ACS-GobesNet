@@ -1,14 +1,14 @@
-import { api } from '../../core/api.js?v=0.1.11';
-import { icon } from '../../core/icons.js?v=0.1.11';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.1.11';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.1.11';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.1.11';
-import { renderBrandingSection } from './sections/branding.js?v=0.1.11';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.1.11';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.1.11';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.1.11';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.1.11';
-import { esc } from '../../core/utils.js?v=0.1.11';
+import { api } from '../../core/api.js?v=0.1.12';
+import { icon } from '../../core/icons.js?v=0.1.12';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.1.12';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.1.12';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.1.12';
+import { renderBrandingSection } from './sections/branding.js?v=0.1.12';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.1.12';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.1.12';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.1.12';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.1.12';
+import { esc } from '../../core/utils.js?v=0.1.12';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Operasional'), t('Refresh, interval & redaman')],

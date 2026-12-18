@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.1.11';
-import { state } from '../core/state.js?v=0.1.11';
-import { refresh } from '../core/actions.js?v=0.1.11';
-import { t } from '../core/i18n.js?v=0.1.11';
+import { $, api, toast } from '../core/api.js?v=0.1.12';
+import { state } from '../core/state.js?v=0.1.12';
+import { refresh } from '../core/actions.js?v=0.1.12';
+import { t } from '../core/i18n.js?v=0.1.12';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {

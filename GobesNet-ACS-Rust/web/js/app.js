@@ -1,28 +1,28 @@
-import { $, toast } from './core/api.js?v=0.1.11';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.11';
-import { checkAuth, login } from './core/auth.js?v=0.1.11';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.1.11';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.11';
-import { pageTitles, state } from './core/state.js?v=0.1.11';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.11';
-import { esc } from './core/utils.js?v=0.1.11';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.11';
+import { $, setPageLoading, toast } from './core/api.js?v=0.1.12';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.12';
+import { checkAuth, login } from './core/auth.js?v=0.1.12';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.1.12';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.12';
+import { pageTitles, state } from './core/state.js?v=0.1.12';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.12';
+import { esc } from './core/utils.js?v=0.1.12';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.12';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.1.11';
-import { renderDevices } from './pages/devices.js?v=0.1.11';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.1.11';
-import { renderAcs } from './pages/acs.js?v=0.1.11';
-import { renderFaults } from './pages/faults.js?v=0.1.11';
-import { renderSettings } from './pages/settings/index.js?v=0.1.11';
-import { renderImport } from './pages/import.js?v=0.1.11';
-import { renderProfiles } from './pages/profiles.js?v=0.1.11';
+import { renderDashboard } from './pages/dashboard.js?v=0.1.12';
+import { renderDevices } from './pages/devices.js?v=0.1.12';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.1.12';
+import { renderAcs } from './pages/acs.js?v=0.1.12';
+import { renderFaults } from './pages/faults.js?v=0.1.12';
+import { renderSettings } from './pages/settings/index.js?v=0.1.12';
+import { renderImport } from './pages/import.js?v=0.1.12';
+import { renderProfiles } from './pages/profiles.js?v=0.1.12';
 
-import { acsActions } from './actions/acs.js?v=0.1.11';
-import { appActions } from './actions/app.js?v=0.1.11';
-import { deviceActions } from './actions/devices.js?v=0.1.11';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.1.11';
-import { faultsActions, importActions } from './actions/misc.js?v=0.1.11';
-import { settingsActions } from './actions/settings.js?v=0.1.11';
+import { acsActions } from './actions/acs.js?v=0.1.12';
+import { appActions } from './actions/app.js?v=0.1.12';
+import { deviceActions } from './actions/devices.js?v=0.1.12';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.1.12';
+import { faultsActions, importActions } from './actions/misc.js?v=0.1.12';
+import { settingsActions } from './actions/settings.js?v=0.1.12';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -93,19 +93,8 @@ async function renderPage() {
 
   const view = $('#view');
   const renderer = PAGES[state.page] || renderDashboard;
-  // Indikator loading: isi lama tidak boleh tertinggal tanpa tanda saat
-  // transisi menu lambat. Muncul bila render >150ms, hilang sesudah selesai.
-  view.setAttribute('aria-busy', 'true');
-  const loadingTimer = setTimeout(() => {
-    if (!document.getElementById('pageLoading')) {
-      const el = document.createElement('div');
-      el.id = 'pageLoading';
-      el.className = 'page-loading';
-      el.setAttribute('role', 'status');
-      el.textContent = t('Memuat…');
-      view.prepend(el);
-    }
-  }, 150);
+  // Loading seketika, tanpa jeda: isi lama tidak boleh tampil tanpa tanda.
+  setPageLoading(true);
 
   try {
     await renderer(view);
@@ -118,9 +107,7 @@ async function renderPage() {
     toast(t('Gagal memuat halaman'), 'error');
   }
 
-  clearTimeout(loadingTimer);
-  document.getElementById('pageLoading')?.remove();
-  view.removeAttribute('aria-busy');
+  setPageLoading(false);
   syncUrlFromState();
   restoreFocusState();
   updateAutoPollUi();
@@ -139,6 +126,13 @@ function bindEvents() {
   });
 
   document.addEventListener('click', async (event) => {
+    // Sidebar overlay (layar sempit) wajib tertutup seketika saat menu
+    // diklik, sebelum fetch halaman baru dimulai.
+    if (event.target.closest('#nav [data-action="go"], .brand[data-action="go"]')) {
+      document.body.classList.remove('sidebar-open');
+      const toggle = $('#sidebarToggle');
+      if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    }
     const element = event.target.closest('[data-action]');
     if (!element || element.disabled) return;
 

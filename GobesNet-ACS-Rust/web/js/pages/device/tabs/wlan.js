@@ -1,35 +1,17 @@
-import { esc } from '../../../core/utils.js?v=0.1.11';
-import { icon } from '../../../core/icons.js?v=0.1.11';
-import { t } from '../../../core/i18n.js?v=0.1.11';
+import { esc } from '../../../core/utils.js?v=0.1.12';
+import { icon } from '../../../core/icons.js?v=0.1.12';
+import { t } from '../../../core/i18n.js?v=0.1.12';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
-} from '../derive.js?v=0.1.11';
+  withAllWlanSlots,
+} from '../derive.js?v=0.1.12';
 
 export function renderWlanTab({ device, params, editCell, wifi: contextWifi, profile }) {
   const wifi = contextWifi || getWifiSummary(params, profile);
-  const wlanMap = {};
-  wifi.wlans.forEach((wlan) => {
-    wlanMap[wlan.idx] = wlan;
-  });
-
-  for (let i = 1; i <= 4; i++) {
-    if (!wlanMap[i]) {
-      wlanMap[i] = {
-        base: `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${i}`,
-        idx: i,
-        band: i >= 5 ? '5GHz' : '2.4GHz',
-        enabled: false,
-        ssid: '',
-        leaves: { Enable: 'false', SSID: '', BeaconType: 'None' },
-        synthetic: true,
-      };
-    }
-  }
-
-  const wlans = Object.values(wlanMap).sort((a, b) => a.idx - b.idx);
+  const wlans = withAllWlanSlots(wifi.wlans);
   const associated = wifi.associated;
   const bandSummary = bandBreakdownHtml(wifi.clientsByBand);
 

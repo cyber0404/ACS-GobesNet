@@ -442,26 +442,70 @@ impl VendorEngine {
                 .unwrap_or_default();
             (u, ip, vlan, mac)
         };
-        let mut active_devices = find_val(
+        // Jumlah client daftar harus sama sumbernya dengan detail: detail
+        // menghitung client terhubung dari AssociatedDevice/Hosts, sedangkan
+        // cara lama hanya mengambil TotalAssociations WLAN pertama yang
+        // ketemu (1) padahal total client 2. Hitung semua sumber lalu ambil
+        // nilai terbesar (sumber-sumber itu mewakili client yang sama).
+        let total_associations: i64 = params
+            .iter()
+            .filter(|(k, _)| k.contains("WLANConfiguration.") && k.ends_with(".TotalAssociations"))
+            .filter_map(|(_, v)| v.trim().parse::<i64>().ok())
+            .filter(|n| *n > 0)
+            .sum();
+        let mut assoc_macs = std::collections::HashSet::new();
+        let mut host_macs = std::collections::HashSet::new();
+        // Kumpulkan leaf Hosts.Host.N dulu untuk menilai Active + WiFi.
+        let mut hosts: HashMap<String, HashMap<String, String>> = HashMap::new();
+        for (k, v) in params {
+            if k.contains(".AssociatedDevice.") && k.ends_with("MACAddress") && !v.trim().is_empty() {
+                assoc_macs.insert(v.trim().to_uppercase());
+            }
+            if let Some(pos) = k.find(".Hosts.Host.") {
+                let rest = &k[pos + ".Hosts.Host.".len()..];
+                if let Some((inst, leaf)) = rest.split_once('.') {
+                    hosts.entry(inst.to_string()).or_default()
+                        .insert(leaf.to_string(), v.trim().to_string());
+                }
+            }
+        }
+        for leaves in hosts.values() {
+            let active = leaves.get("Active").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+            let iface = leaves.get("InterfaceType").cloned().unwrap_or_default();
+            let layer2 = leaves.get("Layer2Interface").cloned().unwrap_or_default();
+            let wifi = iface.contains("802.11") || layer2.contains("WLANConfiguration");
+            if active && wifi {
+                if let Some(mac) = leaves.get("MACAddress").filter(|m| !m.trim().is_empty()) {
+                    host_macs.insert(mac.trim().to_uppercase());
+                }
+            }
+        }
+        let configured_active = find_val(
             &profile.active_devices_paths,
             &generic.active_devices_paths,
-            ".TotalAssociations",
+            "",
         )
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-        if active_devices == 0 {
-            let mut macs = std::collections::HashSet::new();
-            for (k, v) in params {
-                if k.contains(".AssociatedDevice.") && k.ends_with("MACAddress") && !v.trim().is_empty() {
-                    macs.insert(v.trim().to_uppercase());
-                }
-            }
-            if !macs.is_empty() {
-                active_devices = macs.len() as i64;
-            }
-        }
-        let uptime_seconds = find_val(&profile.uptime_paths, &generic.uptime_paths, ".UpTime")
-            .and_then(|v| v.parse::<i64>().ok())
+        let active_devices = total_associations
+            .max(assoc_macs.len() as i64)
+            .max(host_macs.len() as i64)
+            .max(configured_active);
+        // Uptime hanya dari DeviceInfo perangkat. Suffix scan ".UpTime" lama
+        // mengambil path acak dari HashMap (WAN/PON/session uptime), sehingga
+        // nilai menurun antar-tab. Urutan deterministik, path persis dulu.
+        let uptime_seconds = find_val(&profile.uptime_paths, &generic.uptime_paths, "")
+            .or_else(|| params.get("InternetGatewayDevice.DeviceInfo.UpTime").cloned())
+            .or_else(|| params.get("Device.DeviceInfo.UpTime").cloned())
+            .or_else(|| {
+                let mut keys: Vec<&String> = params.keys()
+                    .filter(|k| k.ends_with(".DeviceInfo.UpTime"))
+                    .collect();
+                keys.sort();
+                keys.first().and_then(|k| params.get(*k)).cloned()
+            })
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|n| *n > 0)
             .unwrap_or(0);
 
         NormalizedTelemetry {
@@ -651,4 +695,31 @@ pub fn normalize_temperature(raw: &str) -> Option<f64> {
         return None;
     }
     Some((c * 10.0).round() / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uptime_only_from_device_info_and_clients_from_all_wlans() {
+        let engine = VendorEngine::load(None, None);
+        let mut params = HashMap::new();
+        // Uptime sesi WAN/PON lebih kecil tidak boleh menang atas DeviceInfo.
+        params.insert("InternetGatewayDevice.DeviceInfo.UpTime".into(), "9060".into());
+        params.insert("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.UpTime".into(), "60".into());
+        params.insert("InternetGatewayDevice.WANDevice.1.X_HW_PON.UpTime".into(), "5100".into());
+        // Client tersebar di WLAN1 dan WLAN5: daftar harus 2, sama detail.
+        params.insert("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations".into(), "1".into());
+        params.insert("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5.TotalAssociations".into(), "1".into());
+        params.insert("InternetGatewayDevice.LANDevice.1.Hosts.Host.1.Active".into(), "1".into());
+        params.insert("InternetGatewayDevice.LANDevice.1.Hosts.Host.1.InterfaceType".into(), "802.11".into());
+        params.insert("InternetGatewayDevice.LANDevice.1.Hosts.Host.1.MACAddress".into(), "AA:BB:CC:DD:EE:01".into());
+        params.insert("InternetGatewayDevice.LANDevice.1.Hosts.Host.2.Active".into(), "1".into());
+        params.insert("InternetGatewayDevice.LANDevice.1.Hosts.Host.2.Layer2Interface".into(), "InternetGatewayDevice.LANDevice.1.WLANConfiguration.5".into());
+        params.insert("InternetGatewayDevice.LANDevice.1.Hosts.Host.2.MACAddress".into(), "AA:BB:CC:DD:EE:02".into());
+        let tel = engine.extract_telemetry("00259E", "Huawei", "HG8145V5", &params);
+        assert_eq!(tel.uptime_seconds, 9060);
+        assert_eq!(tel.active_devices, 2);
+    }
 }
