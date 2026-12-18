@@ -37,27 +37,63 @@ fn flatten_genie_params(prefix: &str, val: &Value, out: &mut HashMap<String, (St
 }
 
 
-pub async fn preview_from_genieacs_nbi(nbi_url: &str, db: &Db) -> Result<Value, String> {
+fn validate_nbi_url(nbi_url: &str) -> Result<String, String> {
     let base = nbi_url.trim().trim_end_matches('/');
-    if !(base.starts_with("http://") || base.starts_with("https://")) {
-        return Err("URL NBI GenieACS harus http/https".into());
+    if base.is_empty() {
+        return Err("URL NBI GenieACS wajib diisi, contoh http://192.168.1.10:7557".into());
     }
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let parsed = reqwest::Url::parse(base)
+        .map_err(|_| "URL NBI GenieACS tidak valid, contoh http://192.168.1.10:7557".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("URL NBI GenieACS harus http/https dengan host yang jelas".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL NBI GenieACS tidak boleh memuat username/password".into());
+    }
+    Ok(base.to_string())
+}
+
+fn nbi_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("Gagal menyiapkan koneksi GenieACS NBI: {}", e.without_url()))
+}
+
+pub async fn preview_from_genieacs_nbi(nbi_url: &str, db: &Db) -> Result<Value, String> {
+    let base = validate_nbi_url(nbi_url)?;
+    // Batas pendek: pratinjau tidak boleh menggantung sampai proxy
+    // mengganti respons JSON jujur menjadi 502 generik.
+    let client = nbi_client(12)?;
     let fetch = |path: &'static str| {
         let client = client.clone(); let url = format!("{base}/{path}");
         async move {
-            let resp = client.get(&url).send().await.map_err(|e| format!("Gagal akses GenieACS NBI: {}", e.without_url()))?;
-            if !resp.status().is_success() { return Err(format!("GenieACS NBI HTTP {}", resp.status().as_u16())); }
+            let resp = client.get(&url).send().await.map_err(|e| {
+                if e.is_timeout() {
+                    "GenieACS NBI tidak menjawab dalam 12 detik; periksa IP/port dan pastikan server sumber menyala".to_string()
+                } else if e.is_connect() {
+                    "Tidak bisa terhubung ke GenieACS NBI; periksa IP/port dan jaringan server sumber".to_string()
+                } else {
+                    format!("Gagal akses GenieACS NBI: {}", e.without_url())
+                }
+            })?;
+            if !resp.status().is_success() { return Err(format!("GenieACS NBI menolak permintaan (HTTP {})", resp.status().as_u16())); }
             let bytes = resp.bytes().await.map_err(|e| e.without_url().to_string())?;
             if bytes.len() > 20 * 1024 * 1024 { return Err("Respons GenieACS terlalu besar (>20 MB)".into()); }
             serde_json::from_slice::<Vec<Value>>(&bytes).map_err(|e| format!("Gagal parse JSON GenieACS: {e}"))
         }
     };
     let devices = fetch("devices").await?;
-    let presets = fetch("presets").await.unwrap_or_default();
-    let provisions = fetch("provisions").await.unwrap_or_default();
-    let vparams = fetch("virtual_parameters").await.unwrap_or_default();
+    let (presets, provisions, vparams) = tokio::join!(
+        fetch("presets"),
+        fetch("provisions"),
+        fetch("virtual_parameters")
+    );
+    let presets = presets.unwrap_or_default();
+    let provisions = provisions.unwrap_or_default();
+    let vparams = vparams.unwrap_or_default();
     let mut existing = 0usize; let mut sample = Vec::new();
     for d in &devices {
         let Some(id) = d.get("_id").and_then(|v| v.as_str()) else { continue };
@@ -84,25 +120,26 @@ pub async fn import_from_genieacs_nbi(
     db: &Db,
     vendor: &VendorEngine,
 ) -> Result<usize, String> {
-    let base_input = nbi_url.trim().trim_end_matches('/');
-    if !(base_input.starts_with("http://") || base_input.starts_with("https://")) {
-        return Err("URL NBI GenieACS harus http/https".to_string());
-    }
+    let base_input = validate_nbi_url(nbi_url)?;
     let url = format!("{}/devices", base_input);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = nbi_client(30)?;
 
     let resp = client
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Gagal akses GenieACS NBI: {}", e.without_url()))?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                "GenieACS NBI tidak menjawab dalam 30 detik; periksa IP/port dan pastikan server sumber menyala".to_string()
+            } else if e.is_connect() {
+                "Tidak bisa terhubung ke GenieACS NBI; periksa IP/port dan jaringan server sumber".to_string()
+            } else {
+                format!("Gagal akses GenieACS NBI: {}", e.without_url())
+            }
+        })?;
 
     if !resp.status().is_success() {
-        return Err(format!("GenieACS NBI HTTP {}", resp.status().as_u16()));
+        return Err(format!("GenieACS NBI menolak permintaan (HTTP {})", resp.status().as_u16()));
     }
 
     let bytes = resp.bytes().await.map_err(|e| format!("Gagal baca respons GenieACS: {}", e.without_url()))?;
@@ -267,7 +304,7 @@ pub async fn import_from_genieacs_nbi(
     }
 
     // Also import Presets, Provisions, and Virtual Parameters from GenieACS NBI!
-    let base = nbi_url.trim_end_matches('/');
+    let base = &base_input;
     if let Ok(r) = client.get(format!("{}/presets", base)).send().await {
         if let Ok(items) = r.json::<Vec<Value>>().await {
             for item in items {
@@ -305,4 +342,20 @@ pub async fn import_from_genieacs_nbi(
     }
 
     Ok(imported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_nbi_url;
+
+    #[test]
+    fn validate_nbi_url_rejects_empty_and_bad_scheme() {
+        assert!(validate_nbi_url("").is_err());
+        assert!(validate_nbi_url("192.168.1.10:7557").is_err());
+        assert!(validate_nbi_url("ftp://192.168.1.10:7557").is_err());
+        assert_eq!(
+            validate_nbi_url(" http://192.168.1.10:7557/ ").unwrap(),
+            "http://192.168.1.10:7557"
+        );
+    }
 }

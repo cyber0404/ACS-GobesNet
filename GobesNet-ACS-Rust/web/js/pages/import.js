@@ -1,5 +1,5 @@
-import { icon } from '../core/icons.js?v=0.1.16';
-import { t } from '../core/i18n.js?v=0.1.16';
+import { icon } from '../core/icons.js?v=0.1.17';
+import { t } from '../core/i18n.js?v=0.1.17';
 
 export function renderImport(view) {
   view.innerHTML = `
@@ -22,7 +22,7 @@ export function renderImport(view) {
           <div class="panel-body">
             <div class="field">
               <label for="imp_url">${t('GenieACS NBI endpoint')}</label>
-              <input id="imp_url" class="mono" value="http://192.168.8.89:7557" placeholder="http://host:7557">
+              <input id="imp_url" class="mono" value="" placeholder="http://host:7557">
             </div>
             <p class="field-hint">${t('Proses impor dapat berlangsung beberapa saat bergantung jumlah perangkat di server sumber.')}</p>
             <div class="import-actions">

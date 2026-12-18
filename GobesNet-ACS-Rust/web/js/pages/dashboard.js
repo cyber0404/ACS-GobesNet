@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.1.16';
-import { icon } from '../core/icons.js?v=0.1.16';
-import { t } from '../core/i18n.js?v=0.1.16';
-import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.1.16';
-import { esc, rxMeter } from '../core/utils.js?v=0.1.16';
+import { api } from '../core/api.js?v=0.1.17';
+import { icon } from '../core/icons.js?v=0.1.17';
+import { formatDateTime, t } from '../core/i18n.js?v=0.1.17';
+import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.1.17';
+import { esc, rxMeter } from '../core/utils.js?v=0.1.17';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -139,7 +139,7 @@ export async function renderDashboard(view) {
           <div class="panel-head">
             <div>
               <h2>${t('Distribusi vendor')}</h2>
-              <p>${t('Enam vendor dengan perangkat terbanyak')}</p>
+              <p>${t('Enam vendor terbanyak, sisanya digabung sebagai Lainnya')}</p>
             </div>
           </div>
           <div class="panel-body">
@@ -162,7 +162,7 @@ export async function renderDashboard(view) {
 
 
         <section class="panel dashboard-span-12">
-          <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform || '-' })}</p></div><a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a></div>
+          <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' })}</p></div><a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a></div>
           <div class="panel-body"><div class="health-grid">
             <span>DB <strong>${fmtBytes(health.db_bytes)}</strong></span><span>WAL <strong>${fmtBytes(health.wal_bytes)}</strong></span>
             <span>${t('Task pending/running/gagal')} <strong>${health.pending_tasks||0}/${health.running_tasks||0}/${health.failed_tasks||0}</strong></span>

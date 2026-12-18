@@ -1690,7 +1690,7 @@
 
 .page-loading-skeleton{display:grid;gap:12px;padding:8px 0}.skeleton-row{height:72px;border-radius:12px;background:linear-gradient(90deg,var(--panel,#1f2937) 25%,var(--panel-2,#374151) 50%,var(--panel,#1f2937) 75%);background-size:200% 100%;animation:skeleton-pulse 1.2s ease-in-out infinite;opacity:.55}.skeleton-row.short{width:55%}@keyframes skeleton-pulse{0%{background-position:200% 0}100%{background-position:-200% 0}}
 
-/* 0.1.16: kesehatan, pencarian global, tab/tabel tanpa geser sebisa mungkin */
+/* 0.1.17: kesehatan, pencarian global, tab/tabel tanpa geser sebisa mungkin */
 .health-grid{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:var(--muted)}
 .health-grid strong{color:var(--text)}
 .global-search{width:min(300px,32vw);margin-left:14px}
@@ -1701,9 +1701,28 @@
   .settings-nav-copy small{white-space:normal}
 }
 @media(max-width:640px){.settings-nav-item{flex-basis:calc(50% - 6px)}}
-@media(min-width:761px) and (max-width:1250px){
-  .device-table{width:100%;min-width:0;table-layout:auto}
-  .device-table th,.device-table td{padding:7px 6px;white-space:normal;overflow-wrap:anywhere}
-  .device-table .row-actions{flex-wrap:wrap;gap:2px}
-  .device-table .rx-meter{min-width:82px}
+/* 0.1.17: tabel tidak diperas sampai teks terbelah vertikal.
+   Lebar minimum + scroll horizontal terkendali di dalam panel. */
+.device-table-wrap{overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable}
+.device-table{width:100%;min-width:1080px;table-layout:auto}
+.device-table th{white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.device-table td{white-space:normal;overflow-wrap:break-word;word-break:normal}
+.device-table .nowrap,.device-table .mono.nowrap{white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.device-table .device-cell{min-width:150px}
+.device-table .device-cell strong{overflow-wrap:anywhere}
+.device-table .rx-meter{min-width:96px;white-space:nowrap}
+.device-table .cell-actions{white-space:nowrap}
+.device-table .row-actions{flex-wrap:nowrap;gap:2px}
+@media(max-width:760px){
+  .device-table{min-width:0}
+  .device-table .device-cell{min-width:0}
+  .device-table .row-actions{flex-wrap:wrap}
 }
+.tasks-table-wrap{overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable}
+.tasks-table{width:100%;min-width:980px}
+.tasks-table th{white-space:nowrap}
+.tasks-table td{white-space:normal;overflow-wrap:break-word;word-break:normal}
+.tasks-table .mono{white-space:nowrap}
+.tasks-table .task-result{min-width:220px;max-width:360px;overflow-wrap:anywhere}
+.tasks-table .task-action{white-space:nowrap;text-align:right}
+.tasks-table .task-action .btn{white-space:nowrap}

@@ -43,7 +43,7 @@ export const en = {
   'Edit vendor': 'Edit vendor',
   'Edit vendor {name}': 'Edit vendor {name}',
   'Editor {label}': '{label} editor',
-  'Enam vendor dengan perangkat terbanyak': 'Top six vendors by device count',
+  'Enam vendor terbanyak, sisanya digabung sebagai Lainnya': 'Top six vendors, the rest grouped as Other',
   'Endpoint sumber': 'Source endpoint',
   'Event pemicu': 'Trigger event',
   'Events': 'Events',

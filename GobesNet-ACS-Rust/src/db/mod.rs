@@ -396,17 +396,44 @@ fn map_device_row(r: &rusqlite::Row) -> rusqlite::Result<DeviceRecord> {
     })
 }
 
-fn device_filter_counts(conn: &Connection, thresholds: RxThresholds) -> Result<HashMap<String, i64>> {
+
+fn device_search_clause(search: &str) -> Option<(String, Vec<SqlValue>)> {
+    let search = search.trim().to_lowercase();
+    if search.is_empty() { return None; }
+    let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pat = format!("%{escaped}%");
+    let columns = ["id","serial_number","model_name","manufacturer","pppoe_username","wlan_ssid","pppoe_ip","ip_address","vendor_profile","wan_mac","tags"];
+    let mut values = Vec::new();
+    let mut parts = Vec::with_capacity(columns.len() + 1);
+    for col in columns {
+        values.push(SqlValue::Text(pat.clone()));
+        parts.push(format!("lower({col}) LIKE ? ESCAPE '\\'"));
+    }
+    values.push(SqlValue::Text(pat));
+    parts.push("EXISTS (SELECT 1 FROM device_parameters dp WHERE dp.device_id = devices.id AND dp.path LIKE '%.WLANConfiguration.%.SSID' AND lower(dp.value) LIKE ? ESCAPE '\\')".to_string());
+    Some((format!("({})", parts.join(" OR ")), values))
+}
+
+fn device_filter_counts(conn: &Connection, thresholds: RxThresholds, search: &str) -> Result<HashMap<String, i64>> {
+    // Hitungan chip mengikuti pencarian aktif: chip = irisan q + filter.
+    let (search_where, search_values) = match device_search_clause(search) {
+        Some((clause, values)) => (format!(" WHERE {clause}"), values),
+        None => (String::new(), Vec::new()),
+    };
+    let search_and = if search_where.is_empty() { String::new() } else { search_where.replacen(" WHERE ", " AND ", 1) };
+    // Placeholder ambang RX muncul di SELECT sebelum WHERE pencarian.
+    let mut main_values = vec![SqlValue::Real(thresholds.alarm)];
+    main_values.extend(search_values.clone());
     let (total, online, offline, crit): (i64, i64, i64, i64) = conn.query_row(
         &format!(
             "SELECT COUNT(*),
                     COALESCE(SUM(CASE WHEN {ONLINE_WINDOW_SQL} THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN last_inform = '' OR julianday(last_inform) IS NULL \
                         OR julianday(last_inform) < julianday('now','-10 minutes') THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN rx_power IS NOT NULL AND rx_power <= ?1 THEN 1 ELSE 0 END), 0)
-             FROM devices"
+                    COALESCE(SUM(CASE WHEN rx_power IS NOT NULL AND rx_power <= ? THEN 1 ELSE 0 END), 0)
+             FROM devices{search_where}"
         ),
-        params![thresholds.alarm],
+        params_from_iter(main_values),
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
 
@@ -416,16 +443,18 @@ fn device_filter_counts(conn: &Connection, thresholds: RxThresholds) -> Result<H
     counts.insert("offline".to_string(), offline);
     counts.insert("crit".to_string(), crit);
     let incomplete: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM devices WHERE rx_power IS NULL OR pppoe_username = '' OR wlan_ssid = ''",
-        [],
+        &format!("SELECT COUNT(*) FROM devices WHERE (rx_power IS NULL OR pppoe_username = '' OR wlan_ssid = ''){search_and}"),
+        params_from_iter(search_values.clone()),
         |r| r.get(0),
     )?;
     counts.insert("incomplete".to_string(), incomplete);
 
     for key in ["zte", "ciot", "huawei", "zicg", "nokia", "fiberhome", "other"] {
+        let mut vendor_values = vec![SqlValue::Text(key.to_string())];
+        vendor_values.extend(search_values.clone());
         let count: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM devices WHERE ({VENDOR_KEY_SQL}) = ?1"),
-            params![key],
+            &format!("SELECT COUNT(*) FROM devices WHERE ({VENDOR_KEY_SQL}) = ?{search_and}"),
+            params_from_iter(vendor_values),
             |r| r.get(0),
         )?;
         counts.insert(key.to_string(), count);
@@ -813,30 +842,9 @@ impl Db {
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<SqlValue> = Vec::new();
 
-        if !search.is_empty() {
-            let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-            let pat = format!("%{escaped}%");
-            let columns = [
-                "id",
-                "serial_number",
-                "model_name",
-                "manufacturer",
-                "pppoe_username",
-                "wlan_ssid",
-                "pppoe_ip",
-                "ip_address",
-                "vendor_profile",
-                "wan_mac",
-                "tags",
-            ];
-            let mut parts = Vec::with_capacity(columns.len() + 1);
-            for col in columns {
-                values.push(SqlValue::Text(pat.clone()));
-                parts.push(format!("lower({col}) LIKE ? ESCAPE '\\'"));
-            }
-            values.push(SqlValue::Text(pat));
-            parts.push("EXISTS (SELECT 1 FROM device_parameters dp WHERE dp.device_id = devices.id AND dp.path LIKE '%.WLANConfiguration.%.SSID' AND lower(dp.value) LIKE ? ESCAPE '\\')".to_string());
-            clauses.push(format!("({})", parts.join(" OR ")));
+        if let Some((clause, search_values)) = device_search_clause(&search) {
+            clauses.push(clause);
+            values.extend(search_values);
         }
 
         match status.as_str() {
@@ -924,7 +932,7 @@ impl Db {
         }
 
         fill_wlan_ssids(&conn, &mut items)?;
-        let counts = device_filter_counts(&conn, thresholds)?;
+        let counts = device_filter_counts(&conn, thresholds, &search)?;
         Ok(DeviceListPage {
             page: Paged::new(items, total, page, limit),
             counts,
@@ -1906,6 +1914,22 @@ mod tests {
         assert_eq!(found.page.items[0].wlan_ssids.len(), 8);
         let incomplete = db.list_devices_page(&DeviceListQuery { status: Some("incomplete".into()), ..Default::default() }).unwrap();
         assert_eq!(incomplete.page.total, 0);
+        // Pencarian + filter/chip harus irisan (AND), bukan salah satu.
+        let mut incomplete_dev = sample_device("dev-incomplete-search");
+        incomplete_dev.serial_number = "SSID8-INCOMPLETE".into();
+        db.upsert_device_inform(&incomplete_dev, &HashMap::new()).unwrap();
+        let both = db.list_devices_page(&DeviceListQuery {
+            q: Some("ssid8".into()), status: Some("incomplete".into()), ..Default::default()
+        }).unwrap();
+        assert_eq!(both.page.total, 1);
+        assert_eq!(both.page.items[0].id, "dev-incomplete-search");
+        assert_eq!(both.counts["all"], 2);
+        assert_eq!(both.counts["incomplete"], 1);
+        let vendor_both = db.list_devices_page(&DeviceListQuery {
+            q: Some("ssid8".into()), vendor: Some("zte".into()), ..Default::default()
+        }).unwrap();
+        assert_eq!(vendor_both.page.total, 2);
+        assert_eq!(vendor_both.counts["zte"], 2);
         db.add_audit_log("admin", "reboot", "dev-audit", "tes").unwrap();
         assert_eq!(db.list_audit_log_page(Some(1), Some(10)).unwrap().items[0].action, "reboot");
         let backup = std::env::temp_dir().join(format!("rust-acs-backup-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));

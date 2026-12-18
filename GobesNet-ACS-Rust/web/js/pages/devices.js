@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.1.16';
-import { icon } from '../core/icons.js?v=0.1.16';
-import { t } from '../core/i18n.js?v=0.1.16';
-import { renderPagination } from '../core/pagination.js?v=0.1.16';
-import { state } from '../core/state.js?v=0.1.16';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.1.16';
+import { api } from '../core/api.js?v=0.1.17';
+import { icon } from '../core/icons.js?v=0.1.17';
+import { t } from '../core/i18n.js?v=0.1.17';
+import { renderPagination } from '../core/pagination.js?v=0.1.17';
+import { state } from '../core/state.js?v=0.1.17';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.1.17';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -160,7 +160,7 @@ function renderTable(devices, thresholds) {
               <td data-label="${t('PPPoE')}">
                 <div class="device-cell">
                   <strong>${esc(device.pppoe_username || '-')}</strong>
-                  <span class="device-cell-sub mono">${esc(device.pppoe_ip || device.ip_address || '-')}${device.vlan_id ? ` · ${t('VLAN {vlan}', { vlan: esc(device.vlan_id) })}` : ''}</span>
+                  <span class="device-cell-sub mono nowrap">${esc(device.pppoe_ip || device.ip_address || '-')}${device.vlan_id ? ` · ${t('VLAN {vlan}', { vlan: esc(device.vlan_id) })}` : ''}</span>
                 </div>
               </td>
               <td data-label="${t('Optical RX')}">${rxMeter(device.rx_power, thresholds)}</td>
@@ -170,7 +170,7 @@ function renderTable(devices, thresholds) {
                   <span class="device-cell-sub">${t('{count} client', { count: esc(device.active_devices) })}</span>
                 </div>
               </td>
-              <td data-label="${t('Suhu')}" class="mono">${device.temperature != null ? esc(device.temperature) + ' °C' : '-'}</td>
+              <td data-label="${t('Suhu')}" class="mono nowrap">${device.temperature != null ? esc(device.temperature) + ' °C' : '-'}</td>
               <td data-label="${t('Aksi')}" class="cell-actions">
                 <div class="row row-actions">
                   <button type="button" class="btn btn-ghost btn-sm" title="${t('Detail')}" data-action="open-device" data-id="${esc(device.id)}">

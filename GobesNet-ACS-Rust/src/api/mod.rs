@@ -293,7 +293,7 @@ async fn test_alarm_webhook(State(st): State<ApiState>) -> impl IntoResponse {
     });
     match send_alarm_webhook(&st.db, payload).await {
         Ok(()) => { audit(&st, "alarm_webhook_test", "", "Tes webhook berhasil"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "ok": false, "error": e }))),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e }))),
     }
 }
 
@@ -2013,8 +2013,10 @@ async fn import_genieacs(
             audit(&st, "import_genieacs", "", &format!("{count} perangkat diimpor"));
             (StatusCode::OK, Json(serde_json::json!({ "ok": true, "imported": count })))
         }
+        // 422, bukan 502: proxy tidak mengganti pesan jujur ini
+        // menjadi halaman Server error generik.
         Err(e) => (
-            StatusCode::BAD_GATEWAY,
+            StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({ "ok": false, "error": e })),
         ),
     }
@@ -2024,7 +2026,7 @@ async fn import_genieacs(
 async fn import_genieacs_preview(State(st): State<ApiState>, Json(req): Json<ImportGenieReq>) -> impl IntoResponse {
     match importer::preview_from_genieacs_nbi(&req.nbi_url, &st.db).await {
         Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "ok": false, "error": e }))),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e }))),
     }
 }
 

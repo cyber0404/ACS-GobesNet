@@ -1,7 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.1.16';
-import { state } from '../core/state.js?v=0.1.16';
-import { refresh } from '../core/actions.js?v=0.1.16';
-import { t } from '../core/i18n.js?v=0.1.16';
+import { $, api, toast } from '../core/api.js?v=0.1.17';
+import { state } from '../core/state.js?v=0.1.17';
+import { refresh } from '../core/actions.js?v=0.1.17';
+import { t } from '../core/i18n.js?v=0.1.17';
+import { esc } from '../core/utils.js?v=0.1.17';
 
 let faultTimer;
 export const faultsActions = {
@@ -42,7 +43,7 @@ export const importActions = {
     if (box) box.textContent = t('Memuat pratinjau…');
     const r = await api('/api/import/genieacs/preview', { method: 'POST', body: JSON.stringify({ nbi_url: url }) });
     if (box) box.innerHTML = r.ok
-      ? `<strong>${r.devices} perangkat</strong> (${r.new} baru, ${r.existing} sudah ada) · ${r.presets} preset · ${r.provisions} provision · ${r.virtual_parameters} virtual parameter<br>${(r.sample||[]).map(x=>`${x.manufacturer||''} ${x.model||''} ${x.serial||''}`).join('<br>')}`
+      ? `<strong>${r.devices} perangkat</strong> (${r.new} baru, ${r.existing} sudah ada) · ${r.presets} preset · ${r.provisions} provision · ${r.virtual_parameters} virtual parameter<br>${(r.sample||[]).map(x=>`${esc(x.manufacturer||'')} ${esc(x.model||'')} ${esc(x.serial||'')}`).join('<br>')}`
       : (r.error || t('Pratinjau gagal'));
   },
 
