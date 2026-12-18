@@ -36,6 +36,48 @@ fn flatten_genie_params(prefix: &str, val: &Value, out: &mut HashMap<String, (St
     }
 }
 
+
+pub async fn preview_from_genieacs_nbi(nbi_url: &str, db: &Db) -> Result<Value, String> {
+    let base = nbi_url.trim().trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err("URL NBI GenieACS harus http/https".into());
+    }
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let fetch = |path: &'static str| {
+        let client = client.clone(); let url = format!("{base}/{path}");
+        async move {
+            let resp = client.get(&url).send().await.map_err(|e| format!("Gagal akses GenieACS NBI: {}", e.without_url()))?;
+            if !resp.status().is_success() { return Err(format!("GenieACS NBI HTTP {}", resp.status().as_u16())); }
+            let bytes = resp.bytes().await.map_err(|e| e.without_url().to_string())?;
+            if bytes.len() > 20 * 1024 * 1024 { return Err("Respons GenieACS terlalu besar (>20 MB)".into()); }
+            serde_json::from_slice::<Vec<Value>>(&bytes).map_err(|e| format!("Gagal parse JSON GenieACS: {e}"))
+        }
+    };
+    let devices = fetch("devices").await?;
+    let presets = fetch("presets").await.unwrap_or_default();
+    let provisions = fetch("provisions").await.unwrap_or_default();
+    let vparams = fetch("virtual_parameters").await.unwrap_or_default();
+    let mut existing = 0usize; let mut sample = Vec::new();
+    for d in &devices {
+        let Some(id) = d.get("_id").and_then(|v| v.as_str()) else { continue };
+        if db.get_device(id).ok().flatten().is_some() { existing += 1; }
+        if sample.len() < 10 {
+            let did = d.get("_deviceId");
+            sample.push(serde_json::json!({
+                "serial": did.and_then(|x| x.get("_SerialNumber")).and_then(|v| v.as_str()).unwrap_or(""),
+                "model": did.and_then(|x| x.get("_ProductClass")).and_then(|v| v.as_str()).unwrap_or(""),
+                "manufacturer": did.and_then(|x| x.get("_Manufacturer")).and_then(|v| v.as_str()).unwrap_or(""),
+            }));
+        }
+    }
+    let total = devices.iter().filter(|d| d.get("_id").is_some()).count();
+    Ok(serde_json::json!({
+        "ok": true, "devices": total, "existing": existing, "new": total.saturating_sub(existing),
+        "presets": presets.len(), "provisions": provisions.len(), "virtual_parameters": vparams.len(), "sample": sample,
+    }))
+}
+
 /// Import all devices directly from an existing GenieACS NBI server (e.g. http://192.168.8.89:7557)
 pub async fn import_from_genieacs_nbi(
     nbi_url: &str,
@@ -57,7 +99,7 @@ pub async fn import_from_genieacs_nbi(
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Gagal akses GenieACS NBI ({}): {}", url, e))?;
+        .map_err(|e| format!("Gagal akses GenieACS NBI: {}", e.without_url()))?;
 
     if !resp.status().is_success() {
         return Err(format!("GenieACS NBI HTTP {}", resp.status().as_u16()));

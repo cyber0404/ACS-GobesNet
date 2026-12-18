@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.1.15';
+import { t } from './i18n.js?v=0.1.16';
 
 export function esc(value) {
   return String(value ?? '')

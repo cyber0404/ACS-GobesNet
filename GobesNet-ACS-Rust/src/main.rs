@@ -116,6 +116,44 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+
+    // Alarm webhook opsional (nonaktif default): cek offline/RX kritis tiap
+    // menit, cooldown per perangkat+jenis di DB agar tidak spam.
+    let alarm_db = database.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let settings = alarm_db.get_all_settings().unwrap_or_default();
+            if settings.get("backup_auto_enabled").map(|v| v == "true").unwrap_or(false) {
+                let retention = settings.get("backup_retention_days").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(14);
+                let db = alarm_db.clone();
+                let _ = tokio::task::spawn_blocking(move || db.scheduled_backup(retention)).await;
+            }
+            if settings.get("alarm_webhook_enabled").map(|v| v != "true").unwrap_or(true) { continue; }
+            let cooldown = settings.get("alarm_webhook_cooldown_secs").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(3600).clamp(300, 86400);
+            let db = alarm_db.clone();
+            let candidates = tokio::task::spawn_blocking(move || db.alarm_candidates()).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+            for c in candidates {
+                let db = alarm_db.clone();
+                let (device_id, kind) = (c.device_id.clone(), c.kind.clone());
+                let claimed = tokio::task::spawn_blocking(move || db.claim_alarm(&device_id, &kind, cooldown)).await.ok().and_then(|r| r.ok()).unwrap_or(false);
+                if !claimed { continue; }
+                let payload = serde_json::json!({
+                    "app": "Gobes Net ACS", "version": env!("CARGO_PKG_VERSION"),
+                    "kind": c.kind, "device_id": c.device_id, "serial": c.serial_number,
+                    "model": c.model_name, "pppoe": c.pppoe_username,
+                    "rx_power": c.rx_power, "last_inform": c.last_inform,
+                    "sent_at": db::now_rfc3339(),
+                });
+                if let Err(e) = api::send_alarm_webhook(&alarm_db, payload).await {
+                    tracing::warn!("Alarm webhook gagal: {e}");
+                }
+            }
+        }
+    });
+
     info!("⚡ Gobes Net ACS (Pure Rust) v{} started!", env!("CARGO_PKG_VERSION"));
     info!("   ├─ CWMP / TR-069 Server : http://0.0.0.0:{}", cwmp_port);
     info!("   ├─ GenieACS NBI API     : http://0.0.0.0:{}", nbi_port);

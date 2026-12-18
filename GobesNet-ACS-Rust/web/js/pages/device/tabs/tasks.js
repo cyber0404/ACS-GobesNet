@@ -1,5 +1,5 @@
-import { esc } from '../../../core/utils.js?v=0.1.15';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.15';
+import { esc } from '../../../core/utils.js?v=0.1.16';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.16';
 
 export function renderTasksTab({ tasks }) {
   return `
@@ -10,18 +10,19 @@ export function renderTasksTab({ tasks }) {
             <th>${t('Waktu')}</th>
             <th>${t('Task')}</th>
             <th>${t('Status')}</th>
-            <th>${t('Hasil')}</th>
+            <th>${t('Hasil')}</th><th>${t('Aksi')}</th>
           </tr>
         </thead>
         <tbody>
           ${tasks.length === 0
-            ? `<tr><td colspan="4" class="empty-state">${t('Belum ada task untuk perangkat ini.')}</td></tr>`
+            ? `<tr><td colspan="5" class="empty-state">${t('Belum ada task untuk perangkat ini.')}</td></tr>`
             : tasks.map((task) => `
                 <tr>
                   <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                   <td><strong>${esc(task.task_type)}</strong></td>
                   <td><span class="tag tag-info">${esc(task.status)}</span></td>
                   <td>${esc(task.result || '-')}</td>
+                    <td>${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                 </tr>`).join('')}
         </tbody>
       </table>

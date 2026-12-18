@@ -136,7 +136,7 @@ Aktifkan/nonaktifkan **Basic Auth** untuk GenieACS NBI (`:7557`) dan CWMP/TR-069
 
 <a id="fitur-dashboard-ui"></a>
 ### 3. Dashboard & UI Modern
-- Layout **sidebar + topbar**, **Dark / Light Mode** (light mode aksen coffee), mobile drawer.
+- Layout **sidebar + topbar**, **Tema Gelap / Redup / Terang** tersimpan di browser, mobile drawer.
 - **URL persistent**: `/dashboard`, `/devices`, `/devices/<id>?tab=wan`, `/faults`, `/acs?tab=tasks`, `/settings`, `/import`, `/profiles`; refresh tetap di halaman yang sama, Back/Forward browser berfungsi.
 - **Dua bahasa antarmuka**: Indonesia dan English, dapat diganti lewat tombol bahasa (ikon globe) di topbar maupun halaman login; pilihan tersimpan di browser.
 - **Halaman login `/login`** penuh (tanpa dashboard di belakang), redirect kembali ke halaman tujuan setelah login.
@@ -149,6 +149,8 @@ Aktifkan/nonaktifkan **Basic Auth** untuk GenieACS NBI (`:7557`) dan CWMP/TR-069
 - **Diagnostik**: Ping dari ONT, Full Scan root, NTP/Time.
 - **Tasks & Semua parameter** dengan pencarian/filter.
 - **Semua SSID tampil termasuk nonaktif**, pencarian mencakup semua slot SSID/tag/MAC, filter **Belum lengkap**, dan **Export CSV** sesuai filter.
+- **Kesehatan ACS** di Dashboard/Pengaturan: versi, uptime proses, ukuran DB/WAL, antrean, fault, inform terakhir, modem baru, serial duplikat, RX memburuk, inventaris firmware, dan **laporan harian CSV**.
+- **Pencarian global** modem/SSID/PPPoE/MAC dari topbar, **catatan teknisi per modem**, dan **label modem siap cetak**.
 - **Histori RX ringan** (sampel perubahan/5 menit, retensi 30 hari) dengan grafik di detail perangkat.
 
 <a id="fitur-pengaturan"></a>
@@ -168,6 +170,9 @@ Aktifkan/nonaktifkan **Basic Auth** untuk GenieACS NBI (`:7557`) dan CWMP/TR-069
 - Index untuk `last_inform`, `rx_power`, `manufacturer`, `vendor_profile`, `tasks(created_at)`, `faults(created_at)`.
 - Query daftar/statistik berat dipindah ke `spawn_blocking`.
 - Import GenieACS 1-klik via NBI URL.
+- **Alarm webhook generik opsional** (nonaktif default) untuk offline/RX kritis dengan cooldown anti-spam, tes kirim, dan secret tersamar; **backup DB otomatis harian** opsional dengan retensi.
+- **Task pending bisa dibatalkan, task gagal bisa dicoba lagi** (konfirmasi + audit log); **Faults bisa dicari** per device/kode/pesan.
+- **Pratinjau target massal** dan **pratinjau impor GenieACS** sebelum eksekusi.
 - **Audit log aksi admin** (maks 5.000 entri) dan **download backup DB** dari Pengaturan → Operasional.
 - Secret settings tidak dikembalikan API; password kosong saat simpan berarti mempertahankan nilai lama.
 

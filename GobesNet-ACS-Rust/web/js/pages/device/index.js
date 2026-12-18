@@ -1,18 +1,18 @@
-import { api } from '../../core/api.js?v=0.1.15';
-import { icon } from '../../core/icons.js?v=0.1.15';
-import { state } from '../../core/state.js?v=0.1.15';
-import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.1.15';
-import { t } from '../../core/i18n.js?v=0.1.15';
-import { createDeviceContext } from './context.js?v=0.1.15';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.1.15';
-import { renderSummaryTab } from './tabs/summary.js?v=0.1.15';
-import { renderWanTab } from './tabs/wan.js?v=0.1.15';
-import { renderWlanTab } from './tabs/wlan.js?v=0.1.15';
-import { renderLanTab } from './tabs/lan.js?v=0.1.15';
-import { renderUserTab } from './tabs/user.js?v=0.1.15';
-import { renderDiagTab } from './tabs/diag.js?v=0.1.15';
-import { renderParamsTab } from './tabs/params.js?v=0.1.15';
-import { renderTasksTab } from './tabs/tasks.js?v=0.1.15';
+import { api } from '../../core/api.js?v=0.1.16';
+import { icon } from '../../core/icons.js?v=0.1.16';
+import { state } from '../../core/state.js?v=0.1.16';
+import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.1.16';
+import { t } from '../../core/i18n.js?v=0.1.16';
+import { createDeviceContext } from './context.js?v=0.1.16';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.1.16';
+import { renderSummaryTab } from './tabs/summary.js?v=0.1.16';
+import { renderWanTab } from './tabs/wan.js?v=0.1.16';
+import { renderWlanTab } from './tabs/wlan.js?v=0.1.16';
+import { renderLanTab } from './tabs/lan.js?v=0.1.16';
+import { renderUserTab } from './tabs/user.js?v=0.1.16';
+import { renderDiagTab } from './tabs/diag.js?v=0.1.16';
+import { renderParamsTab } from './tabs/params.js?v=0.1.16';
+import { renderTasksTab } from './tabs/tasks.js?v=0.1.16';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -84,7 +84,7 @@ export async function renderDeviceDetail(view) {
     return;
   }
 
-  const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile, rxHistoryResponse.items || []);
+  const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile, rxHistoryResponse.items || [], response.note || '');
   const { optical, wifi } = context;
   const online = isOnline(device.last_inform);
   const txPowerLabel = optical.tx != null
@@ -145,6 +145,7 @@ export async function renderDeviceDetail(view) {
         ${actionButton('full-scan-device', t('Full scan'), 'scan', device.id, '', t('Tarik seluruh pohon parameter'))}
         ${actionButton('push-firmware', t('Firmware'), 'upload', device.id, '', t('Kirim URL firmware ke perangkat'))}
         ${actionButton('reboot-device', t('Reboot'), 'power', device.id, '', t('Reboot ONT'))}
+        ${actionButton('print-device-label', t('Label modem'), 'tag', device.id, '', t('Cetak label serial/PPPoE/SSID'))}
         ${actionButton('factory-reset-device', t('Factory reset'), 'alert', device.id, '', t('Factory reset ONT'))}
       </div>
 

@@ -1,9 +1,11 @@
-import { $, api, toast } from '../core/api.js?v=0.1.15';
-import { state } from '../core/state.js?v=0.1.15';
-import { refresh } from '../core/actions.js?v=0.1.15';
-import { t } from '../core/i18n.js?v=0.1.15';
+import { $, api, toast } from '../core/api.js?v=0.1.16';
+import { state } from '../core/state.js?v=0.1.16';
+import { refresh } from '../core/actions.js?v=0.1.16';
+import { t } from '../core/i18n.js?v=0.1.16';
 
+let faultTimer;
 export const faultsActions = {
+  'search-faults': (el) => { state.faultSearch = el.value; state.faultPage = 1; clearTimeout(faultTimer); faultTimer = setTimeout(() => refresh(), 300); },
   'clear-faults': async () => {
     if (!confirm(t('Hapus semua riwayat fault?'))) return;
 
@@ -34,8 +36,19 @@ export const faultsActions = {
 };
 
 export const importActions = {
+  'preview-import': async () => {
+    const url = $('#imp_url')?.value || '';
+    const box = $('#importPreview');
+    if (box) box.textContent = t('Memuat pratinjau…');
+    const r = await api('/api/import/genieacs/preview', { method: 'POST', body: JSON.stringify({ nbi_url: url }) });
+    if (box) box.innerHTML = r.ok
+      ? `<strong>${r.devices} perangkat</strong> (${r.new} baru, ${r.existing} sudah ada) · ${r.presets} preset · ${r.provisions} provision · ${r.virtual_parameters} virtual parameter<br>${(r.sample||[]).map(x=>`${x.manufacturer||''} ${x.model||''} ${x.serial||''}`).join('<br>')}`
+      : (r.error || t('Pratinjau gagal'));
+  },
+
   'do-import': async () => {
     const url = $('#imp_url')?.value || '';
+    if (!confirm(t('Impor sekarang dari {url}? Data perangkat yang sama akan diperbarui.', { url }))) return;
     toast(t('Mengimpor perangkat ONT, preset, provision, dan virtual parameter...'));
 
     const result = await api('/api/import/genieacs', {

@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.1.15';
+import { t } from './i18n.js?v=0.1.16';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -42,6 +42,7 @@ export const state = {
   devFilter: 'all',
   devSearch: '',
   faultPage: 1,
+  faultSearch: '',
   faultLimit: 25,
   acsTaskPage: 1,
   acsTaskLimit: 25,

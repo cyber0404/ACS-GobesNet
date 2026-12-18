@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.1.15';
-import { icon } from '../core/icons.js?v=0.1.15';
-import { formatDateTime, t } from '../core/i18n.js?v=0.1.15';
-import { renderPagination } from '../core/pagination.js?v=0.1.15';
-import { state } from '../core/state.js?v=0.1.15';
-import { esc } from '../core/utils.js?v=0.1.15';
+import { api } from '../core/api.js?v=0.1.16';
+import { icon } from '../core/icons.js?v=0.1.16';
+import { formatDateTime, t } from '../core/i18n.js?v=0.1.16';
+import { renderPagination } from '../core/pagination.js?v=0.1.16';
+import { state } from '../core/state.js?v=0.1.16';
+import { esc } from '../core/utils.js?v=0.1.16';
 
 function decodeXmlEntities(value) {
   return String(value || '')
@@ -66,7 +66,7 @@ function renderFaultDetail(detail, hasParams) {
 }
 
 export async function renderFaults(view) {
-  const pageData = await api(`/api/faults?page=${state.faultPage}&limit=${state.faultLimit}`);
+  const pageData = await api(`/api/faults?page=${state.faultPage}&limit=${state.faultLimit}${state.faultSearch.trim() ? '&q='+encodeURIComponent(state.faultSearch.trim()) : ''}`);
   const list = pageData.items || [];
   const total = pageData.total || 0;
   state.faultPage = pageData.page || 1;
@@ -105,6 +105,7 @@ export async function renderFaults(view) {
           <p>${t('Catatan kegagalan CWMP yang diterima dari perangkat terdaftar, termasuk parameter yang ditolak perangkat.')}</p>
         </div>
         <div class="page-header-actions">
+          <input id="faultSearchInput" class="input-search" type="search" placeholder="${t('Cari device / kode / pesan…')}" value="${esc(state.faultSearch)}" data-input="search-faults">
           <span class="page-count">${t('{count} catatan', { count: total })}</span>
           ${total > 0
             ? `<button type="button" class="btn btn-danger btn-sm" data-action="clear-faults">
@@ -116,7 +117,7 @@ export async function renderFaults(view) {
 
       <section class="panel panel-flush">
         ${total === 0
-          ? `<p class="empty-state good">${t('Tidak ada fault tercatat.')}</p>`
+          ? `<p class="empty-state good">${state.faultSearch ? t('Tidak ada fault yang cocok.') : t('Tidak ada fault tercatat.')}</p>`
           : `<div class="table-wrap">
               <table>
                 <thead>

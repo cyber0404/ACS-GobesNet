@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.1.15';
-import { state } from '../core/state.js?v=0.1.15';
-import { refresh } from '../core/actions.js?v=0.1.15';
-import { t } from '../core/i18n.js?v=0.1.15';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.1.16';
+import { state } from '../core/state.js?v=0.1.16';
+import { refresh } from '../core/actions.js?v=0.1.16';
+import { t } from '../core/i18n.js?v=0.1.16';
 
 let searchTimer;
 
@@ -78,6 +78,19 @@ export const acsActions = {
     state.acsTaskLimit = limit;
     state.acsTaskPage = 1;
     await refresh({ skeleton: true });
+  },
+
+  'cancel-task': async (el) => {
+    if (!confirm(t('Batalkan task pending ini?'))) return;
+    const r = await api(`/api/tasks/${encodeURIComponent(el.dataset.id)}/cancel`, { method: 'POST' });
+    toast(r.ok ? t('Task dibatalkan') : (r.error || t('Gagal membatalkan task')), r.ok ? 'info' : 'error');
+    if (r.ok) await refresh();
+  },
+  'retry-task': async (el) => {
+    if (!confirm(t('Antrekan ulang task ini?'))) return;
+    const r = await api(`/api/tasks/${encodeURIComponent(el.dataset.id)}/retry`, { method: 'POST' });
+    toast(r.ok ? t('Task diantrekan ulang') : (r.error || t('Gagal mengantrekan task')), r.ok ? 'info' : 'error');
+    if (r.ok) await refresh();
   },
 
   'apply-acs-template': (el) => {

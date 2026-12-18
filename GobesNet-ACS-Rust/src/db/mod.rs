@@ -278,6 +278,37 @@ pub struct VendorStat {
     pub count: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SystemHealth {
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub shm_bytes: u64,
+    pub total_devices: i64,
+    pub online_devices: i64,
+    pub offline_devices: i64,
+    pub critical_devices: i64,
+    pub pending_tasks: i64,
+    pub running_tasks: i64,
+    pub failed_tasks: i64,
+    pub total_faults: i64,
+    pub last_inform: String,
+    pub duplicate_serial_groups: i64,
+    pub new_devices_24h: i64,
+    pub rx_worsening_24h: i64,
+    pub firmware_inventory: Vec<VendorStat>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AlarmCandidate {
+    pub device_id: String,
+    pub kind: String,
+    pub serial_number: String,
+    pub model_name: String,
+    pub pppoe_username: String,
+    pub rx_power: Option<f64>,
+    pub last_inform: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct DeviceListQuery {
     pub q: Option<String>,
@@ -1178,11 +1209,15 @@ impl Db {
         Ok(out)
     }
 
-    pub fn list_faults_page(&self, page: Option<u32>, limit: Option<u32>) -> Result<Paged<FaultRecord>> {
+    pub fn list_faults_page_search(&self, page: Option<u32>, limit: Option<u32>, search: Option<&str>) -> Result<Paged<FaultRecord>> {
         let conn = self.conn();
         let limit = limit.unwrap_or(25).clamp(1, 200);
         let requested_page = page.unwrap_or(1).max(1);
-        let total: i64 = conn.query_row("SELECT COUNT(*) FROM faults", [], |r| r.get(0))?;
+        let q = search.unwrap_or("").trim().to_lowercase();
+        let pattern = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM faults WHERE ?1 = '' OR lower(device_id) LIKE ?2 ESCAPE '\\' OR lower(code) LIKE ?2 ESCAPE '\\' OR lower(message) LIKE ?2 ESCAPE '\\' OR lower(channel) LIKE ?2 ESCAPE '\\'",
+            params![q, pattern], |r| r.get(0))?;
         let total_pages = if total <= 0 {
             0
         } else {
@@ -1196,9 +1231,10 @@ impl Db {
         let offset = ((page - 1) as i64) * limit as i64;
         let mut stmt = conn.prepare(
             "SELECT id, device_id, channel, code, message, detail, created_at
-             FROM faults ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+             FROM faults WHERE ?3 = '' OR lower(device_id) LIKE ?4 ESCAPE '\\' OR lower(code) LIKE ?4 ESCAPE '\\' OR lower(message) LIKE ?4 ESCAPE '\\' OR lower(channel) LIKE ?4 ESCAPE '\\'
+             ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map(params![limit as i64, offset], |r| {
+        let rows = stmt.query_map(params![limit as i64, offset, q, pattern], |r| {
             Ok(FaultRecord {
                 id: r.get(0)?,
                 device_id: r.get(1)?,
@@ -1214,6 +1250,90 @@ impl Db {
             items.push(row?);
         }
         Ok(Paged::new(items, total, page, limit))
+    }
+
+
+    pub fn cancel_task(&self, task_id: &str) -> Result<bool> {
+        let conn = self.conn();
+        let changed = conn.execute(
+            "UPDATE tasks SET status='cancelled', result='Dibatalkan admin', updated_at=?1 WHERE id=?2 AND status='pending'",
+            params![now_rfc3339(), task_id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn retry_task(&self, task_id: &str) -> Result<bool> {
+        let conn = self.conn();
+        let changed = conn.execute(
+            "UPDATE tasks SET status='pending', result='', updated_at=?1 WHERE id=?2 AND status IN ('failed','cancelled')",
+            params![now_rfc3339(), task_id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn system_health(&self) -> Result<SystemHealth> {
+        let stats = self.stats()?;
+        let conn = self.conn();
+        let (running_tasks, failed_tasks, last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h): (i64, i64, String, i64, i64, i64) = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM tasks WHERE status='running'), (SELECT COUNT(*) FROM tasks WHERE status='failed'), COALESCE((SELECT MAX(last_inform) FROM devices WHERE last_inform != ''), ''),              (SELECT COUNT(*) FROM (SELECT lower(serial_number) sn FROM devices WHERE trim(serial_number) != '' GROUP BY sn HAVING COUNT(*) > 1)),              (SELECT COUNT(*) FROM devices WHERE julianday(created_at) >= julianday('now','-1 day')),              (SELECT COUNT(*) FROM (SELECT device_id, MIN(rx_power) mn, MAX(rx_power) mx FROM rx_history WHERE julianday(created_at) >= julianday('now','-1 day') GROUP BY device_id HAVING mx - mn >= 2.0 AND (SELECT rx_power FROM rx_history h2 WHERE h2.device_id = rx_history.device_id ORDER BY h2.id DESC LIMIT 1) <= mn + 0.5))",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        let mut firmware_inventory = Vec::new();
+        {
+            let mut stmt = conn.prepare("SELECT CASE WHEN trim(software_version)='' THEN 'Belum terbaca' ELSE software_version END v, COUNT(*) c FROM devices GROUP BY v ORDER BY c DESC, v ASC LIMIT 12")?;
+            let rows = stmt.query_map([], |r| Ok(VendorStat { name: r.get(0)?, count: r.get(1)? }))?;
+            for row in rows { firmware_inventory.push(row?); }
+        }
+        let size = |suffix: &str| std::fs::metadata(format!("{}{}", self.inner.path, suffix)).map(|m| m.len()).unwrap_or(0);
+        Ok(SystemHealth {
+            db_bytes: size(""), wal_bytes: size("-wal"), shm_bytes: size("-shm"),
+            total_devices: stats.total_devices, online_devices: stats.online_devices,
+            offline_devices: stats.offline_devices, critical_devices: stats.high_rx_devices,
+            pending_tasks: stats.pending_tasks, running_tasks, failed_tasks,
+            total_faults: stats.total_faults, last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h, firmware_inventory,
+        })
+    }
+
+    pub fn alarm_candidates(&self) -> Result<Vec<AlarmCandidate>> {
+        let conn = self.conn();
+        let thresholds = rx_thresholds_from_conn(&conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, serial_number, model_name, pppoe_username, rx_power, last_inform, \
+             CASE WHEN last_inform = '' OR julianday(last_inform) IS NULL OR julianday(last_inform) < julianday('now','-10 minutes') THEN 1 ELSE 0 END \
+             FROM devices ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, Option<f64>>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?,
+        )))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (device_id, serial_number, model_name, pppoe_username, rx_power, last_inform, offline) = row?;
+            if offline != 0 {
+                out.push(AlarmCandidate { device_id: device_id.clone(), kind: "offline".into(), serial_number: serial_number.clone(), model_name: model_name.clone(), pppoe_username: pppoe_username.clone(), rx_power, last_inform: last_inform.clone() });
+            }
+            if rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) {
+                out.push(AlarmCandidate { device_id, kind: "rx_critical".into(), serial_number, model_name, pppoe_username, rx_power, last_inform });
+            }
+        }
+        // Pulih = state dibersihkan, alarm berikutnya tidak tertahan cooldown lama.
+        let active: std::collections::HashSet<(String,String)> = out.iter().map(|c| (c.device_id.clone(), c.kind.clone())).collect();
+        let mut stmt = conn.prepare("SELECT device_id, kind FROM alarm_state")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?;
+        let stale: Vec<(String,String)> = rows.filter_map(|r| r.ok()).filter(|k| !active.contains(k)).collect();
+        drop(stmt);
+        for (device_id, kind) in stale {
+            let _ = conn.execute("DELETE FROM alarm_state WHERE device_id=?1 AND kind=?2", params![device_id, kind]);
+        }
+        Ok(out)
+    }
+
+    pub fn claim_alarm(&self, device_id: &str, kind: &str, cooldown_secs: i64) -> Result<bool> {
+        let conn = self.conn();
+        let now = OffsetDateTime::now_utc();
+        let cutoff = (now - time::Duration::seconds(cooldown_secs.clamp(300, 86400))).format(&Rfc3339).unwrap_or_default();
+        let now_s = now.format(&Rfc3339).unwrap_or_default();
+        let changed = conn.execute(
+            "INSERT INTO alarm_state(device_id,kind,last_sent_at) VALUES(?1,?2,?3) \
+             ON CONFLICT(device_id,kind) DO UPDATE SET last_sent_at=excluded.last_sent_at WHERE alarm_state.last_sent_at <= ?4",
+            params![device_id, kind, now_s, cutoff])?;
+        Ok(changed > 0)
     }
 
     pub fn clear_faults(&self) -> Result<usize> {
@@ -1490,6 +1610,53 @@ impl Db {
         Ok(())
     }
 
+
+
+    pub fn device_note(&self, device_id: &str) -> Result<String> {
+        let conn = self.conn();
+        Ok(conn.query_row("SELECT note FROM device_notes WHERE device_id=?1", params![device_id], |r| r.get(0)).unwrap_or_default())
+    }
+    pub fn save_device_note(&self, device_id: &str, note: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("INSERT INTO device_notes(device_id,note,updated_at) VALUES(?1,?2,?3) ON CONFLICT(device_id) DO UPDATE SET note=excluded.note, updated_at=excluded.updated_at",
+            params![device_id, note.chars().take(2000).collect::<String>(), now_rfc3339()])?;
+        Ok(())
+    }
+
+    pub fn scheduled_backup(&self, retention_days: i64) -> Result<Option<String>> {
+        let db_path = std::path::Path::new(&self.inner.path);
+        let dir = db_path.parent().map(|p| p.join("backups")).unwrap_or_else(|| std::path::PathBuf::from("backups"));
+        std::fs::create_dir_all(&dir)?;
+        let now = std::time::SystemTime::now();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with("gobesnet-acs-") {
+                    if let Ok(m) = e.metadata() {
+                        if let Ok(modified) = m.modified() {
+                            if now.duration_since(modified).map(|d| d.as_secs() < 86400).unwrap_or(false) {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let stamp = now_rfc3339().replace(':', "").replace('-', "");
+        let dest = dir.join(format!("gobesnet-acs-{stamp}.db"));
+        self.backup_database(dest.to_str().unwrap_or_default())?;
+        let cutoff = now - std::time::Duration::from_secs((retention_days.clamp(1, 90) as u64) * 86400);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with("gobesnet-acs-") {
+                    if let Ok(m) = e.metadata() {
+                        if m.modified().map(|t| t < cutoff).unwrap_or(false) { let _ = std::fs::remove_file(e.path()); }
+                    }
+                }
+            }
+        }
+        Ok(Some(dest.to_string_lossy().to_string()))
+    }
+
     pub fn stats(&self) -> Result<DashboardStats> {
         let conn = self.conn();
         let thresholds = rx_thresholds_from_conn(&conn)?;
@@ -1641,6 +1808,25 @@ mod tests {
         assert_eq!(popped.id, first);
         assert_eq!(db.reset_running_tasks().unwrap(), 1);
         assert_eq!(db.list_tasks(Some("dev-1")).unwrap()[0].status, "pending");
+        let _ = std::fs::remove_file(path);
+    }
+
+
+    #[test]
+    fn task_cancel_retry_and_fault_search() {
+        let path = std::env::temp_dir().join(format!("rust-acs-task-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.upsert_device_inform(&sample_device("dev-task"), &HashMap::new()).unwrap();
+        let id = db.enqueue_task("dev-task", "reboot", &serde_json::json!({})).unwrap();
+        assert!(db.cancel_task(&id).unwrap());
+        assert!(!db.cancel_task(&id).unwrap());
+        assert!(db.retry_task(&id).unwrap());
+        assert_eq!(db.list_tasks(Some("dev-task")).unwrap()[0].status, "pending");
+        db.record_fault("dev-task", "cwmp", "9005", "Invalid parameter", "").unwrap();
+        assert_eq!(db.list_faults_page_search(Some(1), Some(25), Some("9005")).unwrap().total, 1);
+        assert_eq!(db.list_faults_page_search(Some(1), Some(25), Some("%")).unwrap().total, 0);
+        assert!(db.claim_alarm("dev-task", "offline", 3600).unwrap());
+        assert!(!db.claim_alarm("dev-task", "offline", 3600).unwrap());
         let _ = std::fs::remove_file(path);
     }
 

@@ -1,13 +1,13 @@
-import { $, toast } from '../core/api.js?v=0.1.15';
-import { logout } from '../core/auth.js?v=0.1.15';
-import { state } from '../core/state.js?v=0.1.15';
+import { $, toast } from '../core/api.js?v=0.1.16';
+import { logout } from '../core/auth.js?v=0.1.16';
+import { state } from '../core/state.js?v=0.1.16';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.1.15';
-import { refresh } from '../core/actions.js?v=0.1.15';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.1.15';
+} from '../core/status.js?v=0.1.16';
+import { refresh } from '../core/actions.js?v=0.1.16';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.1.16';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -33,7 +33,8 @@ export const appActions = {
 
   'toggle-theme': () => {
     const root = document.documentElement;
-    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    const next = root.dataset.theme === 'dark' ? 'dim' : root.dataset.theme === 'dim' ? 'light' : 'dark';
+    toast(t('Tema {theme}', { theme: next === 'dim' ? t('Redup') : next === 'light' ? t('Terang') : t('Gelap') }));
     root.dataset.theme = next;
     try {
       localStorage.setItem('rust_acs_theme', next);
@@ -64,6 +65,12 @@ export const appActions = {
   },
 
   'reload-page': async () => {
+    await refresh({ skeleton: true });
+  },
+
+  'global-search': async (el, event) => {
+    if (event && event.key !== 'Enter') return;
+    state.devSearch = el.value.trim(); state.devPage = 1; state.page = 'devices'; state.deviceId = null;
     await refresh({ skeleton: true });
   },
 

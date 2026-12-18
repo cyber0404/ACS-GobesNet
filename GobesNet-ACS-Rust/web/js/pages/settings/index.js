@@ -1,14 +1,15 @@
-import { api } from '../../core/api.js?v=0.1.15';
-import { icon } from '../../core/icons.js?v=0.1.15';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.1.15';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.1.15';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.1.15';
-import { renderBrandingSection } from './sections/branding.js?v=0.1.15';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.1.15';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.1.15';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.1.15';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.1.15';
-import { esc } from '../../core/utils.js?v=0.1.15';
+import { api } from '../../core/api.js?v=0.1.16';
+import { icon } from '../../core/icons.js?v=0.1.16';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.1.16';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.1.16';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.1.16';
+import { renderBrandingSection } from './sections/branding.js?v=0.1.16';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.1.16';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.1.16';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.1.16';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.1.16';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.1.16';
+import { esc } from '../../core/utils.js?v=0.1.16';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Operasional'), t('Refresh, interval & redaman')],
@@ -40,10 +41,11 @@ function renderTabPanel(id, activeTab, content) {
 }
 
 export async function renderSettings(view) {
-  const [settings, profiles, audit] = await Promise.all([
+  const [settings, profiles, audit, health] = await Promise.all([
     api('/api/settings'),
     api('/api/profiles'),
     api('/api/audit-log?page=1&limit=20').catch(() => ({ items: [] })),
+    api('/api/system-health').catch(() => null),
   ]);
 
   const activeTab = activeTabFromSession();
@@ -92,10 +94,15 @@ export async function renderSettings(view) {
           ${renderTabPanel('umum', activeTab, `
             ${renderAutoRefreshSection(settings)}
             ${renderOpticalThresholdsSection(settings)}
+            ${renderHealthAlarmSection(settings, health)}
           `)}
           ${renderTabPanel('identitas', activeTab, renderBrandingSection(settings))}
           ${renderTabPanel('keamanan', activeTab, renderSecurityAuthSection(settings))}
           ${renderTabPanel('massal', activeTab, `
+            <section class="panel settings-span-12"><div class="panel-head"><div><h2>Pratinjau target massal</h2><p>Lihat jumlah dan contoh modem sebelum aksi massal dijalankan.</p></div></div>
+            <div class="panel-body"><div class="row-wrap"><select id="bulkPreviewTarget" class="input-compact"><option value="online">Online saja</option><option value="all">Semua perangkat</option></select>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="bulk-preview">Pratinjau target</button></div><div id="bulkPreviewRes" class="result-text"></div></div></section>
+
             ${renderBulkAcsSection(settings, profiles)}
             ${renderBulkAccountSection(settings, profiles)}
           `)}

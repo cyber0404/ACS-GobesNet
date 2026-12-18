@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.1.15';
-import { state } from '../core/state.js?v=0.1.15';
-import { refresh } from '../core/actions.js?v=0.1.15';
-import { t } from '../core/i18n.js?v=0.1.15';
+import { $, api, toast } from '../core/api.js?v=0.1.16';
+import { state } from '../core/state.js?v=0.1.16';
+import { refresh } from '../core/actions.js?v=0.1.16';
+import { t } from '../core/i18n.js?v=0.1.16';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -76,6 +76,22 @@ async function addTag(id) {
 }
 
 export const deviceDetailActions = {
+  'save-device-note': async (el) => {
+    const note = document.querySelector('#deviceNote')?.value || '';
+    const r = await api(`/api/devices/${encodeURIComponent(el.dataset.id)}/note`, { method: 'POST', body: JSON.stringify({ note }) });
+    toast(r.ok ? t('Catatan teknisi tersimpan') : (r.error || t('Gagal menyimpan catatan')), r.ok ? 'info' : 'error');
+  },
+  'print-device-label': async (el) => {
+    const r = await api('/api/devices/' + encodeURIComponent(el.dataset.id));
+    const d = r.device || {};
+    const ssids = (d.wlan_ssids && d.wlan_ssids.length ? d.wlan_ssids : [d.wlan_ssid]).filter(Boolean);
+    const w = window.open('', '_blank', 'width=420,height=520');
+    if (!w) { toast(t('Popup cetak diblokir browser'), 'error'); return; }
+    const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    w.document.write(`<!doctype html><title>Label modem</title><style>body{font-family:Arial,sans-serif;padding:24px}.label{border:2px solid #111;border-radius:12px;padding:18px}h1{font-size:22px;margin:0 0 12px}.row{margin:7px 0}.k{color:#555;font-size:12px;text-transform:uppercase}.v{font-size:17px;font-weight:700;word-break:break-all}.bars{height:54px;margin-top:16px;background:repeating-linear-gradient(90deg,#111 0 3px,#fff 3px 6px,#111 6px 7px,#fff 7px 12px)}</style><div class="label"><h1>Gobes Net</h1><div class="row"><div class="k">PPPoE</div><div class="v">${escHtml(d.pppoe_username || '-')}</div></div><div class="row"><div class="k">Model / Serial</div><div class="v">${escHtml(d.model_name || '-')} · ${escHtml(d.serial_number || '-')}</div></div><div class="row"><div class="k">SSID</div><div class="v">${escHtml(ssids.join(' · ') || '-')}</div></div><div class="bars"></div><div class="row">${escHtml(d.id || '')}</div></div><script>window.print()<\/script>`);
+    w.document.close();
+  },
+
   'set-detail-tab': async (el) => {
     state.tab = el.dataset.tab || 'summary';
     await refresh({ skeleton: true });

@@ -1,13 +1,13 @@
-import { $, api, toast } from '../core/api.js?v=0.1.15';
-import { checkAuth } from '../core/auth.js?v=0.1.15';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.1.15';
-import { refresh } from '../core/actions.js?v=0.1.15';
-import { t } from '../core/i18n.js?v=0.1.15';
+import { $, api, toast } from '../core/api.js?v=0.1.16';
+import { checkAuth } from '../core/auth.js?v=0.1.16';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.1.16';
+import { refresh } from '../core/actions.js?v=0.1.16';
+import { t } from '../core/i18n.js?v=0.1.16';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.1.15';
+} from '../core/vendor-ui.js?v=0.1.16';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -145,6 +145,12 @@ export async function saveSettings() {
     cwmp_auth_enabled: cwmpAuthEnabled,
     cwmp_auth_user: cwmpAuthUser,
     cwmp_auth_pass: cwmpAuthPass,
+    alarm_webhook_enabled: fieldValue('#s_alarm_enabled', 'false'),
+    alarm_webhook_url: fieldValue('#s_alarm_url', '').trim(),
+    alarm_webhook_secret: fieldValue('#s_alarm_secret', ''),
+    alarm_webhook_cooldown_secs: fieldValue('#s_alarm_cooldown', '3600'),
+    backup_auto_enabled: fieldValue('#s_backup_auto', 'false'),
+    backup_retention_days: fieldValue('#s_backup_retention', '14'),
   };
 
   const result = await api('/api/settings', {
@@ -248,6 +254,24 @@ export const settingsActions = {
     try {
       sessionStorage.setItem('rustacs.settings.tab', tab);
     } catch (_) {}
+  },
+
+  'test-alarm-webhook': async () => {
+    const box = $('#alarmTestRes');
+    if (box) box.textContent = t('Mengirim tes…');
+    const r = await api('/api/alarm-webhook/test', { method: 'POST' });
+    if (box) box.textContent = r.ok ? t('Tes webhook berhasil terkirim.') : (r.error || t('Tes webhook gagal'));
+    toast(r.ok ? t('Tes webhook berhasil') : (r.error || t('Tes webhook gagal')), r.ok ? 'info' : 'error');
+  },
+
+  'bulk-preview': async () => {
+    const target = fieldValue('#bulkPreviewTarget', 'online');
+    const box = $('#bulkPreviewRes');
+    if (box) box.textContent = t('Memuat pratinjau…');
+    const r = await api('/api/devices/bulk-preview', { method: 'POST', body: JSON.stringify({ target }) });
+    if (box) box.innerHTML = r.ok
+      ? `<strong>${r.count} modem</strong> akan terkena aksi (total ${r.total}, online ${r.online}).<br>${(r.sample || []).map((d) => `${d.pppoe || '-'} · ${d.model || '-'} · ${d.serial || '-'}`).join('<br>')}`
+      : (r.error || t('Pratinjau gagal'));
   },
 
   'set-bulk-role': (el) => {

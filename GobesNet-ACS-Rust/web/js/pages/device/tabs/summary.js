@@ -1,14 +1,14 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.1.15';
-import { icon } from '../../../core/icons.js?v=0.1.15';
-import { state } from '../../../core/state.js?v=0.1.15';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.15';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.1.16';
+import { icon } from '../../../core/icons.js?v=0.1.16';
+import { state } from '../../../core/state.js?v=0.1.16';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.16';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   rxQuality,
   shortBand,
-} from '../derive.js?v=0.1.15';
+} from '../derive.js?v=0.1.16';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -61,6 +61,7 @@ export function renderSummaryTab({
   wifi,
   thresholds,
   rxHistory = [],
+  note = '',
 }) {
   const informPath = device.data_model === 'TR-181'
     ? 'Device.ManagementServer.PeriodicInformInterval'
@@ -166,6 +167,11 @@ export function renderSummaryTab({
       ${renderSection('wifi', t('WiFi Info'), 'wifi', wifiBody)}
     </div>
 
+    <section class="detail-section"><div class="detail-section-body">
+      <label class="section-label" for="deviceNote">${t('Catatan teknisi')}</label>
+      <textarea id="deviceNote" rows="3" maxlength="2000" placeholder="${t('Catatan lapangan, ODP, port, keluhan…')}">${esc(note)}</textarea>
+      <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-note" data-id="${esc(device.id)}">${t('Simpan catatan')}</button></div>
+    </div></section>
     <div class="detail-summary-tags">
       <div class="detail-summary-tags-head">
         <span class="detail-summary-tags-label">${icon('tag', 'icon-sm')} ${t('Tags')}</span>

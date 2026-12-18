@@ -150,7 +150,13 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('auth_enabled', 'true'),
     ('rx_optimal_threshold', '-20.0'),
     ('rx_good_threshold', '-24.0'),
-    ('rx_alarm_threshold', '-27.0');
+    ('rx_alarm_threshold', '-27.0'),
+    ('alarm_webhook_enabled', 'false'),
+    ('alarm_webhook_url', ''),
+    ('alarm_webhook_secret', ''),
+    ('alarm_webhook_cooldown_secs', '3600'),
+    ('backup_auto_enabled', 'false'),
+    ('backup_retention_days', '14');
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,3 +178,16 @@ CREATE TABLE IF NOT EXISTS rx_history (
     FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_rx_history_device_time ON rx_history(device_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS alarm_state (
+    device_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    last_sent_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (device_id, kind)
+);
+
+CREATE TABLE IF NOT EXISTS device_notes (
+    device_id TEXT PRIMARY KEY,
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);

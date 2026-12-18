@@ -1,0 +1,44 @@
+import { esc } from '../../../core/utils.js?v=0.1.16';
+import { icon } from '../../../core/icons.js?v=0.1.16';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.16';
+
+export function renderHealthAlarmSection(settings, healthResp) {
+  const h = healthResp?.health || {};
+  const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round((n || 0) / 1024) + ' KB';
+  const uptime = healthResp?.uptime_secs || 0;
+  const uptimeText = uptime >= 86400 ? `${Math.floor(uptime / 86400)} hari ${Math.floor(uptime % 86400 / 3600)} jam`
+    : uptime >= 3600 ? `${Math.floor(uptime / 3600)} jam ${Math.floor(uptime % 3600 / 60)} menit` : `${Math.floor(uptime / 60)} menit`;
+  return `
+    <section class="panel settings-span-12">
+      <div class="panel-head"><div><h2>${t('Kesehatan ACS, alarm & backup')}</h2>
+      <p>${t('Versi {version} · aktif {uptime} · DB {db} · WAL {wal} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: uptimeText, db: fmtBytes(h.db_bytes), wal: fmtBytes(h.wal_bytes), last: h.last_inform ? formatDateTime(h.last_inform) : '-' })}</p></div>
+      <span class="tag ${settings.alarm_webhook_enabled === 'true' ? 'tag-on' : 'tag-warn'}">${settings.alarm_webhook_enabled === 'true' ? t('Alarm aktif') : t('Alarm nonaktif')}</span></div>
+      <div class="panel-body">
+        <div class="health-grid mb-12">
+          <span>${t('Online/offline/kritis')} <strong>${h.online_devices || 0}/${h.offline_devices || 0}/${h.critical_devices || 0}</strong></span>
+          <span>${t('Task pending/running/gagal')} <strong>${h.pending_tasks || 0}/${h.running_tasks || 0}/${h.failed_tasks || 0}</strong></span>
+          <span>Fault <strong>${h.total_faults || 0}</strong></span>
+          <span>${t('Serial duplikat')} <strong>${h.duplicate_serial_groups || 0}</strong></span>
+          <span>${t('RX memburuk 24 jam')} <strong>${h.rx_worsening_24h || 0}</strong></span>
+          <span>${t('Firmware')} <strong>${esc((h.firmware_inventory || []).slice(0, 3).map((f) => `${f.name} (${f.count})`).join(' · ') || '-')}</strong></span>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label for="s_alarm_enabled">${t('Alarm webhook offline / RX kritis')}</label>
+            <select id="s_alarm_enabled"><option value="false" ${settings.alarm_webhook_enabled !== 'true' ? 'selected' : ''}>${t('Nonaktif')}</option><option value="true" ${settings.alarm_webhook_enabled === 'true' ? 'selected' : ''}>${t('Aktif')}</option></select></div>
+          <div class="field"><label for="s_alarm_url">URL webhook</label><input id="s_alarm_url" class="mono" placeholder="https://…" value="${esc(settings.alarm_webhook_url || '')}"></div>
+          <div class="field"><label for="s_alarm_secret">${t('Secret webhook (header X-Webhook-Secret)')}</label><input id="s_alarm_secret" class="mono" type="password" autocomplete="new-password" placeholder="••••••••" value=""></div>
+          <div class="field"><label for="s_alarm_cooldown">${t('Cooldown anti-spam per modem (detik)')}</label><input id="s_alarm_cooldown" class="mono" type="number" min="300" max="86400" value="${esc(settings.alarm_webhook_cooldown_secs || '3600')}"></div>
+          <div class="field"><label for="s_backup_auto">${t('Backup DB otomatis harian')}</label>
+            <select id="s_backup_auto"><option value="false" ${settings.backup_auto_enabled !== 'true' ? 'selected' : ''}>${t('Nonaktif')}</option><option value="true" ${settings.backup_auto_enabled === 'true' ? 'selected' : ''}>${t('Aktif')}</option></select></div>
+          <div class="field"><label for="s_backup_retention">${t('Retensi backup (hari)')}</label><input id="s_backup_retention" class="mono" type="number" min="1" max="90" value="${esc(settings.backup_retention_days || '14')}"></div>
+        </div>
+        <p class="field-hint">${t('Backup otomatis tersimpan di folder backups di samping database. Secret kosong berarti secret lama dipertahankan dan tidak pernah ditampilkan.')}</p>
+        <div class="settings-actions"><div class="row-wrap">
+          <button type="button" class="btn btn-sm" data-action="save-settings">${icon('save', 'icon-sm')} ${t('Simpan alarm & backup')}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="test-alarm-webhook">${t('Tes kirim webhook')}</button>
+          <a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan harian CSV')}</a>
+        </div></div>
+        <div id="alarmTestRes" class="result-text"></div>
+      </div>
+    </section>`;
+}

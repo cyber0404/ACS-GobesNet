@@ -1,17 +1,28 @@
-import { api } from '../core/api.js?v=0.1.15';
-import { icon } from '../core/icons.js?v=0.1.15';
-import { t } from '../core/i18n.js?v=0.1.15';
-import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.1.15';
-import { esc, rxMeter } from '../core/utils.js?v=0.1.15';
+import { api } from '../core/api.js?v=0.1.16';
+import { icon } from '../core/icons.js?v=0.1.16';
+import { t } from '../core/i18n.js?v=0.1.16';
+import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.1.16';
+import { esc, rxMeter } from '../core/utils.js?v=0.1.16';
 
 export async function renderDashboard(view) {
-  const stats = await api('/api/stats');
+  const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
+  const health = healthResp?.health || {};
+  const fmtBytes = (n) => n >= 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.round((n||0)/1024)+' KB';
+  const fmtUptime = (sec) => { sec = sec||0; const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60); return d?`${d} hari ${h} jam`:h?`${h} jam ${m} menit`:`${m} menit`; };
 
   const total = Math.max(1, stats.total_devices || 0);
   const percent = (count) => ((count / total) * 100).toFixed(2);
   const vendors = stats.vendors || [];
   const criticalDevices = stats.critical_devices || [];
   const vendorCount = vendors.length;
+  const vendorPercents = (() => {
+    if (!vendors.length || !stats.total_devices) return vendors.map(() => 0);
+    const exact = vendors.map((v) => (v.count / stats.total_devices) * 100);
+    const base = exact.map(Math.floor);
+    let rest = 100 - base.reduce((a,b)=>a+b,0);
+    exact.map((v,i)=>[v-base[i],i]).sort((a,b)=>b[0]-a[0]).forEach(([,i])=>{ if(rest>0){base[i]++;rest--;} });
+    return base;
+  })();
   const thresholds = stats.rx_thresholds || { optimal: -20, good: -24, alarm: -27 };
   const thr = (value) => Number(value).toFixed(1);
 
@@ -135,11 +146,11 @@ export async function renderDashboard(view) {
             ${vendors.length === 0
               ? `<p class="empty-inline">${t('Belum ada perangkat terdaftar.')}</p>`
               : `<div class="vendor-list">
-                  ${vendors.map((vendor) => `
+                  ${vendors.map((vendor, vendorIndex) => `
                     <div class="vendor-row">
                       <div class="vendor-row-head">
                         <strong>${esc(vendor.name)}</strong>
-                        <span class="mono">${t('{count} unit · {percent}%', { count: esc(vendor.count), percent: Math.round((vendor.count / total) * 100) })}</span>
+                        <span class="mono">${t('{count} unit · {percent}%', { count: esc(vendor.count), percent: vendorPercents[vendorIndex] })}</span>
                       </div>
                       <div class="bar-track">
                         <div class="bar-fill" style="width:${percent(vendor.count)}%"></div>
@@ -149,6 +160,19 @@ export async function renderDashboard(view) {
           </div>
         </section>
 
+
+        <section class="panel dashboard-span-12">
+          <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform || '-' })}</p></div><a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a></div>
+          <div class="panel-body"><div class="health-grid">
+            <span>DB <strong>${fmtBytes(health.db_bytes)}</strong></span><span>WAL <strong>${fmtBytes(health.wal_bytes)}</strong></span>
+            <span>${t('Task pending/running/gagal')} <strong>${health.pending_tasks||0}/${health.running_tasks||0}/${health.failed_tasks||0}</strong></span>
+            <span>Fault <strong>${health.total_faults||0}</strong></span>
+            <span>${t('Modem baru 24 jam')} <strong>${health.new_devices_24h||0}</strong></span>
+            <span>${t('Serial duplikat')} <strong>${health.duplicate_serial_groups||0}</strong></span>
+            <span>${t('RX memburuk 24 jam')} <strong>${health.rx_worsening_24h||0}</strong></span>
+            <span>${t('Firmware terbanyak')} <strong>${esc((health.firmware_inventory||[]).slice(0,3).map(f=>`${f.name} (${f.count})`).join(' · ') || '-')}</strong></span>
+          </div></div>
+        </section>
         <section class="panel dashboard-span-12">
           <div class="panel-head">
             <div>

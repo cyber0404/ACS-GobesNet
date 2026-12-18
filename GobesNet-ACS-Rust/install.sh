@@ -316,6 +316,22 @@ download_prebuilt() {
   return 1
 }
 
+
+verify_binary_checksum() {
+  local bin="$1" expected="${RUST_ACS_SHA256:-}" actual=""
+  if [ -z "$expected" ] && [ -f "$bin.sha256" ]; then
+    expected="$(awk '{print $1}' "$bin.sha256" | head -1)"
+  fi
+  if [ -z "$expected" ]; then
+    log "Checksum SHA256 tidak disediakan (set RUST_ACS_SHA256 atau file .sha256); verifikasi arsitektur+smoke tetap jalan."
+    return 0
+  fi
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum tidak tersedia untuk verifikasi checksum."
+  actual="$(sha256sum "$bin" | awk '{print $1}')"
+  [ "$actual" = "$expected" ] || die "Checksum SHA256 binary tidak cocok; instalasi dibatalkan."
+  log "Checksum SHA256 binary cocok."
+}
+
 # --- 3. Pre-flight: pastikan target instalasi & port siap ---
 port_in_use() {
   local p="$1"
@@ -463,6 +479,7 @@ if [ -z "$BIN_SRC" ] || [ ! -f "$BIN_SRC" ]; then
   exit 1
 fi
 
+verify_binary_checksum "$BIN_SRC"
 binary_matches_arch "$BIN_SRC" || die "Binary $BIN_SRC bukan untuk arsitektur $BIN_ARCH."
 smoke_test_binary "$BIN_SRC" || die "Binary $BIN_SRC gagal smoke test; tidak dipasang."
 
@@ -474,6 +491,13 @@ preflight_checks
 check_ports_free
 checkpoint_db_wal
 backup_db
+
+OLD_BIN_BACKUP=""
+if [ -f "$INSTALL_DIR/rust-acs" ]; then
+  OLD_BIN_BACKUP="$INSTALL_DIR/rust-acs.bak-$(date +%Y%m%d-%H%M%S)"
+  cp -a "$INSTALL_DIR/rust-acs" "$OLD_BIN_BACKUP"
+  log "Backup binary lama: $OLD_BIN_BACKUP"
+fi
 
 install -m 0755 "$BIN_SRC" "$INSTALL_DIR/rust-acs"
 
@@ -530,6 +554,14 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   else
     echo "ERROR: $SERVICE_NAME gagal start. Log terakhir:" >&2
     journalctl -u "$SERVICE_NAME" -n 40 --no-pager >&2 || true
+    if [ -n "${OLD_BIN_BACKUP:-}" ] && [ -f "$OLD_BIN_BACKUP" ]; then
+      echo "Rollback ke binary lama: $OLD_BIN_BACKUP" >&2
+      systemctl stop "$SERVICE_NAME" || true
+      install -m 0755 "$OLD_BIN_BACKUP" "$INSTALL_DIR/rust-acs"
+      systemctl restart "$SERVICE_NAME" || true
+      sleep 2
+      if systemctl is-active --quiet "$SERVICE_NAME"; then echo "Rollback berhasil, service aktif dengan binary lama." >&2; else echo "Rollback juga gagal; cek journalctl -u $SERVICE_NAME" >&2; fi
+    fi
     echo "" >&2
     echo "Cek lengkap: journalctl -u $SERVICE_NAME -n 100 --no-pager" >&2
     exit 1

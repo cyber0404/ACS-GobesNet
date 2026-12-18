@@ -1,5 +1,5 @@
-import { icon } from '../core/icons.js?v=0.1.15';
-import { t } from '../core/i18n.js?v=0.1.15';
+import { icon } from '../core/icons.js?v=0.1.16';
+import { t } from '../core/i18n.js?v=0.1.16';
 
 export function renderImport(view) {
   view.innerHTML = `
@@ -26,11 +26,13 @@ export function renderImport(view) {
             </div>
             <p class="field-hint">${t('Proses impor dapat berlangsung beberapa saat bergantung jumlah perangkat di server sumber.')}</p>
             <div class="import-actions">
+              <button type="button" class="btn btn-ghost" data-action="preview-import">${t('Pratinjau dulu')}</button>
               <button type="button" class="btn" data-action="do-import">
                 ${icon('upload', 'icon-sm')} ${t('Mulai impor')}
               </button>
             </div>
           </div>
+            <div id="importPreview" class="result-text"></div>
         </section>
 
         <aside class="panel">

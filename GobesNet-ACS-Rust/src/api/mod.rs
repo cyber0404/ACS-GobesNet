@@ -46,6 +46,7 @@ pub struct PaginationQuery {
     pub page: Option<u32>,
     pub limit: Option<u32>,
     pub device_id: Option<String>,
+    pub q: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +157,7 @@ pub struct BulkDeleteStrReq {
 }
 
 pub fn admin_router(state: ApiState) -> Router {
+    let _ = process_started();
     Router::new()
         .route("/api/health", get(health))
         .route("/api/auth/me", get(auth_me))
@@ -164,6 +166,10 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/logo", get(get_logo).delete(delete_logo))
         .route("/api/upload-logo", post(upload_logo))
         .route("/api/stats", get(get_stats))
+        .route("/api/system-health", get(system_health))
+        .route("/api/report.csv", get(daily_report_csv))
+        .route("/api/alarm-webhook/test", post(test_alarm_webhook))
+        .route("/api/devices/bulk-preview", post(bulk_preview))
         .route("/api/profiles", get(list_profiles).post(create_profile))
         .route(
             "/api/profiles/{id}",
@@ -190,6 +196,7 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/devices/{id}/delete-object", post(delete_device_object))
         .route("/api/devices/{id}/download", post(push_firmware_device))
         .route("/api/devices/{id}/tags", post(add_device_tag))
+        .route("/api/devices/{id}/note", post(save_device_note))
         .route("/api/devices/{id}/tags/{tag}", delete(remove_device_tag))
         .route("/api/devices/{id}/params", get(get_device_params_page).post(set_device_params))
         .route("/api/devices/{id}/wifi", post(quick_update_wifi))
@@ -206,9 +213,12 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/acs/files", get(acs_list_files))
         .route("/api/acs/files/{id}", delete(acs_delete_file))
         .route("/api/tasks", get(list_tasks))
+        .route("/api/tasks/{id}/cancel", post(cancel_task))
+        .route("/api/tasks/{id}/retry", post(retry_task))
         .route("/api/faults", get(list_faults).delete(clear_faults))
         .route("/api/settings", get(get_settings).post(save_settings))
         .route("/api/import/genieacs", post(import_genieacs))
+        .route("/api/import/genieacs/preview", post(import_genieacs_preview))
         .route("/", get(serve_admin_index))
         .route("/{*path}", get(serve_static))
         .layer(middleware::from_fn_with_state(state.clone(), require_admin_auth))
@@ -230,6 +240,89 @@ fn audit(st: &ApiState, action: &str, target: &str, detail: &str) {
 fn audit_actor(st: &ApiState, actor: &str, action: &str, target: &str, detail: &str) {
     let actor: String = actor.chars().take(64).collect();
     let _ = st.db.add_audit_log(&actor, action, target, detail);
+}
+
+
+fn process_started() -> Instant {
+    static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(Instant::now)
+}
+
+pub fn valid_webhook_url(url: &str) -> bool {
+    let url = url.trim();
+    (url.starts_with("http://") || url.starts_with("https://"))
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url.split("://").nth(1).map(|rest| !rest.split('/').next().unwrap_or("").is_empty()).unwrap_or(false)
+}
+
+pub async fn send_alarm_webhook(db: &Db, payload: serde_json::Value) -> Result<(), String> {
+    let settings = db.get_all_settings().unwrap_or_default();
+    if settings.get("alarm_webhook_enabled").map(|v| v != "true").unwrap_or(true) {
+        return Err("Alarm webhook nonaktif".into());
+    }
+    let url = settings.get("alarm_webhook_url").cloned().unwrap_or_default();
+    if !valid_webhook_url(&url) { return Err("URL alarm webhook tidak valid".into()); }
+    let secret = settings.get("alarm_webhook_secret").cloned().unwrap_or_default();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .build().map_err(|_| "Gagal membuat klien webhook".to_string())?;
+    let mut req = client.post(&url).json(&payload);
+    if !secret.is_empty() { req = req.header("X-Webhook-Secret", secret); }
+    let resp = req.send().await.map_err(|e| format!("Webhook gagal terkirim: {}", e.without_url()))?;
+    if resp.status().is_success() { Ok(()) } else { Err(format!("Webhook HTTP {}", resp.status().as_u16())) }
+}
+
+async fn system_health(State(st): State<ApiState>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match run_blocking(move || db.system_health()).await {
+        Ok(h) => (StatusCode::OK, Json(serde_json::json!({
+            "ok": true, "version": env!("CARGO_PKG_VERSION"),
+            "uptime_secs": process_started().elapsed().as_secs(), "health": h,
+        }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn test_alarm_webhook(State(st): State<ApiState>) -> impl IntoResponse {
+    let payload = serde_json::json!({
+        "app": "Gobes Net ACS", "version": env!("CARGO_PKG_VERSION"),
+        "kind": "test", "message": "Tes alarm webhook Gobes Net ACS",
+        "sent_at": crate::db::now_rfc3339(),
+    });
+    match send_alarm_webhook(&st.db, payload).await {
+        Ok(()) => { audit(&st, "alarm_webhook_test", "", "Tes webhook berhasil"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct BulkPreviewReq { target: Option<String> }
+
+async fn bulk_preview(State(st): State<ApiState>, Json(req): Json<BulkPreviewReq>) -> impl IntoResponse {
+    let target = req.target.unwrap_or_else(|| "online".into());
+    if !matches!(target.as_str(), "online" | "all") {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Target harus online/all" })));
+    }
+    let db = st.db.clone();
+    let result = run_blocking(move || {
+        let stats = db.stats()?;
+        let query = DeviceListQuery { status: if target == "online" { Some("online".into()) } else { None }, page: Some(1), limit: Some(10), ..Default::default() };
+        let page = db.list_devices_page(&query)?;
+        let sample: Vec<_> = page.page.items.iter().map(|d| serde_json::json!({
+            "pppoe": d.pppoe_username, "serial": d.serial_number, "model": d.model_name,
+        })).collect();
+        Ok::<_, anyhow::Error>(serde_json::json!({
+            "ok": true, "target": target,
+            "count": if target == "online" { stats.online_devices } else { stats.total_devices },
+            "total": stats.total_devices, "online": stats.online_devices, "sample": sample,
+        }))
+    }).await;
+    match result {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
 }
 
 fn redact_task_payload(payload: &str) -> String {
@@ -514,8 +607,10 @@ async fn get_device_detail(
             }
             pr
         }).collect();
+        let note = db.device_note(&device_id).unwrap_or_default();
         Ok(Some(serde_json::json!({
             "device": sanitize_device(dev),
+            "note": note,
             "parameters": params,
             "tasks": tasks,
             "thresholds": thresholds,
@@ -534,6 +629,44 @@ async fn get_device_detail(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
         ),
+    }
+}
+
+
+#[derive(Deserialize)]
+struct NoteReq { note: String }
+async fn save_device_note(State(st): State<ApiState>, Path(id): Path<String>, Json(req): Json<NoteReq>) -> impl IntoResponse {
+    if st.db.get_device(&id).ok().flatten().is_none() {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+    }
+    match st.db.save_device_note(&id, req.note.trim()) {
+        Ok(()) => { audit(&st, "device_note", &id, "Catatan teknisi diperbarui"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn daily_report_csv(State(st): State<ApiState>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match run_blocking(move || db.system_health()).await {
+        Ok(h) => {
+            let rows = [
+                ("tanggal_utc", crate::db::now_rfc3339()), ("versi", env!("CARGO_PKG_VERSION").into()),
+                ("total_perangkat", h.total_devices.to_string()), ("online", h.online_devices.to_string()),
+                ("offline", h.offline_devices.to_string()), ("rx_kritis", h.critical_devices.to_string()),
+                ("task_pending", h.pending_tasks.to_string()), ("task_gagal", h.failed_tasks.to_string()),
+                ("fault", h.total_faults.to_string()), ("modem_baru_24h", h.new_devices_24h.to_string()),
+                ("serial_duplikat", h.duplicate_serial_groups.to_string()), ("rx_memburuk_24h", h.rx_worsening_24h.to_string()),
+                ("inform_terakhir", h.last_inform), ("db_byte", h.db_bytes.to_string()), ("wal_byte", h.wal_bytes.to_string()),
+            ];
+            let mut csv = String::from("metrik,nilai\r\n");
+            for (k,v) in rows { csv.push_str(&format!("{},{}\r\n", csv_cell(k), csv_cell(&v))); }
+            audit(&st, "daily_report_csv", "", "");
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
+            headers.insert(header::CONTENT_DISPOSITION, "attachment; filename=\"gobesnet-acs-laporan.csv\"".parse().unwrap());
+            (StatusCode::OK, headers, csv).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
 
@@ -1673,7 +1806,7 @@ async fn list_faults(
     Query(q): Query<PaginationQuery>,
 ) -> impl IntoResponse {
     let db = st.db.clone();
-    match run_blocking(move || db.list_faults_page(q.page, q.limit)).await {
+    match run_blocking(move || db.list_faults_page_search(q.page, q.limit, q.q.as_deref())).await {
         Ok(page) => (StatusCode::OK, Json(serde_json::to_value(page).unwrap())),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1682,16 +1815,33 @@ async fn list_faults(
     }
 }
 
+
+async fn cancel_task(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
+    match st.db.cancel_task(&id) {
+        Ok(true) => { audit(&st, "task_cancel", &id, "Task pending dibatalkan"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Ok(false) => (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Hanya task pending yang bisa dibatalkan" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn retry_task(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
+    match st.db.retry_task(&id) {
+        Ok(true) => { audit(&st, "task_retry", &id, "Task gagal/dibatalkan diantrekan ulang"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Ok(false) => (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Hanya task gagal/dibatalkan yang bisa dicoba lagi" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
 async fn clear_faults(State(st): State<ApiState>) -> impl IntoResponse {
     match st.db.clear_faults() {
-        Ok(deleted) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": deleted }))),
+        Ok(deleted) => { audit(&st, "clear_faults", "", &format!("{deleted} fault dibersihkan")); (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": deleted }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
 
 const SECRET_SETTING_KEYS: &[&str] = &[
     "admin_pass", "cr_password", "nbi_auth_pass", "cwmp_auth_pass",
-    "bulk_superuser_pass", "bulk_user_pass", "bulk_wan_user_pass", "bulk_acs_pass",
+    "bulk_superuser_pass", "bulk_user_pass", "bulk_wan_user_pass", "bulk_acs_pass", "alarm_webhook_secret",
 ];
 
 async fn get_settings(State(st): State<ApiState>) -> impl IntoResponse {
@@ -1729,6 +1879,7 @@ async fn save_settings(
         "bulk_user_enabled","bulk_user_auto","bulk_user_target","bulk_user_user","bulk_user_pass",
         "bulk_wan_user_enabled","bulk_wan_user_auto","bulk_wan_user_target","bulk_wan_user_user","bulk_wan_user_pass",
         "bulk_acs_url_enabled","bulk_acs_url_auto","bulk_acs_url_target","bulk_acs_url","bulk_acs_user","bulk_acs_pass",
+        "alarm_webhook_enabled","alarm_webhook_url","alarm_webhook_secret","alarm_webhook_cooldown_secs","backup_auto_enabled","backup_retention_days",
     ];
     items.retain(|k, _| ALLOWED.contains(&k.as_str()));
     let merged = |key: &str| items.get(key).cloned().or_else(|| existing.get(key).cloned()).unwrap_or_default();
@@ -1754,6 +1905,18 @@ async fn save_settings(
         }
     }
 
+
+    if enabled("alarm_webhook_enabled") && !valid_webhook_url(&merged("alarm_webhook_url")) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Alarm webhook aktif: URL http/https wajib valid." })));
+    }
+    if let Some(v) = items.get_mut("backup_retention_days") {
+        let n = v.trim().parse::<i64>().unwrap_or(14).clamp(1, 90);
+        *v = n.to_string();
+    }
+    if let Some(v) = items.get_mut("alarm_webhook_cooldown_secs") {
+        let n = v.trim().parse::<i64>().unwrap_or(3600).clamp(300, 86400);
+        *v = n.to_string();
+    }
     let previous = st.db.get_all_settings().unwrap_or_default();
     match st.db.save_settings(&items) {
         Ok(_) => {
@@ -1846,14 +2009,22 @@ async fn import_genieacs(
     Json(req): Json<ImportGenieReq>,
 ) -> impl IntoResponse {
     match importer::import_from_genieacs_nbi(&req.nbi_url, &st.db, &st.vendor).await {
-        Ok(count) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "ok": true, "imported": count })),
-        ),
+        Ok(count) => {
+            audit(&st, "import_genieacs", "", &format!("{count} perangkat diimpor"));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "imported": count })))
+        }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({ "ok": false, "error": e })),
         ),
+    }
+}
+
+
+async fn import_genieacs_preview(State(st): State<ApiState>, Json(req): Json<ImportGenieReq>) -> impl IntoResponse {
+    match importer::preview_from_genieacs_nbi(&req.nbi_url, &st.db).await {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "ok": false, "error": e }))),
     }
 }
 

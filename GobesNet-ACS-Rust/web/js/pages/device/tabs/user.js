@@ -1,7 +1,7 @@
-import { esc } from '../../../core/utils.js?v=0.1.15';
-import { icon } from '../../../core/icons.js?v=0.1.15';
-import { state } from '../../../core/state.js?v=0.1.15';
-import { t } from '../../../core/i18n.js?v=0.1.15';
+import { esc } from '../../../core/utils.js?v=0.1.16';
+import { icon } from '../../../core/icons.js?v=0.1.16';
+import { state } from '../../../core/state.js?v=0.1.16';
+import { t } from '../../../core/i18n.js?v=0.1.16';
 
 const KNOWN_USERS = [
   [t('SuperAdmin User (Tenda)'), 'InternetGatewayDevice.X_TDTC_UserInterface.X_TDTC_WebUserInfo.AdminName'],
