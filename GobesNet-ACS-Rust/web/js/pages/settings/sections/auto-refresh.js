@@ -103,7 +103,7 @@ export function renderAutoRefreshSection(settings) {
             </div>
             <div class="field">
               <label for="s_cr_pass">${t('Connection Request Password')}</label>
-              <input id="s_cr_pass" class="mono" type="password" autocomplete="new-password" placeholder="••••••••" value="${esc(settings.cr_password || '')}">
+              <input id="s_cr_pass" class="mono" type="password" autocomplete="new-password" placeholder="••••••••" value="">
             </div>
           </div>
           <p class="field-hint">

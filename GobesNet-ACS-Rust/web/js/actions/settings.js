@@ -86,15 +86,15 @@ export async function saveSettings() {
 
   const nbiAuthEnabled = fieldValue('#s_nbi_auth_enabled', 'false');
   const nbiAuthUser = fieldValue('#s_nbi_auth_user', 'acs').trim();
-  const nbiAuthPass = fieldValue('#s_nbi_auth_pass', 'acs123').trim();
+  const nbiAuthPass = fieldValue('#s_nbi_auth_pass', '').trim();
   const cwmpAuthEnabled = fieldValue('#s_cwmp_auth_enabled', 'false');
   const cwmpAuthUser = fieldValue('#s_cwmp_auth_user', 'acs').trim();
-  const cwmpAuthPass = fieldValue('#s_cwmp_auth_pass', 'acs123').trim();
-  if (nbiAuthEnabled === 'true' && (!nbiAuthUser || !nbiAuthPass)) {
+  const cwmpAuthPass = fieldValue('#s_cwmp_auth_pass', '').trim();
+  if (nbiAuthEnabled === 'true' && !nbiAuthUser) {
     toast(t('Autentikasi NBI aktif: username dan password wajib diisi'), 'error');
     return { ok: false, error: t('Kredensial NBI wajib diisi') };
   }
-  if (cwmpAuthEnabled === 'true' && (!cwmpAuthUser || !cwmpAuthPass)) {
+  if (cwmpAuthEnabled === 'true' && !cwmpAuthUser) {
     toast(t('Autentikasi CWMP aktif: username dan password wajib diisi'), 'error');
     return { ok: false, error: t('Kredensial CWMP wajib diisi') };
   }
@@ -104,7 +104,7 @@ export async function saveSettings() {
     brand_subtitle: fieldValue('#s_brand_subtitle', 'Panel administrasi'),
     auth_enabled: fieldValue('#s_auth_enabled', 'false'),
     admin_user: fieldValue('#s_admin_user', 'admin'),
-    admin_pass: fieldValue('#s_admin_pass', 'admin123'),
+    admin_pass: fieldValue('#s_admin_pass', ''),
     bulk_superuser_enabled: fieldValue('#s_su_enabled', 'false'),
     bulk_superuser_auto: isChecked('#s_su_auto') ? 'true' : 'false',
     bulk_superuser_target: fieldValue('#s_su_target', 'online'),
@@ -128,7 +128,7 @@ export async function saveSettings() {
     bulk_acs_pass: fieldValue('#s_acs_pass', '').trim(),
     auto_cr_sync_enabled: isChecked('#s_cr_sync') ? 'true' : 'false',
     cr_username: fieldValue('#s_cr_user', 'acs').trim() || 'acs',
-    cr_password: fieldValue('#s_cr_pass', 'acs123').trim() || 'acs123',
+    cr_password: fieldValue('#s_cr_pass', '').trim(),
     auto_ntp_enabled: isChecked('#s_ntp_enabled') ? 'true' : 'false',
     auto_ntp_server: fieldValue('#s_ntp_srv', 'id.pool.ntp.org').trim(),
     auto_refresh_enabled: fieldValue('#s_ar_enabled', 'true'),

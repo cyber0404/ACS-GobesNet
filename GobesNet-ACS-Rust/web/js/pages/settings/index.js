@@ -8,6 +8,7 @@ import { renderSecurityAuthSection } from './sections/security-auth.js';
 import { renderBulkAcsSection } from './sections/bulk-acs.js';
 import { renderBulkAccountSection } from './sections/bulk-account.js';
 import { renderVendorProfilesSection } from './sections/vendor-profiles.js';
+import { esc } from '../../core/utils.js';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Operasional'), t('Refresh, interval & redaman')],
@@ -38,9 +39,10 @@ function renderTabPanel(id, activeTab, content) {
 }
 
 export async function renderSettings(view) {
-  const [settings, profiles] = await Promise.all([
+  const [settings, profiles, audit] = await Promise.all([
     api('/api/settings'),
     api('/api/profiles'),
+    api('/api/audit-log?page=1&limit=20').catch(() => ({ items: [] })),
   ]);
 
   const activeTab = activeTabFromSession();
@@ -89,6 +91,13 @@ export async function renderSettings(view) {
           ${renderTabPanel('umum', activeTab, `
             ${renderAutoRefreshSection(settings)}
             ${renderOpticalThresholdsSection(settings)}
+            <section class="panel settings-section">
+              <h2>Data & Audit</h2>
+              <p>Backup database SQLite dan riwayat aksi admin terakhir. Backup berisi data perangkat, simpan di tempat aman.</p>
+              <p><a class="btn btn-ghost btn-sm" href="/api/backup.db" download>Download backup DB</a>
+              <a class="btn btn-ghost btn-sm" href="/api/devices/export.csv" download>Export semua perangkat CSV</a></p>
+              ${(audit.items || []).length ? `<div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Aksi</th><th>Target</th><th>Detail</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(a.created_at)}</td><td>${esc(a.action)}</td><td class="mono">${esc(a.target || '-')}</td><td>${esc(a.detail || '-')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Belum ada audit log.</p>'}
+            </section>
           `)}
           ${renderTabPanel('identitas', activeTab, renderBrandingSection(settings))}
           ${renderTabPanel('keamanan', activeTab, renderSecurityAuthSection(settings))}

@@ -9,7 +9,7 @@ import {
   getWifiSummary,
 } from './derive.js';
 
-export function createDeviceContext(device, params, tasks, thresholds = null, profile = null) {
+export function createDeviceContext(device, params, tasks, thresholds = null, profile = null, rxHistory = []) {
   const pmap = {};
   params.forEach((param) => {
     pmap[param.path] = param.value;
@@ -51,5 +51,6 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
     primaryVlan: getPrimaryVlan(wans),
     portMappings: collectPortMappings(params),
     wifi: getWifiSummary(params, profile),
+    rxHistory,
   };
 }

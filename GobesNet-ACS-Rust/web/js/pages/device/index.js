@@ -63,7 +63,10 @@ export async function renderDeviceDetail(view) {
     return;
   }
 
-  const response = await api('/api/devices/' + encodeURIComponent(state.deviceId));
+  const [response, rxHistoryResponse] = await Promise.all([
+    api('/api/devices/' + encodeURIComponent(state.deviceId)),
+    api('/api/devices/' + encodeURIComponent(state.deviceId) + '/rx-history?limit=288').catch(() => ({ items: [] })),
+  ]);
   const device = response.device;
   const params = response.parameters || [];
   const tasks = response.tasks || [];
@@ -81,7 +84,7 @@ export async function renderDeviceDetail(view) {
     return;
   }
 
-  const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile);
+  const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile, rxHistoryResponse.items || []);
   const { optical, wifi } = context;
   const online = isOnline(device.last_inform);
   const txPowerLabel = optical.tx != null

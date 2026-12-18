@@ -151,3 +151,24 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('rx_optimal_threshold', '-20.0'),
     ('rx_good_threshold', '-24.0'),
     ('rx_alarm_threshold', '-27.0');
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL DEFAULT 'admin',
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS rx_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT NOT NULL,
+    rx_power REAL NOT NULL,
+    tx_power REAL,
+    temperature REAL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_rx_history_device_time ON rx_history(device_id, created_at DESC);

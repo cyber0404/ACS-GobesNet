@@ -6,9 +6,9 @@ export function renderSecurityAuthSection(settings) {
   const nbiOn = settings.nbi_auth_enabled === 'true';
   const cwmpOn = settings.cwmp_auth_enabled === 'true';
   const nbiUser = settings.nbi_auth_user || 'acs';
-  const nbiPass = settings.nbi_auth_pass || 'acs123';
+  const nbiPass = settings.nbi_auth_pass || '';
   const cwmpUser = settings.cwmp_auth_user || 'acs';
-  const cwmpPass = settings.cwmp_auth_pass || 'acs123';
+  const cwmpPass = settings.cwmp_auth_pass || '';
 
   return `
     <section class="panel settings-span-12">

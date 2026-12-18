@@ -191,6 +191,24 @@ pub struct FaultRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogRecord {
+    pub id: i64,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub detail: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RxHistoryRecord {
+    pub rx_power: f64,
+    pub tx_power: Option<f64>,
+    pub temperature: Option<f64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PresetRecord {
     #[serde(rename = "_id")]
     pub id: String,
@@ -349,6 +367,12 @@ fn device_filter_counts(conn: &Connection, thresholds: RxThresholds) -> Result<H
     counts.insert("online".to_string(), online);
     counts.insert("offline".to_string(), offline);
     counts.insert("crit".to_string(), crit);
+    let incomplete: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM devices WHERE rx_power IS NULL OR pppoe_username = '' OR wlan_ssid = ''",
+        [],
+        |r| r.get(0),
+    )?;
+    counts.insert("incomplete".to_string(), incomplete);
 
     for key in ["zte", "ciot", "huawei", "zicg", "nokia", "fiberhome"] {
         let pat = format!("%{key}%");
@@ -563,6 +587,32 @@ impl Db {
                 stmt.execute(params![dev.id, path, val, ptype, upd])?;
             }
         }
+        if let Some(rx) = dev.rx_power.filter(|v| v.is_finite()) {
+            let last: Option<(f64, String)> = tx.query_row(
+                "SELECT rx_power, created_at FROM rx_history WHERE device_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![dev.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ).ok();
+            let should_insert = match last {
+                None => true,
+                Some((prev_rx, prev_at)) => {
+                    (rx - prev_rx).abs() >= 0.5
+                        || OffsetDateTime::parse(&prev_at, &Rfc3339)
+                            .map(|dt| (OffsetDateTime::now_utc() - dt).whole_minutes() >= 5)
+                            .unwrap_or(true)
+                }
+            };
+            if should_insert {
+                tx.execute(
+                    "INSERT INTO rx_history (device_id, rx_power, tx_power, temperature, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![dev.id, rx, dev.tx_power, dev.temperature, now_rfc3339()],
+                )?;
+                tx.execute(
+                    "DELETE FROM rx_history WHERE created_at < datetime('now', '-30 days')",
+                    [],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -709,7 +759,8 @@ impl Db {
         let mut values: Vec<SqlValue> = Vec::new();
 
         if !search.is_empty() {
-            let pat = format!("%{search}%");
+            let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            let pat = format!("%{escaped}%");
             let columns = [
                 "id",
                 "serial_number",
@@ -720,12 +771,16 @@ impl Db {
                 "pppoe_ip",
                 "ip_address",
                 "vendor_profile",
+                "wan_mac",
+                "tags",
             ];
-            let mut parts = Vec::with_capacity(columns.len());
+            let mut parts = Vec::with_capacity(columns.len() + 1);
             for col in columns {
                 values.push(SqlValue::Text(pat.clone()));
-                parts.push(format!("lower({col}) LIKE ?"));
+                parts.push(format!("lower({col}) LIKE ? ESCAPE '\\'"));
             }
+            values.push(SqlValue::Text(pat));
+            parts.push("EXISTS (SELECT 1 FROM device_parameters dp WHERE dp.device_id = devices.id AND dp.path LIKE '%.WLANConfiguration.%.SSID' AND lower(dp.value) LIKE ? ESCAPE '\\')".to_string());
             clauses.push(format!("({})", parts.join(" OR ")));
         }
 
@@ -738,6 +793,7 @@ impl Db {
                 clauses.push("(rx_power IS NOT NULL AND rx_power <= ?)".to_string());
                 values.push(SqlValue::Real(thresholds.alarm));
             }
+            "incomplete" => clauses.push("(rx_power IS NULL OR pppoe_username = '' OR wlan_ssid = '')".to_string()),
             _ => {}
         }
 
@@ -1348,6 +1404,59 @@ impl Db {
         rx_thresholds_from_conn(&conn)
     }
 
+    pub fn add_audit_log(&self, actor: &str, action: &str, target: &str, detail: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO audit_log (actor, action, target, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![actor, action, target, detail, now_rfc3339()],
+        )?;
+        conn.execute(
+            "DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 5000)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_audit_log_page(&self, page: Option<u32>, limit: Option<u32>) -> Result<Paged<AuditLogRecord>> {
+        let conn = self.conn();
+        let limit = limit.unwrap_or(50).clamp(1, 200);
+        let requested_page = page.unwrap_or(1).max(1);
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
+        let total_pages = if total <= 0 { 0 } else { ((total as u64 + limit as u64 - 1) / limit as u64) as u32 };
+        let page = if total_pages == 0 { 1 } else { requested_page.min(total_pages) };
+        let offset = ((page - 1) as i64) * limit as i64;
+        let mut stmt = conn.prepare(
+            "SELECT id, actor, action, target, detail, created_at FROM audit_log ORDER BY id DESC LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![limit as i64, offset], |r| Ok(AuditLogRecord {
+            id: r.get(0)?, actor: r.get(1)?, action: r.get(2)?, target: r.get(3)?, detail: r.get(4)?, created_at: r.get(5)?,
+        }))?;
+        let mut items = Vec::new();
+        for row in rows { items.push(row?); }
+        Ok(Paged::new(items, total, page, limit))
+    }
+
+    pub fn list_rx_history(&self, device_id: &str, limit: Option<u32>) -> Result<Vec<RxHistoryRecord>> {
+        let conn = self.conn();
+        let limit = limit.unwrap_or(288).clamp(1, 1000);
+        let mut stmt = conn.prepare(
+            "SELECT rx_power, tx_power, temperature, created_at FROM rx_history WHERE device_id = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![device_id, limit as i64], |r| Ok(RxHistoryRecord {
+            rx_power: r.get(0)?, tx_power: r.get(1)?, temperature: r.get(2)?, created_at: r.get(3)?,
+        }))?;
+        let mut items = Vec::new();
+        for row in rows { items.push(row?); }
+        items.reverse();
+        Ok(items)
+    }
+
+    pub fn backup_database(&self, dest: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("VACUUM INTO ?1", params![dest])?;
+        Ok(())
+    }
+
     pub fn stats(&self) -> Result<DashboardStats> {
         let conn = self.conn();
         let thresholds = rx_thresholds_from_conn(&conn)?;
@@ -1554,6 +1663,36 @@ mod tests {
         ));
         assert!(params.contains_key("InternetGatewayDevice.DeviceInfo.UpTime"));
         assert_eq!(db.get_device("dev-zte").unwrap().unwrap().active_devices, 0);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn audit_rx_history_search_all_ssid_and_incomplete_filter() {
+        let path = std::env::temp_dir().join(format!("rust-acs-audit-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mut dev = sample_device("dev-audit");
+        dev.rx_power = Some(-22.0);
+        dev.pppoe_username = "pelanggan".into();
+        dev.wlan_ssid = "Rumah".into();
+        let mut params = HashMap::new();
+        for i in 1..=8 {
+            params.insert(format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.SSID"), (format!("SSID{i}"), "xsd:string".into()));
+            params.insert(format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.Enable"), (if i % 2 == 0 { "0".into() } else { "1".into() }, "xsd:boolean".into()));
+        }
+        db.upsert_device_inform(&dev, &params).unwrap();
+        dev.rx_power = Some(-23.0);
+        db.upsert_device_inform(&dev, &params).unwrap();
+        assert_eq!(db.list_rx_history("dev-audit", Some(10)).unwrap().len(), 2);
+        let found = db.list_devices_page(&DeviceListQuery { q: Some("ssid8".into()), ..Default::default() }).unwrap();
+        assert_eq!(found.page.total, 1);
+        assert_eq!(found.page.items[0].wlan_ssids.len(), 8);
+        let incomplete = db.list_devices_page(&DeviceListQuery { status: Some("incomplete".into()), ..Default::default() }).unwrap();
+        assert_eq!(incomplete.page.total, 0);
+        db.add_audit_log("admin", "reboot", "dev-audit", "tes").unwrap();
+        assert_eq!(db.list_audit_log_page(Some(1), Some(10)).unwrap().items[0].action, "reboot");
+        let backup = std::env::temp_dir().join(format!("rust-acs-backup-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        db.backup_database(backup.to_str().unwrap()).unwrap();
+        assert!(std::fs::metadata(&backup).unwrap().len() > 0);
+        let _ = std::fs::remove_file(backup);
         let _ = std::fs::remove_file(path);
     }
 }

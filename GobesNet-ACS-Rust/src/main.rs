@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
     let api_state = api::ApiState {
         db: database.clone(),
         vendor: vendor_engine.clone(),
-        auth_tokens: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        auth_tokens: Arc::new(Mutex::new(std::collections::HashMap::new())),
         login_limits: Arc::new(Mutex::new(std::collections::HashMap::new())),
     };
     let admin_app = api::admin_router(api_state);

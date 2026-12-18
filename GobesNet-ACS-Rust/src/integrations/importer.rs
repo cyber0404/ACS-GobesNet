@@ -42,9 +42,14 @@ pub async fn import_from_genieacs_nbi(
     db: &Db,
     vendor: &VendorEngine,
 ) -> Result<usize, String> {
-    let url = format!("{}/devices", nbi_url.trim_end_matches('/'));
+    let base_input = nbi_url.trim().trim_end_matches('/');
+    if !(base_input.starts_with("http://") || base_input.starts_with("https://")) {
+        return Err("URL NBI GenieACS harus http/https".to_string());
+    }
+    let url = format!("{}/devices", base_input);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -58,9 +63,11 @@ pub async fn import_from_genieacs_nbi(
         return Err(format!("GenieACS NBI HTTP {}", resp.status().as_u16()));
     }
 
-    let list: Vec<Value> = resp
-        .json()
-        .await
+    let bytes = resp.bytes().await.map_err(|e| format!("Gagal baca respons GenieACS: {}", e.without_url()))?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("Respons GenieACS terlalu besar (>20 MB)".to_string());
+    }
+    let list: Vec<Value> = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Gagal parse JSON GenieACS: {}", e))?;
 
     let mut imported = 0usize;

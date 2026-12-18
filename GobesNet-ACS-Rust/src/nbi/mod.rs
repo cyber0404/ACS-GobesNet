@@ -17,7 +17,6 @@ use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use tower_http::cors::CorsLayer;
 
 #[derive(Clone)]
 #[allow(dead_code)]
@@ -57,7 +56,6 @@ pub fn nbi_router(state: NbiState) -> Router {
         .route("/files", get(nbi_list_files))
         .route("/files/{id}", get(nbi_get_file).put(nbi_put_file).delete(nbi_delete_file))
         .layer(middleware::from_fn_with_state(state.clone(), require_nbi_auth))
-        .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
@@ -527,7 +525,13 @@ async fn nbi_list_devices(
     State(st): State<NbiState>,
     Query(q): Query<NbiQuery>,
 ) -> impl IntoResponse {
-    let query_val: Option<Value> = q.query.as_deref().and_then(|s| serde_json::from_str(s).ok());
+    let query_val: Option<Value> = match q.query.as_deref() {
+        None => None,
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(v) if v.is_object() => Some(v),
+            _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Query NBI harus JSON object valid" }))).into_response(),
+        },
+    };
     let all = st.db.list_devices(None).unwrap_or_default();
     let filtered: Vec<DeviceRecord> = all
         .into_iter()
@@ -613,7 +617,7 @@ async fn nbi_list_devices(
     let mut headers = HeaderMap::new();
     headers.insert("Total", total.to_string().parse().unwrap());
     headers.insert("X-Total-Count", total.to_string().parse().unwrap());
-    (StatusCode::OK, headers, Json(out))
+    (StatusCode::OK, headers, Json(out)).into_response()
 }
 
 async fn nbi_delete_device(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
@@ -640,7 +644,7 @@ async fn nbi_create_task(
 
     let name = body["name"].as_str().unwrap_or("");
     if name == "ping" {
-        let summon = if q.contains_key("connection_request") {
+        let summon = if q.get("connection_request").map(|v| v != "false" && v != "0").unwrap_or(false) {
             cwmp::summon_device(
                 &dev.connection_request_url,
                 &dev.connection_request_user,
@@ -664,7 +668,13 @@ async fn nbi_create_task(
     }
     let (task_type, payload) = match name {
         "getParameterValues" => {
-            let paths = body["parameterNames"].clone();
+            let Some(arr) = body["parameterNames"].as_array() else {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterNames harus array" })));
+            };
+            let paths: Vec<String> = arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+            if paths.is_empty() {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterNames kosong" })));
+            }
             ("get_params", serde_json::json!({ "paths": paths }))
         }
         "refreshObject" => {
@@ -691,10 +701,12 @@ async fn nbi_create_task(
                 for item in arr {
                     if let Some(tuple) = item.as_array() {
                         let pname = tuple.first().and_then(|v| v.as_str()).unwrap_or("");
-                        let pval = tuple
-                            .get(1)
-                            .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
-                            .unwrap_or_default();
+                        let Some(pval) = tuple.get(1).and_then(|v| match v {
+                            Value::String(s) => Some(s.clone()),
+                            Value::Number(n) => Some(n.to_string()),
+                            Value::Bool(b) => Some(b.to_string()),
+                            _ => None,
+                        }) else { continue };
                         let ptype = tuple.get(2).and_then(|v| v.as_str()).unwrap_or("xsd:string");
                         if !pname.is_empty() {
                             list.push(serde_json::json!({ "name": pname, "value": pval, "type": ptype }));
@@ -703,6 +715,17 @@ async fn nbi_create_task(
                 }
             }
             ("set_params", serde_json::json!({ "params": list }))
+        }
+        "download" => {
+            let url = body["url"].as_str().unwrap_or("").trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Download url harus http/https" })));
+            }
+            ("download", serde_json::json!({
+                "file_type": body["fileType"].as_str().unwrap_or("1 Firmware Upgrade Image"),
+                "url": url,
+                "size": body["fileSize"].as_u64().unwrap_or(0)
+            }))
         }
         "reboot" => ("reboot", serde_json::json!({})),
         "factoryReset" => ("factory_reset", serde_json::json!({})),
@@ -715,7 +738,7 @@ async fn nbi_create_task(
     };
 
     let tid = st.db.enqueue_task(&id, task_type, &payload).unwrap_or_default();
-    if q.contains_key("connection_request") {
+    if q.get("connection_request").map(|v| v != "false" && v != "0").unwrap_or(false) {
         let _ = cwmp::summon_device(
             &dev.connection_request_url,
             &dev.connection_request_user,

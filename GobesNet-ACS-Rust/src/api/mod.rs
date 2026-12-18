@@ -13,11 +13,10 @@ use axum::{
 };
 use rust_embed::RustEmbed;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tower_http::cors::CorsLayer;
 
 #[derive(RustEmbed)]
 #[folder = "web/"]
@@ -27,7 +26,7 @@ struct WebAssets;
 pub struct ApiState {
     pub db: Db,
     pub vendor: VendorEngine,
-    pub auth_tokens: Arc<Mutex<HashSet<String>>>,
+    pub auth_tokens: Arc<Mutex<HashMap<String, Instant>>>,
     pub login_limits: Arc<Mutex<HashMap<String, LoginAttempt>>>,
 }
 
@@ -171,6 +170,10 @@ pub fn admin_router(state: ApiState) -> Router {
             put(update_profile).delete(delete_profile),
         )
         .route("/api/devices", get(list_devices))
+        .route("/api/devices/export.csv", get(export_devices_csv))
+        .route("/api/devices/{id}/rx-history", get(get_rx_history))
+        .route("/api/audit-log", get(list_audit_log))
+        .route("/api/backup.db", get(download_backup))
         .route("/api/devices/bulk-delete", post(bulk_delete_devices))
         .route("/api/devices/bulk-superuser", post(bulk_set_superuser))
         .route("/api/devices/bulk-user", post(bulk_set_regular_user))
@@ -209,8 +212,50 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/", get(serve_admin_index))
         .route("/{*path}", get(serve_static))
         .layer(middleware::from_fn_with_state(state.clone(), require_admin_auth))
-        .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+fn session_valid(st: &ApiState, headers: &HeaderMap) -> bool {
+    let Some(tok) = extract_auth_cookie(headers) else { return false };
+    let mut tokens = st.auth_tokens.lock().unwrap();
+    let now = Instant::now();
+    tokens.retain(|_, exp| *exp > now);
+    tokens.contains_key(&tok)
+}
+
+fn audit(st: &ApiState, action: &str, target: &str, detail: &str) {
+    let _ = st.db.add_audit_log("admin", action, target, detail);
+}
+
+fn redact_task_payload(payload: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(payload) else { return payload.to_string() };
+    fn walk(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(map) => {
+                let sensitive_name = map.get("name").and_then(|n| n.as_str()).map(|n| {
+                    let low = n.to_lowercase();
+                    low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey")
+                }).unwrap_or(false);
+                for (k, val) in map.iter_mut() {
+                    let low = k.to_lowercase();
+                    if sensitive_name && k == "value" || low.contains("password") || low.contains("keypassphrase") {
+                        *val = serde_json::Value::String("••••••".into());
+                    } else { walk(val); }
+                }
+            }
+            serde_json::Value::Array(arr) => arr.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut v);
+    v.to_string()
+}
+
+fn sanitize_device(mut d: crate::db::DeviceRecord) -> crate::db::DeviceRecord {
+    d.connection_request_pass.clear();
+    d.wlan_password.clear();
+    if let Some(pos) = d.connection_request_url.find('?') { d.connection_request_url.truncate(pos); }
+    d
 }
 
 async fn require_admin_auth(
@@ -219,17 +264,27 @@ async fn require_admin_auth(
     next: Next,
 ) -> impl IntoResponse {
     let path = req.uri().path();
+    let is_public_logo = path == "/api/logo" && req.method() == axum::http::Method::GET;
     let is_protected_api = path.starts_with("/api/")
         && path != "/api/health"
-        && path != "/api/logo"
+        && !is_public_logo
         && !path.starts_with("/api/auth/");
+
+    if is_protected_api && req.method() != axum::http::Method::GET {
+        if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+            let origin_host = origin.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
+            if !host.is_empty() && origin_host != host {
+                return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "ok": false, "error": "Origin tidak cocok" }))).into_response();
+            }
+        }
+    }
 
     if is_protected_api {
         let s = st.db.get_all_settings().unwrap_or_default();
-        if s.get("auth_enabled").map(|v| v == "true").unwrap_or(false) {
-            let authed = extract_auth_cookie(req.headers())
-                .map(|tok| st.auth_tokens.lock().unwrap().contains(&tok))
-                .unwrap_or(false);
+        // Fail-closed: setting hilang/rusak berarti login wajib.
+        if s.get("auth_enabled").map(|v| v != "false").unwrap_or(true) {
+            let authed = session_valid(&st, req.headers());
             if !authed {
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -254,6 +309,92 @@ where
     }
 }
 
+fn csv_cell(v: &str) -> String {
+    let formula = v.starts_with(['=', '@']) || ((v.starts_with('+') || v.starts_with('-')) && v[1..].chars().next().map(|c| !c.is_ascii_digit()).unwrap_or(false));
+    let safe = if formula { format!("'{v}") } else { v.to_string() };
+    format!("\"{}\"", safe.replace('"', "\"\""))
+}
+
+async fn export_devices_csv(State(st): State<ApiState>, Query(q): Query<DeviceListQuery>) -> impl IntoResponse {
+    let db = st.db.clone();
+    let mut query = q;
+    query.page = Some(1);
+    query.limit = Some(200);
+    // Export semua yang cocok filter dengan paging internal 200.
+    let result = run_blocking(move || -> anyhow::Result<String> {
+        let mut out = String::from("pppoe,serial,model,manufacturer,profile,status,last_inform,rx_dbm,tx_dbm,temperature,ssid_semua,ip,vlan,tags\r\n");
+        loop {
+            let page = db.list_devices_page(&query)?;
+            let total_pages = page.page.total_pages;
+            for d in &page.page.items {
+                let status = if crate::db::is_recent_rfc3339(&d.last_inform, 600) { "online" } else { "offline" };
+                let row = [
+                    d.pppoe_username.clone(), d.serial_number.clone(), d.model_name.clone(), d.manufacturer.clone(),
+                    d.vendor_profile.clone(), status.to_string(), d.last_inform.clone(),
+                    d.rx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                    d.tx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                    d.temperature.map(|v| format!("{v:.1}")).unwrap_or_default(),
+                    if d.wlan_ssids.is_empty() { d.wlan_ssid.clone() } else { d.wlan_ssids.join(" | ") },
+                    if d.pppoe_ip.is_empty() { d.ip_address.clone() } else { d.pppoe_ip.clone() },
+                    d.vlan_id.clone(), d.tags.join("|"),
+                ];
+                out.push_str(&row.iter().map(|v| csv_cell(v)).collect::<Vec<_>>().join(","));
+                out.push_str("\r\n");
+            }
+            if query.page.unwrap_or(1) >= total_pages.max(1) { break; }
+            query.page = Some(query.page.unwrap_or(1) + 1);
+        }
+        Ok(out)
+    }).await;
+    match result {
+        Ok(csv) => {
+            audit(&st, "export_devices_csv", "", "");
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
+            h.insert(header::CONTENT_DISPOSITION, "attachment; filename=\"gobesnet-acs-devices.csv\"".parse().unwrap());
+            (StatusCode::OK, h, csv).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn get_rx_history(State(st): State<ApiState>, Path(id): Path<String>, Query(q): Query<PaginationQuery>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match run_blocking(move || db.list_rx_history(&id, q.limit)).await {
+        Ok(items) => (StatusCode::OK, Json(serde_json::json!({ "items": items }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))),
+    }
+}
+
+async fn list_audit_log(State(st): State<ApiState>, Query(q): Query<PaginationQuery>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match run_blocking(move || db.list_audit_log_page(q.page, q.limit)).await {
+        Ok(page) => (StatusCode::OK, Json(serde_json::to_value(page).unwrap())),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))),
+    }
+}
+
+async fn download_backup(State(st): State<ApiState>) -> impl IntoResponse {
+    let dest = std::env::temp_dir().join(format!("gobesnet-acs-backup-{}.db", uuid::Uuid::new_v4()));
+    let dest_str = dest.to_string_lossy().to_string();
+    let db = st.db.clone();
+    let made = run_blocking(move || db.backup_database(&dest_str).map(|_| dest_str)).await;
+    match made {
+        Ok(path) => match tokio::fs::read(&path).await {
+            Ok(bytes) => {
+                let _ = tokio::fs::remove_file(&path).await;
+                audit(&st, "download_backup", "", &format!("{} byte", bytes.len()));
+                let mut h = HeaderMap::new();
+                h.insert(header::CONTENT_TYPE, "application/vnd.sqlite3".parse().unwrap());
+                h.insert(header::CONTENT_DISPOSITION, "attachment; filename=\"gobesnet-acs-backup.db\"".parse().unwrap());
+                (StatusCode::OK, h, bytes).into_response()
+            }
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn health() -> impl IntoResponse {
     Json(serde_json::json!({
         "status": "ok",
@@ -265,7 +406,7 @@ async fn health() -> impl IntoResponse {
 async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
     let db = st.db.clone();
     match run_blocking(move || db.stats()).await {
-        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap())),
+        Ok(mut s) => { s.critical_devices = s.critical_devices.into_iter().map(sanitize_device).collect(); (StatusCode::OK, Json(serde_json::to_value(s).unwrap())) }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -332,7 +473,7 @@ async fn list_devices(
 ) -> impl IntoResponse {
     let db = st.db.clone();
     match run_blocking(move || db.list_devices_page(&q)).await {
-        Ok(page) => (StatusCode::OK, Json(serde_json::to_value(page).unwrap())),
+        Ok(mut page) => { page.page.items = page.page.items.into_iter().map(sanitize_device).collect(); (StatusCode::OK, Json(serde_json::to_value(page).unwrap())) }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -352,11 +493,19 @@ async fn get_device_detail(
             return Ok(None);
         };
         let params = db.get_device_params_list(&device_id).unwrap_or_default();
-        let tasks = db.list_tasks(Some(&device_id)).unwrap_or_default();
+        let mut tasks = db.list_tasks(Some(&device_id)).unwrap_or_default();
+        for t in &mut tasks { t.payload = redact_task_payload(&t.payload); }
         let thresholds = db.get_rx_thresholds().unwrap_or_default();
         let profile = vendor.profile_for_device(&dev.oui, &dev.manufacturer, &dev.model_name);
+        let params: Vec<_> = params.into_iter().map(|mut pr| {
+            let low = pr.path.to_lowercase();
+            if low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey") {
+                if !pr.value.is_empty() { pr.value = "••••••".to_string(); }
+            }
+            pr
+        }).collect();
         Ok(Some(serde_json::json!({
-            "device": dev,
+            "device": sanitize_device(dev),
             "parameters": params,
             "tasks": tasks,
             "thresholds": thresholds,
@@ -389,7 +538,15 @@ async fn get_device_params_page(
     })
     .await
     {
-        Ok(page) => (StatusCode::OK, Json(serde_json::to_value(page).unwrap())),
+        Ok(mut page) => {
+            for pr in &mut page.items {
+                let low = pr.path.to_lowercase();
+                if (low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey")) && !pr.value.is_empty() {
+                    pr.value = "••••••".to_string();
+                }
+            }
+            (StatusCode::OK, Json(serde_json::to_value(page).unwrap()))
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -402,7 +559,7 @@ async fn delete_device_api(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     match st.db.delete_device(&id) {
-        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+        Ok(_) => { audit(&st, "delete_device", &id, ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
@@ -412,7 +569,7 @@ async fn bulk_delete_devices(
     Json(req): Json<BulkDeleteStrReq>,
 ) -> impl IntoResponse {
     match st.db.delete_devices_bulk(&req.ids) {
-        Ok(cnt) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": cnt }))),
+        Ok(cnt) => { audit(&st, "bulk_delete_devices", "", &format!("{} perangkat", cnt)); (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": cnt }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
@@ -866,6 +1023,9 @@ async fn bulk_set_inform_interval(
     } else {
         req.target.trim()
     };
+    if !matches!(target, "online" | "all") {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Target bulk inform harus online atau all" })));
+    }
 
     let all_devs = st.db.list_devices(None).unwrap_or_default();
     let mut queued = 0usize;
@@ -1157,6 +1317,7 @@ async fn reboot_device(
         .db
         .enqueue_task(&id, "reboot", &serde_json::json!({}))
         .unwrap_or_default();
+    audit(&st, "reboot", &id, &tid);
     let summon_res = cwmp::summon_device(
         &dev.connection_request_url,
         &dev.connection_request_user,
@@ -1230,7 +1391,24 @@ async fn quick_update_wifi(
         );
     };
     let idx = req.wlan_index.unwrap_or(1);
-    let base = format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}", idx);
+    if !(1..=8).contains(&idx) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Indeks WLAN harus 1-8" })));
+    }
+    if let Some(ssid) = &req.ssid {
+        if ssid.trim().chars().count() > 32 {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "SSID maksimal 32 karakter" })));
+        }
+    }
+    if let Some(pass) = &req.password {
+        if !pass.is_empty() && !(8..=63).contains(&pass.chars().count()) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password WiFi harus 8-63 karakter" })));
+        }
+    }
+    let base = if dev.data_model == "TR-181" {
+        format!("Device.WiFi.SSID.{}", idx)
+    } else {
+        format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{}", idx)
+    };
     let mut updates = Vec::new();
     if let Some(en) = req.enable {
         updates.push(serde_json::json!({
@@ -1311,6 +1489,7 @@ async fn factory_reset_device(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
     };
     let tid = st.db.enqueue_task(&id, "factory_reset", &serde_json::json!({})).unwrap_or_default();
+    audit(&st, "factory_reset", &id, &tid);
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
         .unwrap_or_else(|e| format!("Queued ({})", e));
@@ -1326,9 +1505,13 @@ async fn delete_device_object(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
     };
     let mut obj = req.object_name.trim().to_string();
+    if obj.is_empty() || obj == "." || obj.contains("..") || !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Object name tidak valid" })));
+    }
     if !obj.ends_with('.') {
         obj.push('.');
     }
+    audit(&st, "delete_object", &id, &obj);
     let tid = st.db.enqueue_task(&id, "delete_object", &serde_json::json!({ "object_name": obj })).unwrap_or_default();
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
@@ -1344,9 +1527,11 @@ async fn push_firmware_device(
     let Some(dev) = st.db.get_device(&id).ok().flatten() else {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
     };
-    if req.url.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "URL Firmware wajib diisi" })));
+    let fw_url = req.url.trim();
+    if !(fw_url.starts_with("http://") || fw_url.starts_with("https://")) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "URL Firmware harus http/https" })));
     }
+    audit(&st, "push_firmware", &id, fw_url.split('?').next().unwrap_or(""));
     let payload = serde_json::json!({
         "file_type": req.file_type.unwrap_or_else(|| "1 Firmware Upgrade Image".to_string()),
         "url": req.url.trim(),
@@ -1447,7 +1632,7 @@ async fn list_tasks(
 ) -> impl IntoResponse {
     let db = st.db.clone();
     match run_blocking(move || db.list_tasks_page(q.device_id.as_deref(), q.page, q.limit)).await {
-        Ok(page) => (StatusCode::OK, Json(serde_json::to_value(page).unwrap())),
+        Ok(mut page) => { for t in &mut page.items { t.payload = redact_task_payload(&t.payload); } (StatusCode::OK, Json(serde_json::to_value(page).unwrap())) }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -1476,22 +1661,59 @@ async fn clear_faults(State(st): State<ApiState>) -> impl IntoResponse {
     }
 }
 
+const SECRET_SETTING_KEYS: &[&str] = &[
+    "admin_pass", "cr_password", "nbi_auth_pass", "cwmp_auth_pass",
+    "bulk_superuser_pass", "bulk_user_pass", "bulk_wan_user_pass", "bulk_acs_pass",
+];
+
 async fn get_settings(State(st): State<ApiState>) -> impl IntoResponse {
-    Json(st.db.get_all_settings().unwrap_or_default())
+    let mut settings = st.db.get_all_settings().unwrap_or_default();
+    for key in SECRET_SETTING_KEYS {
+        let is_set = settings.get(*key).map(|v| !v.is_empty()).unwrap_or(false);
+        settings.insert(format!("{key}_set"), if is_set { "true".into() } else { "false".into() });
+        settings.insert((*key).to_string(), String::new());
+    }
+    Json(settings)
 }
 
 async fn save_settings(
     State(st): State<ApiState>,
-    Json(items): Json<HashMap<String, String>>,
+    Json(mut items): Json<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let enabled = |key: &str| items.get(key).map(|v| v.as_str() == "true").unwrap_or(false);
+    // Secret kosong berarti pertahankan nilai lama (GET settings tidak lagi
+    // mengembalikan password). Hapus penanda *_set dari klien.
+    let existing = st.db.get_all_settings().unwrap_or_default();
+    items.retain(|k, _| !k.ends_with("_set"));
+    for key in SECRET_SETTING_KEYS {
+        if items.get(*key).map(|v| v.is_empty()).unwrap_or(false) {
+            if let Some(old) = existing.get(*key) {
+                items.insert((*key).to_string(), old.clone());
+            }
+        }
+    }
+    const ALLOWED: &[&str] = &[
+        "brand_name","brand_subtitle","auth_enabled","admin_user","admin_pass",
+        "cwmp_auth_enabled","cwmp_auth_user","cwmp_auth_pass","nbi_auth_enabled","nbi_auth_user","nbi_auth_pass",
+        "cr_username","cr_password","periodic_inform_interval","auto_refresh_enabled","auto_refresh_modules",
+        "auto_cr_sync_enabled","auto_ntp_enabled","auto_ntp_server",
+        "rx_optimal_threshold","rx_good_threshold","rx_alarm_threshold",
+        "bulk_superuser_enabled","bulk_superuser_auto","bulk_superuser_target","bulk_superuser_user","bulk_superuser_pass",
+        "bulk_user_enabled","bulk_user_auto","bulk_user_target","bulk_user_user","bulk_user_pass",
+        "bulk_wan_user_enabled","bulk_wan_user_auto","bulk_wan_user_target","bulk_wan_user_user","bulk_wan_user_pass",
+        "bulk_acs_url_enabled","bulk_acs_url_auto","bulk_acs_url_target","bulk_acs_url","bulk_acs_user","bulk_acs_pass",
+    ];
+    items.retain(|k, _| ALLOWED.contains(&k.as_str()));
+    let merged = |key: &str| items.get(key).cloned().or_else(|| existing.get(key).cloned()).unwrap_or_default();
+    let enabled = |key: &str| merged(key) == "true";
     for (enable_key, user_key, pass_key, label) in [
         ("nbi_auth_enabled", "nbi_auth_user", "nbi_auth_pass", "NBI"),
         ("cwmp_auth_enabled", "cwmp_auth_user", "cwmp_auth_pass", "CWMP"),
     ] {
         if enabled(enable_key) {
-            let u = items.get(user_key).map(|v| v.trim()).unwrap_or("");
-            let p = items.get(pass_key).map(|v| v.trim()).unwrap_or("");
+            let u_owned = merged(user_key);
+            let p_owned = merged(pass_key);
+            let u = u_owned.trim();
+            let p = p_owned.trim();
             if u.is_empty() || p.is_empty() {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -1521,6 +1743,7 @@ async fn save_settings(
                     st.auth_tokens.lock().unwrap().clear();
                 }
             }
+            audit(&st, "save_settings", "", "Pengaturan diperbarui");
             (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
         }
         Err(e) => (
@@ -2125,13 +2348,11 @@ fn extract_auth_cookie(headers: &HeaderMap) -> Option<String> {
 
 async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
     let s = st.db.get_all_settings().unwrap_or_default();
-    let enabled = s.get("auth_enabled").map(|v| v == "true").unwrap_or(false);
+    let enabled = s.get("auth_enabled").map(|v| v != "false").unwrap_or(true);
     if !enabled {
         return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin" }));
     }
-    let authed = extract_auth_cookie(&headers)
-        .map(|tok| st.auth_tokens.lock().unwrap().contains(&tok))
-        .unwrap_or(false);
+    let authed = session_valid(&st, &headers);
     Json(serde_json::json!({
         "authenticated": authed,
         "auth_enabled": true,
@@ -2149,6 +2370,10 @@ async fn auth_login(
 
     {
         let mut limits = st.login_limits.lock().unwrap();
+        limits.retain(|_, e| e.locked_until.map(|u| u > now).unwrap_or(false) || now.duration_since(e.first_failure) <= LOGIN_FAILURE_WINDOW);
+        if limits.len() > 10000 && !limits.contains_key(&attempt_key) {
+            return (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({ "ok": false, "error": "Terlalu banyak percobaan login" }))).into_response();
+        }
         let entry = limits.entry(attempt_key.clone()).or_insert(LoginAttempt {
             failures: 0,
             first_failure: now,
@@ -2167,7 +2392,7 @@ async fn auth_login(
                         "ok": false,
                         "error": format!("Terlalu banyak percobaan login. Coba lagi dalam {} menit.", minutes)
                     })),
-                );
+                ).into_response();
             }
             entry.locked_until = None;
             entry.failures = 0;
@@ -2185,7 +2410,7 @@ async fn auth_login(
     if req.username == u && req.password == p {
         st.login_limits.lock().unwrap().remove(&attempt_key);
         let tok = uuid::Uuid::new_v4().to_string();
-        st.auth_tokens.lock().unwrap().insert(tok.clone());
+        st.auth_tokens.lock().unwrap().insert(tok.clone(), Instant::now() + Duration::from_secs(86400));
         let mut h = HeaderMap::new();
         h.insert(
             header::SET_COOKIE,
@@ -2193,7 +2418,7 @@ async fn auth_login(
                 .parse()
                 .unwrap(),
         );
-        (StatusCode::OK, h, Json(serde_json::json!({ "ok": true })))
+        (StatusCode::OK, h, Json(serde_json::json!({ "ok": true }))).into_response()
     } else {
         let mut locked_now = false;
         {
@@ -2226,13 +2451,13 @@ async fn auth_login(
                     "ok": false,
                     "error": "Terlalu banyak percobaan login yang gagal. Login dikunci sementara selama 15 menit."
                 })),
-            )
+            ).into_response()
         } else {
             (
                 StatusCode::UNAUTHORIZED,
                 HeaderMap::new(),
                 Json(serde_json::json!({ "ok": false, "error": "Username atau password salah" })),
-            )
+            ).into_response()
         }
     }
 }

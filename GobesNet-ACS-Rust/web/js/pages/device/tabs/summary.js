@@ -60,6 +60,7 @@ export function renderSummaryTab({
   portMappings,
   wifi,
   thresholds,
+  rxHistory = [],
 }) {
   const informPath = device.data_model === 'TR-181'
     ? 'Device.ManagementServer.PeriodicInformInterval'
@@ -134,6 +135,7 @@ export function renderSummaryTab({
     ${infoRow(t('Temperature'), `<span class="mono">${esc(formatMetric(optical.temperature, '°C', 1))}</span>`)}
     ${infoRow(t('Bias Current'), `<span class="mono">${esc(formatMetric(optical.biasCurrent, 'mA', 2))}</span>`)}
     ${infoRow(t('Supply Voltage'), `<span class="mono">${esc(formatMetric(optical.supplyVoltage, 'V', 3))}</span>`)}
+    ${infoRow(t('Histori RX'), rxHistoryHtml(rxHistory))}
     ${infoRow(t('FEC / HEC / Drop'), `<span class="mono">${esc(optical.fecError ?? '-')} / ${esc(optical.hecError ?? '-')} / ${esc(optical.dropPackets ?? '-')}</span>`)}`;
 
   const wifiBody = `
@@ -209,4 +211,13 @@ function maskConnectionRequestUrl(raw) {
   } catch (_) {
     return value.split('?')[0].replace(/\/(?:[A-Za-z0-9_-]{16,})(?=\/|$)/g, '/…');
   }
+}
+
+
+function rxHistoryHtml(items) {
+  const values = (items || []).map((x) => Number(x.rx_power)).filter(Number.isFinite);
+  if (values.length < 2) return '<span class="muted">Belum cukup data histori</span>';
+  const min = Math.min(...values), max = Math.max(...values), span = Math.max(1, max - min);
+  const points = values.map((v, i) => `${(i / (values.length - 1) * 100).toFixed(1)},${(28 - ((v - min) / span * 24)).toFixed(1)}`).join(' ');
+  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-label="Grafik histori RX" style="width:160px;height:32px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${values.length} titik · ${min.toFixed(1)} s/d ${max.toFixed(1)} dBm</span></span>`;
 }

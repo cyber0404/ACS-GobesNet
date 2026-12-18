@@ -100,7 +100,7 @@ function renderRolePanel(role, settings, profiles) {
             type="password"
             class="mono"
             placeholder="${t('Masukkan password {role} baru', { role: roleTitle })}"
-            value="${esc(password || '')}">
+            value="">
         </div>
       </div>
 

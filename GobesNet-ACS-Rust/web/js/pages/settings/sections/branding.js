@@ -69,7 +69,7 @@ export function renderBrandingSection(settings) {
             </div>
             <div class="field mb-10">
               <label for="s_admin_pass">${t('Password admin')}</label>
-              <input id="s_admin_pass" type="password" autocomplete="new-password" value="${esc(settings.admin_pass || 'admin123')}">
+              <input id="s_admin_pass" type="password" autocomplete="new-password" value="" placeholder="Kosongkan bila tidak diganti">
               <p class="field-hint">${t('Mengganti username/password admin akan mengakhiri semua sesi login lama.')}</p>
             </div>
             <button type="button" class="btn btn-sm" data-action="save-settings">

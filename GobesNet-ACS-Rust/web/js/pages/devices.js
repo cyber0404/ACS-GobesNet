@@ -10,6 +10,7 @@ const FILTERS = [
   ['online', t('Online')],
   ['offline', t('Offline')],
   ['crit', t('Redaman kritis')],
+  ['incomplete', t('Belum lengkap')],
   ['zte', 'ZTE'],
   ['ciot', 'CIOT'],
   ['huawei', 'Huawei'],
@@ -31,7 +32,7 @@ function buildQuery() {
   params.set('page', String(state.devPage));
   params.set('limit', String(state.devLimit));
   if (state.devSearch.trim()) params.set('q', state.devSearch.trim());
-  if (['online', 'offline', 'crit'].includes(state.devFilter)) {
+  if (['online', 'offline', 'crit', 'incomplete'].includes(state.devFilter)) {
     params.set('status', state.devFilter);
   } else if (state.devFilter !== 'all') {
     params.set('vendor', state.devFilter);
@@ -234,6 +235,9 @@ export async function renderDevices(view) {
         </div>
         <div class="page-header-actions">
           <span class="page-count">${t('{count} perangkat', { count: total })}</span>
+          <a class="btn btn-ghost btn-sm" href="/api/devices/export.csv?${buildQuery()}" download>
+            ${icon('download', 'icon-sm')} ${t('Export CSV')}
+          </a>
           <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">
             ${icon('refresh', 'icon-sm')} ${t('Muat ulang')}
           </button>

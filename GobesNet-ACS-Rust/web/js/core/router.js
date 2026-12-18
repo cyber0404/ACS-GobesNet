@@ -1,6 +1,6 @@
 import { state } from './state.js';
 
-const FILTERS = new Set(['all', 'online', 'offline', 'crit', 'zte', 'ciot', 'huawei', 'zicg', 'nokia', 'fiberhome']);
+const FILTERS = new Set(['all', 'online', 'offline', 'crit', 'incomplete', 'zte', 'ciot', 'huawei', 'zicg', 'nokia', 'fiberhome']);
 const SORTS = new Set(['pppoe_asc', 'serial_asc', 'online_first', 'rx_worst', 'inform_desc']);
 const LIMITS = new Set([25, 50, 100]);
 const DETAIL_TABS = new Set(['summary', 'wan', 'wlan', 'lan', 'user', 'diag', 'params', 'tasks']);

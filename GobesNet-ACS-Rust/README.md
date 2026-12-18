@@ -148,6 +148,8 @@ Aktifkan/nonaktifkan **Basic Auth** untuk GenieACS NBI (`:7557`) dan CWMP/TR-069
 - **LAN**: IP/DHCP/DNS, status port Ethernet 1–4, daftar host.
 - **Diagnostik**: Ping dari ONT, Full Scan root, NTP/Time.
 - **Tasks & Semua parameter** dengan pencarian/filter.
+- **Semua SSID tampil termasuk nonaktif**, pencarian mencakup semua slot SSID/tag/MAC, filter **Belum lengkap**, dan **Export CSV** sesuai filter.
+- **Histori RX ringan** (sampel perubahan/5 menit, retensi 30 hari) dengan grafik di detail perangkat.
 
 <a id="fitur-pengaturan"></a>
 ### 4. Pengaturan Lengkap
@@ -166,6 +168,8 @@ Aktifkan/nonaktifkan **Basic Auth** untuk GenieACS NBI (`:7557`) dan CWMP/TR-069
 - Index untuk `last_inform`, `rx_power`, `manufacturer`, `vendor_profile`, `tasks(created_at)`, `faults(created_at)`.
 - Query daftar/statistik berat dipindah ke `spawn_blocking`.
 - Import GenieACS 1-klik via NBI URL.
+- **Audit log aksi admin** (maks 5.000 entri) dan **download backup DB** dari Pengaturan → Operasional.
+- Secret settings tidak dikembalikan API; password kosong saat simpan berarti mempertahankan nilai lama.
 
 ---
 

@@ -1459,6 +1459,7 @@ pub async fn summon_device(url: &str, username: &str, password: &str) -> Result<
     }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(7))
+        .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(true)
         .build()
         .map_err(|e| e.to_string())?;
@@ -1467,7 +1468,7 @@ pub async fn summon_device(url: &str, username: &str, password: &str) -> Result<
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("Gagal konek ke ONU ({}): {}", url, e))?;
+        .map_err(|e| format!("Gagal konek ke ONU: {}", e.without_url()))?;
 
     if resp.status().is_success() {
         return Ok(format!("Summon OK (HTTP {})", resp.status().as_u16()));
@@ -1493,21 +1494,6 @@ pub async fn summon_device(url: &str, username: &str, password: &str) -> Result<
         {
             candidates.push((gu, gp));
         }
-        for (u, p) in [
-            ("acs", "acs123"),
-            ("admin", "admin123"),
-            ("admin", "admin"),
-            ("telecomadmin", "admintelecom"),
-            ("admin", ""),
-            ("user", "user"),
-            ("acs", "acs"),
-            ("", ""),
-        ] {
-            if !candidates.iter().any(|(cu, cp)| cu == u && cp == p) {
-                candidates.push((u.to_string(), p.to_string()));
-            }
-        }
-
         let uri = reqwest::Url::parse(url)
             .map(|u| {
                 let p = if u.path().is_empty() { "/" } else { u.path() };
@@ -1587,13 +1573,13 @@ pub async fn summon_device(url: &str, username: &str, password: &str) -> Result<
                 let next_auth = pick_www_auth(r2.headers());
                 let _ = r2.bytes().await;
                 if next_auth.is_empty() {
-                    warn!("CWMP Summon 401 lockout (no WWW-Authenticate) on {}", url);
+                    warn!("CWMP Summon 401 lockout (no WWW-Authenticate)");
                     break;
                 }
                 www_auth = next_auth;
             }
         }
-        warn!("CWMP Summon 401 rejected all candidates on {} (last www_auth={})", url, www_auth);
+        warn!("CWMP Summon 401 rejected configured candidates");
         return Err("ONU menolak auth Summon (HTTP 401) — isi Connection Request Username/Password asli ONT di Tab INFO (tanpa 'Push ke Modem' jika pakai password bawaan ONT)".to_string());
     }
 
