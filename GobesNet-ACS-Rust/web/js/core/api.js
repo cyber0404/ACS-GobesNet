@@ -1,4 +1,4 @@
-import { t, translateServerText } from './i18n.js?v=0.1.12';
+import { t, translateServerText } from './i18n.js?v=0.1.13';
 
 export const $ = (selector) => document.querySelector(selector);
 
@@ -36,13 +36,36 @@ export function hideLoginOverlay() {
   document.body.classList.remove('auth-locked');
 }
 
-// Loading selalu tampil seketika saat transisi/filter/search fetch, supaya
-// konten lama tidak pernah tampil tanpa tanda sedang dimuat ulang.
-export function setPageLoading(on) {
+function loadingSkeletonHtml() {
+  return `<div id="pageLoading" class="page-loading-skeleton" role="status" aria-live="polite">
+    <div class="page-loading">${t('Memuat…')}</div>
+    <div class="skeleton-row" aria-hidden="true"></div>
+    <div class="skeleton-row" aria-hidden="true"></div>
+    <div class="skeleton-row short" aria-hidden="true"></div>
+  </div>`;
+}
+
+// Loading tampil sinkron sebelum fetch/debounce. Mode skeleton/results
+// mengosongkan konten lama seketika, jadi hasil lama tidak pernah tampil
+// seolah hasil menu/filter/search yang baru.
+export function setPageLoading(on, options = {}) {
   const view = $('#view');
   if (!view) return;
   if (on) {
     view.setAttribute('aria-busy', 'true');
+    if (options.resultsSelector) {
+      const results = view.querySelector(options.resultsSelector);
+      if (results && !results.querySelector('#pageLoading')) {
+        results.innerHTML = loadingSkeletonHtml();
+      }
+      return;
+    }
+    if (options.skeleton) {
+      if (!view.querySelector(':scope > #pageLoading.page-loading-skeleton')) {
+        view.innerHTML = loadingSkeletonHtml();
+      }
+      return;
+    }
     if (!document.getElementById('pageLoading')) {
       const el = document.createElement('div');
       el.id = 'pageLoading';

@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.1.12';
-import { state } from '../core/state.js?v=0.1.12';
-import { refresh } from '../core/actions.js?v=0.1.12';
-import { t } from '../core/i18n.js?v=0.1.12';
+import { $, api, toast } from '../core/api.js?v=0.1.13';
+import { state } from '../core/state.js?v=0.1.13';
+import { refresh } from '../core/actions.js?v=0.1.13';
+import { t } from '../core/i18n.js?v=0.1.13';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -78,7 +78,7 @@ async function addTag(id) {
 export const deviceDetailActions = {
   'set-detail-tab': async (el) => {
     state.tab = el.dataset.tab || 'summary';
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'toggle-detail-section': (el) => {

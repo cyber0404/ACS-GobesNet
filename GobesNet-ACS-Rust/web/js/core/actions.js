@@ -13,6 +13,6 @@ export function setRenderer(fn) {
   renderPage = fn;
 }
 
-export async function refresh() {
-  await renderPage();
+export async function refresh(options = {}) {
+  await renderPage(options);
 }

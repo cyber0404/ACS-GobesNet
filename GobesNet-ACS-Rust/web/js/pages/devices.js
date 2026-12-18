@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.1.12';
-import { icon } from '../core/icons.js?v=0.1.12';
-import { t } from '../core/i18n.js?v=0.1.12';
-import { renderPagination } from '../core/pagination.js?v=0.1.12';
-import { state } from '../core/state.js?v=0.1.12';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.1.12';
+import { api } from '../core/api.js?v=0.1.13';
+import { icon } from '../core/icons.js?v=0.1.13';
+import { t } from '../core/i18n.js?v=0.1.13';
+import { renderPagination } from '../core/pagination.js?v=0.1.13';
+import { state } from '../core/state.js?v=0.1.13';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.1.13';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -310,8 +310,8 @@ export async function renderDevices(view) {
       </section>
 
       ${total === 0
-        ? `<section class="panel"><p class="empty-state">${t('Tidak ada perangkat yang cocok dengan filter.')}</p></section>`
-        : `<section class="panel panel-flush">
+        ? `<section class="panel" id="devicesResults"><p class="empty-state">${t('Tidak ada perangkat yang cocok dengan filter.')}</p></section>`
+        : `<section class="panel panel-flush" id="devicesResults">
             ${state.devViewMode === 'cards'
               ? `<div class="panel-body">${renderCards(devices, thresholds)}</div>`
               : renderTable(devices, thresholds)}

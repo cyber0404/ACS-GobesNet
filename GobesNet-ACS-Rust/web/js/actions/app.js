@@ -1,13 +1,13 @@
-import { $, toast } from '../core/api.js?v=0.1.12';
-import { logout } from '../core/auth.js?v=0.1.12';
-import { state } from '../core/state.js?v=0.1.12';
+import { $, toast } from '../core/api.js?v=0.1.13';
+import { logout } from '../core/auth.js?v=0.1.13';
+import { state } from '../core/state.js?v=0.1.13';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.1.12';
-import { refresh } from '../core/actions.js?v=0.1.12';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.1.12';
+} from '../core/status.js?v=0.1.13';
+import { refresh } from '../core/actions.js?v=0.1.13';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.1.13';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -20,7 +20,7 @@ export const appActions = {
     state.page = el.dataset.page || 'dashboard';
     state.deviceId = null;
     setSidebar(false);
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'toggle-sidebar': () => {
@@ -64,7 +64,7 @@ export const appActions = {
   },
 
   'reload-page': async () => {
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   logout: async () => {

@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.1.12';
+import { t } from '../../core/i18n.js?v=0.1.13';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -475,10 +475,10 @@ function wifiLeafAliases(profile, profileKey, defaults) {
 // Semua slot WLAN harus tampil di ringkasan dan tab WLAN dengan daftar yang
 // sama. Slot yang belum terbaca (mis. WLAN4 HG8145V5) ditandai synthetic
 // "Belum terbaca", bukan disembunyikan dan bukan dikarang aktif/nonaktif.
-export function withAllWlanSlots(wlans = []) {
+export function withAllWlanSlots(wlans = [], expectedMaxIdx = 0) {
   const byIdx = {};
   wlans.forEach((wlan) => { byIdx[wlan.idx] = wlan; });
-  const maxIdx = Math.max(4, ...wlans.map((wlan) => wlan.idx || 0));
+  const maxIdx = Math.max(4, Number(expectedMaxIdx) || 0, ...wlans.map((wlan) => wlan.idx || 0));
   const all = [];
   for (let i = 1; i <= maxIdx; i++) {
     all.push(byIdx[i] || {
@@ -494,7 +494,7 @@ export function withAllWlanSlots(wlans = []) {
   return all;
 }
 
-export function getWifiSummary(params, profile = null) {
+export function getWifiSummary(params, profile = null, device = null) {
   const aliases = {
     wlanStandard: wifiLeafAliases(profile, 'wlan_standard_paths', DEFAULT_WIFI_LEAF_PATHS.wlanStandard),
     mac: wifiLeafAliases(profile, 'associated_mac_paths', DEFAULT_WIFI_LEAF_PATHS.mac),
@@ -548,6 +548,25 @@ export function getWifiSummary(params, profile = null) {
       standard: pickLeafValue(wlan.leaves, aliases.wlanStandard),
     }))
     .sort((a, b) => a.idx - b.idx);
+
+  // Slot tertinggi bisa hanya terlihat dari AssociatedDevice/Layer2Interface
+  // atau daftar backend device.wlan_ssids (mis. WLAN5 HG8145V5), sedangkan
+  // WLAN4 tidak punya leaf SSID/Enable. Ringkasan dan tab WLAN wajib memakai
+  // daftar yang sama persis, jadi celah slot diisi di sumber data ini.
+  let expectedMaxIdx = Math.max(0, ...wlans.map((wlan) => wlan.idx || 0));
+  params.forEach((param) => {
+    const pathMatch = String(param.path || '').match(/WLANConfiguration\.(\d+)\./);
+    if (pathMatch) expectedMaxIdx = Math.max(expectedMaxIdx, parseInt(pathMatch[1], 10));
+    const layer2Match = String(param.value || '').match(/WLANConfiguration\.(\d+)/);
+    if (/Layer2Interface/i.test(String(param.path || '')) && layer2Match) {
+      expectedMaxIdx = Math.max(expectedMaxIdx, parseInt(layer2Match[1], 10));
+    }
+  });
+  (device?.wlan_ssids || []).forEach((entry) => {
+    const match = String(entry).match(/WLAN\s*(\d+)/i);
+    if (match) expectedMaxIdx = Math.max(expectedMaxIdx, parseInt(match[1], 10));
+  });
+  const allWlans = withAllWlanSlots(wlans, expectedMaxIdx);
 
   const hostByMac = {};
   Object.values(hostMap).forEach((host) => {
@@ -679,7 +698,7 @@ export function getWifiSummary(params, profile = null) {
   });
 
   return {
-    wlans,
+    wlans: allWlans,
     associated,
     activeWlans,
     clientsByBand,

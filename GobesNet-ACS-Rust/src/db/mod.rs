@@ -421,10 +421,19 @@ fn fill_wlan_ssids(conn: &Connection, devices: &mut [DeviceRecord]) -> Result<()
             if leaf == "SSID" { entry.0 = value.clone(); }
             if leaf == "Enable" { entry.1 = value; }
         }
-        device.wlan_ssids = slots.into_iter().map(|(idx, (ssid, enable))| {
-            let status = if enable == "1" || enable.eq_ignore_ascii_case("true") { "Aktif" } else if enable.is_empty() { "Belum terbaca" } else { "Nonaktif" };
-            let name = if ssid.trim().is_empty() { "(kosong)" } else { ssid.trim() };
-            format!("WLAN{idx}: {name} ({status})")
+        // Isi celah slot (mis. WLAN4 HG8145V5 tanpa SSID/Enable di antara
+        // WLAN3 dan WLAN5) supaya daftar backend sama dengan tab WLAN:
+        // semua slot 1..=tertinggi tampil, yang hilang = Belum terbaca.
+        let max_idx = slots.keys().max().copied().unwrap_or(0);
+        device.wlan_ssids = (1..=max_idx).map(|idx| {
+            match slots.get(&idx) {
+                Some((ssid, enable)) => {
+                    let status = if enable == "1" || enable.eq_ignore_ascii_case("true") { "Aktif" } else if enable.is_empty() { "Belum terbaca" } else { "Nonaktif" };
+                    let name = if ssid.trim().is_empty() { "(kosong)" } else { ssid.trim() };
+                    format!("WLAN{idx}: {name} ({status})")
+                }
+                None => format!("WLAN{idx}: (kosong) (Belum terbaca)"),
+            }
         }).collect();
     }
     Ok(())
@@ -1717,6 +1726,24 @@ mod tests {
         db.backup_database(backup.to_str().unwrap()).unwrap();
         assert!(std::fs::metadata(&backup).unwrap().len() > 0);
         let _ = std::fs::remove_file(backup);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn wlan_ssids_fill_missing_slot_hg8145v5() {
+        let path = std::env::temp_dir().join(format!("rust-acs-wlan-gap-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let dev = sample_device("dev-hg-gap");
+        let mut params = HashMap::new();
+        for i in [1, 2, 3, 5] {
+            params.insert(format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.SSID"), (format!("SSID{i}"), "xsd:string".into()));
+            params.insert(format!("InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.Enable"), ("1".into(), "xsd:boolean".into()));
+        }
+        db.upsert_device_inform(&dev, &params).unwrap();
+        let found = db.get_device("dev-hg-gap").unwrap().unwrap();
+        assert_eq!(found.wlan_ssids.len(), 5);
+        assert!(found.wlan_ssids[3].contains("WLAN4"));
+        assert!(found.wlan_ssids[3].contains("Belum terbaca"));
+        assert!(found.wlan_ssids[4].contains("WLAN5"));
         let _ = std::fs::remove_file(path);
     }
     #[test]

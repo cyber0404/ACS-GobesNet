@@ -1,28 +1,28 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.1.12';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.12';
-import { checkAuth, login } from './core/auth.js?v=0.1.12';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.1.12';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.12';
-import { pageTitles, state } from './core/state.js?v=0.1.12';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.12';
-import { esc } from './core/utils.js?v=0.1.12';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.12';
+import { $, setPageLoading, toast } from './core/api.js?v=0.1.13';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.13';
+import { checkAuth, login } from './core/auth.js?v=0.1.13';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.1.13';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.13';
+import { pageTitles, state } from './core/state.js?v=0.1.13';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.13';
+import { esc } from './core/utils.js?v=0.1.13';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.13';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.1.12';
-import { renderDevices } from './pages/devices.js?v=0.1.12';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.1.12';
-import { renderAcs } from './pages/acs.js?v=0.1.12';
-import { renderFaults } from './pages/faults.js?v=0.1.12';
-import { renderSettings } from './pages/settings/index.js?v=0.1.12';
-import { renderImport } from './pages/import.js?v=0.1.12';
-import { renderProfiles } from './pages/profiles.js?v=0.1.12';
+import { renderDashboard } from './pages/dashboard.js?v=0.1.13';
+import { renderDevices } from './pages/devices.js?v=0.1.13';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.1.13';
+import { renderAcs } from './pages/acs.js?v=0.1.13';
+import { renderFaults } from './pages/faults.js?v=0.1.13';
+import { renderSettings } from './pages/settings/index.js?v=0.1.13';
+import { renderImport } from './pages/import.js?v=0.1.13';
+import { renderProfiles } from './pages/profiles.js?v=0.1.13';
 
-import { acsActions } from './actions/acs.js?v=0.1.12';
-import { appActions } from './actions/app.js?v=0.1.12';
-import { deviceActions } from './actions/devices.js?v=0.1.12';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.1.12';
-import { faultsActions, importActions } from './actions/misc.js?v=0.1.12';
-import { settingsActions } from './actions/settings.js?v=0.1.12';
+import { acsActions } from './actions/acs.js?v=0.1.13';
+import { appActions } from './actions/app.js?v=0.1.13';
+import { deviceActions } from './actions/devices.js?v=0.1.13';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.1.13';
+import { faultsActions, importActions } from './actions/misc.js?v=0.1.13';
+import { settingsActions } from './actions/settings.js?v=0.1.13';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -86,7 +86,7 @@ function updateChrome() {
   if (sidebarToggle) sidebarToggle.setAttribute('aria-expanded', 'false');
 }
 
-async function renderPage() {
+async function renderPage(options = {}) {
   syncUrlFromState();
   captureFocusState();
   updateChrome();
@@ -94,7 +94,7 @@ async function renderPage() {
   const view = $('#view');
   const renderer = PAGES[state.page] || renderDashboard;
   // Loading seketika, tanpa jeda: isi lama tidak boleh tampil tanpa tanda.
-  setPageLoading(true);
+  setPageLoading(true, { skeleton: Boolean(options.skeleton) });
 
   try {
     await renderer(view);
@@ -122,7 +122,7 @@ function bindEvents() {
   window.addEventListener('popstate', async () => {
     if (document.body.classList.contains('auth-locked')) return;
     applyStateFromLocation();
-    await renderPage();
+    await renderPage({ skeleton: true });
   });
 
   document.addEventListener('click', async (event) => {
@@ -212,7 +212,7 @@ function bindEvents() {
         if (result.ok) {
           syncUrlFromState({ replace: true });
           await syncBranding();
-          await renderPage();
+          await renderPage({ skeleton: true });
         } else if (errorEl) {
           errorEl.textContent = result.error || t('Login gagal');
         }
@@ -270,7 +270,7 @@ async function initApp() {
   syncUrlFromState({ replace: true });
 
   await syncBranding();
-  await renderPage();
+  await renderPage({ skeleton: true });
 }
 
 initApp().catch(reportError);

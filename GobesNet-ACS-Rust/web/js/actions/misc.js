@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.1.12';
-import { state } from '../core/state.js?v=0.1.12';
-import { refresh } from '../core/actions.js?v=0.1.12';
-import { t } from '../core/i18n.js?v=0.1.12';
+import { $, api, toast } from '../core/api.js?v=0.1.13';
+import { state } from '../core/state.js?v=0.1.13';
+import { refresh } from '../core/actions.js?v=0.1.13';
+import { t } from '../core/i18n.js?v=0.1.13';
 
 export const faultsActions = {
   'clear-faults': async () => {
@@ -21,7 +21,7 @@ export const faultsActions = {
     const page = parseInt(el.dataset.page || '1', 10);
     if (!Number.isFinite(page) || page < 1 || page === state.faultPage) return;
     state.faultPage = page;
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'set-fault-limit': async (el) => {
@@ -29,7 +29,7 @@ export const faultsActions = {
     if (![25, 50, 100].includes(limit)) return;
     state.faultLimit = limit;
     state.faultPage = 1;
-    await refresh();
+    await refresh({ skeleton: true });
   },
 };
 

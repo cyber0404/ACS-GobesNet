@@ -1,8 +1,8 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.1.12';
-import { state } from '../core/state.js?v=0.1.12';
-import { updateAutoPollUi } from '../core/status.js?v=0.1.12';
-import { refresh } from '../core/actions.js?v=0.1.12';
-import { t } from '../core/i18n.js?v=0.1.12';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.1.13';
+import { state } from '../core/state.js?v=0.1.13';
+import { updateAutoPollUi } from '../core/status.js?v=0.1.13';
+import { refresh } from '../core/actions.js?v=0.1.13';
+import { t } from '../core/i18n.js?v=0.1.13';
 
 let searchTimer;
 
@@ -77,21 +77,21 @@ export const deviceActions = {
       optical: true,
       wifi: true,
     };
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'filter-devices': async (el) => {
     state.devFilter = el.dataset.filter || 'all';
     state.selectedDeviceIds.clear();
     state.devPage = 1;
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'set-device-page': async (el) => {
     const page = parseInt(el.dataset.page || '1', 10);
     if (!Number.isFinite(page) || page < 1 || page === state.devPage) return;
     state.devPage = page;
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'set-device-limit': async (el) => {
@@ -102,7 +102,7 @@ export const deviceActions = {
     try {
       localStorage.setItem('dev_limit', String(limit));
     } catch (_) {}
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'set-device-view': async (el) => {
@@ -110,7 +110,7 @@ export const deviceActions = {
     try {
       localStorage.setItem('rust_acs_dev_view', state.devViewMode);
     } catch (_) {}
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'sort-devices': async (el) => {
@@ -120,14 +120,14 @@ export const deviceActions = {
     try {
       localStorage.setItem('dev_sort', state.devSort);
     } catch (_) {}
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'search-devices': (el) => {
     state.devSearch = el.value;
     state.selectedDeviceIds.clear();
     state.devPage = 1;
-    setPageLoading(true);
+    setPageLoading(true, { resultsSelector: '#devicesResults' });
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => refresh(), 250);
   },

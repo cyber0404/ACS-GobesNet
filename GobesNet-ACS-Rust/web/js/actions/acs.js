@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.1.12';
-import { state } from '../core/state.js?v=0.1.12';
-import { refresh } from '../core/actions.js?v=0.1.12';
-import { t } from '../core/i18n.js?v=0.1.12';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.1.13';
+import { state } from '../core/state.js?v=0.1.13';
+import { refresh } from '../core/actions.js?v=0.1.13';
+import { t } from '../core/i18n.js?v=0.1.13';
 
 let searchTimer;
 
@@ -62,14 +62,14 @@ function setFieldValue(selector, value) {
 export const acsActions = {
   'set-acs-tab': async (el) => {
     state.acsTab = el.dataset.tab || 'vparams';
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'set-acs-task-page': async (el) => {
     const page = parseInt(el.dataset.page || '1', 10);
     if (!Number.isFinite(page) || page < 1 || page === state.acsTaskPage) return;
     state.acsTaskPage = page;
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'set-acs-task-limit': async (el) => {
@@ -77,7 +77,7 @@ export const acsActions = {
     if (![25, 50, 100].includes(limit)) return;
     state.acsTaskLimit = limit;
     state.acsTaskPage = 1;
-    await refresh();
+    await refresh({ skeleton: true });
   },
 
   'apply-acs-template': (el) => {
@@ -144,7 +144,7 @@ export const acsActions = {
 
   'search-acs': (el) => {
     state.acsSearch = el.value;
-    setPageLoading(true);
+    setPageLoading(true, { resultsSelector: '#acsResults' });
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => refresh(), 250);
   },
