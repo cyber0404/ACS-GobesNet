@@ -1,14 +1,14 @@
-import { esc, formatUptime } from '../../../core/utils.js';
-import { icon } from '../../../core/icons.js';
-import { state } from '../../../core/state.js';
-import { formatDateTime, t } from '../../../core/i18n.js';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.1.11';
+import { icon } from '../../../core/icons.js?v=0.1.11';
+import { state } from '../../../core/state.js?v=0.1.11';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.11';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   rxQuality,
   shortBand,
-} from '../derive.js';
+} from '../derive.js?v=0.1.11';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';

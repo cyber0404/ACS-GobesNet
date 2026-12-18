@@ -1,4 +1,4 @@
-import { translateServerText } from './i18n.js';
+import { translateServerText } from './i18n.js?v=0.1.11';
 
 export const $ = (selector) => document.querySelector(selector);
 

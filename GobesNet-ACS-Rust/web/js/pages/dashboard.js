@@ -1,8 +1,8 @@
-import { api } from '../core/api.js';
-import { icon } from '../core/icons.js';
-import { t } from '../core/i18n.js';
-import { AUTO_POLL_OPTIONS, state } from '../core/state.js';
-import { esc, rxMeter } from '../core/utils.js';
+import { api } from '../core/api.js?v=0.1.11';
+import { icon } from '../core/icons.js?v=0.1.11';
+import { t } from '../core/i18n.js?v=0.1.11';
+import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.1.11';
+import { esc, rxMeter } from '../core/utils.js?v=0.1.11';
 
 export async function renderDashboard(view) {
   const stats = await api('/api/stats');

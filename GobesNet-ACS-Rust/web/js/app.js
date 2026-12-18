@@ -1,28 +1,28 @@
-import { $, toast } from './core/api.js';
-import { getAction, registerActions, setRenderer } from './core/actions.js';
-import { checkAuth, login } from './core/auth.js';
-import { applyLogo, syncBranding } from './core/branding.js';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js';
-import { pageTitles, state } from './core/state.js';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js';
-import { esc } from './core/utils.js';
-import { initI18n, localeCode, t } from './core/i18n.js';
+import { $, toast } from './core/api.js?v=0.1.11';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.11';
+import { checkAuth, login } from './core/auth.js?v=0.1.11';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.1.11';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.11';
+import { pageTitles, state } from './core/state.js?v=0.1.11';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.11';
+import { esc } from './core/utils.js?v=0.1.11';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.11';
 
-import { renderDashboard } from './pages/dashboard.js';
-import { renderDevices } from './pages/devices.js';
-import { renderDeviceDetail } from './pages/device/index.js';
-import { renderAcs } from './pages/acs.js';
-import { renderFaults } from './pages/faults.js';
-import { renderSettings } from './pages/settings/index.js';
-import { renderImport } from './pages/import.js';
-import { renderProfiles } from './pages/profiles.js';
+import { renderDashboard } from './pages/dashboard.js?v=0.1.11';
+import { renderDevices } from './pages/devices.js?v=0.1.11';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.1.11';
+import { renderAcs } from './pages/acs.js?v=0.1.11';
+import { renderFaults } from './pages/faults.js?v=0.1.11';
+import { renderSettings } from './pages/settings/index.js?v=0.1.11';
+import { renderImport } from './pages/import.js?v=0.1.11';
+import { renderProfiles } from './pages/profiles.js?v=0.1.11';
 
-import { acsActions } from './actions/acs.js';
-import { appActions } from './actions/app.js';
-import { deviceActions } from './actions/devices.js';
-import { deviceDetailActions } from './actions/device-detail.js';
-import { faultsActions, importActions } from './actions/misc.js';
-import { settingsActions } from './actions/settings.js';
+import { acsActions } from './actions/acs.js?v=0.1.11';
+import { appActions } from './actions/app.js?v=0.1.11';
+import { deviceActions } from './actions/devices.js?v=0.1.11';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.1.11';
+import { faultsActions, importActions } from './actions/misc.js?v=0.1.11';
+import { settingsActions } from './actions/settings.js?v=0.1.11';
 
 const PAGES = {
   dashboard: renderDashboard,

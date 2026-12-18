@@ -1,13 +1,13 @@
-import { icon } from '../../core/icons.js';
-import { esc } from '../../core/utils.js';
-import { t } from '../../core/i18n.js';
+import { icon } from '../../core/icons.js?v=0.1.11';
+import { esc } from '../../core/utils.js?v=0.1.11';
+import { t } from '../../core/i18n.js?v=0.1.11';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js';
+} from './derive.js?v=0.1.11';
 
 export function createDeviceContext(device, params, tasks, thresholds = null, profile = null, rxHistory = []) {
   const pmap = {};

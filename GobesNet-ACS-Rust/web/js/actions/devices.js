@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js';
-import { state } from '../core/state.js';
-import { updateAutoPollUi } from '../core/status.js';
-import { refresh } from '../core/actions.js';
-import { t } from '../core/i18n.js';
+import { $, api, toast } from '../core/api.js?v=0.1.11';
+import { state } from '../core/state.js?v=0.1.11';
+import { updateAutoPollUi } from '../core/status.js?v=0.1.11';
+import { refresh } from '../core/actions.js?v=0.1.11';
+import { t } from '../core/i18n.js?v=0.1.11';
 
 let searchTimer;
 
