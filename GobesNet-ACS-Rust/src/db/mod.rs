@@ -2012,7 +2012,7 @@ impl Db {
         for row in rows {
             let (id,wan_mac,serial,pppoe,model,last)=row?;
             let (m,sn)=(norm(&wan_mac),norm(&serial));
-            if (!om.is_empty() && (om==m || om==sn)) || (!on.is_empty() && on==sn) {
+            let (pp,idn)=(norm(&pppoe),norm(&id)); if (!om.is_empty() && (om==m || om==sn || idn.ends_with(&om))) || (!on.is_empty() && (on==sn || on==pp || on==m)) {
                 let odp=self.device_odp(&id).unwrap_or_default();
                 return Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,
                     "model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),

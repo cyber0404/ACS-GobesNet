@@ -1,13 +1,13 @@
-import { esc } from '../../../core/utils.js?v=0.2.1';
-import { icon } from '../../../core/icons.js?v=0.2.1';
-import { t } from '../../../core/i18n.js?v=0.2.1';
+import { esc } from '../../../core/utils.js?v=0.2.2';
+import { icon } from '../../../core/icons.js?v=0.2.2';
+import { t } from '../../../core/i18n.js?v=0.2.2';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.2.1';
+} from '../derive.js?v=0.2.2';
 
 export function renderWlanTab({ device, params, editCell, wifi: contextWifi, profile }) {
   const wifi = contextWifi || getWifiSummary(params, profile, device);

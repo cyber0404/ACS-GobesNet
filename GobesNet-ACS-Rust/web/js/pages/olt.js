@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.2.1';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.1';
-import { state } from '../core/state.js?v=0.2.1';
-import { esc } from '../core/utils.js?v=0.2.1';
+import { api } from '../core/api.js?v=0.2.2';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.2';
+import { state } from '../core/state.js?v=0.2.2';
+import { esc } from '../core/utils.js?v=0.2.2';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('cache belum pernah terisi');
@@ -12,7 +12,7 @@ function cacheAge(olt) {
 
 function oltCard(olt, canPoll, isAdmin) {
   const ponChips = (olt.pon || []).map((p) => `
-    <span class="tag ${p.offline ? 'tag-warn' : 'tag-on'}">PON ${p.port}: ${p.online}/${p.total} online${p.weak ? ` · ${p.weak} ${t('lemah')}` : ''}</span>`).join('');
+    <span class="tag ${p.offline ? 'tag-warn' : 'tag-on'}">PON ${p.port}: ${p.online}/${p.total} online${p.weak ? ` · ${p.weak} ${t('lemah')}` : ''} · ${t('rata-rata RX')} ${p.avg_rx == null ? 'N/A' : Number(p.avg_rx).toFixed(2) + ' dBm'} · ${t('terlemah')} ${p.weakest_rx == null ? 'N/A' : `${esc(p.weakest_name || '-')} ${Number(p.weakest_rx).toFixed(2)} dBm`} · ${t('terjauh')} ${p.farthest_distance_m == null ? '-' : `${esc(p.farthest_name || '-')} ${esc(p.farthest_distance_m)} m`}</span>`).join('');
   return `
   <article class="panel olt-card">
     <div class="panel-head"><div>
@@ -126,6 +126,8 @@ export async function renderOlt(view) {
     </div>
     </header>
     <div id="oltRes" class="result-text"></div>
+    ${(() => { const seen = {}; const dup = []; for (const o of olts) { const k = `${o.host}:${o.port}`; if (seen[k]) dup.push(k); seen[k] = o; } const noComm = olts.filter((o) => dup.includes(`${o.host}:${o.port}`) && !o.community_set); return dup.length ? `<p class="text-danger">${t('Peringatan duplikat OLT')}: ${esc([...new Set(dup)].join(', '))} ${t('terdaftar lebih dari sekali')}${noComm.length ? `, ${esc(noComm.map((o) => o.name).join(', '))} ${t('tanpa community')}` : ''}. ${t('Hapus duplikat secara manual bila tidak dipakai.')}</p>` : ''; })()}
+    ${items.length ? `<div class="row-wrap mb-12">${[1,2,3,4].map((port) => { const it = items.filter((o) => o.pon_port === port); const rxs = it.filter((o) => o.rx_power != null); const avg = rxs.length ? rxs.reduce((a,o)=>a+Number(o.rx_power),0)/rxs.length : null; const weak = rxs.slice().sort((a,b)=>a.rx_power-b.rx_power)[0]; const far = it.filter((o)=>o.distance_m!=null).sort((a,b)=>b.distance_m-a.distance_m)[0]; return `<span class="tag">PON ${port} ${t('gabungan')}: ${it.filter((o)=>o.status==='online').length}/${it.length} online · ${t('rata-rata RX')} ${avg==null?'N/A':avg.toFixed(2)+' dBm'} · ${t('terlemah')} ${weak?`${esc(weak.name||'-')} ${Number(weak.rx_power).toFixed(2)} dBm`:'N/A'} · ${t('terjauh')} ${far?`${esc(far.name||'-')} ${esc(far.distance_m)} m`:'-'}</span>`; }).join('')}</div>` : ''}
     ${isAdmin ? oltForm() : ''}
     ${olts.length ? `<div class="olt-cards mb-12">${olts.map((olt) => oltCard(olt, canPoll, isAdmin)).join('')}</div>`
       : `<section class="panel mb-12"><div class="panel-body"><p class="empty-state">${isAdmin

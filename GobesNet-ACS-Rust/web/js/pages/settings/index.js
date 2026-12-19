@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.2.1';
-import { icon } from '../../core/icons.js?v=0.2.1';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.2.1';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.1';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.1';
-import { renderBrandingSection } from './sections/branding.js?v=0.2.1';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.1';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.1';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.1';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.1';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.1';
-import { esc } from '../../core/utils.js?v=0.2.1';
+import { api } from '../../core/api.js?v=0.2.2';
+import { icon } from '../../core/icons.js?v=0.2.2';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.2.2';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.2';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.2';
+import { renderBrandingSection } from './sections/branding.js?v=0.2.2';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.2';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.2';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.2';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.2';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.2';
+import { esc } from '../../core/utils.js?v=0.2.2';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Operasional'), t('Refresh, interval & redaman')],

@@ -171,6 +171,40 @@ struct SnmpResponse {
     varbinds: Vec<(String, String)>,
 }
 
+/// Decode OctetString seperti parser Billing terbukti (decodeSn):
+/// teks ASCII tercetak dipertahankan, selain itu hex huruf besar;
+/// 12/16 hex diformat bertitik dua. Kolom SN/MAC .7: 6 byte selalu
+/// MAC biner (EPON SN=MAC) walau byte-nya kebetulan tercetak, agar
+/// tidak tampil karakter rusak/binary dan cocok ke modem ACS.
+fn decode_octet(body: &[u8], is_sn_mac: bool) -> String {
+    let body: &[u8] = {
+        let mut b = body;
+        while b.last() == Some(&0) { b = &b[..b.len() - 1]; }
+        b
+    };
+    if body.is_empty() { return String::new(); }
+    if is_sn_mac && body.len() == 6 {
+        return body.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
+    }
+    let printable = body.iter().all(|b| (0x20..=0x7e).contains(b));
+    if printable {
+        let text = String::from_utf8_lossy(body).trim().to_string();
+        if is_sn_mac {
+            let clean: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+            if (clean.len() == 12 || clean.len() == 16) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+                return clean.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(":");
+            }
+            return text.to_uppercase();
+        }
+        return text;
+    }
+    let hex: String = body.iter().map(|b| format!("{b:02X}")).collect();
+    if is_sn_mac && (hex.len() == 12 || hex.len() == 16) {
+        return hex.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(":");
+    }
+    hex
+}
+
 fn parse_int(body: &[u8]) -> i64 {
     let neg = !body.is_empty() && body[0] & 0x80 != 0;
     let mut v: i64 = if neg { -1 } else { 0 };
@@ -206,11 +240,7 @@ fn parse_response(data: &[u8], base: &str) -> Option<SnmpResponse> {
                 if oid.starts_with(&format!("{base}.")) && !matches!(vtag, 0x80 | 0x81 | 0x82) {
                     let body = &data[vstart..vstart + vl];
                     let val = if vtag == 0x04 {
-                        if vl == 6 && body.iter().any(|b| *b < 9) {
-                            body.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
-                        } else {
-                            String::from_utf8_lossy(body).trim().to_string()
-                        }
+                        decode_octet(body, base.ends_with(".2.1.7"))
                     } else if vtag == 0x06 {
                         oid_dec(body)
                     } else {
@@ -463,6 +493,19 @@ mod tests {
         msg2.extend(tlv(0x04, b"public"));
         msg2.extend(tlv(0xa2, &pdu2));
         assert_eq!(parse_response(&tlv(0x30, &msg2), "1.3.6.1").unwrap().error_status, 1);
+    }
+
+    #[test]
+    fn decode_sn_mac_biner_dan_serial() {
+        // MAC 6 byte semua >= 9 dan sebagian tercetak: dulu tampil rusak.
+        assert_eq!(decode_octet(&[0x88, 0xd2, 0x74, 0x2b, 0x90, 0x0d], true), "88:D2:74:2B:90:0D");
+        assert_eq!(decode_octet(b"ABCDEF", true), "41:42:43:44:45:46");
+        assert_eq!(decode_octet(b"HWTC12345678", true), "HWTC12345678");
+        assert_eq!(decode_octet(b"88d2742b900d", true), "88:D2:74:2B:90:0D");
+        assert_eq!(decode_octet(&[0x5a, 0x49, 0x43, 0x47, 0x00], true), "ZICG");
+        assert_eq!(decode_octet("Pelanggan A".as_bytes(), false), "Pelanggan A");
+        assert_eq!(decode_octet(&[0xff, 0x01], false), "FF01");
+        assert!(!decode_octet(&[0x88, 0xd2, 0x74, 0x2b, 0x90, 0x0d], true).chars().any(|c| c.is_control()));
     }
 
     #[test]
