@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.2.0';
+import { t } from '../../core/i18n.js?v=0.2.1';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -604,7 +604,7 @@ export function getWifiSummary(params, profile = null, device = null) {
     }
   });
 
-  const wlanByIdx = Object.fromEntries(wlans.map((wlan) => [wlan.idx, wlan]));
+  const wlanByIdx = Object.fromEntries(allWlans.map((wlan) => [wlan.idx, wlan]));
   const associated = Object.values(assocMap)
     .map((item) => {
       const leaves = item.leaves;
@@ -726,11 +726,26 @@ export function getWifiSummary(params, profile = null, device = null) {
     clientsByBand[band] += 1;
   });
 
+  // Kelompokkan client terhubung per slot SSID supaya Ringkasan dan tab
+  // WLAN menampilkan siapa terhubung ke SSID mana, bukan hanya jumlah.
+  // Client tanpa pemetaan slot yang jujur masuk kelompok terpisah.
+  const clientsByWlan = {};
+  const unmappedClients = [];
+  associated.filter((client) => client.isConnected).forEach((client) => {
+    if (client.wlan != null && wlanByIdx[client.wlan]) {
+      (clientsByWlan[client.wlan] = clientsByWlan[client.wlan] || []).push(client);
+    } else {
+      unmappedClients.push(client);
+    }
+  });
+
   return {
     wlans: allWlans,
     associated,
     activeWlans,
     clientsByBand,
+    clientsByWlan,
+    unmappedClients,
     activeClientCount: associated.filter((client) => client.isConnected).length,
   };
 }
@@ -748,4 +763,37 @@ export function bandBreakdownHtml(clientsByBand) {
     </span>`;
 
   return `<span class="band-breakdown">${item('2.4 GHz', count24)}${item('5 GHz', count5)}${unknown > 0 ? item(t('Tanpa band'), unknown) : ''}</span>`;
+}
+
+export function clientDisplayName(client) {
+  return client.name || client.hostName || 'Tanpa nama';
+}
+
+export function ssidClientListHtml(wifi, escFn) {
+  const esc = escFn;
+  const clientLine = (client) => {
+    const bits = [
+      client.mac && client.mac !== '-' ? client.mac : '',
+      client.ip || '',
+      client.radio ? shortBand(client.radio) : '',
+      client.rssi !== '' && client.rssi != null ? `${client.rssi} dBm` : '',
+      client.rate ? formatClientRate(client.rate) : '',
+    ].filter(Boolean).join(' · ');
+    return `<details class="ssid-client"><summary><strong>${esc(clientDisplayName(client))}</strong>${bits ? ` <small class="muted mono">${esc(bits)}</small>` : ''}</summary>
+      <div class="muted fs-115 mono">MAC ${esc(client.mac || '-')} · IP ${esc(client.ip || '-')} · Band ${esc(shortBand(client.radio) || '-')} · RSSI ${client.rssi !== '' && client.rssi != null ? esc(client.rssi) + ' dBm' : '-'} · SNR ${client.snr !== '' && client.snr != null ? esc(client.snr) + ' dB' : '-'} · Mode ${esc(client.mode || '-')} · Rate ${esc(formatClientRate(client.rate))}</div></details>`;
+  };
+  const groups = (wifi.wlans || []).map((wlan) => {
+    const clients = wifi.clientsByWlan?.[wlan.idx] || [];
+    const status = wlan.synthetic ? 'Belum terbaca' : wlan.enabled ? 'Aktif' : 'Nonaktif';
+    return `<div class="ssid-client-group">
+      <div><strong>WLAN ${wlan.idx}: ${esc(wlan.ssid || '(kosong)')}</strong> <small class="muted">${esc(shortBand(wlan.band))} · ${status} · ${clients.length} client</small></div>
+      ${clients.length ? clients.map(clientLine).join('') : '<div class="muted fs-115">Tidak ada client terhubung</div>'}
+    </div>`;
+  }).join('');
+  const unmapped = wifi.unmappedClients || [];
+  const unmappedHtml = unmapped.length ? `<div class="ssid-client-group">
+      <div><strong>Client belum terpetakan ke SSID</strong> <small class="muted">${unmapped.length} client · modem tidak melaporkan slot WLAN-nya</small></div>
+      ${unmapped.map(clientLine).join('')}
+    </div>` : '';
+  return groups + unmappedHtml;
 }

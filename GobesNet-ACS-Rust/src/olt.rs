@@ -1,6 +1,6 @@
 use crate::db::{now_rfc3339, Db, OltOnuRecord, OltRecord};
 use std::collections::HashMap;
-use std::net::UdpSocket;
+use std::net::{ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 // SmartOLT HSGQ-E04ID EPON 4 PON, profil HSGQ_E04ID_50224 (MIB 50224)
@@ -137,7 +137,102 @@ fn read_tlv(data: &[u8], i: usize) -> Option<(u8, usize, usize)> {
     Some((tag, i + hdr, l))
 }
 
-/// Walk GETBULK satu subtree, tenggat total 10 detik (cara Billing).
+fn int_enc(v: i64) -> Vec<u8> {
+    let mut bytes = v.to_be_bytes().to_vec();
+    while bytes.len() > 1
+        && ((bytes[0] == 0 && bytes[1] & 0x80 == 0) || (bytes[0] == 0xff && bytes[1] & 0x80 != 0))
+    {
+        bytes.remove(0);
+    }
+    bytes
+}
+
+/// Paket GETBULK v2c. max_repetitions kecil (awal 20) supaya respons UDP
+/// tidak terfragmentasi lewat ZeroTier/NAT MikroTik: 50 varbind x OID
+/// panjang + MAC membuat datagram > MTU dan fragmen UDP dibuang NAT,
+/// sedangkan snmpget satu OID (paket kecil) lolos. Itu akar timeout
+/// SmartOLT padahal snmpget manual dari .52 berhasil.
+fn build_getbulk(request_id: i64, community: &str, oid: &str, max_repetitions: i64) -> Vec<u8> {
+    let mut vb = tlv(0x06, &oid_enc(oid));
+    vb.extend(tlv(0x05, &[]));
+    let mut pdu = tlv(0x02, &int_enc(request_id));
+    pdu.extend(tlv(0x02, &[0])); // non-repeaters
+    pdu.extend(tlv(0x02, &int_enc(max_repetitions)));
+    pdu.extend(tlv(0x30, &tlv(0x30, &vb)));
+    let mut msg = tlv(0x02, &[1]); // v2c
+    msg.extend(tlv(0x04, community.trim().as_bytes()));
+    msg.extend(tlv(0xa5, &pdu));
+    tlv(0x30, &msg)
+}
+
+struct SnmpResponse {
+    request_id: i64,
+    error_status: i64,
+    varbinds: Vec<(String, String)>,
+}
+
+fn parse_int(body: &[u8]) -> i64 {
+    let neg = !body.is_empty() && body[0] & 0x80 != 0;
+    let mut v: i64 = if neg { -1 } else { 0 };
+    for &b in body {
+        v = (v << 8) | b as i64;
+    }
+    v
+}
+
+/// Parse respons SNMP: ambil request-id + error-status dari PDU (a2) dan
+/// varbind OID=nilai. Respons request-id lain diabaikan pemanggil.
+fn parse_response(data: &[u8], base: &str) -> Option<SnmpResponse> {
+    let mut request_id = None;
+    let mut error_status = 0i64;
+    let mut varbinds = Vec::new();
+    let mut i = 0usize;
+    let mut pdu_ints = 0;
+    let mut in_pdu = false;
+    while let Some((tag, start, l)) = read_tlv(data, i) {
+        if tag == 0xa2 {
+            in_pdu = true;
+        } else if in_pdu && tag == 0x02 && pdu_ints < 3 {
+            let v = parse_int(&data[start..start + l]);
+            if pdu_ints == 0 {
+                request_id = Some(v);
+            } else if pdu_ints == 1 {
+                error_status = v;
+            }
+            pdu_ints += 1;
+        } else if tag == 0x06 {
+            let oid = oid_dec(&data[start..start + l]);
+            if let Some((vtag, vstart, vl)) = read_tlv(data, start + l) {
+                if oid.starts_with(&format!("{base}.")) && !matches!(vtag, 0x80 | 0x81 | 0x82) {
+                    let body = &data[vstart..vstart + vl];
+                    let val = if vtag == 0x04 {
+                        if vl == 6 && body.iter().any(|b| *b < 9) {
+                            body.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+                        } else {
+                            String::from_utf8_lossy(body).trim().to_string()
+                        }
+                    } else if vtag == 0x06 {
+                        oid_dec(body)
+                    } else {
+                        parse_int(body).to_string()
+                    };
+                    varbinds.push((oid, val));
+                }
+            }
+        }
+        i = if matches!(tag, 0x30 | 0xa2) { start } else { start + l };
+        if i >= data.len() {
+            break;
+        }
+    }
+    Some(SnmpResponse { request_id: request_id?, error_status, varbinds })
+}
+
+/// Walk GETBULK satu subtree. Tenggat 90 detik per walk (OLT lewat
+/// ZeroTier ping ~172ms dan lambat menjawab walk besar), timeout per
+/// percobaan 10 detik (sama sesi walk Billing), retry 3x sambil menurunkan max-repetitions
+/// 20 -> 10 -> 5 -> 1 bila timeout/tooBig, request-id berubah tiap
+/// permintaan dan respons divalidasi request-id + alamat sumber.
 /// Community tidak pernah masuk log/error.
 pub fn snmp_walk(
     host: &str,
@@ -146,84 +241,93 @@ pub fn snmp_walk(
     base: &str,
 ) -> Result<HashMap<String, String>, String> {
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|_| "Gagal membuka socket SNMP".to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let target: std::net::SocketAddr = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| format!("Host OLT {host} tidak bisa diresolusi"))?
+        .next()
+        .ok_or_else(|| format!("Host OLT {host} tidak bisa diresolusi"))?;
+    sock.connect(target)
+        .map_err(|_| format!("Tidak bisa menghubungi SNMP {host}:{port}"))?;
+    let deadline = Instant::now() + Duration::from_secs(90);
     let mut out = HashMap::new();
     let mut cur = base.to_string();
-    for _ in 0..2000 {
+    let mut request_id: i64 = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(1)
+        & 0x3fff_ffff)
+        .max(1);
+    let mut max_rep: i64 = 20;
+    for _ in 0..4000 {
         if Instant::now() >= deadline {
             break;
         }
-        let mut vb = tlv(0x06, &oid_enc(&cur));
-        vb.extend(tlv(0x05, &[]));
-        let mut pdu = tlv(0x02, &[0x2b]);
-        pdu.extend(tlv(0x02, &[0]));
-        pdu.extend(tlv(0x02, &[50]));
-        pdu.extend(tlv(0x30, &tlv(0x30, &vb)));
-        let mut msg = tlv(0x02, &[1]);
-        msg.extend(tlv(0x04, community.as_bytes()));
-        msg.extend(tlv(0xa5, &pdu));
-        let msg = tlv(0x30, &msg);
-        let mut buf = [0u8; 65535];
-        let mut got = None;
-        for _ in 0..3 {
+        let mut response = None;
+        let mut attempt_rep = max_rep;
+        for _attempt in 0..4 {
             let remain = deadline.saturating_duration_since(Instant::now());
             if remain.is_zero() {
                 break;
             }
-            sock.set_read_timeout(Some(remain.min(Duration::from_secs(3)))).ok();
-            sock.send_to(&msg, (host, port))
+            request_id = request_id.wrapping_add(1).max(1);
+            let msg = build_getbulk(request_id, community, &cur, attempt_rep);
+            sock.set_read_timeout(Some(remain.min(Duration::from_secs(10)))).ok();
+            sock.send(&msg)
                 .map_err(|_| format!("Tidak bisa mengirim SNMP ke {host}:{port} (cek host/NAT MikroTik)"))?;
-            if let Ok((n, _)) = sock.recv_from(&mut buf) {
-                got = Some(n);
+            let attempt_deadline = Instant::now() + Duration::from_secs(10);
+            let mut buf = [0u8; 65535];
+            loop {
+                match sock.recv(&mut buf) {
+                    Ok(n) => {
+                        if let Some(resp) = parse_response(&buf[..n], base) {
+                            if resp.request_id == request_id {
+                                response = Some(resp);
+                                break;
+                            }
+                        }
+                        if Instant::now() >= attempt_deadline {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if let Some(resp) = &response {
+                if resp.error_status == 1 && attempt_rep > 1 {
+                    // tooBig: turunkan ukuran respons dan coba lagi.
+                    attempt_rep = (attempt_rep / 2).max(1);
+                    response = None;
+                    continue;
+                }
+                max_rep = attempt_rep;
                 break;
             }
+            // Timeout: mungkin fragmen UDP dibuang; kecilkan respons.
+            if attempt_rep > 1 {
+                attempt_rep = (attempt_rep / 2).max(1);
+            }
         }
-        let Some(n) = got else {
+        let Some(resp) = response else {
             return if out.is_empty() {
                 Err(format!(
-                    "Timeout SNMP ke {host}:{port} — cek community, izin sumber ACS di MikroTik (UDP 161), dan host OLT"
+                    "Timeout SNMP ke {host}:{port} — snmpget manual perlu dibandingkan; cek community tersimpan di ACS sama dengan Billing/OLT"
                 ))
             } else {
                 Ok(out)
             };
         };
-        let data = &buf[..n];
-        let mut i = 0usize;
-        let mut found: Vec<(String, String)> = Vec::new();
-        while let Some((tag, start, l)) = read_tlv(data, i) {
-            if tag == 0x06 {
-                let oid = oid_dec(&data[start..start + l]);
-                if let Some((vtag, vstart, vl)) = read_tlv(data, start + l) {
-                    if oid.starts_with(&format!("{base}.")) && vtag != 0x80 && vtag != 0x81 && vtag != 0x82 {
-                        let body = &data[vstart..vstart + vl];
-                        let val = if vtag == 0x04 {
-                            if vl == 6 && body.iter().any(|b| *b < 9) {
-                                body.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
-                            } else {
-                                String::from_utf8_lossy(body).trim().to_string()
-                            }
-                        } else {
-                            let neg = vl > 0 && body[0] & 0x80 != 0;
-                            let mut v: i64 = if neg { -1 } else { 0 };
-                            for &b in body {
-                                v = (v << 8) | b as i64;
-                            }
-                            v.to_string()
-                        };
-                        found.push((oid, val));
-                    }
-                }
-            }
-            i = if matches!(tag, 0x30 | 0xa2) { start } else { start + l };
-            if i >= data.len() {
-                break;
-            }
+        if resp.error_status != 0 {
+            return if out.is_empty() {
+                Err(format!("OLT {host}:{port} menolak SNMP (error-status {})", resp.error_status))
+            } else {
+                Ok(out)
+            };
         }
-        if found.is_empty() {
+        if resp.varbinds.is_empty() {
             break;
         }
-        let last_oid = found.last().unwrap().0.clone();
-        for (oid, val) in found {
+        let last_oid = resp.varbinds.last().unwrap().0.clone();
+        for (oid, val) in resp.varbinds {
             out.insert(oid[base.len() + 1..].to_string(), val);
         }
         if last_oid == cur {
@@ -328,6 +432,38 @@ pub fn poll_all_olts(db: &Db) -> Vec<(OltRecord, Result<usize, String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn paket_getbulk_dan_parse_respons() {
+        let pkt = build_getbulk(12345, "public", "1.3.6.1.4.1.50224.3.3.2.1.3", 20);
+        assert_eq!(pkt[0], 0x30);
+        assert!(pkt.windows(6).any(|w| w == b"public"));
+        assert!(pkt.contains(&0xa5));
+        let mut vb = tlv(0x06, &oid_enc("1.3.6.1.4.1.50224.3.3.2.1.3.16777472.1"));
+        vb.extend(tlv(0x02, &[1]));
+        let mut pdu = tlv(0x02, &int_enc(12345));
+        pdu.extend(tlv(0x02, &[0]));
+        pdu.extend(tlv(0x02, &[0]));
+        pdu.extend(tlv(0x30, &tlv(0x30, &vb)));
+        let mut msg = tlv(0x02, &[1]);
+        msg.extend(tlv(0x04, b"public"));
+        msg.extend(tlv(0xa2, &pdu));
+        let resp = parse_response(&tlv(0x30, &msg), "1.3.6.1.4.1.50224.3.3.2.1.3").unwrap();
+        assert_eq!(resp.request_id, 12345);
+        assert_eq!(resp.error_status, 0);
+        assert_eq!(resp.varbinds.len(), 1);
+        assert_eq!(resp.varbinds[0].1, "1");
+        // tooBig terbaca error-status 1
+        let mut pdu2 = tlv(0x02, &int_enc(7));
+        pdu2.extend(tlv(0x02, &[1]));
+        pdu2.extend(tlv(0x02, &[0]));
+        pdu2.extend(tlv(0x30, &[]));
+        let mut msg2 = tlv(0x02, &[1]);
+        msg2.extend(tlv(0x04, b"public"));
+        msg2.extend(tlv(0xa2, &pdu2));
+        assert_eq!(parse_response(&tlv(0x30, &msg2), "1.3.6.1").unwrap().error_status, 1);
+    }
 
     #[test]
     fn fixture_230_onu_hsgq() {

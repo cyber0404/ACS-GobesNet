@@ -1,12 +1,13 @@
-import { esc } from '../../../core/utils.js?v=0.2.0';
-import { icon } from '../../../core/icons.js?v=0.2.0';
-import { t } from '../../../core/i18n.js?v=0.2.0';
+import { esc } from '../../../core/utils.js?v=0.2.1';
+import { icon } from '../../../core/icons.js?v=0.2.1';
+import { t } from '../../../core/i18n.js?v=0.2.1';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
-} from '../derive.js?v=0.2.0';
+  ssidClientListHtml,
+} from '../derive.js?v=0.2.1';
 
 export function renderWlanTab({ device, params, editCell, wifi: contextWifi, profile }) {
   const wifi = contextWifi || getWifiSummary(params, profile, device);
@@ -33,12 +34,7 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.BeaconType', wlan.leaves.BeaconType)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Channel', wlan.leaves.Channel)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.TransmitPower', wlan.leaves.TransmitPower)}</td>
-        <td class="mono">${esc(
-          wlan.leaves.TotalAssociations
-          || wlan.leaves.AssociatedDeviceNumberOfEntries
-          || associated.filter((item) => item.wlan === wlan.idx).length
-          || '0'
-        )}</td>
+        <td class="mono" title="${t('Total asosiasi dilaporkan modem')}: ${esc(wlan.leaves.TotalAssociations || wlan.leaves.AssociatedDeviceNumberOfEntries || '-')}">${esc((wifi.clientsByWlan?.[wlan.idx] || []).length)}</td>
         <td class="mono">${esc(wlan.leaves.BSSID || '-')}</td>
       </tr>`;
   }).join('');
@@ -158,6 +154,8 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
       </table>
     </div>
 
+    <h4 class="mb-10">${t('Client terhubung per SSID')}</h4>
+    <div class="gap-bottom">${ssidClientListHtml(wifi, esc)}</div>
     <h4 class="mb-10">${t('Perangkat WiFi terhubung ({count})', { count: associated.length })}</h4>
     ${hasHostFallback
       ? `<div class="muted fs-115 gap-bottom">${t('RSSI, SNR, mode, dan rate tidak tersedia dari perangkat ini karena ONT hanya mengirim daftar host WiFi (bukan subtree AssociatedDevice).')}</div>`

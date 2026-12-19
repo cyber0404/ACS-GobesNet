@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.2.0';
-import { icon } from '../core/icons.js?v=0.2.0';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.0';
-import { renderPagination } from '../core/pagination.js?v=0.2.0';
-import { state } from '../core/state.js?v=0.2.0';
-import { esc } from '../core/utils.js?v=0.2.0';
+import { api } from '../core/api.js?v=0.2.1';
+import { icon } from '../core/icons.js?v=0.2.1';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.1';
+import { renderPagination } from '../core/pagination.js?v=0.2.1';
+import { state } from '../core/state.js?v=0.2.1';
+import { esc } from '../core/utils.js?v=0.2.1';
 
 function renderScriptManager(items, tab) {
   const isVp = tab === 'vparams';
@@ -121,6 +121,35 @@ function renderScriptManager(items, tab) {
     </div>`;
 }
 
+
+const PRESET_EVENT_LABELS = {
+  '0 BOOTSTRAP': 'Modem baru konek (Bootstrap)',
+  '1 BOOT': 'Modem reboot (Boot)',
+  '2 PERIODIC': 'Inform berkala (Periodic)',
+  '4 VALUE CHANGE': 'Parameter berubah (Value Change)',
+  '6 CONNECTION REQUEST': 'Connection Request',
+};
+function presetEventsLabel(events) {
+  const keys = events && typeof events === 'object'
+    ? Object.keys(events).filter((k) => events[k] === true || events[k] === 'true')
+    : [];
+  if (!keys.length) return 'Semua event (selalu jalan)';
+  return keys.map((k) => PRESET_EVENT_LABELS[k] || k).join(', ');
+}
+function presetActionsLabel(configurations) {
+  const list = Array.isArray(configurations) ? configurations : [];
+  if (!list.length) return 'Tidak ada aksi';
+  return list.map((c) => {
+    if (!c || typeof c !== 'object') return String(c);
+    const type = String(c.type || '');
+    if (type === 'value') return `Set ${c.name || 'parameter'} = ${c.value ?? ''}`;
+    if (type === 'provision') return `Jalankan provision ${c.name || ''}`;
+    if (type === 'add_tag') return `Tambah tag ${c.tag || c.name || ''}`;
+    if (type === 'delete_tag') return `Hapus tag ${c.tag || c.name || ''}`;
+    return [type, c.name, c.value].filter((x) => x !== undefined && x !== '').join(' ');
+  }).join('; ');
+}
+
 function renderPresetsManager(presets) {
   const rows = presets.map((preset, index) => `
     <tr>
@@ -147,8 +176,10 @@ function renderPresetsManager(presets) {
       </td>
       <td class="mono"><strong>${esc(preset._id)}</strong></td>
       <td class="mono">${esc(preset.weight)}</td>
-      <td class="mono fs-11">${esc(JSON.stringify(preset.events))}</td>
-      <td class="mono fs-11">${esc(JSON.stringify(preset.configurations))}</td>
+      <td>${esc(presetEventsLabel(preset.events))}</td>
+      <td>${esc(presetActionsLabel(preset.configurations))}
+        <details class="advanced-box"><summary>${t('Detail teknis')}</summary>
+        <pre class="mono fs-11">${esc(JSON.stringify({ events: preset.events, configurations: preset.configurations }, null, 2))}</pre></details></td>
     </tr>`).join('');
 
   return `

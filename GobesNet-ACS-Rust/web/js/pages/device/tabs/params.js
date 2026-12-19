@@ -1,5 +1,5 @@
-import { esc } from '../../../core/utils.js?v=0.2.0';
-import { t } from '../../../core/i18n.js?v=0.2.0';
+import { esc } from '../../../core/utils.js?v=0.2.1';
+import { t } from '../../../core/i18n.js?v=0.2.1';
 
 export function renderParamsTab({ params, editButton }) {
   const rows = params.map((param) => `

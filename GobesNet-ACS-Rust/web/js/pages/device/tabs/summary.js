@@ -1,14 +1,15 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.2.0';
-import { icon } from '../../../core/icons.js?v=0.2.0';
-import { state } from '../../../core/state.js?v=0.2.0';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.0';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.2.1';
+import { icon } from '../../../core/icons.js?v=0.2.1';
+import { state } from '../../../core/state.js?v=0.2.1';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.1';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   rxQuality,
   shortBand,
-} from '../derive.js?v=0.2.0';
+  ssidClientListHtml,
+} from '../derive.js?v=0.2.1';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -144,6 +145,7 @@ export function renderSummaryTab({
   const wifiBody = `
     ${infoRow(t('Semua SSID'), `<div class="detail-tag-row">${allSsidTags}</div>`)}
     ${infoRow(t('Client WiFi Terhubung'), `<strong>${t('{count} client', { count: esc(wifi.activeClientCount) })}</strong>`)}
+    ${infoRow(t('Client per SSID'), ssidClientListHtml(wifi, esc))}
     ${infoRow(t('Distribusi Band'), bandSummary)}
     ${infoRow(t('Total SSID'), t('{count} SSID ({active} aktif)', { count: esc(allWlans.length), active: esc(wifi.activeWlans.length) }))}`;
 

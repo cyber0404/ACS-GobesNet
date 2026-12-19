@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.2.0';
-import { refresh } from '../core/actions.js?v=0.2.0';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.0';
-import { esc } from '../core/utils.js?v=0.2.0';
+import { $, api, toast } from '../core/api.js?v=0.2.1';
+import { refresh } from '../core/actions.js?v=0.2.1';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.1';
+import { esc } from '../core/utils.js?v=0.2.1';
 
 function setResult(text, isError = false) {
   const box = $('#oltRes');
