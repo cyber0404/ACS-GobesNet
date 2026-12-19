@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.3.0';
+import { t } from './i18n.js?v=0.3.1';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -43,6 +43,7 @@ export const state = {
   devFilter: 'all',
   devSearch: '',
   faultPage: 1,
+  pusatRange: 7,
   user: '',
   role: 'admin',
   faultSearch: '',
@@ -66,6 +67,8 @@ export const state = {
 
 export const pageTitles = {
   dashboard: t('Dasbor'),
+  pusat: t('Pusat Kendali'),
+  tv: t('Mode TV NOC'),
   devices: t('Daftar modem pelanggan'),
   detail: t('Detail modem'),
   acs: t('Aturan otomatis (ACS)'),

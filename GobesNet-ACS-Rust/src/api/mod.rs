@@ -174,6 +174,7 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/logo", get(get_logo).delete(delete_logo))
         .route("/api/upload-logo", post(upload_logo))
         .route("/api/stats", get(get_stats))
+        .route("/api/insights", get(get_insights))
         .route("/api/system-health", get(system_health))
         .route("/api/report.csv", get(daily_report_csv))
         .route("/api/alarm-webhook/test", post(test_alarm_webhook))
@@ -800,6 +801,29 @@ async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
         ),
+    }
+}
+
+/// Pusat Kendali + Mode TV NOC. Boleh dibaca semua role yang sudah login;
+/// bagian sensitif (audit, cek keamanan, status cadangan) disaring di
+/// Db::insights menurut role sesi. Role diambil dari konteks middleware,
+/// bukan dari parameter klien.
+async fn get_insights(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
+    let (_actor, role) = current_actor();
+    // Skema hanya terbaca dari header proxy (Cloudflare Tunnel); tanpa
+    // header itu status HTTPS dinyatakan tidak diketahui, tidak dikarang.
+    let https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"));
+    let db = st.db.clone();
+    match run_blocking(move || db.insights(&role, https)).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
     }
 }
 
@@ -4143,6 +4167,13 @@ mod role_tests {
         assert!(!role_allowed("teknisi", &Method::POST, "/api/devices/bulk-delete"));
         assert!(!role_allowed("teknisi", &Method::DELETE, "/api/devices/x"));
         assert!(!role_allowed("teknisi", &Method::GET, "/api/settings"));
+        // Pusat Kendali boleh dibaca semua role login; penyaringan bagian
+        // sensitif (audit/keamanan/cadangan) dilakukan di Db::insights.
+        assert!(role_allowed("admin", &Method::GET, "/api/insights"));
+        assert!(role_allowed("teknisi", &Method::GET, "/api/insights"));
+        assert!(role_allowed("viewer", &Method::GET, "/api/insights"));
+        assert!(!role_allowed("teknisi", &Method::POST, "/api/insights"));
+        assert!(!role_allowed("viewer", &Method::POST, "/api/insights"));
         assert!(role_allowed("viewer", &Method::GET, "/api/devices"));
         assert!(role_allowed("viewer", &Method::GET, "/api/olt"));
         assert!(role_allowed("viewer", &Method::GET, "/api/olts"));

@@ -1,7 +1,7 @@
-import { $ } from './api.js?v=0.3.0';
-import { refresh } from './actions.js?v=0.3.0';
-import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.0';
-import { t } from './i18n.js?v=0.3.0';
+import { $ } from './api.js?v=0.3.1';
+import { refresh } from './actions.js?v=0.3.1';
+import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.1';
+import { t } from './i18n.js?v=0.3.1';
 
 let autoPollTimer = null;
 
@@ -59,7 +59,7 @@ export function startAutoPoll() {
     if (!state.autoPollOn) return;
     if (state.page === 'devices' && state.selectedDeviceIds.size > 0) return;
     if (document.querySelector('#view')?.getAttribute('aria-busy') === 'true') return;
-    if (state.page === 'dashboard' || state.page === 'devices') await refresh();
+    if (state.page === 'dashboard' || state.page === 'devices' || state.page === 'pusat') await refresh();
   };
 
   autoPollTimer = setTimeout(tick, state.autoPollMs);

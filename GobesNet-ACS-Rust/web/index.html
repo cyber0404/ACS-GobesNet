@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>Gobes Net ACS</title>
-  <link rel="stylesheet" href="/css/tokens.css?v=0.3.0">
-  <link rel="stylesheet" href="/css/base.css?v=0.3.0">
-  <link rel="stylesheet" href="/css/layout.css?v=0.3.0">
-  <link rel="stylesheet" href="/css/components.css?v=0.3.0">
-  <link rel="stylesheet" href="/css/detail.css?v=0.3.0">
-  <link rel="stylesheet" href="/css/pages.css?v=0.3.0">
+  <link rel="stylesheet" href="/css/tokens.css?v=0.3.1">
+  <link rel="stylesheet" href="/css/base.css?v=0.3.1">
+  <link rel="stylesheet" href="/css/layout.css?v=0.3.1">
+  <link rel="stylesheet" href="/css/components.css?v=0.3.1">
+  <link rel="stylesheet" href="/css/detail.css?v=0.3.1">
+  <link rel="stylesheet" href="/css/pages.css?v=0.3.1">
+  <link rel="stylesheet" href="/css/pusat.css?v=0.3.1">
   <script>
     try {
       const theme = localStorage.getItem('rust_acs_theme');
@@ -38,6 +39,10 @@
         <button type="button" class="nav-item active" data-action="go" data-page="dashboard" title="Ringkasan jaringan: modem online dan sinyal lemah" data-i18n-title="Ringkasan jaringan: modem online dan sinyal lemah">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
           <span data-i18n="Dasbor">Dasbor</span>
+        </button>
+        <button type="button" class="nav-item" data-action="go" data-page="pusat" title="ODP, sinyal, PON, isolir, keamanan, riwayat modem" data-i18n-title="ODP, sinyal, PON, isolir, keamanan, riwayat modem">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+          <span data-i18n="Pusat Kendali">Pusat Kendali</span>
         </button>
         <button type="button" class="nav-item" data-action="go" data-page="devices" title="Daftar modem pelanggan" data-i18n-title="Daftar modem pelanggan">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 18h.01M10 18h.01M15 10v4M17.84 7.17a4 4 0 0 0-5.66 0M20.66 4.34a8 8 0 0 0-11.31 0"/></svg>
@@ -127,8 +132,9 @@
 
       <main class="content" id="view"></main>
 
-      <nav class="bottom-nav" aria-label="Navigasi bawah">
+      <nav class="bottom-nav" aria-label="Navigasi bawah" data-i18n-aria-label="Navigasi bawah">
         <button type="button" class="bottom-nav-item active" data-action="go" data-page="dashboard"><span data-i18n="Dasbor">Dasbor</span></button>
+        <button type="button" class="bottom-nav-item" data-action="go" data-page="pusat"><span data-i18n="Pusat">Pusat</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="devices"><span data-i18n="Perangkat">Perangkat</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="olt"><span>SmartOLT</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="faults"><span data-i18n="Gangguan">Gangguan</span></button>
@@ -137,7 +143,7 @@
       </nav>
       <footer class="footer">
         <span>
-          Gobes Net ACS v0.3.0 · <em>Created by Cyber004</em>
+          Gobes Net ACS v0.3.1 · <em>Created by Cyber004</em>
         </span>
         <span id="clock"></span>
       </footer>
@@ -165,7 +171,7 @@
       </div>
       <button type="submit" class="btn btn-block" data-i18n="Masuk">Masuk</button>
       <div class="form-error" id="lg_err" role="alert"></div>
-      <p class="login-credit">v0.3.0 · <em>Created by Cyber004</em></p>
+      <p class="login-credit">v0.3.1 · <em>Created by Cyber004</em></p>
     </form>
   </div>
 
@@ -195,6 +201,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=0.3.0"></script>
+  <script type="module" src="/js/app.js?v=0.3.1"></script>
 </body>
 </html>

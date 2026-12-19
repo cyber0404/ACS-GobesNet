@@ -1,35 +1,38 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.3.0';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.0';
-import { checkAuth, login } from './core/auth.js?v=0.3.0';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.3.0';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.0';
-import { pageTitles, state } from './core/state.js?v=0.3.0';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.0';
-import { esc } from './core/utils.js?v=0.3.0';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.0';
+import { $, setPageLoading, toast } from './core/api.js?v=0.3.1';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.1';
+import { checkAuth, login } from './core/auth.js?v=0.3.1';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.3.1';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.1';
+import { pageTitles, state } from './core/state.js?v=0.3.1';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.1';
+import { esc } from './core/utils.js?v=0.3.1';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.1';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.3.0';
-import { renderDevices } from './pages/devices.js?v=0.3.0';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.3.0';
-import { renderAcs } from './pages/acs.js?v=0.3.0';
-import { renderFaults } from './pages/faults.js?v=0.3.0';
-import { renderOlt } from './pages/olt.js?v=0.3.0';
-import { renderBriefing } from './pages/briefing.js?v=0.3.0';
-import { renderSettings } from './pages/settings/index.js?v=0.3.0';
-import { renderImport } from './pages/import.js?v=0.3.0';
-import { renderProfiles } from './pages/profiles.js?v=0.3.0';
+import { renderDashboard } from './pages/dashboard.js?v=0.3.1';
+import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.1';
+import { renderDevices } from './pages/devices.js?v=0.3.1';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.3.1';
+import { renderAcs } from './pages/acs.js?v=0.3.1';
+import { renderFaults } from './pages/faults.js?v=0.3.1';
+import { renderOlt } from './pages/olt.js?v=0.3.1';
+import { renderBriefing } from './pages/briefing.js?v=0.3.1';
+import { renderSettings } from './pages/settings/index.js?v=0.3.1';
+import { renderImport } from './pages/import.js?v=0.3.1';
+import { renderProfiles } from './pages/profiles.js?v=0.3.1';
 
-import { acsActions } from './actions/acs.js?v=0.3.0';
-import { appActions } from './actions/app.js?v=0.3.0';
-import { deviceActions } from './actions/devices.js?v=0.3.0';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.3.0';
-import { faultsActions, importActions } from './actions/misc.js?v=0.3.0';
-import { settingsActions } from './actions/settings.js?v=0.3.0';
-import { oltActions } from './actions/olt.js?v=0.3.0';
-import { briefingActions } from './actions/briefing.js?v=0.3.0';
+import { acsActions } from './actions/acs.js?v=0.3.1';
+import { appActions } from './actions/app.js?v=0.3.1';
+import { deviceActions } from './actions/devices.js?v=0.3.1';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.3.1';
+import { faultsActions, importActions } from './actions/misc.js?v=0.3.1';
+import { settingsActions } from './actions/settings.js?v=0.3.1';
+import { oltActions } from './actions/olt.js?v=0.3.1';
+import { briefingActions } from './actions/briefing.js?v=0.3.1';
 
 const PAGES = {
   dashboard: renderDashboard,
+  pusat: renderPusat,
+  tv: renderTv,
   devices: renderDevices,
   detail: renderDeviceDetail,
   acs: renderAcs,
@@ -77,7 +80,8 @@ function restoreFocusState() {
 }
 
 function updateChrome() {
-  const activePage = state.page === 'detail' ? 'devices' : state.page;
+  const activePage = state.page === 'detail' ? 'devices' : state.page === 'tv' ? 'pusat' : state.page;
+  document.body.classList.toggle('tv-mode', state.page === 'tv');
   document.querySelectorAll('#nav button[data-page], .bottom-nav button[data-page]').forEach((button) => {
     const active = button.dataset.page === activePage;
     button.classList.toggle('active', active);

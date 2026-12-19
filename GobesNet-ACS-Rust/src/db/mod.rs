@@ -8,6 +8,8 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+mod insights;
+
 const INIT_SQL: &str = include_str!("../../migrations/001_init.sql");
 const DEVICE_COLUMNS: &str = "id, oui, manufacturer, product_class, model_name, serial_number, \
     software_version, hardware_version, data_model, vendor_profile, \
