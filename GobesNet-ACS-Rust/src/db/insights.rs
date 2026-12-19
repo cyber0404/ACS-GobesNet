@@ -1101,7 +1101,7 @@ impl Db {
                 }),
             ));
         }
-        // Sinyal sangat lemah (online, jadi masih bisa dicek jarak jauh).
+        // Sinyal kritis RX <= ambang alarm (online, masih bisa dicek jarak jauh).
         let mut critical_rx: Vec<&DevRow> = devices
             .iter()
             .filter(|d| d.rx.map(|rx| rx <= thresholds.alarm).unwrap_or(false))
@@ -1115,7 +1115,7 @@ impl Db {
                 json!({
                     "kind": "rx_critical",
                     "level": "kritis",
-                    "title": format!("Sinyal {} sangat lemah", d.label()),
+                    "title": format!("Sinyal {} kritis", d.label()),
                     "detail": format!("RX {:.2} dBm, di bawah ambang alarm {:.0} dBm; cek kabel, konektor, dan ODP",
                         d.rx.unwrap_or(0.0), thresholds.alarm).replace('.', ","),
                     "device_id": d.id,
@@ -1550,13 +1550,17 @@ impl Db {
                     r.get::<_, String>(5)?,
                 ))
             })?;
+            let main_admin = conn.query_row(
+                "SELECT value FROM settings WHERE key='admin_user'", [],
+                |r| r.get::<_, String>(0)).unwrap_or_default();
             let mut out = Vec::new();
             for row in rows {
                 let (actor, actor_role, action, target, detail, created_at) = row?;
+                let role_label = crate::db::audit_role_label(&actor, &actor_role, &main_admin);
                 let dev = dev_by_id.get(target.as_str());
                 let who = match dev {
-                    Some(d) => format!("{} · oleh {actor} ({actor_role})", d.label()),
-                    None => format!("{actor} ({actor_role})"),
+                    Some(d) => format!("{} · oleh {actor} ({role_label})", d.label()),
+                    None => format!("{actor} ({role_label})"),
                 };
                 let detail_clean: String =
                     mask_long_digits(&detail).chars().take(200).collect();
@@ -1566,6 +1570,7 @@ impl Db {
                     "name": who,
                     "actor": actor,
                     "role": actor_role,
+                    "role_label": role_label,
                     "target": mask_long_digits(&target),
                     "detail": detail_clean,
                     "device_id": if dev.is_some() { json!(target) } else { Value::Null },

@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.3';
-import { logout } from '../core/auth.js?v=0.3.3';
-import { state } from '../core/state.js?v=0.3.3';
+import { $, api, toast } from '../core/api.js?v=0.3.4';
+import { logout } from '../core/auth.js?v=0.3.4';
+import { state } from '../core/state.js?v=0.3.4';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.3.3';
-import { refresh } from '../core/actions.js?v=0.3.3';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.3';
-import { esc } from '../core/utils.js?v=0.3.3';
+} from '../core/status.js?v=0.3.4';
+import { refresh } from '../core/actions.js?v=0.3.4';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.4';
+import { esc } from '../core/utils.js?v=0.3.4';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -147,7 +147,7 @@ export const appActions = {
       $('#globalSearch')?.setAttribute('aria-expanded', 'true');
     };
     suggestTimer = setTimeout(async () => {
-      const needle = q.toLowerCase();
+      const needle = q.toLowerCase().split('@')[0] || q.toLowerCase();
       // Hasil modem tampil begitu siap, tidak ditahan data OLT penuh.
       const devResp = await api(`/api/devices?page=1&limit=6&q=${encodeURIComponent(q)}`).catch(() => null);
       if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
@@ -198,7 +198,7 @@ export const appActions = {
     if (q) {
       try {
         const r = await api('/api/olt');
-        const needle = q.toLowerCase();
+        const needle = q.toLowerCase().split('@')[0] || q.toLowerCase();
         const hit = (r.items || []).some((o) => `${o.name} ${o.mac}`.toLowerCase().includes(needle));
         if (hit) {
           Object.assign(state, { oltSearch: q, oltFilterOlt: '', oltPort: '', oltStatus: '', page: 'olt', deviceId: null });

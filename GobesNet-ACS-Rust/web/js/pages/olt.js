@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.3';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.3';
-import { state } from '../core/state.js?v=0.3.3';
-import { esc } from '../core/utils.js?v=0.3.3';
+import { api } from '../core/api.js?v=0.3.4';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.4';
+import { state } from '../core/state.js?v=0.3.4';
+import { esc } from '../core/utils.js?v=0.3.4';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('data OLT belum pernah terbaca');

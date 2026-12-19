@@ -1,5 +1,5 @@
-import { cleanDisplayText, esc } from '../../../core/utils.js?v=0.3.3';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.3';
+import { cleanDisplayText, esc } from '../../../core/utils.js?v=0.3.4';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.4';
 
 export function renderTasksTab({ tasks }) {
   const queue = tasks.filter((task) => ['pending', 'running'].includes(task.status)).length;

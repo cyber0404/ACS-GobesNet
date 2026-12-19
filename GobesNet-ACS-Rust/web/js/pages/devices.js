@@ -1,15 +1,15 @@
-import { api } from '../core/api.js?v=0.3.3';
-import { icon } from '../core/icons.js?v=0.3.3';
-import { t } from '../core/i18n.js?v=0.3.3';
-import { renderPagination } from '../core/pagination.js?v=0.3.3';
-import { state } from '../core/state.js?v=0.3.3';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.3';
+import { api } from '../core/api.js?v=0.3.4';
+import { icon } from '../core/icons.js?v=0.3.4';
+import { t } from '../core/i18n.js?v=0.3.4';
+import { renderPagination } from '../core/pagination.js?v=0.3.4';
+import { state } from '../core/state.js?v=0.3.4';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.4';
 
 const FILTERS = [
   ['all', t('Semua')],
   ['online', t('Online')],
   ['offline', t('Offline')],
-  ['crit', t('Sinyal sangat lemah')],
+  ['crit', t('Sinyal kritis')],
   ['incomplete', t('Belum lengkap')],
   ['zte', 'ZTE'],
   ['ciot', 'CIOT'],
@@ -317,7 +317,11 @@ export async function renderDevices(view) {
         </div>
 
         <div class="filter-tabs" aria-label="${t('Filter perangkat')}">
-          ${FILTERS.map(([key, label]) => `
+          ${FILTERS.map(([key, rawLabel]) => {
+            const label = key === 'crit' && thresholds?.alarm != null
+              ? t('Sinyal kritis (RX \u2264 {alarm} dBm)', { alarm: thresholds.alarm })
+              : rawLabel;
+            return `
             <button
               type="button"
               class="filter-tab ${state.devFilter === key ? 'active' : ''}"
@@ -325,7 +329,8 @@ export async function renderDevices(view) {
               data-filter="${key}">
               ${label}
               <span class="filter-count">${counts[key] ?? 0}</span>
-            </button>`).join('')}
+            </button>`;
+          }).join('')}
         </div>
         ${state.devSearch.trim() ? `<p class="muted fs-115 chip-count-note">${t('Angka pada chip adalah total semua perangkat sebelum pencarian; hasil pencarian "{q}": {count} perangkat.', { q: esc(state.devSearch.trim()), count: total })}</p>` : ''}
       </section>

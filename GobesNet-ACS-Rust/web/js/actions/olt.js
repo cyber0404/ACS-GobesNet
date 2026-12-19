@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.3';
-import { refresh } from '../core/actions.js?v=0.3.3';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.3';
-import { esc } from '../core/utils.js?v=0.3.3';
-import { state } from '../core/state.js?v=0.3.3';
+import { $, api, toast } from '../core/api.js?v=0.3.4';
+import { refresh } from '../core/actions.js?v=0.3.4';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.4';
+import { esc } from '../core/utils.js?v=0.3.4';
+import { state } from '../core/state.js?v=0.3.4';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -231,7 +231,8 @@ export const oltActions = {
     $('#oltSort')?.dispatchEvent(new Event('change', { bubbles: true }));
   },
   'olt-filter': () => {
-    const q = ($('#oltSearch')?.value || '').trim().toLowerCase();
+    const qRaw = ($('#oltSearch')?.value || '').trim().toLowerCase();
+    const q = qRaw.includes('@') ? (qRaw.split('@')[0] || qRaw) : qRaw;
     const oltId = $('#oltFilterOlt')?.value || '';
     const port = $('#oltPort')?.value || '';
     const status = $('#oltStatus')?.value || '';

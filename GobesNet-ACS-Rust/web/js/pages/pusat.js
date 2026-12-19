@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.3';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.3';
-import { state } from '../core/state.js?v=0.3.3';
-import { esc } from '../core/utils.js?v=0.3.3';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.4';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.4';
+import { state } from '../core/state.js?v=0.3.4';
+import { esc } from '../core/utils.js?v=0.3.4';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -921,7 +921,7 @@ function eventRowHtml(row, { showKind = false, actions = true } = {}) {
     || (showKind ? historyLabel(kind) : t('Aktivitas'));
   const who = pickText(row, ['name', 'nama', 'device_name', 'pppoe_username', 'pppoe', 'username', 'user', 'actor', 'oleh']);
   const actor = pickText(row, ['actor', 'oleh']);
-  const role = pickText(row, ['role', 'peran']);
+  const role = pickText(row, ['role_label', 'role', 'peran']);
   const target = pickText(row, ['target', 'sasaran', 'object']);
   const odp = pickText(row, ['odp_name', 'odp']);
   const detail = pickText(row, ['detail', 'description', 'keterangan', 'message', 'note']);
@@ -998,7 +998,7 @@ function auditHtml(d) {
   if (!d.audit.length) return emptyNote(t('Catatan audit belum ada. Perubahan penting di panel akan tercatat di sini.'));
   const q = auditSearch.trim().toLowerCase();
   const auditHaystack = (row) => (isObj(row)
-    ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
+    ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
       .filter(Boolean).join(' ').toLowerCase()
     : text(row).toLowerCase());
   const rows = d.audit.map((row, idx) => {
@@ -1012,7 +1012,7 @@ function auditHtml(d) {
   const anyVisible = d.audit.some((row, idx) => {
     if (!q) return idx < 15;
     const haystack = isObj(row)
-      ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
+      ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
         .filter(Boolean).join(' ').toLowerCase()
       : text(row).toLowerCase();
     return haystack.includes(q);
@@ -1020,7 +1020,7 @@ function auditHtml(d) {
   const visibleCount = d.audit.filter((row, idx) => {
     if (!q) return idx < 15;
     const haystack = isObj(row)
-      ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
+      ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
         .filter(Boolean).join(' ').toLowerCase()
       : text(row).toLowerCase();
     return haystack.includes(q);
@@ -1222,7 +1222,7 @@ export async function renderTv(view) {
         [t('Terisolir'), isolatedCount, 'info',
           isolatedCount === null ? t('Belum diketahui — data isolir ada di Billing, belum terhubung ke ACS') : ''],
       ].map(([label, value, kind, note]) => `<div class="tv-stat is-${kind}">
-        <span>${esc(label)}</span><strong>${value === null ? esc(t('Belum diketahui')) : esc(fmtNum(value))}</strong>${note ? `<small>${esc(note)}</small>` : ''}
+        <span>${esc(label)}</span><strong class="${value === null ? 'tv-stat-text' : ''}">${value === null ? esc(t('Belum diketahui')) : esc(fmtNum(value))}</strong>${note ? `<small>${esc(note)}</small>` : ''}
       </div>`).join('')}
     </section>
     <div class="tv-grid">

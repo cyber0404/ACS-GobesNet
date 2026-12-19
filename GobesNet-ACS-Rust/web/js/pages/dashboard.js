@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.3';
-import { icon } from '../core/icons.js?v=0.3.3';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.3';
-import { state } from '../core/state.js?v=0.3.3';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.3';
+import { api } from '../core/api.js?v=0.3.4';
+import { icon } from '../core/icons.js?v=0.3.4';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.4';
+import { state } from '../core/state.js?v=0.3.4';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.4';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -100,12 +100,12 @@ export async function renderDashboard(view) {
               </div>
               <div class="quality-item">
                 <span class="legend-dot good"></span>
-                <div><strong>${t('Baik')}</strong><small>${t('{from} sampai {to} dBm', { from: esc(thr(thresholds.optimal)), to: esc(thr(thresholds.good)) })}</small></div>
+                <div><strong>${t('Baik')}</strong><small>${t('&le; {from} dan &gt; {to} dBm', { from: esc(thr(thresholds.optimal)), to: esc(thr(thresholds.good)) })}</small></div>
                 <b>${esc(stats.rx_good || 0)}</b>
               </div>
               <div class="quality-item">
                 <span class="legend-dot warning"></span>
-                <div><strong>${t('Waspada')}</strong><small>${t('{from} sampai {to} dBm', { from: esc(thr(thresholds.good)), to: esc(thr(thresholds.alarm)) })}</small></div>
+                <div><strong>${t('Waspada')}</strong><small>${t('&le; {from} dan &gt; {to} dBm', { from: esc(thr(thresholds.good)), to: esc(thr(thresholds.alarm)) })}</small></div>
                 <b>${esc(stats.rx_warning || 0)}</b>
               </div>
               <div class="quality-item">

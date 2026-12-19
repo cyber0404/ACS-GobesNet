@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.3.3';
+import { t } from '../../core/i18n.js?v=0.3.4';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -776,8 +776,19 @@ export function getWifiSummary(params, profile = null, device = null) {
     const count = Number.isFinite(reported) && reported > detail ? reported : detail;
     clientCountByWlan[wlan.idx] = count;
     reportedTotal += count;
+    // Klien yang hanya dilaporkan sebagai angka (tanpa detail) tetap
+    // masuk distribusi band SSID-nya: total 1 tidak boleh tampil
+    // bersama baris 2,4 GHz 0 dan 5 GHz 0.
+    const reportedOnly = count - detail;
+    if (reportedOnly > 0) {
+      const band = !wlan.band ? 'unknown'
+        : shortBand(wlan.band) === '5G' ? '5GHz' : '2.4GHz';
+      clientsByBand[band] += reportedOnly;
+    }
   });
-  const activeClientCount = Math.max(dedupedConnected.length, reportedTotal);
+  // Total = klien terpetakan (detail/laporan modem) + klien detail yang
+  // belum terpetakan, sama dengan jumlah baris band dan per SSID.
+  const activeClientCount = reportedTotal + unmappedClients.length;
 
   return {
     wlans: allWlans,

@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.3.3';
-import { refresh } from '../core/actions.js?v=0.3.3';
-import { t } from '../core/i18n.js?v=0.3.3';
-import { briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.3';
+import { $, api, toast } from '../core/api.js?v=0.3.4';
+import { refresh } from '../core/actions.js?v=0.3.4';
+import { t } from '../core/i18n.js?v=0.3.4';
+import { briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.4';
 
 async function run(el, work) {
   if (el && 'disabled' in el) el.disabled = true;

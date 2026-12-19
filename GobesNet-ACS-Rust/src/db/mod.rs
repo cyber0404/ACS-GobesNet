@@ -263,6 +263,8 @@ pub struct AuditLogRecord {
     pub actor: String,
     #[serde(default)]
     pub role: String,
+    #[serde(default)]
+    pub role_label: String,
     pub action: String,
     pub target: String,
     pub detail: String,
@@ -452,10 +454,31 @@ fn map_device_row(r: &rusqlite::Row) -> rusqlite::Result<DeviceRecord> {
 }
 
 
+/// Label peran aktor audit yang terbaca manusia: admin utama tampil
+/// "Admin utama" (bukan "admin" mentah), peran lain diterjemahkan.
+pub fn audit_role_label(actor: &str, role: &str, main_admin: &str) -> String {
+    if !main_admin.trim().is_empty() && actor.eq_ignore_ascii_case(main_admin.trim()) {
+        return "Admin utama".to_string();
+    }
+    match role {
+        "admin" => "Admin".to_string(),
+        "teknisi" => "Teknisi".to_string(),
+        "viewer" => "Hanya lihat".to_string(),
+        "" => "Admin".to_string(),
+        other => other.to_string(),
+    }
+}
 fn like_pattern(q:&str)->String{let e=q.replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_");format!("%{e}%")}
 fn device_search_clause(search: &str) -> Option<(String, Vec<SqlValue>)> {
     let search = search.trim().to_lowercase();
     if search.is_empty() { return None; }
+    // Akun PPPoE sering diketik lengkap "nama@domain" padahal tersimpan
+    // "nama" saja (atau sebaliknya): cari juga bagian sebelum @ supaya
+    // pencarian dengan @ tidak kosong padahal modemnya ada.
+    let search = match search.split_once('@') {
+        Some((local, _domain)) if !local.is_empty() => local.to_string(),
+        _ => search,
+    };
     let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let pat = format!("%{escaped}%");
     let columns = ["id","serial_number","model_name","manufacturer","pppoe_username","wlan_ssid","pppoe_ip","ip_address","vendor_profile","wan_mac","tags"];
@@ -566,7 +589,7 @@ pub struct PanelUser {
     pub enabled: bool, pub created_at: String, pub updated_at: String,
 }
 #[derive(Debug, Clone, Serialize)]
-pub struct StatusHistoryRecord { pub status: String, pub started_at: String, pub ended_at: String, pub uptime_seconds: i64 }
+pub struct StatusHistoryRecord { pub status: String, pub started_at: String, pub ended_at: String, pub uptime_seconds: i64, pub duration_seconds: i64 }
 /// Satu OLT fisik (multi-OLT 0.2.0). Community tidak pernah diserialisasi
 /// ke API/log: skip_serializing adalah pengaman terakhir selain pemetaan
 /// JSON manual di lapisan API.
@@ -1110,7 +1133,11 @@ impl Db {
 
     pub fn list_devices(&self, search: Option<&str>) -> Result<Vec<DeviceRecord>> {
         let conn = self.conn();
-        let q = search.unwrap_or("").trim().to_lowercase();
+        let q_raw = search.unwrap_or("").trim().to_lowercase();
+        let q = match q_raw.split_once('@') {
+            Some((local, _domain)) if !local.is_empty() => local.to_string(),
+            _ => q_raw,
+        };
         let mut out = Vec::new();
         if q.is_empty() {
             let sql = format!(
@@ -1995,10 +2022,15 @@ impl Db {
             "SELECT id, actor, role, action, target, detail, created_at FROM audit_log ORDER BY id DESC LIMIT ?1 OFFSET ?2",
         )?;
         let rows = stmt.query_map(params![limit as i64, offset], |r| Ok(AuditLogRecord {
-            id: r.get(0)?, actor: r.get(1)?, role: r.get(2)?, action: r.get(3)?, target: r.get(4)?, detail: r.get(5)?, created_at: r.get(6)?,
+            id: r.get(0)?, actor: r.get(1)?, role: r.get(2)?, role_label: String::new(), action: r.get(3)?, target: r.get(4)?, detail: r.get(5)?, created_at: r.get(6)?,
         }))?;
         let mut items = Vec::new();
         for row in rows { items.push(row?); }
+        let main_admin = self.get_all_settings().ok()
+            .and_then(|s| s.get("admin_user").cloned()).unwrap_or_default();
+        for item in &mut items {
+            item.role_label = audit_role_label(&item.actor, &item.role, &main_admin);
+        }
         Ok(Paged::new(items, total, page, limit))
     }
 
@@ -2161,8 +2193,18 @@ impl Db {
     pub fn status_history(&self, device_id:&str, limit:Option<u32>)->Result<Vec<StatusHistoryRecord>>{
         let conn=self.conn(); let limit=limit.unwrap_or(100).clamp(1,500);
         let mut stmt=conn.prepare("SELECT status,started_at,ended_at,uptime_seconds FROM device_status_history WHERE device_id=?1 ORDER BY id DESC LIMIT ?2")?;
-        let rows=stmt.query_map(params![device_id,limit as i64],|r|Ok(StatusHistoryRecord{status:r.get(0)?,started_at:r.get(1)?,ended_at:r.get(2)?,uptime_seconds:r.get(3)?}))?;
-        let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
+        let rows=stmt.query_map(params![device_id,limit as i64],|r|Ok(StatusHistoryRecord{status:r.get(0)?,started_at:r.get(1)?,ended_at:r.get(2)?,uptime_seconds:r.get(3)?,duration_seconds:0}))?;
+        let mut out=Vec::new(); for r in rows{out.push(r?);}
+        // Durasi periode = selesai - mulai (periode berjalan: sekarang -
+        // mulai), BUKAN uptime modem: periode lama yang ditutup reboot
+        // uptime-nya berhenti di snapshot terakhir dan menyesatkan.
+        let now=OffsetDateTime::now_utc();
+        for rec in &mut out {
+            let start=OffsetDateTime::parse(&rec.started_at,&Rfc3339).ok();
+            let end=if rec.ended_at.is_empty(){Some(now)}else{OffsetDateTime::parse(&rec.ended_at,&Rfc3339).ok()};
+            rec.duration_seconds=match(start,end){(Some(s),Some(e))=>(e-s).whole_seconds().max(0),_=>0};
+        }
+        Ok(out)
     }
     pub fn list_olts(&self)->Result<Vec<OltRecord>>{
         let conn=self.conn();
@@ -3122,6 +3164,35 @@ mod tests {
         assert!((0..=180).contains(&age), "sesudah reboot online sejak harus ~60 detik lalu, dapat {age}");
         // Snapshot berikutnya tanpa reboot tidak membuat periode baru.
         assert_eq!(db.record_status_snapshot().unwrap(), 0);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+    #[test]
+    fn durasi_periode_aktor_audit_dan_cari_at_034() {
+        let path = std::env::temp_dir().join(format!("rust-acs-034-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mut dev = sample_device("dev-034");
+        dev.pppoe_username = "budi.santoso".into();
+        dev.last_inform = now_rfc3339();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        // Pencarian dengan @domain menemukan akun tersimpan tanpa domain.
+        let found = db.list_devices_page(&DeviceListQuery { q: Some("budi.santoso@gobes.net".into()), ..Default::default() }).unwrap();
+        assert_eq!(found.page.total, 1);
+        assert_eq!(db.list_devices(Some("budi.santoso@gobes.net")).unwrap().len(), 1);
+        // Periode lama tertutup: durasi = selesai-mulai (2 jam), bukan uptime basi.
+        let conn = db.conn();
+        let start = (OffsetDateTime::now_utc() - time::Duration::hours(3)).format(&Rfc3339).unwrap();
+        let end = (OffsetDateTime::now_utc() - time::Duration::hours(1)).format(&Rfc3339).unwrap();
+        conn.execute("INSERT INTO device_status_history(device_id,status,started_at,ended_at,uptime_seconds) VALUES('dev-034','online',?1,?2,60)", params![start, end]).unwrap();
+        drop(conn);
+        let hist = db.status_history("dev-034", Some(10)).unwrap();
+        assert!((hist[0].duration_seconds - 7200).abs() <= 2, "durasi periode lama harus 2 jam, dapat {}", hist[0].duration_seconds);
+        // Aktor audit admin utama berlabel jelas.
+        assert_eq!(audit_role_label("Cyber", "admin", "Cyber"), "Admin utama");
+        assert_eq!(audit_role_label("budi", "teknisi", "Cyber"), "Teknisi");
+        assert_eq!(audit_role_label("sari", "admin", "Cyber"), "Admin");
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
