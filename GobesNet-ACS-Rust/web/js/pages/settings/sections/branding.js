@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.2.3';
-import { icon } from '../../../core/icons.js?v=0.2.3';
-import { t } from '../../../core/i18n.js?v=0.2.3';
+import { esc } from '../../../core/utils.js?v=0.2.4';
+import { icon } from '../../../core/icons.js?v=0.2.4';
+import { t } from '../../../core/i18n.js?v=0.2.4';
 
 export function renderBrandingSection(settings) {
   const authOn = settings.auth_enabled === 'true';

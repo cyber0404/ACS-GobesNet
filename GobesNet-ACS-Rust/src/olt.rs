@@ -1,5 +1,6 @@
 use crate::db::{now_rfc3339, Db, OltOnuRecord, OltRecord};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,28 @@ use std::time::{Duration, Instant};
 // jarak .15, RX .3.3.3.1.4, TX .5; RX/TX dibagi 100; dekode port
 // basis 16777472 jarak 256; kunci RX/TX berakhiran .0.0.
 const BASE: &str = "1.3.6.1.4.1.50224.3.3";
+
+// Guard polling per OLT: Refresh manual, Tes koneksi, Refresh semua, dan
+// polling terjadwal tidak boleh berjalan bersamaan untuk OLT yang sama.
+// Tanpa ini dua walk SNMP berebut OLT/NAT dan Refresh terasa >30 detik.
+fn polling_set() -> &'static Mutex<HashSet<i64>> {
+    static SET: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+pub struct PollGuard(i64);
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = polling_set().lock() { set.remove(&self.0); }
+    }
+}
+pub fn try_acquire_poll(olt_id: i64) -> Option<PollGuard> {
+    let mut set = polling_set().lock().ok()?;
+    if set.insert(olt_id) { Some(PollGuard(olt_id)) } else { None }
+}
+pub fn is_polling(olt_id: i64) -> bool {
+    polling_set().lock().map(|s| s.contains(&olt_id)).unwrap_or(false)
+}
+
 
 pub fn merge_onus(
     status: &HashMap<String, String>,
@@ -380,6 +403,10 @@ pub fn snmp_walk(
 pub fn poll_olt(db: &Db, olt_id: i64) -> Result<usize, String> {
     let olt = db.get_olt(olt_id).ok().flatten()
         .ok_or_else(|| "OLT tidak ditemukan".to_string())?;
+    // Sedang dipolling jalur lain: tolak jujur tanpa menimpa last_poll/error.
+    let Some(_guard) = try_acquire_poll(olt_id) else {
+        return Err(format!("Polling OLT {} sedang berjalan, tunggu sampai selesai lalu coba lagi", olt.name));
+    };
     let result = poll_one(db, &olt);
     let _ = db.set_olt_poll_result(olt_id, result.is_ok(),
         result.as_ref().err().map(|e| e.as_str()).unwrap_or_default());
@@ -486,6 +513,17 @@ pub fn poll_all_olts(db: &Db) -> Vec<(OltRecord, Result<usize, String>)> {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn guard_polling_tidak_ganda() {
+        let g = try_acquire_poll(987654).expect("akuisisi pertama");
+        assert!(is_polling(987654));
+        assert!(try_acquire_poll(987654).is_none(), "poll kedua harus ditolak");
+        assert!(try_acquire_poll(987655).is_some(), "OLT lain tetap boleh");
+        drop(g);
+        assert!(!is_polling(987654));
+        assert!(try_acquire_poll(987654).is_some());
+    }
 
     #[test]
     fn paket_getbulk_dan_parse_respons() {

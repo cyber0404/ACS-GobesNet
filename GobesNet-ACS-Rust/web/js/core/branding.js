@@ -1,7 +1,7 @@
-import { $, api } from './api.js?v=0.2.3';
-import { icon } from './icons.js?v=0.2.3';
-import { esc } from './utils.js?v=0.2.3';
-import { t } from './i18n.js?v=0.2.3';
+import { $, api } from './api.js?v=0.2.4';
+import { icon } from './icons.js?v=0.2.4';
+import { esc } from './utils.js?v=0.2.4';
+import { t } from './i18n.js?v=0.2.4';
 
 function tokenize(value) {
   return String(value || '')

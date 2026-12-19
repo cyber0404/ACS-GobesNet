@@ -1,8 +1,20 @@
-import { $, api, toast } from '../core/api.js?v=0.2.3';
-import { refresh } from '../core/actions.js?v=0.2.3';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.3';
-import { esc } from '../core/utils.js?v=0.2.3';
-import { state } from '../core/state.js?v=0.2.3';
+import { $, api, toast } from '../core/api.js?v=0.2.4';
+import { refresh } from '../core/actions.js?v=0.2.4';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.4';
+import { esc } from '../core/utils.js?v=0.2.4';
+import { state } from '../core/state.js?v=0.2.4';
+
+// Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
+// semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
+let oltPolling = false;
+function setPollingUi(on, label) {
+  oltPolling = on;
+  document.querySelectorAll('[data-olt-poll-btn]').forEach((b) => {
+    b.disabled = on;
+    if (on) { b.dataset.origText = b.textContent; b.textContent = label || t('Polling…'); }
+    else if (b.dataset.origText) { b.textContent = b.dataset.origText; delete b.dataset.origText; }
+  });
+}
 
 function setResult(text, isError = false) {
   const box = $('#oltRes');
@@ -13,7 +25,10 @@ function setResult(text, isError = false) {
 }
 
 async function pollOne(id, name, kind) {
-  setResult(t('Polling {name}…', { name }));
+  if (oltPolling) { toast(t('Polling sedang berjalan, tunggu sampai selesai'), 'error'); return; }
+  setPollingUi(true);
+  setResult(t('Polling {name}… bisa 30-90 detik, jangan klik lagi.', { name }));
+  try {
   const r = await api(`/api/olts/${encodeURIComponent(id)}/${kind}`, { method: 'POST' });
   if (r.ok) {
     toast(t('SmartOLT {name}: {count} ONU terbaca', { name: r.olt_name || name, count: r.count }));
@@ -25,10 +40,14 @@ async function pollOne(id, name, kind) {
     await refresh();
     setResult(`${name}: ${msg}`, true);
   }
+  } finally { setPollingUi(false); }
 }
 
 async function pollAll() {
-  setResult(t('Polling semua OLT…'));
+  if (oltPolling) { toast(t('Polling sedang berjalan, tunggu sampai selesai'), 'error'); return; }
+  setPollingUi(true);
+  setResult(t('Polling semua OLT… bisa 30-90 detik per OLT, jangan klik lagi.'));
+  try {
   const r = await api('/api/olts/poll-all', { method: 'POST' });
   const results = r.results || [];
   const failed = results.filter((x) => !x.ok);
@@ -46,6 +65,7 @@ async function pollAll() {
     setResult(okPart + detail, true);
     toast(r.error || t('Sebagian OLT gagal polling'), 'error');
   }
+  } finally { setPollingUi(false); }
 }
 
 function openForm(values) {
@@ -176,6 +196,18 @@ export const oltActions = {
   'olt-delete': (el) => deleteOlt(el),
   'olt-detail': (el) => detail(el.dataset.idx, el.dataset.oltId),
   'olt-detail-close': () => { const p = $('#oltDetail'); if (p) p.hidden = true; },
+  'olt-filter-toggle': (el) => {
+    const bar = $('#oltFilterBar');
+    const open = bar?.classList.toggle('open');
+    el.setAttribute('aria-expanded', open ? 'true' : 'false');
+  },
+  'olt-filter-reset': () => {
+    Object.assign(state, { oltSearch: '', oltFilterOlt: '', oltPort: '', oltStatus: '', oltSort: 'rx_asc' });
+    const set = (sel, v) => { const n = $(sel); if (n) n.value = v; };
+    set('#oltSearch', ''); set('#oltFilterOlt', ''); set('#oltPort', '');
+    set('#oltStatus', ''); set('#oltSort', 'rx_asc');
+    $('#oltSort')?.dispatchEvent(new Event('change', { bubbles: true }));
+  },
   'olt-filter': () => {
     const q = ($('#oltSearch')?.value || '').trim().toLowerCase();
     const oltId = $('#oltFilterOlt')?.value || '';
@@ -206,6 +238,10 @@ export const oltActions = {
     });
     const count = $('#oltCount');
     if (count) count.textContent = `${shown} ONU`;
+    const emptyRow = $('#oltEmptyRow');
+    if (emptyRow) emptyRow.hidden = shown !== 0;
+    const emptyNote = $('#oltEmptyNote');
+    if (emptyNote) emptyNote.hidden = shown !== 0;
     const exp = $('#oltExport');
     if (exp) {
       const params = new URLSearchParams({ q, port, status, sort, olt_id: oltId });

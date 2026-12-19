@@ -806,6 +806,7 @@ fn olt_json(olt: &OltRecord, onus: &[OltOnuRecord]) -> serde_json::Value {
         "last_error": olt.last_error, "created_at": olt.created_at, "updated_at": olt.updated_at,
         "cache_age_secs": cache_age_secs,
         "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
+        "polling_now": crate::olt::is_polling(olt.id),
         "total": mine.len(),
         "online": mine.iter().filter(|o| o.status == "online").count(),
         "offline": mine.iter().filter(|o| o.status != "online").count(),
@@ -1024,6 +1025,8 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
                 "odp_distance_m": matched.as_ref().and_then(|m| m.get("odp_distance_m").cloned()).unwrap_or(serde_json::Value::Null),
             }));
         }
+        let matched_onu = items_json.iter().filter(|i| !i["device_id"].is_null()).count();
+        let acs_total = db.list_devices(None).map(|v| v.len()).unwrap_or(0);
         let first = olts.first();
         let last_success = olts.iter().map(|o| o.last_success_at.clone()).max().unwrap_or_default();
         let cache_age_secs = crate::db::rfc3339_age_secs(&last_success);
@@ -1045,6 +1048,8 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             "cache_age_secs": cache_age_secs,
             "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
             "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-27.0),
+            "acs_total": acs_total, "matched_onu": matched_onu,
+            "unmatched_onu": onus.len().saturating_sub(matched_onu),
             "total": onus.len(), "online": onus.iter().filter(|o| o.status == "online").count(),
             "offline": onus.iter().filter(|o| o.status != "online").count(),
             "weak": onus.iter().filter(|o| is_weak(o)).count(),

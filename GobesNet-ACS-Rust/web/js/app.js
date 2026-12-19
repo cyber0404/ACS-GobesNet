@@ -1,30 +1,30 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.2.3';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.3';
-import { checkAuth, login } from './core/auth.js?v=0.2.3';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.2.3';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.3';
-import { pageTitles, state } from './core/state.js?v=0.2.3';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.3';
-import { esc } from './core/utils.js?v=0.2.3';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.3';
+import { $, setPageLoading, toast } from './core/api.js?v=0.2.4';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.4';
+import { checkAuth, login } from './core/auth.js?v=0.2.4';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.2.4';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.4';
+import { pageTitles, state } from './core/state.js?v=0.2.4';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.4';
+import { esc } from './core/utils.js?v=0.2.4';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.4';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.2.3';
-import { renderDevices } from './pages/devices.js?v=0.2.3';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.2.3';
-import { renderAcs } from './pages/acs.js?v=0.2.3';
-import { renderFaults } from './pages/faults.js?v=0.2.3';
-import { renderOlt } from './pages/olt.js?v=0.2.3';
-import { renderSettings } from './pages/settings/index.js?v=0.2.3';
-import { renderImport } from './pages/import.js?v=0.2.3';
-import { renderProfiles } from './pages/profiles.js?v=0.2.3';
+import { renderDashboard } from './pages/dashboard.js?v=0.2.4';
+import { renderDevices } from './pages/devices.js?v=0.2.4';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.2.4';
+import { renderAcs } from './pages/acs.js?v=0.2.4';
+import { renderFaults } from './pages/faults.js?v=0.2.4';
+import { renderOlt } from './pages/olt.js?v=0.2.4';
+import { renderSettings } from './pages/settings/index.js?v=0.2.4';
+import { renderImport } from './pages/import.js?v=0.2.4';
+import { renderProfiles } from './pages/profiles.js?v=0.2.4';
 
-import { acsActions } from './actions/acs.js?v=0.2.3';
-import { appActions } from './actions/app.js?v=0.2.3';
-import { deviceActions } from './actions/devices.js?v=0.2.3';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.2.3';
-import { faultsActions, importActions } from './actions/misc.js?v=0.2.3';
-import { settingsActions } from './actions/settings.js?v=0.2.3';
-import { oltActions } from './actions/olt.js?v=0.2.3';
+import { acsActions } from './actions/acs.js?v=0.2.4';
+import { appActions } from './actions/app.js?v=0.2.4';
+import { deviceActions } from './actions/devices.js?v=0.2.4';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.2.4';
+import { faultsActions, importActions } from './actions/misc.js?v=0.2.4';
+import { settingsActions } from './actions/settings.js?v=0.2.4';
+import { oltActions } from './actions/olt.js?v=0.2.4';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -75,7 +75,7 @@ function restoreFocusState() {
 
 function updateChrome() {
   const activePage = state.page === 'detail' ? 'devices' : state.page;
-  document.querySelectorAll('#nav button[data-page]').forEach((button) => {
+  document.querySelectorAll('#nav button[data-page], .bottom-nav button[data-page]').forEach((button) => {
     const active = button.dataset.page === activePage;
     button.classList.toggle('active', active);
     if (active) button.setAttribute('aria-current', 'page');

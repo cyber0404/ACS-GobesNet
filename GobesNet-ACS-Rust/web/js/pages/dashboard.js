@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.2.3';
-import { icon } from '../core/icons.js?v=0.2.3';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.3';
-import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.2.3';
-import { esc, rxMeter } from '../core/utils.js?v=0.2.3';
+import { api } from '../core/api.js?v=0.2.4';
+import { icon } from '../core/icons.js?v=0.2.4';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.4';
+import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.2.4';
+import { esc, rxMeter } from '../core/utils.js?v=0.2.4';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
