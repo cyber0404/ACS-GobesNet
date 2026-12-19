@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.2.4';
-import { icon } from '../../../core/icons.js?v=0.2.4';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.4';
+import { esc } from '../../../core/utils.js?v=0.2.5';
+import { icon } from '../../../core/icons.js?v=0.2.5';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.5';
 
 export function renderHealthAlarmSection(settings, healthResp) {
   const h = healthResp?.health || {};

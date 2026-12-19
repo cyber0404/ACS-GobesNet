@@ -1,13 +1,13 @@
-import { $, toast } from '../core/api.js?v=0.2.4';
-import { logout } from '../core/auth.js?v=0.2.4';
-import { state } from '../core/state.js?v=0.2.4';
+import { $, api, toast } from '../core/api.js?v=0.2.5';
+import { logout } from '../core/auth.js?v=0.2.5';
+import { state } from '../core/state.js?v=0.2.5';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.2.4';
-import { refresh } from '../core/actions.js?v=0.2.4';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.2.4';
+} from '../core/status.js?v=0.2.5';
+import { refresh } from '../core/actions.js?v=0.2.5';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.2.5';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -70,7 +70,21 @@ export const appActions = {
 
   'global-search': async (el, event) => {
     if (event && event.key !== 'Enter') return;
-    state.devSearch = el.value.trim(); state.devFilter = 'all'; state.devPage = 1; state.page = 'devices'; state.deviceId = null;
+    const q = el.value.trim();
+    // Ikut cari ONU SmartOLT: cocok nama/SN/MAC -> buka SmartOLT tersaring.
+    if (q) {
+      try {
+        const r = await api('/api/olt');
+        const needle = q.toLowerCase();
+        const hit = (r.items || []).some((o) => `${o.name} ${o.mac}`.toLowerCase().includes(needle));
+        if (hit) {
+          Object.assign(state, { oltSearch: q, oltFilterOlt: '', oltPort: '', oltStatus: '', page: 'olt', deviceId: null });
+          await refresh({ skeleton: true });
+          return;
+        }
+      } catch { /* lanjut pencarian perangkat */ }
+    }
+    state.devSearch = q; state.devFilter = 'all'; state.devPage = 1; state.page = 'devices'; state.deviceId = null;
     await refresh({ skeleton: true });
   },
 

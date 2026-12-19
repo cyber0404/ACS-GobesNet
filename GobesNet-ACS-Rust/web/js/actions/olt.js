@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.2.4';
-import { refresh } from '../core/actions.js?v=0.2.4';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.4';
-import { esc } from '../core/utils.js?v=0.2.4';
-import { state } from '../core/state.js?v=0.2.4';
+import { $, api, toast } from '../core/api.js?v=0.2.5';
+import { refresh } from '../core/actions.js?v=0.2.5';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.5';
+import { esc } from '../core/utils.js?v=0.2.5';
+import { state } from '../core/state.js?v=0.2.5';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -171,6 +171,15 @@ async function detail(idx, oltId) {
       <span>ODP <strong>${esc(dev.odp_name || '-')}</strong></span>
       <span>${t('Jarak ODP')} <strong>${dev.odp_distance_m == null ? '-' : esc(dev.odp_distance_m) + ' m'}</strong></span>
     </div>` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
+    <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
+      <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : ''}
+        <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">
+        <datalist id="onuMapOptions">${(r.device_options || []).map((d) => `<option value="${esc(d.pppoe_username || d.id)}" data-id="${esc(d.id)}">${esc(d.model_name || '')} ${esc(d.serial_number || '')}</option>`).join('')}</datalist>
+      </label>
+      <button type="button" class="btn btn-sm" data-action="olt-map-save" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Simpan mapping')}</button>
+      ${dev?.manual ? `<button type="button" class="btn btn-ghost btn-sm" data-action="olt-map-clear" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Lepas mapping')}</button>` : ''}
+      <a class="btn btn-ghost btn-sm" href="/api/olt/${encodeURIComponent(o.idx)}/label-qr.svg?olt_id=${encodeURIComponent(o.olt_id)}" target="_blank" rel="noopener">${t('Label QR ONU')}</a>
+    </div>
     <div class="row-wrap">${sparkline(r.history || [], 'rx_power', 'RX OLT')}${sparkline(r.history || [], 'tx_power', 'TX OLT')}</div>
     ${(r.history || []).length ? `<div class="table-wrap mt-12"><table><thead><tr><th>${t('Waktu')}</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th></tr></thead>
       <tbody>${r.history.slice(0, 20).map((h) => `<tr><td class="mono">${esc(formatDateTime(h.created_at))}</td><td>${esc(h.status)}</td>
@@ -195,6 +204,19 @@ export const oltActions = {
   'olt-save': () => saveOlt(),
   'olt-delete': (el) => deleteOlt(el),
   'olt-detail': (el) => detail(el.dataset.idx, el.dataset.oltId),
+  'olt-map-save': async (el) => {
+    const input = $('#onuMapSearch'); const val = (input?.value || '').trim();
+    const opt = [...document.querySelectorAll('#onuMapOptions option')].find((x) => x.value === val);
+    if (!opt) { toast(t('Pilih modem dari daftar dulu'), 'error'); return; }
+    const r = await api(`/api/olt/${encodeURIComponent(el.dataset.idx)}/map`, { method: 'PUT', body: { olt_id: Number(el.dataset.oltId), device_id: opt.dataset.id } });
+    if (r.ok) { toast(t('Mapping ONU tersimpan')); await refresh(); detail(el.dataset.idx, el.dataset.oltId); }
+    else toast(r.error || t('Mapping gagal'), 'error');
+  },
+  'olt-map-clear': async (el) => {
+    const r = await api(`/api/olt/${encodeURIComponent(el.dataset.idx)}/map`, { method: 'PUT', body: { olt_id: Number(el.dataset.oltId), device_id: null } });
+    if (r.ok) { toast(t('Mapping manual dilepas')); await refresh(); detail(el.dataset.idx, el.dataset.oltId); }
+    else toast(r.error || t('Lepas mapping gagal'), 'error');
+  },
   'olt-detail-close': () => { const p = $('#oltDetail'); if (p) p.hidden = true; },
   'olt-filter-toggle': (el) => {
     const bar = $('#oltFilterBar');
@@ -240,8 +262,6 @@ export const oltActions = {
     if (count) count.textContent = `${shown} ONU`;
     const emptyRow = $('#oltEmptyRow');
     if (emptyRow) emptyRow.hidden = shown !== 0;
-    const emptyNote = $('#oltEmptyNote');
-    if (emptyNote) emptyNote.hidden = shown !== 0;
     const exp = $('#oltExport');
     if (exp) {
       const params = new URLSearchParams({ q, port, status, sort, olt_id: oltId });

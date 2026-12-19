@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.2.4';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.4';
-import { state } from '../core/state.js?v=0.2.4';
-import { esc } from '../core/utils.js?v=0.2.4';
+import { api } from '../core/api.js?v=0.2.5';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.5';
+import { state } from '../core/state.js?v=0.2.5';
+import { esc } from '../core/utils.js?v=0.2.5';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('cache belum pernah terisi');
@@ -13,6 +13,7 @@ function cacheAge(olt) {
 function ponCard(p) {
   return `<div class="pon-card ${p.offline ? 'pon-warn' : ''}">
     <div class="pon-card-head"><strong>PON ${p.port}</strong><span>${p.online}/${p.total} online${p.weak ? ` · ${p.weak} ${t('lemah')}` : ''}</span></div>
+    <div class="pon-card-row"><span>${t('Kesehatan PON')}</span><strong>${p.health_score == null ? 'N/A' : esc(p.health_score) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
     <div class="pon-card-row"><span>${t('Rata-rata RX')}</span><strong>${p.avg_rx == null ? 'N/A' : Number(p.avg_rx).toFixed(2) + ' dBm'}</strong></div>
     <div class="pon-card-row"><span>${t('Terlemah')}</span><strong>${p.weakest_rx == null ? 'N/A' : `${esc(p.weakest_name || '-')} ${Number(p.weakest_rx).toFixed(2)} dBm`}</strong></div>
     <div class="pon-card-row"><span>${t('Terjauh')}</span><strong>${p.farthest_distance_m == null ? '-' : `${esc(p.farthest_name || '-')} ${esc(p.farthest_distance_m)} m`}</strong></div>
@@ -136,7 +137,7 @@ export async function renderOlt(view) {
     </header>
     <div id="oltRes" class="result-text"></div>
     ${(() => { const seen = {}; const dup = []; for (const o of olts) { const k = `${o.host}:${o.port}`; if (seen[k]) dup.push(k); seen[k] = o; } const noComm = olts.filter((o) => dup.includes(`${o.host}:${o.port}`) && !o.community_set); return dup.length ? `<p class="text-danger">${t('Peringatan duplikat OLT')}: ${esc([...new Set(dup)].join(', '))} ${t('terdaftar lebih dari sekali')}${noComm.length ? `, ${esc(noComm.map((o) => o.name).join(', '))} ${t('tanpa community')}` : ''}. ${t('Hapus duplikat secara manual bila tidak dipakai.')}</p>` : ''; })()}
-    ${items.length ? `<div class="pon-grid pon-grid-all mb-12">${[1,2,3,4].map((port) => { const it = items.filter((o) => o.pon_port === port); const rxs = it.filter((o) => o.rx_power != null); const avg = rxs.length ? rxs.reduce((a,o)=>a+Number(o.rx_power),0)/rxs.length : null; const weak = rxs.slice().sort((a,b)=>a.rx_power-b.rx_power)[0]; const far = it.filter((o)=>o.distance_m!=null).sort((a,b)=>b.distance_m-a.distance_m)[0]; return ponCard({ port, total: it.length, online: it.filter((o)=>o.status==='online').length, offline: it.filter((o)=>o.status!=='online').length, weak: it.filter((o)=>o.weak).length, avg_rx: avg, weakest_name: weak?.name, weakest_rx: weak?.rx_power, farthest_name: far?.name, farthest_distance_m: far?.distance_m }); }).join('')}</div>
+    ${items.length ? `<div class="pon-grid pon-grid-all mb-12">${[1,2,3,4].map((port) => { const it = items.filter((o) => o.pon_port === port); const rxs = it.filter((o) => o.rx_power != null); const avg = rxs.length ? rxs.reduce((a,o)=>a+Number(o.rx_power),0)/rxs.length : null; const weak = rxs.slice().sort((a,b)=>a.rx_power-b.rx_power)[0]; const far = it.filter((o)=>o.distance_m!=null).sort((a,b)=>b.distance_m-a.distance_m)[0]; return ponCard({ port, health_score: it.length ? Math.round((it.filter((o)=>o.status==='online').length/it.length)*70 + (1-it.filter((o)=>o.weak).length/it.length)*30) : null, total: it.length, online: it.filter((o)=>o.status==='online').length, offline: it.filter((o)=>o.status!=='online').length, weak: it.filter((o)=>o.weak).length, avg_rx: avg, weakest_name: weak?.name, weakest_rx: weak?.rx_power, farthest_name: far?.name, farthest_distance_m: far?.distance_m }); }).join('')}</div>
     <p class="olt-diff-note">${t('ACS mencatat')} <strong>${d.acs_total ?? '-'}</strong> ${t('modem, SmartOLT membaca')} <strong>${d.total || 0}</strong> ONU (${d.matched_onu ?? 0} ${t('cocok')}, ${d.unmatched_onu ?? 0} ${t('belum cocok')}). ${t('Selisih wajar: ONU yang belum inform ke ACS, modem yang sudah dihapus dari ACS, atau nama/MAC ONU tidak sama dengan modemnya tidak terhitung sama; sebaliknya ACS juga bisa memuat modem yang tidak lewat OLT ini.')}</p>` : ''}
     ${isAdmin ? oltForm() : ''}
     ${olts.length ? `<div class="olt-cards mb-12">${olts.map((olt) => oltCard(olt, canPoll, isAdmin)).join('')}</div>`
@@ -166,8 +167,7 @@ export async function renderOlt(view) {
         <button type="button" class="btn btn-ghost btn-sm" data-action="olt-filter-reset">${t('Reset filter')}</button>
         <span id="oltCount" class="muted olt-count">${items.length} ONU</span>
       </div>
-      ${items.length ? `<div class="table-wrap olt-table-wrap"><table class="olt-table"><thead><tr><th>OLT</th><th>${t('Nama')}</th><th>SN / MAC</th><th>Port</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th><th>${t('Modem ACS')}</th><th>ODP</th><th></th></tr></thead><tbody id="oltRows">${rows}<tr id="oltEmptyRow" hidden><td colspan="11" class="empty-state">${t('Tidak ada ONU yang cocok dengan filter ini. Ubah pencarian/filter atau klik Reset filter.')}</td></tr></tbody></table></div>
-      <p id="oltEmptyNote" class="empty-state" hidden>${t('Tidak ada ONU yang cocok dengan filter ini. Ubah pencarian/filter atau klik Reset filter.')}</p>`
+      ${items.length ? `<div class="table-wrap olt-table-wrap"><table class="olt-table"><thead><tr><th>OLT</th><th>${t('Nama')}</th><th>SN / MAC</th><th>Port</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th><th>${t('Modem ACS')}</th><th>ODP</th><th></th></tr></thead><tbody id="oltRows">${rows}<tr id="oltEmptyRow" hidden><td colspan="11" class="empty-state">${t('Tidak ada ONU yang cocok dengan filter ini. Ubah pencarian/filter atau klik Reset filter.')}</td></tr></tbody></table></div>`
         : `<p class="empty-state">${t('Belum ada cache ONU. Isi community tiap OLT, aktifkan polling, lalu Refresh.')}</p>`}
     </div></section>
     <section id="oltDetail" class="panel" hidden><div class="panel-body" id="oltDetailBody"></div></section>

@@ -1734,7 +1734,7 @@
 .tasks-table .task-action{white-space:nowrap;text-align:right}
 .tasks-table .task-action .btn{white-space:nowrap}
 
-/* 0.2.4 SmartOLT: tabel muat desktop, tumpuk rapi HP, filter tidak terpotong */
+/* 0.2.5 SmartOLT: tabel muat desktop, tumpuk rapi HP, filter tidak terpotong */
 .olt-filter-bar{display:grid;grid-template-columns:minmax(200px,1fr) minmax(130px,auto) minmax(110px,auto) minmax(130px,auto) minmax(175px,auto) auto auto;align-items:center;gap:8px}
 .olt-filter-bar .input-search{max-width:none;width:100%}
 .olt-filter-bar select{width:100%;max-width:none;text-overflow:ellipsis}
@@ -1794,4 +1794,31 @@ select.input-compact{text-overflow:ellipsis}
   .settings-audit-table td:last-child{min-width:0}
   .table-wrap{max-width:100%}
   .health-grid{gap:8px 12px}
+}
+
+/* 0.2.5: desktop sempit 980-1366 muat tanpa scroll utama, chip vendor utuh */
+.filter-tabs{flex-wrap:wrap;overflow-x:visible;row-gap:0}
+@media(min-width:761px) and (max-width:1400px){
+  .content{padding:18px 16px 24px}
+  .olt-filter-bar{grid-template-columns:minmax(110px,1fr) 92px 76px 92px 136px auto auto;gap:6px}
+  .olt-filter-bar select,.olt-filter-bar .input-search{font-size:12px;min-width:0}
+  .olt-filter-bar .btn{padding:7px 9px;font-size:12px;white-space:nowrap}
+  .olt-count{grid-column:auto;font-size:12px}
+  .olt-table{min-width:0;width:100%;table-layout:fixed;font-size:11.5px}
+  .page .panel .olt-table th,.page .panel .olt-table td{padding:7px 6px;overflow-wrap:anywhere}
+  .olt-table th{white-space:normal}
+  .olt-cell-name,.olt-cell-wrap{min-width:0}
+  .olt-cell-mac{white-space:normal;overflow-wrap:anywhere;font-size:10.5px}
+  .olt-table th:nth-child(1),.olt-table td:nth-child(1){width:7%}
+  .olt-table th:nth-child(2),.olt-table td:nth-child(2){width:13%}
+  .olt-table th:nth-child(3),.olt-table td:nth-child(3){width:15%}
+  .olt-table th:nth-child(4),.olt-table td:nth-child(4){width:6%}
+  .olt-table th:nth-child(5),.olt-table td:nth-child(5){width:9%}
+  .olt-table th:nth-child(6),.olt-table td:nth-child(6){width:9%}
+  .olt-table th:nth-child(7),.olt-table td:nth-child(7){width:9%}
+  .olt-table th:nth-child(8),.olt-table td:nth-child(8){width:8%}
+  .olt-table th:nth-child(9),.olt-table td:nth-child(9){width:13%}
+  .olt-table th:nth-child(10),.olt-table td:nth-child(10){width:6%}
+  .olt-table th:nth-child(11),.olt-table td:nth-child(11){width:5%}
+  .olt-cell-action .btn{padding:5px 7px;font-size:11.5px}
 }

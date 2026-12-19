@@ -626,7 +626,10 @@ fn migrate_multi_olt(conn: &Connection) -> Result<()> {
         tx.execute("UPDATE olt_onus SET olt_id=?1 WHERE olt_id=0", params![owner])?;
     }
     tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac);
+        "CREATE TABLE IF NOT EXISTS onu_device_map (
+            olt_id INTEGER NOT NULL, idx TEXT NOT NULL, device_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (olt_id, idx));
+         CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac);
          CREATE INDEX IF NOT EXISTS idx_olt_onus_port ON olt_onus(olt_id, pon_port);")?;
     // olt_history cukup ditambah kolom (PK id tidak berubah).
     let hist_has: bool = tx.query_row(
@@ -2042,7 +2045,33 @@ impl Db {
         let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
     }
     /// Cocokkan ONU OLT ke modem ACS via MAC/serial/nama ternormalisasi.
+    pub fn save_onu_device_map(&self, olt_id:i64, idx:&str, device_id:Option<&str>)->Result<bool>{
+        let conn=self.conn();
+        let onu_ok:bool=conn.query_row("SELECT COUNT(*) FROM olt_onus WHERE olt_id=?1 AND idx=?2",params![olt_id,idx],|r|r.get::<_,i64>(0)).map(|n|n>0).unwrap_or(false);
+        if !onu_ok { return Ok(false); }
+        match device_id {
+            Some(id) if !id.trim().is_empty() => {
+                let dev_ok:bool=conn.query_row("SELECT COUNT(*) FROM devices WHERE id=?1",params![id],|r|r.get::<_,i64>(0)).map(|n|n>0).unwrap_or(false);
+                if !dev_ok { return Ok(false); }
+                conn.execute("CREATE TABLE IF NOT EXISTS onu_device_map (olt_id INTEGER NOT NULL, idx TEXT NOT NULL, device_id TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (olt_id, idx))",[])?;
+                conn.execute("INSERT INTO onu_device_map(olt_id,idx,device_id,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(olt_id,idx) DO UPDATE SET device_id=excluded.device_id,updated_at=excluded.updated_at",params![olt_id,idx,id,now_rfc3339()])?;
+            }
+            _ => { let _=conn.execute("DELETE FROM onu_device_map WHERE olt_id=?1 AND idx=?2",params![olt_id,idx]); }
+        }
+        Ok(true)
+    }
     pub fn olt_device_match(&self, onu:&OltOnuRecord)->Result<Option<serde_json::Value>>{
+        // Mapping manual admin/teknisi menang atas tebakan otomatis.
+        {
+            let conn=self.conn();
+            let manual:Option<String>=conn.query_row("SELECT device_id FROM onu_device_map WHERE olt_id=?1 AND idx=?2",params![onu.olt_id,onu.idx],|r|r.get(0)).ok();
+            if let Some(mid)=manual {
+                if let Ok((id,pppoe,serial,model,last))=conn.query_row("SELECT id,pppoe_username,serial_number,model_name,last_inform FROM devices WHERE id=?1",params![mid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))) {
+                    let odp: DeviceOdp = conn.query_row("SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",params![id],|r|Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?})).unwrap_or_default();
+                    return Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,"model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),"odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m,"manual":true})));
+                }
+            }
+        }
         let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
         let (om,on)=(norm(&onu.mac),norm(&onu.name));
         let conn=self.conn();

@@ -467,7 +467,7 @@ body.auth-locked .app-shell {
   height: 13px;
 }
 
-/* 0.2.4: HP menu bawah + target sentuh besar; desktop tetap sidebar */
+/* 0.2.5: HP menu bawah + target sentuh besar; desktop tetap sidebar */
 .bottom-nav{display:none}
 @media(max-width:760px){
   .bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:100;display:grid;grid-template-columns:repeat(5,1fr);background:var(--surface);border-top:1px solid var(--border);padding-bottom:env(safe-area-inset-bottom)}

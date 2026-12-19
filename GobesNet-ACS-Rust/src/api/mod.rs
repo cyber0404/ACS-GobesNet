@@ -186,6 +186,8 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/olt", get(get_olt))
         .route("/api/olt/export.csv", get(export_olt_csv))
         .route("/api/olt/{idx}", get(get_olt_onu))
+        .route("/api/olt/{idx}/map", put(map_olt_onu))
+        .route("/api/olt/{idx}/label-qr.svg", get(olt_label_qr))
         .route("/api/olt/poll", post(poll_olt_now))
         .route("/api/olt/test", post(poll_olt_now))
         .route("/api/devices/bulk-preview", post(bulk_preview))
@@ -281,6 +283,7 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     // catatan/ODP, polling/tes OLT manual (per OLT + semua). CRUD OLT dan
     // sisanya admin.
     path == "/api/olt/poll" || path == "/api/olt/test" || path == "/api/olts/poll-all"
+        || (path.starts_with("/api/olt/") && path.ends_with("/map"))
         || (path.starts_with("/api/olts/") && (path.ends_with("/poll") || path.ends_with("/test")))
         || (path.starts_with("/api/devices/")
             && ["/summon", "/refresh", "/full-scan", "/ping", "/reboot", "/wifi", "/note", "/odp"]
@@ -786,6 +789,7 @@ fn pon_summary(olt: &OltRecord, onus: &[OltOnuRecord]) -> Vec<serde_json::Value>
             "online": items.iter().filter(|o| o.status == "online").count(),
             "offline": items.iter().filter(|o| o.status != "online").count(),
             "weak": items.iter().filter(|o| is_weak(o)).count(),
+            "health_score": if items.is_empty() { None } else { Some(((items.iter().filter(|o| o.status == "online").count() as f64 / items.len() as f64) * 70.0 + (1.0 - items.iter().filter(|o| is_weak(o)).count() as f64 / items.len() as f64) * 30.0).round() as i64) },
             "avg_rx": if rxs.is_empty() { None } else { Some((rxs.iter().sum::<f64>() / rxs.len() as f64 * 100.0).round() / 100.0) },
             "avg_distance_m": if dists.is_empty() { None } else { Some(dists.iter().sum::<i64>() / dists.len() as i64) },
             "weakest_name": weakest.map(|o| o.name.clone()), "weakest_rx": weakest.and_then(|o| o.rx_power),
@@ -1086,7 +1090,9 @@ async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(
             "olt": olt.as_ref().map(|o| serde_json::json!({ "id": o.id, "name": o.name,
                 "host": o.host, "port": o.port, "profile": o.profile })),
             "weak": onu.rx_power.map(|rx| rx <= threshold).unwrap_or(false),
-            "weak_threshold": threshold, "device": matched, "history": history })))
+            "weak_threshold": threshold, "device": matched, "history": history,
+            "device_options": db.list_devices(None).unwrap_or_default().iter().map(|d| serde_json::json!({
+                "id": d.id, "pppoe_username": d.pppoe_username, "serial_number": d.serial_number, "model_name": d.model_name })).collect::<Vec<_>>() })))
     }).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)),
         Ok(Err((code, msg))) => (StatusCode::from_u16(code).unwrap(), Json(serde_json::json!({ "ok": false, "error": msg }))),
@@ -1094,6 +1100,47 @@ async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(
     }
 }
 
+#[derive(Deserialize, Default)]
+struct OltMapReq { olt_id: Option<i64>, device_id: Option<String> }
+async fn map_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Json(req): Json<OltMapReq>) -> impl IntoResponse {
+    let Some(olt_id) = req.olt_id else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "olt_id wajib diisi" })));
+    };
+    let device_id = req.device_id.clone().filter(|v| !v.trim().is_empty());
+    let db = st.db.clone(); let idx2 = idx.clone(); let dev2 = device_id.clone();
+    match run_blocking(move || db.save_onu_device_map(olt_id, &idx2, dev2.as_deref())).await {
+        Ok(true) => {
+            audit(&st, if device_id.is_some() { "onu_map" } else { "onu_unmap" },
+                &format!("{olt_id}:{idx}"),
+                &device_id.as_deref().map(|d| format!("ONU dipetakan manual ke modem {d}")).unwrap_or_else(|| "Mapping manual ONU dilepas".into()));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "ONU atau modem tidak ditemukan" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+async fn olt_label_qr(State(st): State<ApiState>, Path(idx): Path<String>, Query(q): Query<OltListQuery>) -> impl IntoResponse {
+    let filter = parse_olt_id(&q.olt_id).ok().flatten();
+    let found = st.db.list_olt_onus(filter).unwrap_or_default().into_iter().filter(|o| o.idx == idx).collect::<Vec<_>>();
+    if found.len() != 1 {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "ONU tidak ditemukan" }))).into_response();
+    }
+    let o = &found[0];
+    // Label QR ONU tanpa community/password.
+    let payload = format!("Gobes Net SmartOLT\nONU: {}\nSN/MAC: {}\nOLT: {}\nPON: {}\nRX: {}",
+        o.name, o.mac, o.olt_name, o.pon_port,
+        o.rx_power.map(|v| format!("{v:.2} dBm")).unwrap_or_else(|| "N/A".into()));
+    match qrcode::QrCode::new(payload.as_bytes()) {
+        Ok(code) => {
+            let svg = code.render::<qrcode::render::svg::Color>().min_dimensions(240, 240).quiet_zone(true).build();
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, "image/svg+xml".parse().unwrap());
+            h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            (StatusCode::OK, h, svg).into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Gagal membuat QR" }))).into_response(),
+    }
+}
 #[derive(Deserialize, Default)]
 struct OltExportQuery { q: Option<String>, port: Option<String>, status: Option<String>, sort: Option<String>, olt_id: Option<String> }
 async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQuery>) -> impl IntoResponse {
