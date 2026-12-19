@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.2.7';
-import { state } from '../core/state.js?v=0.2.7';
-import { refresh } from '../core/actions.js?v=0.2.7';
-import { t } from '../core/i18n.js?v=0.2.7';
-import { getSecret } from '../pages/device/context.js?v=0.2.7';
-import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.2.7';
+import { $, api, toast } from '../core/api.js?v=0.2.8';
+import { state } from '../core/state.js?v=0.2.8';
+import { refresh } from '../core/actions.js?v=0.2.8';
+import { t } from '../core/i18n.js?v=0.2.8';
+import { getSecret } from '../pages/device/context.js?v=0.2.8';
+import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.2.8';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -57,6 +57,37 @@ async function refreshDevice(id) {
   toast(result.ok
     ? t('Refresh diantrekan: {summon}', { summon: result.summon || 'OK' })
     : (result.error || t('Refresh gagal')), result.ok ? 'info' : 'error');
+}
+
+// Form WiFi/hotspot dipakai bersama untuk Edit slot dan preset hotspot.
+// Password asli tidak pernah ditulis ke DOM: kolom kosong + placeholder
+// ••••••, flag keepExisting/inheritSsid1 menentukan arti kosong saat kirim.
+function openQuickWlanForm({ title, slot, enabled, ssid, sec, keepExisting, inheritSsid1, passHint }) {
+  const panel = $('#quickWlanBox');
+  if (!panel) return false;
+  const setValue = (selector, value) => {
+    const input = $(selector);
+    if (input) input.value = value;
+  };
+  const titleEl = $('#qw_title');
+  if (titleEl) titleEl.textContent = title;
+  if (slot) setValue('#qw_slot', String(slot));
+  setValue('#qw_en', enabled ? 'true' : 'false');
+  setValue('#qw_ssid', ssid || '');
+  if (sec) setValue('#qw_sec', sec);
+  const pass = $('#qw_pass');
+  if (pass) {
+    pass.value = '';
+    pass.dataset.keepExisting = keepExisting ? '1' : '0';
+    pass.dataset.inheritSsid1 = inheritSsid1 ? '1' : '0';
+    pass.placeholder = keepExisting || inheritSsid1 ? '••••••' : t('Minimal 8 karakter');
+  }
+  const hint = $('#qw_pass_hint');
+  if (hint) hint.textContent = passHint || '';
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('#qw_ssid')?.focus();
+  return true;
 }
 
 async function addTag(id) {
@@ -393,22 +424,45 @@ export const deviceDetailActions = {
     }
   },
 
-  'fill-hotspot-preset': () => {
-    const setValue = (selector, value) => {
-      const input = $(selector);
-      if (input) input.value = value;
-    };
+  'edit-wlan': (el) => {
+    const slot = el.dataset.slot || '';
+    const secured = el.dataset.sec && el.dataset.sec !== 'None' && el.dataset.sec !== 'Basic';
+    const keepExisting = secured || el.dataset.hasPass === '1';
+    openQuickWlanForm({
+      title: t('Edit WiFi WLAN {slot}', { slot }),
+      slot,
+      enabled: el.dataset.enabled === '1',
+      ssid: el.dataset.ssid || '',
+      sec: el.dataset.sec || $('#qw_sec')?.dataset.defaultSec || 'WPAand11i',
+      keepExisting,
+      inheritSsid1: false,
+      passHint: keepExisting
+        ? t('Password sekarang ••••••. Kosongkan bila tetap, isi 8-63 karakter bila ingin ganti.')
+        : t('SSID ini terbuka/tanpa password. Isi password bila ingin mengunci.'),
+    });
+  },
+
+  'fill-hotspot-preset': (el) => {
     const slotSel = $('#qw_slot');
     if (slotSel && ![...slotSel.options].some((o) => o.value === '2')) {
       toast(t('Slot WLAN 2 tidak terbaca di modem ini; pilih slot yang tersedia'), 'error');
       return;
     }
-    setValue('#qw_slot', '2');
-    setValue('#qw_en', 'true');
-    // Ikut keamanan SSID 1 (data-default-sec), bukan terbuka/None.
-    setValue('#qw_sec', $('#qw_sec')?.dataset.defaultSec || 'WPAand11i');
-    setValue('#qw_pass', '');
-    if (!$('#qw_ssid')?.value) setValue('#qw_ssid', 'HOTSPOT');
+    const inheritSsid1 = el.dataset.inheritSsid1 === '1';
+    openQuickWlanForm({
+      title: t('Pengaturan cepat SSID / hotspot'),
+      slot: '2',
+      enabled: true,
+      // Nama awal dari usulan SSID 1 (mis. Nama-HOTSPOT), bukan kosong.
+      ssid: el.dataset.suggestedSsid || $('#qw_ssid')?.dataset.suggestedSsid || 'HOTSPOT',
+      // Ikut keamanan SSID 1 (data-default-sec), bukan terbuka/None.
+      sec: $('#qw_sec')?.dataset.defaultSec || 'WPAand11i',
+      keepExisting: false,
+      inheritSsid1,
+      passHint: inheritSsid1
+        ? t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.')
+        : t('Isi password hotspot 8-63 karakter.'),
+    });
     toast(t('Preset hotspot diterapkan'));
   },
 
@@ -416,7 +470,9 @@ export const deviceDetailActions = {
     const sec = $('#qw_sec');
     if (sec && el.dataset.sec) sec.value = el.dataset.sec;
     const pass = $('#qw_pass');
-    if (pass) { pass.value = ''; pass.dataset.inheritSsid1 = '1'; }
+    if (pass) { pass.value = ''; pass.dataset.inheritSsid1 = '1'; pass.dataset.keepExisting = '0'; pass.placeholder = '••••••'; }
+    const hint = $('#qw_pass_hint');
+    if (hint) hint.textContent = t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.');
     toast(t('Keamanan dan password SSID 1 diambil'));
   },
 
@@ -432,7 +488,9 @@ export const deviceDetailActions = {
     const ssid = $('#qw_ssid');
     if (ssid && el.dataset.ssid) ssid.value = el.dataset.ssid;
     const pass = $('#qw_pass');
-    if (pass) { pass.value = ''; pass.dataset.inheritSsid1 = '1'; }
+    if (pass) { pass.value = ''; pass.dataset.inheritSsid1 = '1'; pass.dataset.keepExisting = '0'; pass.placeholder = '••••••'; }
+    const hint = $('#qw_pass_hint');
+    if (hint) hint.textContent = t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.');
     const en = $('#qw_en');
     if (en) en.value = 'true';
     toast(t('SSID 1 diteruskan ke slot {slot}', { slot: slotSel?.value || '-' }));
@@ -444,17 +502,29 @@ export const deviceDetailActions = {
     const enable = $('#qw_en')?.value || 'true';
     const ssid = ($('#qw_ssid')?.value || '').trim();
     const security = $('#qw_sec')?.value || 'WPAand11i';
-    const typedPass = $('#qw_pass')?.value || '';
+    const rawTypedPass = $('#qw_pass')?.value || '';
+    // •••••• adalah tampilan tersamar, tidak pernah dikirim ke modem.
+    const typedPass = /^•+$/.test(rawTypedPass) ? '' : rawTypedPass;
+    const keepExisting = $('#qw_pass')?.dataset.keepExisting === '1';
     const password = typedPass || ($('#qw_pass')?.dataset.inheritSsid1 === '1' ? getSecret('__qw_ssid1_pass') : '');
     const slotOption = $('#qw_slot')?.selectedOptions?.[0];
     if (!slotOption) { toast(t('Slot WLAN belum terbaca; refresh perangkat dulu'), 'error'); return; }
     if (!ssid || new TextEncoder().encode(ssid).length > 32) { toast(t('SSID wajib 1-32 byte'), 'error'); return; }
-    if (security !== 'None' && security !== 'Basic' && (password.length < 8 || password.length > 63)) {
+    // Edit slot berpassword + kolom kosong = password lama tetap
+    // (password '' ke backend berarti tidak mengubah password).
+    if (security !== 'None' && security !== 'Basic' && !keepExisting
+      && (password.length < 8 || password.length > 63)) {
       toast(t('Password WPA wajib 8-63 karakter'), 'error'); return;
     }
-    if (slotOption.dataset.enabled === '1' && !confirm(t('WLAN {slot} sekarang SSID "{current}" dan Aktif. Ganti menjadi "{next}"?', {
-      slot, current: slotOption.dataset.currentSsid || '-', next: ssid,
-    }))) return;
+    if (typedPass && security !== 'None' && security !== 'Basic'
+      && (typedPass.length < 8 || typedPass.length > 63)) {
+      toast(t('Password WPA wajib 8-63 karakter'), 'error'); return;
+    }
+    if (!keepExisting && slotOption.dataset.enabled === '1'
+      && (slotOption.dataset.currentSsid || '') !== ssid
+      && !confirm(t('WLAN {slot} sekarang SSID "{current}" dan Aktif. Ganti menjadi "{next}"?', {
+        slot, current: slotOption.dataset.currentSsid || '-', next: ssid,
+      }))) return;
     const result = await api(`/api/devices/${encodeURIComponent(id)}/wifi`, {
       method: 'POST',
       body: JSON.stringify({
@@ -666,7 +736,12 @@ export const deviceDetailActions = {
     const span = document.querySelector(`[data-secret-for="${CSS.escape(path)}"]`);
     if (!span) return;
     const shown = el.getAttribute('aria-pressed') === 'true';
-    span.textContent = shown ? '••••••' : (getSecret(path) || '••••••');
+    const secret = getSecret(path);
+    if (!shown && !secret) {
+      toast(t('Password belum terbaca dari modem; refresh perangkat dulu'), 'error');
+      return;
+    }
+    span.textContent = shown ? '••••••' : secret;
     el.setAttribute('aria-pressed', String(!shown));
     el.textContent = shown ? t('Lihat') : t('Sembunyikan');
   },

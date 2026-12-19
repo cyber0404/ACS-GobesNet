@@ -1,7 +1,7 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.2.7';
-import { icon } from '../../../core/icons.js?v=0.2.7';
-import { state } from '../../../core/state.js?v=0.2.7';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.7';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.2.8';
+import { icon } from '../../../core/icons.js?v=0.2.8';
+import { state } from '../../../core/state.js?v=0.2.8';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.8';
 import {
   bandBreakdownHtml,
   formatDbm,
@@ -9,7 +9,7 @@ import {
   rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.2.7';
+} from '../derive.js?v=0.2.8';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';

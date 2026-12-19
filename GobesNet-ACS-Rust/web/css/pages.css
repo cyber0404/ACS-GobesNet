@@ -308,8 +308,8 @@
 }
 
 .sort-control .input-compact {
-  width: 142px;
-  max-width: 142px;
+  width: 196px;
+  max-width: 196px;
   padding: 6px 9px;
   font-size: 12px;
 }
@@ -1703,7 +1703,6 @@
 .health-grid{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:var(--muted)}
 .health-grid strong{color:var(--text)}
 .global-search{width:min(300px,32vw);margin-left:14px}
-@media(max-width:900px){.global-search{display:none}}
 @media(max-width:1250px){
   .settings-nav{flex-wrap:wrap;overflow-x:visible}
   .settings-nav-item{flex:1 1 150px;min-width:0}
@@ -1813,12 +1812,12 @@ select.input-compact{text-overflow:ellipsis}
 @media(min-width:761px) and (max-width:1280px){
   /* Reset + jumlah sebaris dengan pencarian (baris pertama), 4 dropdown
      sebaris di bawahnya; Reset tidak lagi jatuh ke baris tersendiri. */
-  .olt-filter-bar{grid-template-columns:repeat(4,minmax(0,1fr)) auto auto;gap:8px}
-  .olt-filter-bar .input-search{grid-column:1/5;grid-row:1;font-size:12.5px;min-width:0}
-  .olt-filter-bar select{grid-row:2;font-size:11.5px;min-width:0;padding:8px 6px}
-  #oltFilterOlt{grid-column:1}#oltPort{grid-column:2}#oltStatus{grid-column:3}#oltSort{grid-column:4}
-  .olt-filter-bar [data-action="olt-filter-reset"]{grid-column:5;grid-row:1;justify-self:end;white-space:nowrap}
-  .olt-count{grid-column:6;grid-row:1;justify-self:end;align-self:center;font-size:12.5px}
+  .olt-filter-bar{grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:8px}
+  .olt-filter-bar .input-search{grid-column:1/3;grid-row:1;font-size:13px;min-width:0}
+  .olt-filter-bar select{font-size:12.5px;min-width:0;padding:9px 8px;text-overflow:clip}
+  #oltFilterOlt{grid-column:1;grid-row:2}#oltPort{grid-column:2;grid-row:2}#oltStatus{grid-column:1;grid-row:3}#oltSort{grid-column:2;grid-row:3}
+  .olt-filter-bar [data-action="olt-filter-reset"]{grid-column:3;grid-row:1;justify-self:end;white-space:nowrap}
+  .olt-count{grid-column:3;grid-row:2/4;justify-self:end;align-self:center;font-size:12.5px;white-space:nowrap}
 }
 /* Filter sebaris hanya bila isi panel cukup lebar untuk placeholder utuh. */
 @media(min-width:1281px) and (max-width:1400px){
@@ -1908,7 +1907,6 @@ html,body{overflow-x:clip}
 .result-text:empty,.form-error:empty{display:none}
 .topbar-title{min-width:0}
 @media(max-width:1250px){.global-search{width:min(220px,24vw)}}
-@media(max-width:1024px){.global-search{display:none}}
 @media(max-width:420px){
   .topbar{gap:6px}
   .topbar-actions{gap:4px}
@@ -2061,16 +2059,32 @@ html,body{overflow-x:clip}
 .settings-page .fit-table th,.settings-page .fit-table td{white-space:normal;overflow-wrap:anywhere}
 .settings-page select.input-compact{text-overflow:clip;max-width:100%}
 .script-preview{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
-/* Pencarian global: dropdown saran modem/SSID/ONU */
-.global-search-wrap{position:relative;display:inline-flex;margin-left:14px}
-.global-search-wrap .global-search{margin-left:0}
-.global-search-suggest{position:absolute;top:calc(100% + 6px);left:0;z-index:400;width:min(420px,80vw);display:flex;flex-direction:column;gap:2px;padding:6px;background:var(--surface);border:1px solid var(--border-strong,var(--border));border-radius:var(--radius-lg);box-shadow:0 18px 48px rgba(0,0,0,.35)}
+/* Pencarian global: dropdown saran modem/SSID/ONU.
+   Kotak cari SELALU terlihat (desktop, lebar 980, HP): jangan display:none.
+   Wrap fleksibel menyusut (min-width:0) supaya header tidak overflow;
+   di HP kotak cari pindah baris penuh di bawah judul/tombol header. */
+.topbar-left{flex:1 1 auto}
+.global-search-wrap{position:relative;display:flex;flex:0 1 320px;min-width:0;margin-left:14px}
+.global-search-wrap .global-search{display:block;width:100%;max-width:none;min-width:0;margin-left:0}
+.global-search-suggest{position:absolute;top:calc(100% + 6px);left:0;z-index:400;width:min(420px,calc(100vw - 24px));max-height:min(70dvh,520px);overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:6px;background:var(--surface);border:1px solid var(--border-strong,var(--border));border-radius:var(--radius-lg);box-shadow:0 18px 48px rgba(0,0,0,.35)}
 .global-search-suggest[hidden]{display:none}
-.global-suggest-item{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;padding:8px 10px;text-align:left;background:transparent;border:1px solid transparent;border-radius:var(--radius);color:var(--text);cursor:pointer;font:inherit}
+.global-suggest-item{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;min-height:44px;padding:8px 10px;text-align:left;background:transparent;border:1px solid transparent;border-radius:var(--radius);color:var(--text);cursor:pointer;font:inherit}
 .global-suggest-item small{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 .global-suggest-item:hover,.global-suggest-item.active{background:var(--surface-2);border-color:var(--accent)}
 .global-suggest-hint,.global-suggest-empty{padding:6px 10px;font-size:11px;color:var(--muted)}
-@media(max-width:1024px){.global-search-wrap{display:none}}
+@media(max-width:1024px){
+  .global-search-wrap{flex:1 1 180px;margin-left:4px}
+  .topbar-title{flex:0 1 auto}
+}
+@media(max-width:760px){
+  .topbar{flex-wrap:wrap;padding-top:8px;padding-bottom:8px;row-gap:8px}
+  .topbar-left{display:contents}
+  .mobile-nav-btn{order:1}
+  .topbar-title{display:none}
+  .topbar-actions{order:2;margin-left:auto}
+  .global-search-wrap{order:3;flex:1 1 100%;margin-left:0}
+  .global-search-suggest{width:100%}
+}
 
 /* Bahasa sederhana 0.2.7: bantuan singkat tiap menu + tombol utama menonjol.
    Prinsip Imam: sesimpel semudah mungkin digunakan/membaca/melihat. */

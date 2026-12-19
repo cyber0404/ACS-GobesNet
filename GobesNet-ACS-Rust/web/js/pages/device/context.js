@@ -1,14 +1,14 @@
-import { icon } from '../../core/icons.js?v=0.2.7';
-import { esc } from '../../core/utils.js?v=0.2.7';
-import { t } from '../../core/i18n.js?v=0.2.7';
-import { state } from '../../core/state.js?v=0.2.7';
+import { icon } from '../../core/icons.js?v=0.2.8';
+import { esc } from '../../core/utils.js?v=0.2.8';
+import { t } from '../../core/i18n.js?v=0.2.8';
+import { state } from '../../core/state.js?v=0.2.8';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.2.7';
+} from './derive.js?v=0.2.8';
 
 // Nilai sensitif (password WLAN/PPPoE/akun, preshared key, secret) tidak
 // pernah masuk DOM sebagai plaintext: tampilan ••••••, data-value kosong,
@@ -34,9 +34,14 @@ export function getSecret(key) {
 
 export function secretRevealHtml(path, value) {
   const raw = value === undefined || value === null ? '' : String(value);
-  if (!raw || /^•+$/.test(raw)) return `<span class="mono">-</span>`;
-  registerSecret(path, raw);
-  const reveal = state.role === 'admin'
+  if (!raw) return `<span class="mono">-</span>`;
+  // Backend menyamarkan password untuk non-admin menjadi ••••••: itu
+  // berarti password ADA, bukan kosong — tampilkan ••••••, jangan '-'.
+  // Tombol Lihat hanya untuk admin dan hanya bila nilai asli memang
+  // diterima (tersimpan di secretStore), supaya tidak ada tombol palsu.
+  const masked = /^•+$/.test(raw);
+  if (!masked) registerSecret(path, raw);
+  const reveal = state.role === 'admin' && !masked
     ? ` <button type="button" class="btn btn-ghost btn-sm secret-reveal-btn" data-action="toggle-secret" data-path="${esc(path)}" aria-pressed="false">${t('Lihat')}</button>`
     : '';
   return `<span class="mono secret-value" data-secret-for="${esc(path)}">••••••</span>${reveal}`;

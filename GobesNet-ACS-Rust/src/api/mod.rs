@@ -403,6 +403,24 @@ pub(crate) fn redact_task_payload(payload: &str) -> String {
     v.to_string()
 }
 
+/// Password WiFi saja yang boleh dibuka admin lewat tombol Lihat di
+/// detail modem. Semua secret lain tetap tersamar untuk semua role,
+/// dan password WiFi tetap tersamar untuk teknisi/viewer.
+fn mask_param_value(path: &str, value: &str, is_admin: bool) -> String {
+    let low = path.to_lowercase();
+    let sensitive = low.contains("password") || low.contains("keypassphrase")
+        || low.contains("presharedkey") || low.contains("wpakey")
+        || low.contains("sharedsecret") || low.contains("authkey");
+    let wlan_password = low.contains("wlanconfiguration")
+        && (low.contains("keypassphrase") || low.contains("presharedkey")
+            || low.contains("wpakey") || low.contains("wpapassphrase"));
+    if sensitive && !value.is_empty() && !(is_admin && wlan_password) {
+        "••••••".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 fn sanitize_device(mut d: crate::db::DeviceRecord) -> crate::db::DeviceRecord {
     d.connection_request_pass.clear();
     d.wlan_password.clear();
@@ -654,6 +672,8 @@ async fn get_device_detail(
     let db = st.db.clone();
     let vendor = st.vendor.clone();
     let device_id = id.clone();
+    // CURRENT_ACTOR tidak ikut ke spawn_blocking: tangkap role di sini.
+    let is_admin = current_actor().1 == "admin";
     let result = run_blocking(move || -> anyhow::Result<Option<serde_json::Value>> {
         let Some(dev) = db.get_device(&device_id)? else {
             return Ok(None);
@@ -664,10 +684,7 @@ async fn get_device_detail(
         let thresholds = db.get_rx_thresholds()?;
         let profile = vendor.profile_for_device(&dev.oui, &dev.manufacturer, &dev.model_name);
         let params: Vec<_> = params.into_iter().map(|mut pr| {
-            let low = pr.path.to_lowercase();
-            if low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey") || low.contains("wpakey") || low.contains("sharedsecret") || low.contains("authkey") {
-                if !pr.value.is_empty() { pr.value = "••••••".to_string(); }
-            }
+            pr.value = mask_param_value(&pr.path, &pr.value, is_admin);
             pr
         }).collect();
         let note = db.device_note(&device_id)?;
@@ -1342,6 +1359,7 @@ async fn get_device_params_page(
     Query(q): Query<ParamPageQuery>,
 ) -> impl IntoResponse {
     let db = st.db.clone();
+    let is_admin = current_actor().1 == "admin";
     match run_blocking(move || {
         db.get_device_params_page(&id, q.q.as_deref(), q.page, q.limit)
     })
@@ -1349,10 +1367,7 @@ async fn get_device_params_page(
     {
         Ok(mut page) => {
             for pr in &mut page.items {
-                let low = pr.path.to_lowercase();
-                if (low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey") || low.contains("wpakey") || low.contains("sharedsecret") || low.contains("authkey")) && !pr.value.is_empty() {
-                    pr.value = "••••••".to_string();
-                }
+                pr.value = mask_param_value(&pr.path, &pr.value, is_admin);
             }
             (StatusCode::OK, Json(serde_json::to_value(page).unwrap()))
         }
@@ -3882,5 +3897,12 @@ mod role_tests {
         assert!(redact_task_payload("bukan json password=rahasia").contains("tidak terbaca"));
         assert!(!redact_task_payload(r#"{"params":[{"name":"X.Password","value":"rahasia"}]}"#).contains("rahasia"));
         assert!(!redact_task_payload(r#"{"alarm_webhook_secret":"rahasia"}"#).contains("rahasia"));
+        // Lihat password WiFi: admin dapat nilai asli, teknisi/viewer ••••••,
+        // password PPPoE tetap tersamar walau admin.
+        let wifi = "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.PreSharedKey.1.KeyPassphrase";
+        assert_eq!(mask_param_value(wifi, "rahasia123", true), "rahasia123");
+        assert_eq!(mask_param_value(wifi, "rahasia123", false), "••••••");
+        assert_eq!(mask_param_value("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", "rahasia123", true), "••••••");
+        assert_eq!(mask_param_value(wifi, "", true), "");
     }
 }

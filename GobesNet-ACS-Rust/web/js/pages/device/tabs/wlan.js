@@ -1,26 +1,59 @@
-import { esc } from '../../../core/utils.js?v=0.2.7';
-import { icon } from '../../../core/icons.js?v=0.2.7';
-import { t } from '../../../core/i18n.js?v=0.2.7';
+import { esc } from '../../../core/utils.js?v=0.2.8';
+import { icon } from '../../../core/icons.js?v=0.2.8';
+import { t } from '../../../core/i18n.js?v=0.2.8';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.2.7';
-import { registerSecret } from '../context.js?v=0.2.7';
+} from '../derive.js?v=0.2.8';
+import { registerSecret } from '../context.js?v=0.2.8';
 
-export function renderWlanTab({ device, params, editCell, wifi: contextWifi, profile }) {
+const PASS_LEAVES = [
+  'PreSharedKey.1.KeyPassphrase',
+  'KeyPassphrase',
+  'PreSharedKey.1.PreSharedKey',
+  'X_HW_WPAKey',
+  'WPAPassphrase',
+  'WPAKey',
+];
+
+function pickPassLeaf(leaves) {
+  // Leaf password beda vendor: ambil yang ada isinya dulu, bukan leaf
+  // pertama yang kosong (itu yang membuat password tampil '-').
+  return PASS_LEAVES.find((leaf) => leaves[leaf])
+    || PASS_LEAVES.find((leaf) => leaves[leaf] !== undefined)
+    || PASS_LEAVES[0];
+}
+
+function normalizeSec(raw) {
+  const v = String(raw || '').trim();
+  if (['None', 'Basic', 'WPAand11i', '11i'].includes(v)) return v;
+  if (/wpa/i.test(v) && /11i|wpa2/i.test(v)) return 'WPAand11i';
+  if (/11i|wpa2/i.test(v)) return '11i';
+  if (/wpa/i.test(v)) return 'WPAand11i';
+  return '';
+}
+
+function isSecuredSec(sec) {
+  return Boolean(sec && sec !== 'None' && sec !== 'Basic');
+}
+
+export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi: contextWifi, profile }) {
   const wifi = contextWifi || getWifiSummary(params, profile, device);
   const wlans = wifi.wlans;
   const associated = wifi.associated;
   const bandSummary = bandBreakdownHtml(wifi.clientsByBand);
 
   const wlanRows = wlans.map((wlan) => {
-    const passLeaf = wlan.leaves['PreSharedKey.1.KeyPassphrase'] !== undefined
-      ? 'PreSharedKey.1.KeyPassphrase'
-      : 'KeyPassphrase';
+    const passLeaf = pickPassLeaf(wlan.leaves);
     const passValue = wlan.leaves[passLeaf] || '';
+    const sec = normalizeSec(wlan.leaves.BeaconType);
+    const secured = isSecuredSec(sec);
+    // SSID berpassword tapi leaf password belum terbaca: tampil ••••••
+    // (password ada), bukan '-' yang terbaca seperti tidak berpassword.
+    const passDisplay = passValue || (secured ? '••••••' : '');
 
     return `
       <tr>
@@ -28,10 +61,11 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
           <strong>WLAN ${wlan.idx}</strong>
           <small class="muted"> ${esc(shortBand(wlan.band))}</small>
           ${wlan.synthetic ? `<span class="tag tag-warn">${t('Belum terbaca')}</span>` : `<span class="tag ${wlan.enabled ? 'tag-on' : 'tag-warn'}">${wlan.enabled ? t('Aktif') : t('Nonaktif')}</span>`}
+          ${wlan.synthetic ? '' : `<div><button type="button" class="btn btn-ghost btn-sm" data-action="edit-wlan" data-slot="${wlan.idx}" data-ssid="${esc(wlan.ssid || '')}" data-enabled="${wlan.enabled ? '1' : '0'}" data-sec="${esc(sec)}" data-has-pass="${passValue || secured ? '1' : '0'}">${icon('edit', 'icon-sm')} ${t('Edit')}</button></div>`}
         </td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Enable', wlan.leaves.Enable)}</td>
-        <td>${wlan.synthetic ? esc(wlan.ssid || '-') : editCell(wlan.base + '.SSID', wlan.leaves.SSID)}</td>
-        <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.' + passLeaf, passValue)}</td>
+        <td>${esc(wlan.ssid || '-')}</td>
+        <td>${wlan.synthetic ? '-' : secretRevealHtml(wlan.base + '.' + passLeaf, passDisplay)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.BeaconType', wlan.leaves.BeaconType)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Channel', wlan.leaves.Channel)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.TransmitPower', wlan.leaves.TransmitPower)}</td>
@@ -72,27 +106,28 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
   // terbuka (None). Password tidak ditulis ke DOM: disimpan di memori
   // modul context dan dipakai saat submit bila kolom password kosong.
   const ssid1 = realWlans.find((wlan) => wlan.idx === 1) || null;
-  const ssid1PassLeaf = ssid1?.leaves['PreSharedKey.1.KeyPassphrase'] !== undefined
-    ? 'PreSharedKey.1.KeyPassphrase' : 'KeyPassphrase';
-  const ssid1Pass = ssid1?.leaves[ssid1PassLeaf] || '';
-  const normalizeSec = (raw) => {
-    const v = String(raw || '').trim();
-    if (['None', 'Basic', 'WPAand11i', '11i'].includes(v)) return v;
-    if (/wpa/i.test(v) && /11i|wpa2/i.test(v)) return 'WPAand11i';
-    if (/11i|wpa2/i.test(v)) return '11i';
-    if (/wpa/i.test(v)) return 'WPAand11i';
-    return '';
-  };
+  const ssid1Pass = ssid1 ? (ssid1.leaves[pickPassLeaf(ssid1.leaves)] || '') : '';
+  // •••••• dari backend = tersamar untuk non-admin, bukan password asli:
+  // tidak boleh diwariskan/dikirim, user isi manual bila perlu.
+  const ssid1PassReal = ssid1Pass && !/^•+$/.test(ssid1Pass) ? ssid1Pass : '';
   const ssid1Sec = normalizeSec(ssid1?.leaves.BeaconType);
-  const ssid1Secured = Boolean(ssid1Sec && ssid1Sec !== 'None' && ssid1Sec !== 'Basic');
+  const ssid1Secured = isSecuredSec(ssid1Sec);
   const defaultSec = ssid1Secured ? ssid1Sec : 'WPAand11i';
-  const inheritPass = ssid1Secured && Boolean(ssid1Pass);
-  registerSecret('__qw_ssid1_pass', inheritPass ? ssid1Pass : '');
+  const inheritPass = ssid1Secured && Boolean(ssid1PassReal);
+  registerSecret('__qw_ssid1_pass', inheritPass ? ssid1PassReal : '');
+  // Nama awal hotspot terisi jelas dari SSID 1, bukan kosong:
+  // "NamaSSID1-HOTSPOT" (dipotong maks 32 byte), tanpa SSID 1 "HOTSPOT".
+  const ssid1Name = String(ssid1?.ssid || '').trim();
+  let suggestedHotspot = ssid1Name ? `${ssid1Name}-HOTSPOT` : 'HOTSPOT';
+  while (new TextEncoder().encode(suggestedHotspot).length > 32) {
+    suggestedHotspot = suggestedHotspot.slice(0, -9) + '-HOTSPOT';
+    if (suggestedHotspot.length <= '-HOTSPOT'.length + 1) break;
+  }
   const takeReason = !ssid1
     ? t('SSID 1 belum terbaca di modem ini; refresh perangkat dulu')
     : !ssid1Secured
       ? t('SSID 1 terbuka/tanpa password, tidak ada keamanan yang bisa diambil')
-      : !ssid1Pass
+      : !ssid1PassReal
         ? t('Password SSID 1 tidak terbaca dari modem; isi password manual')
         : '';
   const forwardReason = takeReason
@@ -125,8 +160,8 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
 
     <div class="subpanel" id="quickWlanBox" hidden>
       <div class="row-between gap-bottom">
-        <h4>${t('Pengaturan cepat SSID / hotspot')}</h4>
-        <button type="button" class="chip" data-action="fill-hotspot-preset">${t('Preset hotspot WLAN 2 (ikut SSID 1)')}</button>
+        <h4 id="qw_title">${t('Pengaturan cepat SSID / hotspot')}</h4>
+        <button type="button" class="chip" data-action="fill-hotspot-preset" data-suggested-ssid="${esc(suggestedHotspot)}" data-inherit-ssid1="${inheritPass ? '1' : '0'}">${t('Preset hotspot WLAN 2 (ikut SSID 1)')}</button>
       </div>
       <div class="form-grid gap-bottom">
         <div class="field">
@@ -142,7 +177,10 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
         </div>
         <div class="field">
           <label for="qw_ssid">${t('Nama SSID')}</label>
-          <input id="qw_ssid" placeholder="${t('mis. HOTSPOT-ONT')}">
+          <input id="qw_ssid" value="${esc(suggestedHotspot)}" data-suggested-ssid="${esc(suggestedHotspot)}" placeholder="${t('mis. HOTSPOT-ONT')}">
+          <small class="muted">${ssid1Name
+            ? t('Usulan nama hotspot dari SSID 1 ({ssid}). Boleh diganti.', { ssid: ssid1Name })
+            : t('Usulan nama hotspot. Boleh diganti.')}</small>
         </div>
         <div class="field">
           <label for="qw_sec">${t('Keamanan (BeaconType)')}</label>
@@ -153,8 +191,8 @@ export function renderWlanTab({ device, params, editCell, wifi: contextWifi, pro
         </div>
         <div class="field">
           <label for="qw_pass">${t('Password')}</label>
-          <input id="qw_pass" type="password" autocomplete="new-password" class="mono" data-inherit-ssid1="${inheritPass ? '1' : '0'}" placeholder="${inheritPass ? t('Kosongkan untuk memakai password SSID 1') : t('Minimal 8 karakter')}">
-          ${inheritPass ? `<small class="muted">${t('Kosong = password sama dengan SSID 1. Isi hanya bila ingin password berbeda.')}</small>` : ''}
+          <input id="qw_pass" type="password" autocomplete="new-password" class="mono" data-inherit-ssid1="${inheritPass ? '1' : '0'}" data-keep-existing="0" placeholder="${inheritPass ? '••••••' : t('Minimal 8 karakter')}">
+          <small class="muted" id="qw_pass_hint">${inheritPass ? t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.') : ''}</small>
         </div>
       </div>
       <div class="row-wrap gap-bottom">

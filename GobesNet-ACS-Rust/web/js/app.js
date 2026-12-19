@@ -1,30 +1,30 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.2.7';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.7';
-import { checkAuth, login } from './core/auth.js?v=0.2.7';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.2.7';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.7';
-import { pageTitles, state } from './core/state.js?v=0.2.7';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.7';
-import { esc } from './core/utils.js?v=0.2.7';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.7';
+import { $, setPageLoading, toast } from './core/api.js?v=0.2.8';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.8';
+import { checkAuth, login } from './core/auth.js?v=0.2.8';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.2.8';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.8';
+import { pageTitles, state } from './core/state.js?v=0.2.8';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.8';
+import { esc } from './core/utils.js?v=0.2.8';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.8';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.2.7';
-import { renderDevices } from './pages/devices.js?v=0.2.7';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.2.7';
-import { renderAcs } from './pages/acs.js?v=0.2.7';
-import { renderFaults } from './pages/faults.js?v=0.2.7';
-import { renderOlt } from './pages/olt.js?v=0.2.7';
-import { renderSettings } from './pages/settings/index.js?v=0.2.7';
-import { renderImport } from './pages/import.js?v=0.2.7';
-import { renderProfiles } from './pages/profiles.js?v=0.2.7';
+import { renderDashboard } from './pages/dashboard.js?v=0.2.8';
+import { renderDevices } from './pages/devices.js?v=0.2.8';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.2.8';
+import { renderAcs } from './pages/acs.js?v=0.2.8';
+import { renderFaults } from './pages/faults.js?v=0.2.8';
+import { renderOlt } from './pages/olt.js?v=0.2.8';
+import { renderSettings } from './pages/settings/index.js?v=0.2.8';
+import { renderImport } from './pages/import.js?v=0.2.8';
+import { renderProfiles } from './pages/profiles.js?v=0.2.8';
 
-import { acsActions } from './actions/acs.js?v=0.2.7';
-import { appActions } from './actions/app.js?v=0.2.7';
-import { deviceActions } from './actions/devices.js?v=0.2.7';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.2.7';
-import { faultsActions, importActions } from './actions/misc.js?v=0.2.7';
-import { settingsActions } from './actions/settings.js?v=0.2.7';
-import { oltActions } from './actions/olt.js?v=0.2.7';
+import { acsActions } from './actions/acs.js?v=0.2.8';
+import { appActions } from './actions/app.js?v=0.2.8';
+import { deviceActions } from './actions/devices.js?v=0.2.8';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.2.8';
+import { faultsActions, importActions } from './actions/misc.js?v=0.2.8';
+import { settingsActions } from './actions/settings.js?v=0.2.8';
+import { oltActions } from './actions/olt.js?v=0.2.8';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -102,12 +102,11 @@ async function renderPage(options = {}) {
   // untuk benar-benar melukisnya sebelum fetch dimulai. Tanpa ini klik
   // menu/filter/detail bisa terlihat masih menampilkan konten lama.
   setPageLoading(true, { skeleton: Boolean(options.skeleton) });
-  if (options.skeleton) {
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    if (generation !== renderGeneration) return;
-  }
-
   try {
+    if (options.skeleton) {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (generation !== renderGeneration) return;
+    }
     await renderer(view);
     if (generation !== renderGeneration) return;
   } catch (error) {
@@ -118,9 +117,12 @@ async function renderPage(options = {}) {
         <p class="empty-state">${t('Gagal memuat halaman: {error}', { error: esc(error?.message || t('kesalahan tidak diketahui')) })}</p>
       </section>`;
     toast(t('Gagal memuat halaman'), 'error');
+  } finally {
+    // Loading selalu hilang untuk render terakhir (data tampil maupun error);
+    // render lama tidak menghapus loading milik render yang lebih baru.
+    if (generation === renderGeneration) setPageLoading(false);
   }
-
-  setPageLoading(false);
+  if (generation !== renderGeneration) return;
   syncUrlFromState();
   restoreFocusState();
   updateAutoPollUi();
@@ -205,10 +207,13 @@ function bindEvents() {
       return;
     }
 
-    if (event.key !== 'Enter') return;
+    if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
 
     const element = event.target.closest('[data-keydown]');
     if (!element) return;
+    // Panah hanya untuk navigasi saran pencarian global; handler
+    // data-keydown lain (mis. simpan tag) tetap khusus Enter.
+    if (event.key !== 'Enter' && element.id !== 'globalSearch') return;
 
     const handler = getAction(element.dataset.keydown);
     if (!handler) return;
@@ -219,6 +224,24 @@ function bindEvents() {
     } catch (error) {
       reportError(error);
     }
+  });
+
+  // Hover menyelaraskan tanda saran dengan yang akan dibuka Enter.
+  document.addEventListener('mouseover', (event) => {
+    const item = event.target.closest('#globalSearchSuggest .global-suggest-item');
+    if (!item || item.classList.contains('active')) return;
+    item.parentElement.querySelectorAll('.global-suggest-item').forEach((other) => {
+      other.classList.toggle('active', other === item);
+      other.setAttribute('aria-selected', String(other === item));
+    });
+  });
+
+  // Klik/fokus lagi ke kotak cari yang sudah berisi: saran tampil lagi.
+  document.addEventListener('focusin', (event) => {
+    if (event.target.id !== 'globalSearch' || !event.target.value.trim()) return;
+    const suggest = $('#globalSearchSuggest');
+    if (suggest && !suggest.hidden) return;
+    getAction('global-search-suggest')?.(event.target, event);
   });
 
   const loginForm = $('#loginForm');

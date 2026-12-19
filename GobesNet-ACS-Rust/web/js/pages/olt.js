@@ -1,21 +1,21 @@
-import { api } from '../core/api.js?v=0.2.7';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.7';
-import { state } from '../core/state.js?v=0.2.7';
-import { esc } from '../core/utils.js?v=0.2.7';
+import { api } from '../core/api.js?v=0.2.8';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.8';
+import { state } from '../core/state.js?v=0.2.8';
+import { esc } from '../core/utils.js?v=0.2.8';
 
 function cacheAge(olt) {
-  if (olt.cache_age_secs == null) return t('cache belum pernah terisi');
+  if (olt.cache_age_secs == null) return t('data OLT belum pernah terbaca');
   const s = Number(olt.cache_age_secs);
   const label = s < 60 ? `${s} dtk` : s < 3600 ? `${Math.floor(s / 60)} mnt` : `${(s / 3600).toFixed(1)} jam`;
-  return `${t('umur cache')} ${label}${olt.cache_stale ? ` · ${t('basi, periksa polling')}` : ''}`;
+  return `${t('data terakhir')} ${label}${olt.cache_stale ? ` · ${t('sudah lama, cek lagi')}` : ''}`;
 }
 
 function ponCard(p) {
   return `<div class="pon-card ${p.offline ? 'pon-warn' : ''}">
     <div class="pon-card-head"><strong>PON ${p.port}</strong><span>${p.online}/${p.total} online${p.weak ? ` · ${p.weak} ${t('lemah')}` : ''}</span></div>
-    <div class="pon-card-row"><span>${t('Kondisi jalur (PON)')}</span><strong>${p.health_score == null ? 'N/A' : esc(p.health_score) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
-    <div class="pon-card-row"><span>${t('Rata-rata sinyal (RX)')}</span><strong>${p.avg_rx == null ? 'N/A' : Number(p.avg_rx).toFixed(2) + ' dBm'}</strong></div>
-    <div class="pon-card-row"><span>${t('Sinyal terlemah')}</span><strong>${p.weakest_rx == null ? 'N/A' : `${esc(p.weakest_name || '-')} ${Number(p.weakest_rx).toFixed(2)} dBm`}</strong></div>
+    <div class="pon-card-row"><span>${t('Kondisi jalur (PON)')}</span><strong>${p.health_score == null ? t('belum terbaca') : esc(p.health_score) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
+    <div class="pon-card-row"><span>${t('Rata-rata sinyal (RX)')}</span><strong>${p.avg_rx == null ? t('belum terbaca') : Number(p.avg_rx).toFixed(2) + ' dBm'}</strong></div>
+    <div class="pon-card-row"><span>${t('Sinyal terlemah')}</span><strong>${p.weakest_rx == null ? t('belum terbaca') : `${esc(p.weakest_name || '-')} ${Number(p.weakest_rx).toFixed(2)} dBm`}</strong></div>
     <div class="pon-card-row"><span>${t('Jarak terjauh')}</span><strong>${p.farthest_distance_m == null ? '-' : `${esc(p.farthest_name || '-')} ${esc(p.farthest_distance_m)} m`}</strong></div>
   </div>`;
 }
@@ -45,7 +45,7 @@ function oltCard(olt, canPoll, isAdmin) {
         <span>${esc(cacheAge(olt))}</span>
       </div>
       ${olt.last_error ? `<p class="text-danger">${t('Kesalahan cek terakhir')}: ${esc(olt.last_error)}</p>` : ''}
-      ${!olt.community_set ? `<p class="muted">${t('Community SNMP belum diisi. Edit OLT ini (admin), isi community, lalu Tes koneksi. Dari STB ACS mungkin perlu izin sumber ACS di MikroTik UDP 161.')}</p>` : ''}
+      ${!olt.community_set ? `<p class="muted">${t('Kunci baca OLT belum diisi. Klik Edit (admin), isi kuncinya, lalu Tes koneksi.')}</p>` : ''}
       <div class="row-wrap">
         ${canPoll ? `<button type="button" class="btn btn-sm" data-action="olt-poll-one" data-olt-poll-btn data-id="${olt.id}" data-name="${esc(olt.name)}">${t('Cek ulang')}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="olt-test-one" data-olt-poll-btn data-id="${olt.id}" data-name="${esc(olt.name)}">${t('Tes koneksi')}</button>` : ''}
@@ -77,7 +77,7 @@ function oltForm() {
       <div class="field"><label for="oltFormProfile">${t('Jenis OLT (profil)')}</label>
         <select id="oltFormProfile">
           <option value="HSGQ_E04ID_50224">HSGQ_E04ID_50224 (HSGQ-E04ID EPON 4 PON)</option>
-          <option value="generic">generic (${t('MIB HSGQ 50224 yang sama')})</option>
+          <option value="generic">${t('Umum (cara baca HSGQ yang sama)')}</option>
         </select></div>
       <div class="field"><label for="oltFormPolling">${t('Cek berkala otomatis')}</label>
         <select id="oltFormPolling">
@@ -114,8 +114,8 @@ export async function renderOlt(view) {
       <td data-label="SN / MAC" class="mono olt-cell-mac">${esc(o.mac || '-')}</td>
       <td data-label="${t('Jalur (PON)')}" class="olt-cell-nowrap">PON ${o.pon_port || '-'}</td>
       <td data-label="Status" class="olt-cell-nowrap"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak ? ` <span class="tag tag-off">${t('Sinyal lemah (RX)')}</span>` : ''}</td>
-      <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap">${o.rx_power == null ? 'N/A' : Number(o.rx_power).toFixed(2) + ' dBm'}</td>
-      <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? 'N/A' : Number(o.tx_power).toFixed(2) + ' dBm'}</td>
+      <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap">${o.rx_power == null ? t('belum terbaca') : Number(o.rx_power).toFixed(2) + ' dBm'}</td>
+      <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : Number(o.tx_power).toFixed(2) + ' dBm'}</td>
       <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</td>
       <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
       <td data-label="ODP" class="olt-cell-wrap">${o.odp_name ? `${esc(o.odp_name)}${o.odp_distance_m != null ? ` · ${esc(o.odp_distance_m)} m` : ''}` : o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}" title="${t('Isi nama/jarak ODP di detail modem')}">${t('belum diisi')}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
@@ -137,9 +137,9 @@ export async function renderOlt(view) {
     </header>
       <p class="page-help">${t('Cara pakai: klik Cek ulang semua OLT untuk data terbaru. ONU adalah modem pelanggan, PON adalah jalur/port di OLT, RX adalah sinyal yang masuk ke modem. Klik Detail pada baris modem untuk riwayat sinyal dan jaraknya.')}</p>
     <div id="oltRes" class="result-text"></div>
-    ${(() => { const seen = {}; const dup = []; for (const o of olts) { const k = `${o.host}:${o.port}`; if (seen[k]) dup.push(k); seen[k] = o; } const noComm = olts.filter((o) => dup.includes(`${o.host}:${o.port}`) && !o.community_set); return dup.length ? `<p class="text-danger">${t('Peringatan duplikat OLT')}: ${esc([...new Set(dup)].join(', '))} ${t('terdaftar lebih dari sekali')}${noComm.length ? `, ${esc(noComm.map((o) => o.name).join(', '))} ${t('tanpa community')}` : ''}. ${t('Hapus duplikat secara manual bila tidak dipakai.')}</p>` : ''; })()}
+    ${(() => { const seen = {}; const dup = []; for (const o of olts) { const k = `${o.host}:${o.port}`; if (seen[k]) dup.push(k); seen[k] = o; } const noComm = olts.filter((o) => dup.includes(`${o.host}:${o.port}`) && !o.community_set); return dup.length ? `<p class="text-danger">${t('Peringatan duplikat OLT')}: ${esc([...new Set(dup)].join(', '))} ${t('terdaftar lebih dari sekali')}${noComm.length ? `, ${esc(noComm.map((o) => o.name).join(', '))} ${t('tanpa kunci baca')}` : ''}. ${t('Hapus duplikat secara manual bila tidak dipakai.')}</p>` : ''; })()}
     ${items.length ? `<div class="pon-grid pon-grid-all mb-12">${[1,2,3,4].map((port) => { const it = items.filter((o) => o.pon_port === port); const rxs = it.filter((o) => o.rx_power != null); const avg = rxs.length ? rxs.reduce((a,o)=>a+Number(o.rx_power),0)/rxs.length : null; const weak = rxs.slice().sort((a,b)=>a.rx_power-b.rx_power)[0]; const far = it.filter((o)=>o.distance_m!=null).sort((a,b)=>b.distance_m-a.distance_m)[0]; return ponCard({ port, health_score: it.length ? Math.round((it.filter((o)=>o.status==='online').length/it.length)*70 + (1-it.filter((o)=>o.weak).length/it.length)*30) : null, total: it.length, online: it.filter((o)=>o.status==='online').length, offline: it.filter((o)=>o.status!=='online').length, weak: it.filter((o)=>o.weak).length, avg_rx: avg, weakest_name: weak?.name, weakest_rx: weak?.rx_power, farthest_name: far?.name, farthest_distance_m: far?.distance_m }); }).join('')}</div>
-    <p class="olt-diff-note">${t('ACS mencatat')} <strong>${d.acs_total ?? '-'}</strong> ${t('modem, SmartOLT membaca')} <strong>${d.total || 0}</strong> ONU (${d.matched_onu ?? 0} ${t('cocok')}, ${d.unmatched_onu ?? 0} ${t('belum cocok')}). ${t('Selisih wajar: ONU yang belum inform ke ACS, modem yang sudah dihapus dari ACS, atau nama/MAC ONU tidak sama dengan modemnya tidak terhitung sama; sebaliknya ACS juga bisa memuat modem yang tidak lewat OLT ini.')}</p>` : ''}
+    <p class="olt-diff-note">${t('ACS mencatat')} <strong>${d.acs_total ?? '-'}</strong> ${t('modem, SmartOLT membaca')} <strong>${d.total || 0}</strong> ONU (${d.matched_onu ?? 0} ${t('cocok')}, ${d.unmatched_onu ?? 0} ${t('belum cocok')}). ${t('Selisih wajar: ONU yang belum melapor ke ACS, modem yang sudah dihapus dari ACS, atau nama/MAC ONU tidak sama dengan modemnya tidak terhitung sama; sebaliknya ACS juga bisa memuat modem yang tidak lewat OLT ini.')}</p>` : ''}
     ${isAdmin ? oltForm() : ''}
     ${olts.length ? `<div class="olt-cards mb-12">${olts.map((olt) => oltCard(olt, canPoll, isAdmin)).join('')}</div>`
       : `<section class="panel mb-12"><div class="panel-body"><p class="empty-state">${isAdmin

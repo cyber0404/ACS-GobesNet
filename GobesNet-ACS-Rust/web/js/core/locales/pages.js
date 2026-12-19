@@ -197,4 +197,11 @@ export const en = {
   '{from} sampai {to} dBm': '{from} to {to} dBm',
   '{shown} dari {total} item ditampilkan': 'Showing {shown} of {total} items',
   '{size} B': '{size} B',
+  'data OLT belum pernah terbaca': 'OLT data never read yet',
+  'data terakhir': 'last data',
+  'sudah lama, cek lagi': 'old, check again',
+  'belum terbaca': 'not read yet',
+  'Kunci baca OLT belum diisi. Klik Edit (admin), isi kuncinya, lalu Tes koneksi.': 'OLT read key is empty. Click Edit (admin), fill it in, then Test connection.',
+  'Umum (cara baca HSGQ yang sama)': 'Generic (same HSGQ reading)',
+  'tanpa kunci baca': 'without read key',
 };
