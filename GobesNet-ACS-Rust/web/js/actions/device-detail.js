@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.2';
-import { state } from '../core/state.js?v=0.3.2';
-import { refresh } from '../core/actions.js?v=0.3.2';
-import { t } from '../core/i18n.js?v=0.3.2';
-import { getSecret } from '../pages/device/context.js?v=0.3.2';
-import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.2';
+import { $, api, toast } from '../core/api.js?v=0.3.3';
+import { state } from '../core/state.js?v=0.3.3';
+import { refresh } from '../core/actions.js?v=0.3.3';
+import { t } from '../core/i18n.js?v=0.3.3';
+import { getSecret } from '../pages/device/context.js?v=0.3.3';
+import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.3';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {

@@ -1165,7 +1165,7 @@ async fn list_olts(State(st): State<ApiState>) -> impl IntoResponse {
 fn default_olt_port() -> i64 { 161 }
 fn default_olt_profile() -> String { "HSGQ_E04ID_50224".into() }
 fn default_olt_poll_secs() -> i64 { 300 }
-fn default_olt_rx_threshold() -> f64 { -27.0 }
+fn default_olt_rx_threshold() -> f64 { -24.0 }
 
 #[derive(Deserialize)]
 struct OltReq {
@@ -1350,7 +1350,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         };
         let onus = db.list_olt_onus(filter)?;
         let threshold_of = |olt_id: i64| olts.iter().find(|o| o.id == olt_id)
-            .map(|o| o.rx_weak_threshold).unwrap_or(-27.0);
+            .map(|o| o.rx_weak_threshold).unwrap_or(-24.0);
         let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
         let mut items_json = Vec::new();
         for o in &onus {
@@ -1389,7 +1389,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             "last_success_at": last_success,
             "cache_age_secs": cache_age_secs,
             "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
-            "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-27.0),
+            "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-24.0),
             "acs_total": acs_total, "matched_onu": matched_onu,
             "unmatched_onu": onus.len().saturating_sub(matched_onu),
             "total": onus.len(), "online": onus.iter().filter(|o| o.status == "online").count(),
@@ -1421,7 +1421,7 @@ async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(
             _ => return Ok(Err((400, "Idx ONU ada di beberapa OLT, sebutkan ?olt_id=".into()))),
         };
         let olt = db.get_olt(onu.olt_id)?;
-        let threshold = olt.as_ref().map(|o| o.rx_weak_threshold).unwrap_or(-27.0);
+        let threshold = olt.as_ref().map(|o| o.rx_weak_threshold).unwrap_or(-24.0);
         let matched = db.olt_device_match(&onu)?;
         let history = db.olt_history(onu.olt_id, &onu.idx, Some(100))?;
         Ok(Ok(serde_json::json!({ "ok": true, "onu": onu,
@@ -1502,7 +1502,7 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
             if !olts.iter().any(|o| o.id == id) { return Ok(None); }
         }
         let threshold_of = |olt_id: i64| olts.iter().find(|o| o.id == olt_id)
-            .map(|o| o.rx_weak_threshold).unwrap_or(-27.0);
+            .map(|o| o.rx_weak_threshold).unwrap_or(-24.0);
         let mut onus = db.list_olt_onus(filter)?;
         let needle = q.q.unwrap_or_default().trim().to_lowercase();
         onus.retain(|o| {
@@ -3766,10 +3766,19 @@ async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoRes
     let info = session_info(&st, &headers);
     // Nama orang + jabatan dari panel_users (admin utama tidak ada di
     // tabel itu, jadi kosong dan frontend memakai username).
-    let (display_name, title) = info.as_ref()
+    let (display_name, mut title) = info.as_ref()
         .and_then(|i| st.db.panel_user(&i.username).ok().flatten())
         .map(|u| (u.display_name, u.title))
         .unwrap_or_default();
+    // Admin utama tidak ada di panel_users, tetapi jabatannya ada:
+    // "Admin utama" (sama seperti barisnya di daftar Pengguna). Header
+    // wajib menampilkan jabatan bila ada, jadi jangan kosongkan.
+    if title.trim().is_empty() {
+        let main_admin = s.get("admin_user").map(|v| v.trim()).filter(|v| !v.is_empty()).unwrap_or("admin");
+        if info.as_ref().map(|i| i.username.eq_ignore_ascii_case(main_admin)).unwrap_or(false) {
+            title = "Admin utama".to_string();
+        }
+    }
     Json(serde_json::json!({
         "authenticated": info.is_some(),
         "auth_enabled": true,

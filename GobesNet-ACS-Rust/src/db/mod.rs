@@ -636,7 +636,7 @@ fn migrate_multi_olt(conn: &Connection) -> Result<()> {
             profile TEXT NOT NULL DEFAULT 'HSGQ_E04ID_50224',
             polling_enabled INTEGER NOT NULL DEFAULT 0,
             poll_secs INTEGER NOT NULL DEFAULT 300,
-            rx_weak_threshold REAL NOT NULL DEFAULT -27.0,
+            rx_weak_threshold REAL NOT NULL DEFAULT -24.0,
             last_poll_at TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '',
             last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL DEFAULT '');")?;
@@ -651,8 +651,10 @@ fn migrate_multi_olt(conn: &Connection) -> Result<()> {
         let host = if host.trim().is_empty() { "10.243.48.8".to_string() } else { host.trim().to_string() };
         let port = setting("olt_port").trim().parse::<i64>().unwrap_or(161).clamp(1, 65535);
         let poll_secs = setting("olt_poll_secs").trim().parse::<i64>().unwrap_or(300).clamp(60, 86400);
-        let threshold = setting("rx_alarm_threshold").trim().parse::<f64>().ok()
-            .filter(|v| v.is_finite()).unwrap_or(-27.0);
+        // Ambang lemah SmartOLT = ambang lemah Dasbor (rx_good_threshold,
+        // bawaan -24 dBm), bukan ambang kritis (rx_alarm_threshold -27).
+        let threshold = setting("rx_good_threshold").trim().parse::<f64>().ok()
+            .filter(|v| v.is_finite()).unwrap_or(-24.0);
         let now = now_rfc3339();
         tx.execute(
             "INSERT INTO olts(name,host,port,community,profile,polling_enabled,poll_secs,rx_weak_threshold,last_poll_at,last_success_at,last_error,created_at,updated_at)
@@ -665,6 +667,22 @@ fn migrate_multi_olt(conn: &Connection) -> Result<()> {
     if setting("olts_migrated") != "true" {
         if count("olts") == 0 { insert_legacy(&tx)?; }
         tx.execute("INSERT INTO settings(key,value) VALUES('olts_migrated','true')
+                    ON CONFLICT(key) DO UPDATE SET value='true'", [])?;
+    }
+    // 0.3.3: samakan ambang lemah SmartOLT dengan Dasbor sekali saja.
+    // OLT lama mewarisi ambang kritis -27 sehingga ONU -26 dBm tidak
+    // disebut lemah di SmartOLT padahal modemnya lemah di Dasbor.
+    // Hanya nilai warisan lama (sama dengan ambang kritis) yang digeser
+    // ke ambang lemah Dasbor; nilai custom lain tidak disentuh, dan
+    // penanda membuat perubahan manual sesudah ini tidak ditimpa lagi.
+    if setting("rx_weak_unified_033") != "true" {
+        let good = setting("rx_good_threshold").trim().parse::<f64>().ok()
+            .filter(|v| v.is_finite()).unwrap_or(-24.0);
+        let alarm = setting("rx_alarm_threshold").trim().parse::<f64>().ok()
+            .filter(|v| v.is_finite()).unwrap_or(-27.0);
+        tx.execute("UPDATE olts SET rx_weak_threshold=?1 WHERE ABS(rx_weak_threshold-?2)<0.001",
+            params![good, alarm])?;
+        tx.execute("INSERT INTO settings(key,value) VALUES('rx_weak_unified_033','true')
                     ON CONFLICT(key) DO UPDATE SET value='true'", [])?;
     }
     // Cache lama tanpa pemilik (mis. semua OLT terhapus manual di DB)
@@ -2089,18 +2107,42 @@ impl Db {
         let mut changed=0usize;
         for (id,last,uptime) in devices {
             let status=if is_recent_rfc3339(&last,600){"online"}else{"offline"};
-            let current:Option<(i64,String,i64)>=tx.query_row("SELECT id,status,uptime_seconds FROM device_status_history WHERE device_id=?1 AND ended_at='' ORDER BY id DESC LIMIT 1",params![id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).ok();
-            // Lama menyala (uptime) turun jauh saat tetap online = modem
-            // reboot tanpa sempat terdeteksi offline. Periode online
-            // dimulai ulang agar "online sejak" tidak lebih lama dari
-            // lama menyala modemnya.
+            let current:Option<(i64,String,String,i64)>=tx.query_row("SELECT id,status,started_at,uptime_seconds FROM device_status_history WHERE device_id=?1 AND ended_at='' ORDER BY id DESC LIMIT 1",params![id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).ok();
+            // Waktu boot modem diperkirakan dari inform terakhir dikurangi
+            // lama menyala (uptime). Periode "online sejak" tidak boleh
+            // mulai sebelum modem menyala: bila mulai lebih dulu jauh
+            // (toleransi 5 menit untuk jam modem/inform), modem pasti
+            // reboot di tengah periode itu, jadi periode dimulai ulang
+            // tepat di waktu boot, bukan di waktu snapshot menyadarinya.
+            // Dengan begitu online-sejak dan uptime selalu selaras.
+            let boot_at: Option<OffsetDateTime> = if status=="online" && uptime>0 {
+                OffsetDateTime::parse(&last, &Rfc3339).ok()
+                    .map(|dt| dt - time::Duration::seconds(uptime))
+            } else { None };
+            let started_before_boot = match (&current, boot_at) {
+                (Some((_,cur,started,_)), Some(boot)) if cur=="online" => {
+                    OffsetDateTime::parse(started, &Rfc3339)
+                        .map(|s| s < boot - time::Duration::seconds(300))
+                        .unwrap_or(false)
+                }
+                _ => false,
+            };
             let rebooted = status=="online" && uptime>0
-                && matches!(&current, Some((_,cur,prev)) if cur=="online" && *prev>uptime+120);
+                && (started_before_boot
+                    || matches!(&current, Some((_,cur,_,prev)) if cur=="online" && *prev>uptime+120));
+            // Periode online baru sesudah reboot dimulai di waktu boot
+            // (dibatasi tidak melebihi sekarang); transisi lain di sekarang.
+            let period_start = if rebooted {
+                boot_at
+                    .filter(|b| *b <= OffsetDateTime::now_utc())
+                    .and_then(|b| b.format(&Rfc3339).ok())
+                    .unwrap_or_else(|| now.clone())
+            } else { now.clone() };
             match current {
-                Some((_,cur,_)) if cur==status && !rebooted=>{ tx.execute("UPDATE device_status_history SET uptime_seconds=?2 WHERE device_id=?1 AND ended_at=''",params![id,uptime])?; }
-                Some((hid,_,_))=>{ tx.execute("UPDATE device_status_history SET ended_at=?2 WHERE id=?1",params![hid,now])?;
-                    tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,now,uptime])?; changed+=1; }
-                None=>{ tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,now,uptime])?; changed+=1; }
+                Some((_,cur,_,_)) if cur==status && !rebooted=>{ tx.execute("UPDATE device_status_history SET uptime_seconds=?2 WHERE device_id=?1 AND ended_at=''",params![id,uptime])?; }
+                Some((hid,_,_,_))=>{ tx.execute("UPDATE device_status_history SET ended_at=?2 WHERE id=?1",params![hid,period_start])?;
+                    tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,period_start,uptime])?; changed+=1; }
+                None=>{ tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,period_start,uptime])?; changed+=1; }
             }
         }
         tx.execute("DELETE FROM device_status_history WHERE ended_at!='' AND julianday(ended_at)<julianday('now','-90 days')",[])?;
@@ -2901,7 +2943,7 @@ mod tests {
         assert_eq!(first.community, "komunitas-rahasia", "community tidak boleh hilang");
         assert!(first.polling_enabled);
         assert_eq!(first.poll_secs, 240);
-        assert_eq!(first.rx_weak_threshold, -26.5);
+        assert_eq!(first.rx_weak_threshold, -24.0, "ambang lemah SmartOLT sama dengan Dasbor, bukan ambang kritis");
         assert_eq!(first.last_error, "timeout lama");
         assert_eq!(first.profile, "HSGQ_E04ID_50224");
         // Community tidak pernah ikut serialisasi.
@@ -3029,6 +3071,47 @@ mod tests {
         assert_eq!(db.list_deleted_devices().unwrap().len(), 1);
         assert_eq!(db.restore_deleted_device("dev-del").unwrap(), 1);
         assert!(!db.is_deleted_device("dev-del"));
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn online_sejak_selaras_uptime_dan_ambang_olt_sama_dasbor_033() {
+        let path = std::env::temp_dir().join(format!("rust-acs-033-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        // OLT bawaan hasil migrasi memakai ambang lemah Dasbor -24.
+        assert_eq!(db.list_olts().unwrap()[0].rx_weak_threshold, -24.0);
+        let mut dev = sample_device("dev-033");
+        dev.last_inform = now_rfc3339();
+        dev.uptime_seconds = 3600;
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        assert_eq!(db.record_status_snapshot().unwrap(), 1);
+        let hist = db.status_history("dev-033", Some(10)).unwrap();
+        assert_eq!(hist.len(), 1);
+        // Periode pertama = kapan ACS pertama mencatat (jujur), walau
+        // modem sudah menyala 1 jam; label modem-menyala-sejak di UI
+        // yang menyelaraskan dengan uptime.
+        let started = OffsetDateTime::parse(&hist[0].started_at, &Rfc3339).unwrap();
+        let age = (OffsetDateTime::now_utc() - started).whole_seconds();
+        assert!((0..=120).contains(&age), "periode pertama harus mulai sekarang, dapat {age} detik");
+        // Modem reboot: uptime turun ke 60 detik, periode dimulai ulang
+        // di boot baru dan periode lama ditutup di titik yang sama.
+        dev.last_inform = now_rfc3339();
+        dev.uptime_seconds = 60;
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        assert_eq!(db.record_status_snapshot().unwrap(), 1);
+        let hist = db.status_history("dev-033", Some(10)).unwrap();
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].status, "online");
+        assert_eq!(hist[0].uptime_seconds, 60);
+        assert_eq!(hist[1].ended_at, hist[0].started_at);
+        let started = OffsetDateTime::parse(&hist[0].started_at, &Rfc3339).unwrap();
+        let age = (OffsetDateTime::now_utc() - started).whole_seconds();
+        assert!((0..=180).contains(&age), "sesudah reboot online sejak harus ~60 detik lalu, dapat {age}");
+        // Snapshot berikutnya tanpa reboot tidak membuat periode baru.
+        assert_eq!(db.record_status_snapshot().unwrap(), 0);
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));

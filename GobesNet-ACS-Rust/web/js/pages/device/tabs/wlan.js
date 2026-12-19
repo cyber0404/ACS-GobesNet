@@ -1,14 +1,14 @@
-import { esc } from '../../../core/utils.js?v=0.3.2';
-import { icon } from '../../../core/icons.js?v=0.3.2';
-import { t } from '../../../core/i18n.js?v=0.3.2';
+import { esc } from '../../../core/utils.js?v=0.3.3';
+import { icon } from '../../../core/icons.js?v=0.3.3';
+import { t } from '../../../core/i18n.js?v=0.3.3';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.2';
-import { registerSecret } from '../context.js?v=0.3.2';
+} from '../derive.js?v=0.3.3';
+import { registerSecret } from '../context.js?v=0.3.3';
 
 const PASS_LEAVES = [
   'PreSharedKey.1.KeyPassphrase',
@@ -69,7 +69,7 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.BeaconType', wlan.leaves.BeaconType)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Channel', wlan.leaves.Channel)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.TransmitPower', wlan.leaves.TransmitPower)}</td>
-        <td class="mono" title="${t('Total asosiasi dilaporkan modem')}: ${esc(wlan.leaves.TotalAssociations || wlan.leaves.AssociatedDeviceNumberOfEntries || '-')}">${esc((wifi.clientsByWlan?.[wlan.idx] || []).length)}</td>
+        <td class="mono" title="${t('Total asosiasi dilaporkan modem')}: ${esc(wlan.leaves.TotalAssociations || wlan.leaves.AssociatedDeviceNumberOfEntries || '-')}">${esc(wifi.clientCountByWlan?.[wlan.idx] ?? (wifi.clientsByWlan?.[wlan.idx] || []).length)}</td>
         <td class="mono">${esc(wlan.leaves.BSSID || '-')}</td>
       </tr>`;
   }).join('');
@@ -144,7 +144,7 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
       <div>
         <strong>${t('SSID / WLAN ({count} slot)', { count: wlans.length })}</strong>
         <div class="muted fs-115 wlan-summary">
-          <span>${t('{total} SSID ({ssidCount} aktif) · {clientCount} klien', { total: wlans.length, ssidCount: wifi.activeWlans.length, clientCount: associated.length })}</span>
+          <span>${t('{total} SSID ({ssidCount} aktif) · {clientCount} klien', { total: wlans.length, ssidCount: wifi.activeWlans.length, clientCount: wifi.activeClientCount })}</span>
           ${bandSummary}
         </div>
       </div>
@@ -241,7 +241,7 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
 
     <h4 class="mb-10">${t('Klien terhubung per SSID')}</h4>
     <div class="gap-bottom">${ssidClientListHtml(wifi, esc)}</div>
-    <h4 class="mb-10">${t('Perangkat WiFi terhubung ({count})', { count: associated.length })}</h4>
+    <h4 class="mb-10">${t('Perangkat WiFi terhubung ({count})', { count: wifi.activeClientCount })}</h4>
     ${hasHostFallback
       ? `<div class="muted fs-115 gap-bottom">${t('RSSI, SNR, mode, dan rate tidak tersedia dari perangkat ini karena ONT hanya mengirim daftar host WiFi (bukan subtree AssociatedDevice).')}</div>`
       : ''}

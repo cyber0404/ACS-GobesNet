@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.2';
-import { icon } from '../../../core/icons.js?v=0.3.2';
-import { t } from '../../../core/i18n.js?v=0.3.2';
+import { esc } from '../../../core/utils.js?v=0.3.3';
+import { icon } from '../../../core/icons.js?v=0.3.3';
+import { t } from '../../../core/i18n.js?v=0.3.3';
 
 export function renderDiagTab({ device, pmap, editCell }) {
   const pingPath = device.data_model === 'TR-181'

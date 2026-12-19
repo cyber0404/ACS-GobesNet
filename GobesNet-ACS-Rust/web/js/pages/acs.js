@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.2';
-import { icon } from '../core/icons.js?v=0.3.2';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.2';
-import { renderPagination } from '../core/pagination.js?v=0.3.2';
-import { state } from '../core/state.js?v=0.3.2';
-import { esc } from '../core/utils.js?v=0.3.2';
+import { api } from '../core/api.js?v=0.3.3';
+import { icon } from '../core/icons.js?v=0.3.3';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.3';
+import { renderPagination } from '../core/pagination.js?v=0.3.3';
+import { state } from '../core/state.js?v=0.3.3';
+import { esc } from '../core/utils.js?v=0.3.3';
 
 function renderScriptManager(items, tab) {
   const isVp = tab === 'vparams';
@@ -171,6 +171,9 @@ function redactSensitiveJson(value, keyHint = '') {
         : redactSensitiveJson(item, key),
     ]));
   }
+  // Boolean di detail teknis tampil sebagai Aktif/Nonaktif, bukan
+  // true/false mentah.
+  if (typeof value === 'boolean') return value ? t('Aktif') : t('Nonaktif');
   return value;
 }
 
@@ -267,7 +270,7 @@ function renderPresetsManager(presets) {
           </div>
 
           <details class="advanced-box">
-            <summary>${t('Mode lanjut (JSON raw events &amp; configurations)')}</summary>
+            <summary>${t('Mode lanjut')}</summary>
             <div class="form-grid mt-8">
               <div class="field">
                 <label for="pr_ch">${t('Kanal')}</label>
@@ -277,14 +280,10 @@ function renderPresetsManager(presets) {
                 <label for="pr_pre">${t('Prasyarat')}</label>
                 <input id="pr_pre" class="mono">
               </div>
-              <div class="field">
-                <label for="pr_ev">${t('Events JSON')}</label>
-                <input id="pr_ev" class="mono" value='{"2 PERIODIC":true}'>
-              </div>
-              <div class="field">
-                <label for="pr_cfg">${t('Configurations JSON')}</label>
-                <input id="pr_cfg" class="mono" value='[{"type":"value","name":"InternetGatewayDevice.ManagementServer.PeriodicInformInterval","value":"60"}]'>
-              </div>
+              <!-- JSON mentah tidak ditampilkan ke UI (true/false dll);
+                   nilai tetap disinkronkan dari form visual di atas. -->
+              <input id="pr_ev" type="hidden" value='{"2 PERIODIC":true}'>
+              <input id="pr_cfg" type="hidden" value='[{"type":"value","name":"InternetGatewayDevice.ManagementServer.PeriodicInformInterval","value":"60"}]'>
             </div>
           </details>
 

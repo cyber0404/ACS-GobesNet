@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.3.2';
-import { icon } from '../../core/icons.js?v=0.3.2';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.2';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.2';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.2';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.2';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.2';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.2';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.2';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.2';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.2';
-import { esc } from '../../core/utils.js?v=0.3.2';
+import { api } from '../../core/api.js?v=0.3.3';
+import { icon } from '../../core/icons.js?v=0.3.3';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.3';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.3';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.3';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.3';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.3';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.3';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.3';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.3';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.3';
+import { esc } from '../../core/utils.js?v=0.3.3';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -134,7 +134,7 @@ export async function renderSettings(view) {
             const extraUsers = (users.items || []).filter((u) => String(u.username || '').toLowerCase() !== String(mainAdmin).toLowerCase());
             const mainRow = `<tr>
               <td class="mono"><strong>${esc(mainAdmin)}</strong></td>
-              <td>-</td><td>-</td>
+              <td>-</td><td>${t('Admin utama')}</td>
               <td><span class="tag tag-on">${t('Aktif')}</span></td>
               <td>${t('Admin')}</td><td class="mono">-</td>
               <td><span class="tag tag-warn">${t('Admin utama — tidak bisa dihapus')}</span></td></tr>`;
@@ -145,7 +145,7 @@ export async function renderSettings(view) {
               <td><span class="tag ${u.enabled ? 'tag-on' : 'tag-off'}">${u.enabled ? t('Aktif') : t('Nonaktif')}</span></td>
               <td>${esc(roleLabel(u.role))}</td>
               <td class="mono">${esc(formatDateTime(u.updated_at))}</td>
-              <td><div class="row-wrap"><button type="button" class="btn btn-ghost btn-sm" data-action="edit-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}" data-role="${esc(u.role)}" data-enabled="${u.enabled}">${t('Edit')}</button>
+              <td><div class="row-wrap"><button type="button" class="btn btn-ghost btn-sm" data-action="edit-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}" data-role="${esc(u.role)}" data-enabled="${u.enabled ? '1' : '0'}">${t('Edit')}</button>
               <button type="button" class="btn btn-ghost btn-sm" data-action="delete-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}">${t('Hapus')}</button></div></td></tr>`).join('');
             return `
             <section class="panel settings-span-12"><div class="panel-head"><div>

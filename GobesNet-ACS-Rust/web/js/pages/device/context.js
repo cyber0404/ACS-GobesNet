@@ -1,14 +1,14 @@
-import { icon } from '../../core/icons.js?v=0.3.2';
-import { esc } from '../../core/utils.js?v=0.3.2';
-import { t } from '../../core/i18n.js?v=0.3.2';
-import { state } from '../../core/state.js?v=0.3.2';
+import { icon } from '../../core/icons.js?v=0.3.3';
+import { esc } from '../../core/utils.js?v=0.3.3';
+import { t } from '../../core/i18n.js?v=0.3.3';
+import { state } from '../../core/state.js?v=0.3.3';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.3.2';
+} from './derive.js?v=0.3.3';
 
 // Nilai sensitif (password WLAN/PPPoE/akun, preshared key, secret) tidak
 // pernah masuk DOM sebagai plaintext: tampilan ••••••, data-value kosong,
@@ -75,10 +75,14 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
       ${secretRevealHtml(path, raw)}
     </span>`;
     }
-    const isEnable = /(^|\.)Enable$/.test(path) || path.endsWith('Enable');
+    const isEnable = /(^|\.)Enable(d)?$/.test(path) || path.endsWith('Enable') || path.endsWith('Enabled');
+    const lower = raw.trim().toLowerCase();
+    // true/false mentah tidak pernah tampil di UI, di leaf mana pun.
     const display = raw === '' ? '-'
-      : isEnable && ['1', 'true', 'yes'].includes(raw.trim().toLowerCase()) ? t('Aktif')
-      : isEnable && ['0', 'false', 'no'].includes(raw.trim().toLowerCase()) ? t('Nonaktif')
+      : lower === 'true' ? t('Aktif')
+      : lower === 'false' ? t('Nonaktif')
+      : isEnable && ['1', 'yes'].includes(lower) ? t('Aktif')
+      : isEnable && ['0', 'no'].includes(lower) ? t('Nonaktif')
       : raw;
     return `
     <span class="edit-cell">

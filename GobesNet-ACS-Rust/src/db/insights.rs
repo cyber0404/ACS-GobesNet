@@ -1,4 +1,4 @@
-//! GET /api/insights — data Pusat Kendali + Mode TV NOC (0.3.2).
+//! GET /api/insights — data Pusat Kendali + Mode TV NOC (0.3.3).
 //!
 //! Semua angka berasal dari database nyata: devices, device_odp,
 //! olt_onus/olts, onu_device_map, rx_history, device_status_history,
@@ -443,7 +443,7 @@ impl Db {
         let onus: Vec<OnuRow> = {
             let mut stmt = conn.prepare(
                 "SELECT o.olt_id, COALESCE(t.name,''), o.idx, o.name, o.mac, o.pon_port, \
-                        o.status, o.rx_power, COALESCE(t.rx_weak_threshold, -27.0) \
+                        o.status, o.rx_power, COALESCE(t.rx_weak_threshold, -24.0) \
                  FROM olt_onus o LEFT JOIN olts t ON t.id = o.olt_id \
                  ORDER BY t.name, o.pon_port, o.idx",
             )?;

@@ -1,9 +1,9 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.2';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.2';
-import { state } from '../core/state.js?v=0.3.2';
-import { esc } from '../core/utils.js?v=0.3.2';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.3';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.3';
+import { state } from '../core/state.js?v=0.3.3';
+import { esc } from '../core/utils.js?v=0.3.3';
 
-// Pusat Kendali + Mode TV NOC (frontend 0.3.2).
+// Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
 // parser ini sengaja toleran: banyak alias nama field diterima, field
 // kosong/tidak ada tampil sebagai "belum ada data", bukan error dan
@@ -22,6 +22,11 @@ function pick(obj, keys) {
 // Teks tampilan hanya dari string/angka. Objek/array dari server tidak
 // boleh bocor ke UI sebagai "[object Object]".
 function text(value) {
+  // Boolean mentah tidak pernah tampil ke UI sebagai true/false.
+  if (typeof value === 'boolean') return value ? t('Aktif') : t('Nonaktif');
+  if (typeof value === 'string' && /^(true|false)$/i.test(value.trim())) {
+    return value.trim().toLowerCase() === 'true' ? t('Aktif') : t('Nonaktif');
+  }
   return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 }
 
@@ -992,12 +997,15 @@ let auditSearch = '';
 function auditHtml(d) {
   if (!d.audit.length) return emptyNote(t('Catatan audit belum ada. Perubahan penting di panel akan tercatat di sini.'));
   const q = auditSearch.trim().toLowerCase();
+  const auditHaystack = (row) => (isObj(row)
+    ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
+      .filter(Boolean).join(' ').toLowerCase()
+    : text(row).toLowerCase());
   const rows = d.audit.map((row, idx) => {
-    const html = eventRowHtml(row);
-    const haystack = isObj(row)
-      ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
-        .filter(Boolean).join(' ').toLowerCase()
-      : text(row).toLowerCase();
+    const haystack = auditHaystack(row);
+    // Haystack yang sama disimpan di baris agar pencarian live dan
+    // render ulang (auto-poll) memberi hasil yang persis sama.
+    const html = eventRowHtml(row).replace('<li', `<li data-audit-search-text="${esc(haystack)}"`);
     const visible = q ? haystack.includes(q) : idx < 15;
     return visible ? html : html.replace('<li', '<li hidden');
   }).join('');
@@ -1009,13 +1017,26 @@ function auditHtml(d) {
       : text(row).toLowerCase();
     return haystack.includes(q);
   });
+  const visibleCount = d.audit.filter((row, idx) => {
+    if (!q) return idx < 15;
+    const haystack = isObj(row)
+      ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
+        .filter(Boolean).join(' ').toLowerCase()
+      : text(row).toLowerCase();
+    return haystack.includes(q);
+  }).length;
+  const footer = q
+    ? t('Menampilkan {shown} hasil cocok dari {total} catatan audit.', { shown: visibleCount, total: d.audit.length })
+    : (d.audit.length > 15
+      ? t('Menampilkan {shown} pertama dari {total}.', { shown: 15, total: d.audit.length })
+      : t('Menampilkan semua {total} catatan audit.', { total: d.audit.length }));
   return `<div class="pusat-filter">
       <input type="search" class="input-search" data-audit-search value="${esc(auditSearch)}"
         placeholder="${esc(t('Cari audit: nama, aksi, modem…'))}" aria-label="${esc(t('Cari audit'))}">
     </div>
     <ol class="pusat-list" data-audit-list>${rows}</ol>
     <p class="pusat-empty" data-audit-empty ${anyVisible ? 'hidden' : ''}>${esc(t('Tidak ada catatan audit yang cocok dengan pencarian.'))}</p>
-    ${q ? '' : truncatedNote(Math.min(15, d.audit.length), d.audit.length)}`;
+    <p class="pusat-note" data-audit-note data-audit-total="${d.audit.length}">${esc(footer)}</p>`;
 }
 
 // ---------- Halaman Pusat Kendali ----------
@@ -1129,12 +1150,23 @@ export async function renderPusat(view) {
       const q = auditSearch.trim().toLowerCase();
       let visible = 0;
       view.querySelectorAll('[data-audit-list] > li').forEach((row, idx) => {
-        const show = q ? row.textContent.toLowerCase().includes(q) : idx < 15;
+        const show = q ? (row.dataset.auditSearchText || row.textContent.toLowerCase()).includes(q) : idx < 15;
         row.hidden = !show;
         if (show) visible += 1;
       });
       const empty = view.querySelector('[data-audit-empty]');
       if (empty) empty.hidden = visible > 0;
+      // Footer mengikuti pencarian: hasil cocok saat mencari, 15 pertama
+      // saat kosong. Jangan biarkan tulisan lama yang salah tertinggal.
+      const note = view.querySelector('[data-audit-note]');
+      if (note) {
+        const total = Number(note.dataset.auditTotal || 0);
+        note.textContent = q
+          ? t('Menampilkan {shown} hasil cocok dari {total} catatan audit.', { shown: visible, total })
+          : (total > 15
+            ? t('Menampilkan {shown} pertama dari {total}.', { shown: 15, total })
+            : t('Menampilkan semua {total} catatan audit.', { total }));
+      }
     });
   }
 }
@@ -1195,7 +1227,8 @@ export async function renderTv(view) {
     </section>
     <div class="tv-grid">
       <section class="panel tv-panel">
-        <div class="panel-head"><div><h2>${esc(t('Prioritas'))}</h2></div></div>
+        <div class="panel-head"><div><h2>${esc(t('Prioritas'))}</h2>${d.priorities.length > 6
+          ? `<p class="tv-truncated">${esc(t('Menampilkan 6 pertama dari {total} — {rest} lagi di Pusat Kendali.', { total: d.priorities.length, rest: d.priorities.length - 6 }))}</p>` : ''}</div></div>
         <div class="panel-body">${prioritiesHtml(d, 6, { actions: false })}</div>
       </section>
       <section class="panel tv-panel">
@@ -1222,7 +1255,7 @@ export async function renderTv(view) {
         <div class="panel-head"><div><h2>${esc(t('Riwayat modem terakhir'))}</h2>
         <p>${esc(t('Offline, reboot, dan ganti WiFi.'))}</p></div></div>
         <div class="panel-body">${d.history.length
-          ? `<ol class="pusat-list">${d.history.slice(0, 6).map((row) => eventRowHtml(row, { showKind: true, actions: false })).join('')}</ol>`
+          ? `<ol class="pusat-list">${d.history.slice(0, 6).map((row) => eventRowHtml(row, { showKind: true, actions: false })).join('')}</ol>${d.history.length > 6 ? `<p class="pusat-note tv-truncated">${esc(t('Menampilkan 6 pertama dari {total}.', { total: d.history.length }))}</p>` : ''}`
           : emptyNote(t('Belum ada riwayat modem.'))}</div>
       </section>
     </div>

@@ -487,12 +487,12 @@ body.auth-locked .app-shell {
   .bottom-nav-item{font-size:10.5px;padding:8px 1px;overflow-wrap:anywhere}
 }
 
-/* 0.3.2: identitas pengguna aktif di header */
+/* 0.3.3: identitas pengguna aktif di header */
 .current-user{
-  display:inline-flex;align-items:center;gap:6px;max-width:260px;
+  display:inline-flex;align-items:center;gap:6px;max-width:340px;
   padding:5px 10px;border:1px solid var(--border);border-radius:999px;
   background:var(--surface);color:var(--text);font-size:12px;font-weight:600;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  white-space:normal;overflow-wrap:anywhere;line-height:1.35;
 }
 .current-user[hidden]{display:none}
 @media (max-width:640px){.current-user{max-width:130px;font-size:11px;padding:4px 8px}}

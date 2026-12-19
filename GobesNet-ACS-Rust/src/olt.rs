@@ -620,7 +620,7 @@ mod tests {
         let mk = |name: &str, host: &str| db.create_olt(&OltInput {
             name: name.into(), host: host.into(), port: 161,
             community: Some("rahasia".into()), profile: "HSGQ_E04ID_50224".into(),
-            polling_enabled: true, poll_secs: 300, rx_weak_threshold: -27.0,
+            polling_enabled: true, poll_secs: 300, rx_weak_threshold: -24.0,
         }).unwrap();
         let olt_x = mk("OLT X", "10.0.0.1");
         let olt_y = mk("OLT Y", "10.0.0.2");
@@ -653,7 +653,7 @@ mod tests {
         // Community kosong -> error jujur menyebut nama OLT, tanpa nilai rahasia.
         let olt_z = db.create_olt(&OltInput { name: "OLT Z".into(), host: "10.0.0.3".into(),
             port: 161, community: None, profile: "generic".into(), polling_enabled: false,
-            poll_secs: 300, rx_weak_threshold: -27.0 }).unwrap();
+            poll_secs: 300, rx_weak_threshold: -24.0 }).unwrap();
         let err = poll_one_with(&db, &olt_z, &walk).unwrap_err();
         assert!(err.contains("OLT Z") && err.contains("Community"));
         drop(db);
@@ -671,7 +671,7 @@ mod tests {
         let olt = db.create_olt(&OltInput {
             name: "OLT P".into(), host: "10.0.0.9".into(), port: 161,
             community: Some("x".into()), profile: "HSGQ_E04ID_50224".into(),
-            polling_enabled: true, poll_secs: 300, rx_weak_threshold: -27.0,
+            polling_enabled: true, poll_secs: 300, rx_weak_threshold: -24.0,
         }).unwrap();
         // Status 4 ONU (PON1-4), MAC hanya 1 (walk terpotong).
         let walk = |_h: &str, _p: u16, _c: &str, base: &str| -> Result<HashMap<String, String>, String> {

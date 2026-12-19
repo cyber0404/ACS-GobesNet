@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.2';
-import { checkAuth } from '../core/auth.js?v=0.3.2';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.2';
-import { refresh } from '../core/actions.js?v=0.3.2';
-import { t } from '../core/i18n.js?v=0.3.2';
-import { esc } from '../core/utils.js?v=0.3.2';
+import { $, api, toast } from '../core/api.js?v=0.3.3';
+import { checkAuth } from '../core/auth.js?v=0.3.3';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.3';
+import { refresh } from '../core/actions.js?v=0.3.3';
+import { t } from '../core/i18n.js?v=0.3.3';
+import { esc } from '../core/utils.js?v=0.3.3';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.2';
+} from '../core/vendor-ui.js?v=0.3.3';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -289,7 +289,7 @@ export const settingsActions = {
     set('#u_display_name', el.dataset.displayName || '');
     set('#u_title', el.dataset.title || '');
     set('#u_role', el.dataset.role || 'viewer');
-    set('#u_enabled', el.dataset.enabled || 'true');
+    set('#u_enabled', el.dataset.enabled === '0' ? 'false' : 'true');
     set('#u_password', '');
     toast(t('Mengedit {username}. Password dikosongkan = password lama dipertahankan.', { username: el.dataset.username || '' }));
     $('#u_display_name')?.focus();

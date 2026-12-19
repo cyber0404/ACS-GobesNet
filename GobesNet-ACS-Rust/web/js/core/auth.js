@@ -1,5 +1,5 @@
-import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.3.2';
-import { state } from './state.js?v=0.3.2';
+import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.3.3';
+import { state } from './state.js?v=0.3.3';
 
 export async function checkAuth() {
   const result = await api('/api/auth/me');
@@ -12,9 +12,14 @@ export async function checkAuth() {
   state.role = result.role || (result.auth_enabled ? '' : 'admin');
   const userChip = $('#currentUser');
   if (userChip) {
-    const roleLabel = { admin: 'Admin', teknisi: 'Teknisi', viewer: 'Viewer' }[state.role] || state.role;
+    const roleLabel = { admin: 'Admin', teknisi: 'Teknisi', viewer: 'Hanya lihat' }[state.role] || state.role;
     const name = state.userName || state.user;
-    const detail = [state.userName && state.user ? state.user : '', state.userTitle, roleLabel]
+    // Jabatan selalu tampil bila ada; hak akses tidak diulang bila sama
+    // dengan jabatan (mis. "Admin utama" + "Admin").
+    const title = (state.userTitle || '').trim();
+    const showRole = roleLabel && roleLabel.toLowerCase() !== title.toLowerCase()
+      && !(title.toLowerCase() === 'admin utama' && roleLabel === 'Admin');
+    const detail = [state.userName && state.user && state.userName !== state.user ? state.user : '', title, showRole ? roleLabel : '']
       .filter(Boolean).join(' · ');
     userChip.textContent = name ? (detail ? `${name} (${detail})` : name) : '';
     userChip.title = userChip.textContent;

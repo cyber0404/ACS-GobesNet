@@ -1,7 +1,7 @@
-import { esc } from '../../../core/utils.js?v=0.3.2';
-import { t } from '../../../core/i18n.js?v=0.3.2';
-import { state } from '../../../core/state.js?v=0.3.2';
-import { isSensitivePath } from '../context.js?v=0.3.2';
+import { esc } from '../../../core/utils.js?v=0.3.3';
+import { t } from '../../../core/i18n.js?v=0.3.3';
+import { state } from '../../../core/state.js?v=0.3.3';
+import { isSensitivePath } from '../context.js?v=0.3.3';
 
 export const PARAM_PAGE_SIZE = 100;
 
@@ -27,10 +27,14 @@ function filteredParams() {
 function paramRow(param) {
   const { editButton, secretRevealHtml } = lastRender;
   const sensitive = isSensitivePath(param.path);
-  const boolValue = /boolean/i.test(param.param_type || '')
-    ? (['true', '1'].includes(String(param.value).toLowerCase()) ? t('Aktif')
-      : ['false', '0'].includes(String(param.value).toLowerCase()) ? t('Nonaktif') : null)
-    : null;
+  // Nilai true/false mentah tidak pernah tampil, apa pun tipe yang
+  // dilaporkan modem (tipe boolean kadang tidak dikirim).
+  const rawBool = String(param.value ?? '').trim().toLowerCase();
+  const boolValue = ['true', 'false'].includes(rawBool)
+    ? (rawBool === 'true' ? t('Aktif') : t('Nonaktif'))
+    : /boolean/i.test(param.param_type || '')
+      ? (rawBool === '1' ? t('Aktif') : rawBool === '0' ? t('Nonaktif') : null)
+      : null;
   const valueHtml = sensitive
     ? secretRevealHtml(param.path, param.value)
     : `<span class="mono">${esc(param.value === '' || param.value == null ? '-' : boolValue ?? param.value)}</span>`;

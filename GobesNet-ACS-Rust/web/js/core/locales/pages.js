@@ -1,4 +1,14 @@
 export const en = {
+  'Modem menyala sejak': 'Modem on since',
+  '{total} klien terhubung: {mapped} terpetakan ke SSID, {unmapped} belum terpetakan (modem tidak melaporkan slot WLAN-nya).': '{total} connected clients: {mapped} mapped to an SSID, {unmapped} unmapped (modem does not report its WLAN slot).',
+
+  'Menampilkan {shown} hasil cocok dari {total} catatan audit.': 'Showing {shown} matching results of {total} audit records.',
+  'Menampilkan semua {total} catatan audit.': 'Showing all {total} audit records.',
+  'Menampilkan 6 pertama dari {total} — {rest} lagi di Pusat Kendali.': 'Showing the first 6 of {total} — {rest} more in Control Center.',
+  'Modem melaporkan {count} klien di SSID ini, detail kliennya belum terbaca ACS.': 'The modem reports {count} clients on this SSID; client details are not read by ACS yet.',
+  'Sama dengan Dasbor: sinyal lemah bila RX ≤ -24 dBm, kritis bila ≤ -27 dBm.': 'Same as Dashboard: weak signal when RX ≤ -24 dBm, critical when ≤ -27 dBm.',
+  'Mode lanjut': 'Advanced mode',
+
   // Page modules: dashboard, devices, faults, import, profiles, acs
   '0 BOOTSTRAP (saat modem baru konek)': '0 BOOTSTRAP (when modem first connects)',
   '1 BOOT (saat modem reboot)': '1 BOOT (when modem reboots)',

@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.3.2';
+import { t } from '../../core/i18n.js?v=0.3.3';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -297,7 +297,11 @@ function isActiveHost(host) {
 
 function isWifiHost(host) {
   const value = String(host?.InterfaceType ?? '').toLowerCase();
-  return value.includes('802.11') || value.includes('wifi') || value.includes('wlan');
+  if (value.includes('802.11') || value.includes('wifi') || value.includes('wlan')) return true;
+  // Sebagian vendor tidak mengisi InterfaceType, tetapi Layer2Interface
+  // menunjuk slot WLAN: itu bukti host WiFi (sama seperti backend).
+  const layer2 = String(host?.Layer2Interface || host?.['X_HW_Layer2Interface'] || '');
+  return /WLANConfiguration\.\d+/.test(layer2);
 }
 
 export function formatClientRate(raw) {
@@ -652,7 +656,11 @@ export function getWifiSummary(params, profile = null, device = null) {
     })
     .sort((a, b) => a.wlan - b.wlan || a.idx - b.idx);
 
-  const activeWlans = wlans.filter((wlan) => wlan.enabled && wlan.ssid);
+  // SSID aktif dihitung dari daftar gabungan (parameter + backend),
+  // sama dengan daftar yang ditampilkan: klien bisa terpetakan ke slot
+  // backend yang leaf parameternya belum terbaca, dan SSID itu tidak
+  // boleh terhitung 0 aktif padahal ada kliennya.
+  const activeWlans = allWlans.filter((wlan) => wlan.enabled && wlan.ssid);
 
   // Sebagian ONT (mis. ZTE F663NV3a) tidak membuka subtree
   // WLANConfiguration.N.AssociatedDevice.* dan hanya melaporkan TotalAssociations.
@@ -670,9 +678,10 @@ export function getWifiSummary(params, profile = null, device = null) {
   // Hosts.* hanya fallback bila subtree AssociatedDevice benar-benar tidak tersedia.
   // Jika AssociatedDevice sudah ada, daftar itu yang jadi sumber client WiFi aktif;
   // Hosts bisa berisi lease lama/nonaktif yang membuat jumlah client menggelembung.
-  const wifiHosts = hasAssociatedDevices
-    ? []
-    : Object.values(hostMap)
+  // Host WiFi aktif selalu digabung (MAC yang sudah ada dilewati di
+  // bawah): AssociatedDevice sebagian vendor hanya memuat sebagian
+  // klien, sehingga total klien 1 tetapi semua SSID terhitung 0.
+  const wifiHosts = Object.values(hostMap)
       .filter((host) => isWifiHost(host) && isActiveHost(host))
       .sort((a, b) => a.idx - b.idx);
 
@@ -716,8 +725,22 @@ export function getWifiSummary(params, profile = null, device = null) {
     });
   });
 
-  const clientsByBand = { '2.4GHz': 0, '5GHz': 0, unknown: 0 };
+  // Satu MAC = satu klien: entri dobel (AssociatedDevice + Host, atau
+  // dua slot saat roaming) tidak boleh membuat total beda dari jumlah
+  // per SSID.
+  const dedupedConnected = [];
+  const seenConnectedMac = new Set();
   associated.filter((client) => client.isConnected).forEach((client) => {
+    const key = String(client.mac || '').toUpperCase();
+    if (key && key !== '-') {
+      if (seenConnectedMac.has(key)) return;
+      seenConnectedMac.add(key);
+    }
+    dedupedConnected.push(client);
+  });
+
+  const clientsByBand = { '2.4GHz': 0, '5GHz': 0, unknown: 0 };
+  dedupedConnected.forEach((client) => {
     if (!client.radio) {
       clientsByBand.unknown += 1;
       return;
@@ -731,7 +754,7 @@ export function getWifiSummary(params, profile = null, device = null) {
   // Client tanpa pemetaan slot yang jujur masuk kelompok terpisah.
   const clientsByWlan = {};
   const unmappedClients = [];
-  associated.filter((client) => client.isConnected).forEach((client) => {
+  dedupedConnected.forEach((client) => {
     if (client.wlan != null && wlanByIdx[client.wlan]) {
       (clientsByWlan[client.wlan] = clientsByWlan[client.wlan] || []).push(client);
     } else {
@@ -739,14 +762,32 @@ export function getWifiSummary(params, profile = null, device = null) {
     }
   });
 
+  // Modem kadang hanya melaporkan jumlah klien per SSID
+  // (TotalAssociations) tanpa detail kliennya. Jumlah per SSID memakai
+  // angka terbesar antara detail terbaca dan laporan modem, dan total
+  // klien mengikuti jumlah itu, supaya "1 klien" tidak pernah tampil
+  // bersama semua SSID 0. Detail yang belum terbaca ditandai jujur.
+  const clientCountByWlan = {};
+  let reportedTotal = 0;
+  allWlans.forEach((wlan) => {
+    const reported = Number.parseInt(
+      wlan.leaves?.TotalAssociations ?? wlan.leaves?.AssociatedDeviceNumberOfEntries ?? '', 10);
+    const detail = (clientsByWlan[wlan.idx] || []).length;
+    const count = Number.isFinite(reported) && reported > detail ? reported : detail;
+    clientCountByWlan[wlan.idx] = count;
+    reportedTotal += count;
+  });
+  const activeClientCount = Math.max(dedupedConnected.length, reportedTotal);
+
   return {
     wlans: allWlans,
     associated,
     activeWlans,
     clientsByBand,
     clientsByWlan,
+    clientCountByWlan,
     unmappedClients,
-    activeClientCount: associated.filter((client) => client.isConnected).length,
+    activeClientCount,
   };
 }
 
@@ -797,10 +838,14 @@ export function ssidClientListHtml(wifi, escFn) {
       return true;
     });
     const status = wlan.synthetic ? t('Belum terbaca') : wlan.enabled ? t('Aktif') : t('Nonaktif');
-    const meta = [shortBand(wlan.band), status, t('{count} klien', { count: clients.length })].filter(Boolean).join(' · ');
+    const count = wifi.clientCountByWlan?.[wlan.idx] ?? clients.length;
+    const meta = [shortBand(wlan.band), status, t('{count} klien', { count })].filter(Boolean).join(' · ');
+    const body = clients.length ? clients.map(clientLine).join('')
+      : count > 0 ? `<div class="muted fs-115">${t('Modem melaporkan {count} klien di SSID ini, detail kliennya belum terbaca ACS.', { count })}</div>`
+      : `<div class="muted fs-115">${t('Tidak ada klien terhubung')}</div>`;
     return `<div class="ssid-client-group">
       <div><strong>WLAN ${wlan.idx}: ${esc(wlan.ssid || t('(SSID kosong)'))}</strong> <small class="muted">${esc(meta)}</small></div>
-      ${clients.length ? clients.map(clientLine).join('') : `<div class="muted fs-115">${t('Tidak ada klien terhubung')}</div>`}
+      ${body}
     </div>`;
   }).join('');
   const unmapped = wifi.unmappedClients || [];
@@ -808,5 +853,9 @@ export function ssidClientListHtml(wifi, escFn) {
       <div><strong>Client belum terpetakan ke SSID</strong> <small class="muted">${unmapped.length} client · modem tidak melaporkan slot WLAN-nya</small></div>
       ${unmapped.map(clientLine).join('')}
     </div>` : '';
-  return groups + unmappedHtml || '<div class="muted fs-115">Belum ada slot SSID terbaca dari modem ini.</div>';
+  const mappedCount = Object.values(wifi.clientCountByWlan || {}).reduce((a, b) => a + b, 0);
+  const reconcile = unmapped.length
+    ? `<div class="muted fs-115">${t('{total} klien terhubung: {mapped} terpetakan ke SSID, {unmapped} belum terpetakan (modem tidak melaporkan slot WLAN-nya).', { total: wifi.activeClientCount ?? (mappedCount + unmapped.length), mapped: mappedCount, unmapped: unmapped.length })}</div>`
+    : '';
+  return reconcile + groups + unmappedHtml || '<div class="muted fs-115">Belum ada slot SSID terbaca dari modem ini.</div>';
 }
