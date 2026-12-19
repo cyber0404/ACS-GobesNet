@@ -1952,6 +1952,16 @@ impl Db {
         Ok(())
     }
 
+    /// Ambang lemah Dasbor berubah: OLT yang ambangnya mengikuti ambang
+    /// lama ikut bergeser, supaya SmartOLT dan Dasbor tetap sama.
+    /// Ambang custom yang memang berbeda tidak disentuh.
+    pub fn sync_olt_weak_threshold(&self, old: f64, new: f64) -> Result<usize> {
+        if (old - new).abs() < 0.001 { return Ok(0); }
+        let conn = self.conn();
+        Ok(conn.execute(
+            "UPDATE olts SET rx_weak_threshold=?2 WHERE ABS(rx_weak_threshold-?1)<0.001",
+            params![old, new])?)
+    }
     pub fn get_rx_thresholds(&self) -> Result<RxThresholds> {
         let conn = self.conn();
         rx_thresholds_from_conn(&conn)

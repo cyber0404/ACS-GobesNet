@@ -1,4 +1,4 @@
-import { esc } from '../../../core/utils.js?v=0.3.3';
+import { cleanDisplayText, esc } from '../../../core/utils.js?v=0.3.3';
 import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.3';
 
 export function renderTasksTab({ tasks }) {
@@ -23,7 +23,7 @@ export function renderTasksTab({ tasks }) {
                   <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                   <td><strong>${esc(task.task_type)}</strong></td>
                   <td><span class="tag tag-info">${esc(task.status)}</span></td>
-                  <td>${esc(task.result || '-')}</td>
+                  <td>${esc(cleanDisplayText(task.result || '-'))}</td>
                     <td>${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                 </tr>`).join('')}
         </tbody>

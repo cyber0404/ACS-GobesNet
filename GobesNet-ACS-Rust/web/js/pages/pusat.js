@@ -487,7 +487,7 @@ function summaryCards(d) {
   </section>`;
 }
 
-function prioritiesHtml(d, limit = 10, { actions = true, expandable = false } = {}) {
+function prioritiesHtml(d, limit = 10, { actions = true, expandable = false, hideNote = false } = {}) {
   if (!d.priorities.length) return emptyNote(t('Belum ada prioritas. Kalau ada modem bermasalah, daftarnya muncul di sini.'));
   const shown = Math.min(limit, d.priorities.length);
   const rows = expandable ? d.priorities : d.priorities.slice(0, limit);
@@ -513,7 +513,7 @@ function prioritiesHtml(d, limit = 10, { actions = true, expandable = false } = 
     </li>`;
   }).join('')}</ol>${expandable
     ? expandButton('priorities', d.priorities.length, shown)
-    : truncatedNote(shown, d.priorities.length)}`;
+    : hideNote ? '' : truncatedNote(shown, d.priorities.length)}`;
 }
 
 function odpStats(row) {
@@ -1191,11 +1191,11 @@ export async function renderTv(view) {
   const unavailable = !raw || raw.ok === false;
   const d = normalize(unavailable ? {} : raw, !unavailable);
   const { online, offline, weak, isolated: isolatedCount, priorities: prioritiesCount } = summaryCounts(d);
-  const problemOdp = d.odp
+  const problemOdpAll = d.odp
     .map((row, i) => ({ row, i, st: odpStats(row) }))
     .filter(({ st }) => st.offline > 0 || st.weak > 0)
-    .sort((a, b) => (b.st.offline - a.st.offline) || (b.st.weak - a.st.weak))
-    .slice(0, 6);
+    .sort((a, b) => (b.st.offline - a.st.offline) || (b.st.weak - a.st.weak));
+  const problemOdp = problemOdpAll.slice(0, 6);
 
   view.innerHTML = `<div class="tv-page">
     <header class="tv-head">
@@ -1229,14 +1229,15 @@ export async function renderTv(view) {
       <section class="panel tv-panel">
         <div class="panel-head"><div><h2>${esc(t('Prioritas'))}</h2>${d.priorities.length > 6
           ? `<p class="tv-truncated">${esc(t('Menampilkan 6 pertama dari {total} — {rest} lagi di Pusat Kendali.', { total: d.priorities.length, rest: d.priorities.length - 6 }))}</p>` : ''}</div></div>
-        <div class="panel-body">${prioritiesHtml(d, 6, { actions: false })}</div>
+        <div class="panel-body">${prioritiesHtml(d, 6, { actions: false, hideNote: true })}</div>
       </section>
       <section class="panel tv-panel">
         <div class="panel-head"><div><h2>${esc(t('Kapasitas PON'))}</h2></div></div>
         <div class="panel-body">${ponHtml(d, 8)}</div>
       </section>
       <section class="panel tv-panel">
-        <div class="panel-head"><div><h2>${esc(t('ODP bermasalah'))}</h2></div></div>
+        <div class="panel-head"><div><h2>${esc(t('ODP bermasalah'))}</h2>${problemOdpAll.length > 6
+          ? `<p class="tv-truncated">${esc(t('Menampilkan 6 pertama dari {total} — {rest} lagi di Pusat Kendali.', { total: problemOdpAll.length, rest: problemOdpAll.length - 6 }))}</p>` : ''}</div></div>
         <div class="panel-body">${problemOdp.length
           ? `<ol class="pusat-list">${problemOdp.map(({ row, i, st }) => `<li>
               <div class="pusat-row-main"><strong>${esc(pickText(row, ['name', 'nama', 'odp_name', 'odp']) || `ODP ${i + 1}`)}</strong>

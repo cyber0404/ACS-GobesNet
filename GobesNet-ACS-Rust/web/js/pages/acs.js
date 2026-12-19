@@ -3,7 +3,7 @@ import { icon } from '../core/icons.js?v=0.3.3';
 import { formatDateTime, t } from '../core/i18n.js?v=0.3.3';
 import { renderPagination } from '../core/pagination.js?v=0.3.3';
 import { state } from '../core/state.js?v=0.3.3';
-import { esc } from '../core/utils.js?v=0.3.3';
+import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.3';
 
 function renderScriptManager(items, tab) {
   const isVp = tab === 'vparams';
@@ -145,8 +145,8 @@ function presetActionsLabel(configurations) {
     if (type === 'value') {
       const sensitive = /pass(word|phrase)?|presharedkey|wpakey|secret/i.test(String(c.name || ''));
       const shown = sensitive ? '••••••'
-        : c.value === true ? t('Aktif')
-        : c.value === false ? t('Nonaktif')
+        : c.value === true || c.value === 'true' ? t('Aktif')
+        : c.value === false || c.value === 'false' ? t('Nonaktif')
         : c.value == null ? '-'
         : typeof c.value === 'object' ? t('nilai terstruktur (lihat Detail teknis)')
         : c.value;
@@ -155,7 +155,7 @@ function presetActionsLabel(configurations) {
     if (type === 'provision') return `Jalankan provision ${c.name || ''}`;
     if (type === 'add_tag') return `Tambah tag ${c.tag || c.name || ''}`;
     if (type === 'delete_tag') return `Hapus tag ${c.tag || c.name || ''}`;
-    return [type, c.name, c.value === true ? t('Aktif') : c.value === false ? t('Nonaktif') : c.value]
+    return [type, c.name, c.value === true || c.value === 'true' ? t('Aktif') : c.value === false || c.value === 'false' ? t('Nonaktif') : c.value]
       .filter((x) => x !== undefined && x !== null && x !== '').join(' ') || t('Aksi tidak dikenal');
   }).join('; ');
 }
@@ -413,7 +413,7 @@ function renderTasks(tasksPage, health = {}) {
                     <td class="mono">${esc(task.device_id)}</td>
                     <td><strong>${esc(task.task_type)}</strong></td>
                     <td><span class="tag tag-info">${esc(task.status)}</span></td>
-                    <td class="task-result">${esc(task.result || '-')}</td>
+                    <td class="task-result">${esc(cleanDisplayText(task.result || '-'))}</td>
                     <td class="task-action">${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                   </tr>`).join('')}
           </tbody>

@@ -58,9 +58,9 @@ function renderFaultParams(entries) {
 function renderFaultDetail(detail, hasParams) {
   const raw = String(detail || '').trim();
   if (!raw) return '';
-  const pretty = raw.includes('<')
+  const pretty = (raw.includes('<')
     ? raw.replace(/\r\n/g, '\n').replace(/>\s*</g, '>\n<')
-    : raw;
+    : raw).replace(/>\s*true\s*</gi, `>${t('Aktif')}<`).replace(/>\s*false\s*</gi, `>${t('Nonaktif')}<`);
   const summary = hasParams ? t('Lihat detail penyebab (XML)') : t('Lihat detail');
   return `<details class="fault-detail"><summary>${summary}</summary><pre>${esc(pretty)}</pre></details>`;
 }

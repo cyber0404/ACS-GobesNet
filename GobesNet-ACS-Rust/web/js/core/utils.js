@@ -9,6 +9,15 @@ export function esc(value) {
     .replace(/'/g, '&#39;');
 }
 
+// Teks bebas dari server (detail audit, hasil task) tidak boleh memuat
+// true/false mentah: token berdiri sendiri diterjemahkan. Nama sah
+// seperti SSID "false" tidak lewat sini, jadi tidak ikut berubah.
+export function cleanDisplayText(value) {
+  return String(value ?? '')
+    .replace(/\btrue\b/gi, t('Aktif'))
+    .replace(/\bfalse\b/gi, t('Nonaktif'));
+}
+
 export function isOnline(timestamp) {
   const date = parseServerDate(timestamp);
   if (!date) return false;

@@ -278,7 +278,7 @@ export const settingsActions = {
         enabled: fieldValue('#u_enabled', 'true') === 'true',
       }) });
       toast(r.ok ? t('Pengguna tersimpan') : (r.error || t('Gagal menyimpan pengguna')), r.ok ? 'info' : 'error');
-      if (r.ok) await refresh();
+      if (r.ok) { await checkAuth(); await refresh(); }
     } catch (error) {
       toast(t('Gagal menyimpan pengguna: {error}', { error: error?.message || error }), 'error');
     }

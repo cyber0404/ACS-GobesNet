@@ -3081,6 +3081,12 @@ async fn save_settings(
     let previous = existing.clone();
     match st.db.save_settings(&items) {
         Ok(_) => {
+            // Ambang lemah Dasbor berubah -> OLT pengikutnya ikut, agar
+            // definisi lemah SmartOLT dan Dasbor tidak berpisah lagi.
+            let old_good = previous.get("rx_good_threshold").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(-24.0);
+            if let Ok(th) = st.db.get_rx_thresholds() {
+                let _ = st.db.sync_olt_weak_threshold(old_good, th.good);
+            }
             if let Ok(all) = st.db.get_all_settings() {
                 let cu = all.get("cr_username").filter(|v| !v.trim().is_empty()).map(|v| v.as_str()).unwrap_or("acs");
                 let cp = all.get("cr_password").filter(|v| !v.trim().is_empty()).map(|v| v.as_str()).unwrap_or("acs123");
@@ -3765,7 +3771,8 @@ async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoRes
     };
     let enabled = s.get("auth_enabled").map(|v| v != "false").unwrap_or(true);
     if !enabled {
-        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin", "display_name": "", "title": "", "role": "admin" })).into_response();
+        let main_admin = s.get("admin_user").map(|v| v.trim()).filter(|v| !v.is_empty()).unwrap_or("admin").to_string();
+        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": main_admin, "display_name": "", "title": "Admin utama", "role": "admin" })).into_response();
     }
     let info = session_info(&st, &headers);
     // Nama orang + jabatan dari panel_users (admin utama tidak ada di
