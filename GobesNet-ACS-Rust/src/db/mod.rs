@@ -33,6 +33,48 @@ const VENDOR_KEY_SQL: &str = "CASE \
     WHEN lower(vendor_profile) LIKE '%zicg%' THEN 'zicg' \
     WHEN lower(vendor_profile) LIKE '%ciot%' THEN 'ciot' \
     ELSE 'other' END";
+// Kategori vendor bersama Dashboard + chip/filter Perangkat: kunci yang sama
+// dengan hasil VENDOR_KEY_SQL, label sama dengan chip di web/js/pages/devices.js.
+// Jangan buat pengelompokan vendor lain (mis. kata pertama manufacturer mentah
+// seperti AZVG) — itu membuat Dashboard beda angka dari chip Perangkat.
+const VENDOR_CATEGORIES: &[(&str, &str)] = &[
+    ("zte", "ZTE"),
+    ("ciot", "CIOT"),
+    ("huawei", "Huawei"),
+    ("zicg", "ZICG"),
+    ("nokia", "Nokia"),
+    ("fiberhome", "FiberHome"),
+    ("other", "Lainnya"),
+];
+
+fn vendor_category_label(key: &str) -> &str {
+    VENDOR_CATEGORIES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, label)| *label)
+        .unwrap_or("Lainnya")
+}
+
+/// Distribusi vendor Dashboard: GROUP BY kategori eksklusif yang sama persis
+/// dengan chip/filter Perangkat (VENDOR_KEY_SQL), tanpa penggabungan
+/// "enam terbanyak + Lainnya" yang akan mengaburkan kategori 'other'.
+/// Jumlah semua baris = total perangkat; tiap baris = angka chip-nya
+/// (chip tanpa pencarian aktif).
+fn vendor_distribution(conn: &Connection) -> Result<Vec<VendorStat>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT ({VENDOR_KEY_SQL}) AS vendor_key, COUNT(*) FROM devices GROUP BY vendor_key"
+    ))?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut vendors: Vec<VendorStat> = Vec::new();
+    for row in rows {
+        let (key, count) = row?;
+        if count > 0 {
+            vendors.push(VendorStat { name: vendor_category_label(&key).to_string(), count });
+        }
+    }
+    vendors.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    Ok(vendors)
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RxThresholds {
@@ -460,15 +502,15 @@ fn device_filter_counts(conn: &Connection, thresholds: RxThresholds, search: &st
     )?;
     counts.insert("incomplete".to_string(), incomplete);
 
-    for key in ["zte", "ciot", "huawei", "zicg", "nokia", "fiberhome", "other"] {
-        let mut vendor_values = vec![SqlValue::Text(key.to_string())];
+    for (key, _label) in VENDOR_CATEGORIES {
+        let mut vendor_values = vec![SqlValue::Text((*key).to_string())];
         vendor_values.extend(search_values.clone());
         let count: i64 = conn.query_row(
             &format!("SELECT COUNT(*) FROM devices WHERE ({VENDOR_KEY_SQL}) = ?{search_and}"),
             params_from_iter(vendor_values),
             |r| r.get(0),
         )?;
-        counts.insert(key.to_string(), count);
+        counts.insert((*key).to_string(), count);
     }
     Ok(counts)
 }
@@ -2173,40 +2215,7 @@ impl Db {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
 
-        let mut vendor_map: HashMap<String, i64> = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT manufacturer, vendor_profile FROM devices")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (manufacturer, vendor_profile) = row?;
-                let raw = if !manufacturer.trim().is_empty() {
-                    manufacturer
-                } else if !vendor_profile.trim().is_empty() {
-                    vendor_profile
-                } else {
-                    "Other".to_string()
-                };
-                let name = raw
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("Other")
-                    .to_uppercase();
-                *vendor_map.entry(name).or_insert(0) += 1;
-            }
-        }
-        let mut vendors: Vec<VendorStat> = vendor_map
-            .into_iter()
-            .map(|(name, count)| VendorStat { name, count })
-            .collect();
-        vendors.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-        if vendors.len() > 6 {
-            let rest: i64 = vendors.drain(6..).map(|v| v.count).sum();
-            if rest > 0 {
-                vendors.push(VendorStat { name: "LAINNYA".to_string(), count: rest });
-            }
-        }
+        let vendors = vendor_distribution(&conn)?;
 
         let mut critical_devices = Vec::new();
         {
@@ -2449,15 +2458,37 @@ mod tests {
         hw.manufacturer = "Huawei".into();
         hw.vendor_profile = "huawei".into();
         db.upsert_device_inform(&hw, &HashMap::new()).unwrap();
+        // Kasus live: manufacturer mentah AZVG, profil ciot_xpon -> chip CIOT,
+        // Dashboard tidak boleh menampilkan AZVG sebagai vendor tersendiri.
+        let mut azvg = sample_device("AZVG-1");
+        azvg.manufacturer = "AZVG".into();
+        azvg.vendor_profile = "ciot_xpon".into();
+        db.upsert_device_inform(&azvg, &HashMap::new()).unwrap();
+        let mut unknown = sample_device("UNK-1");
+        unknown.manufacturer = "Acme".into();
+        unknown.vendor_profile = "generic".into();
+        db.upsert_device_inform(&unknown, &HashMap::new()).unwrap();
         let page = db.list_devices_page(&DeviceListQuery::default()).unwrap();
-        assert_eq!(page.counts["all"], 2);
+        assert_eq!(page.counts["all"], 4);
         assert_eq!(page.counts["zicg"], 1);
-        assert_eq!(page.counts["ciot"], 0);
+        assert_eq!(page.counts["ciot"], 1);
         assert_eq!(page.counts["huawei"], 1);
-        let sum: i64 = ["zte","ciot","huawei","zicg","nokia","fiberhome","other"].iter().map(|k| page.counts[*k]).sum();
+        assert_eq!(page.counts["other"], 1);
+        let sum: i64 = VENDOR_CATEGORIES.iter().map(|(k, _)| page.counts[*k]).sum();
         assert_eq!(sum, page.counts["all"]);
         let filtered = db.list_devices_page(&DeviceListQuery { vendor: Some("ciot".into()), ..Default::default() }).unwrap();
-        assert_eq!(filtered.page.total, 0);
+        assert_eq!(filtered.page.total, 1);
+        assert_eq!(filtered.page.items[0].id, "AZVG-1");
+        // Dashboard memakai pengelompokan yang sama: tiap baris = chip-nya,
+        // total baris = total perangkat, tidak ada baris AZVG.
+        let stats = db.stats().unwrap();
+        assert_eq!(stats.total_devices, 4);
+        assert!(stats.vendors.iter().all(|v| v.name != "AZVG"));
+        assert_eq!(stats.vendors.iter().map(|v| v.count).sum::<i64>(), stats.total_devices);
+        for (key, label) in VENDOR_CATEGORIES {
+            let dash = stats.vendors.iter().find(|v| v.name == *label).map(|v| v.count).unwrap_or(0);
+            assert_eq!(dash, page.counts[*key], "dashboard {label} != chip {key}");
+        }
         let _ = std::fs::remove_file(path);
     }
     #[test]

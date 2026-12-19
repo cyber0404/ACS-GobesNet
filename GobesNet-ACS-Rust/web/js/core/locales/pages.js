@@ -43,7 +43,7 @@ export const en = {
   'Edit vendor': 'Edit vendor',
   'Edit vendor {name}': 'Edit vendor {name}',
   'Editor {label}': '{label} editor',
-  'Enam vendor terbanyak, sisanya digabung sebagai Lainnya': 'Top six vendors, the rest grouped as Other',
+  'Pengelompokan sama dengan chip vendor di halaman Perangkat': 'Same grouping as the vendor chips on the Devices page',
   'Endpoint sumber': 'Source endpoint',
   'Event pemicu': 'Trigger event',
   'Events': 'Events',

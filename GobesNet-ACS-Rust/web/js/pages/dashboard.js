@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.2.5';
-import { icon } from '../core/icons.js?v=0.2.5';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.5';
-import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.2.5';
-import { esc, rxMeter } from '../core/utils.js?v=0.2.5';
+import { api } from '../core/api.js?v=0.2.6';
+import { icon } from '../core/icons.js?v=0.2.6';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.6';
+import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.2.6';
+import { esc, rxMeter } from '../core/utils.js?v=0.2.6';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -139,7 +139,7 @@ export async function renderDashboard(view) {
           <div class="panel-head">
             <div>
               <h2>${t('Distribusi vendor')}</h2>
-              <p>${t('Enam vendor terbanyak, sisanya digabung sebagai Lainnya')}</p>
+              <p>${t('Pengelompokan sama dengan chip vendor di halaman Perangkat')}</p>
             </div>
           </div>
           <div class="panel-body">

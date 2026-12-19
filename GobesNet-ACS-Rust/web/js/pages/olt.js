@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.2.5';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.5';
-import { state } from '../core/state.js?v=0.2.5';
-import { esc } from '../core/utils.js?v=0.2.5';
+import { api } from '../core/api.js?v=0.2.6';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.6';
+import { state } from '../core/state.js?v=0.2.6';
+import { esc } from '../core/utils.js?v=0.2.6';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('cache belum pernah terisi');
@@ -170,8 +170,56 @@ export async function renderOlt(view) {
       ${items.length ? `<div class="table-wrap olt-table-wrap"><table class="olt-table"><thead><tr><th>OLT</th><th>${t('Nama')}</th><th>SN / MAC</th><th>Port</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th><th>${t('Modem ACS')}</th><th>ODP</th><th></th></tr></thead><tbody id="oltRows">${rows}<tr id="oltEmptyRow" hidden><td colspan="11" class="empty-state">${t('Tidak ada ONU yang cocok dengan filter ini. Ubah pencarian/filter atau klik Reset filter.')}</td></tr></tbody></table></div>`
         : `<p class="empty-state">${t('Belum ada cache ONU. Isi community tiap OLT, aktifkan polling, lalu Refresh.')}</p>`}
     </div></section>
-    <section id="oltDetail" class="panel" hidden><div class="panel-body" id="oltDetailBody"></div></section>
+    <div id="oltDetail" class="olt-detail-overlay" hidden>
+      <section class="panel olt-detail-drawer" role="dialog" aria-modal="true" aria-label="${t('Detail ONU')}">
+        <button type="button" class="olt-detail-close" data-action="olt-detail-close" aria-label="${t('Tutup')}">&times;</button>
+        <div class="panel-body olt-detail-body" id="oltDetailBody"></div>
+      </section>
+    </div>
   </div>`;
+  // Detail ONU tampil sebagai drawer overlay di posisi pengguna (kanan di
+  // desktop, lembar bawah di HP), bukan panel di bawah 229 baris tabel.
+  // Isi #oltDetailBody tetap dirender actions/olt.js apa adanya
+  // (mapping manual, histori RX/TX, label QR); di sini hanya wadahnya.
+  const detailOverlay = view.querySelector('#oltDetail');
+  if (detailOverlay) {
+    // actions/olt.js memanggil scrollIntoView() sesudah membuka detail;
+    // untuk overlay fixed itu bisa menyeret halaman dari posisi pengguna,
+    // jadi dinetralkan khusus elemen ini. Posisi scroll tabel tidak berubah.
+    detailOverlay.scrollIntoView = () => {};
+    // Klik area gelap di luar drawer menutup; klik di dalam drawer tidak.
+    detailOverlay.addEventListener('click', (event) => {
+      if (event.target === detailOverlay) detailOverlay.hidden = true;
+    });
+    // Fokus pindah ke tombol X saat drawer dibuka (termasuk dibuka ulang
+    // sesudah simpan/lepas mapping) dan kembali ke tombol Detail asal
+    // saat ditutup, tanpa menggeser halaman.
+    let detailOpener = null;
+    new MutationObserver(() => {
+      if (!detailOverlay.hidden) {
+        const active = document.activeElement;
+        if (active && active !== document.body && !detailOverlay.contains(active)) detailOpener = active;
+        detailOverlay.querySelector('.olt-detail-close')?.focus({ preventScroll: true });
+      } else if (detailOpener?.isConnected) {
+        detailOpener.focus({ preventScroll: true });
+        detailOpener = null;
+      }
+    }).observe(detailOverlay, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  bindOltDetailEscape();
   // Urutan bawaan RX terlemah langsung diterapkan.
   document.querySelector('#oltSort')?.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+// Escape menutup drawer detail ONU. Listener dokumen dipasang sekali saja
+// (bukan tiap render) dan selalu mencari overlay yang sedang tampil.
+let oltDetailEscapeBound = false;
+function bindOltDetailEscape() {
+  if (oltDetailEscapeBound) return;
+  oltDetailEscapeBound = true;
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const overlay = document.querySelector('#oltDetail');
+    if (overlay && !overlay.hidden) overlay.hidden = true;
+  });
 }
