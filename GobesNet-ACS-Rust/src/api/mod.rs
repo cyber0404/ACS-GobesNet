@@ -1165,7 +1165,6 @@ async fn list_olts(State(st): State<ApiState>) -> impl IntoResponse {
 fn default_olt_port() -> i64 { 161 }
 fn default_olt_profile() -> String { "HSGQ_E04ID_50224".into() }
 fn default_olt_poll_secs() -> i64 { 300 }
-fn default_olt_rx_threshold() -> f64 { -24.0 }
 
 #[derive(Deserialize)]
 struct OltReq {
@@ -1176,10 +1175,10 @@ struct OltReq {
     #[serde(default = "default_olt_profile")] profile: String,
     #[serde(default)] polling_enabled: bool,
     #[serde(default = "default_olt_poll_secs")] poll_secs: i64,
-    #[serde(default = "default_olt_rx_threshold")] rx_weak_threshold: f64,
+    #[serde(default)] rx_weak_threshold: Option<f64>,
 }
 
-fn validate_olt_req(req: &OltReq) -> Result<OltInput, String> {
+fn validate_olt_req(req: &OltReq, dashboard_weak_threshold: f64) -> Result<OltInput, String> {
     let name = req.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 80 {
         return Err("Nama OLT wajib diisi (maks 80 karakter)".into());
@@ -1202,13 +1201,16 @@ fn validate_olt_req(req: &OltReq) -> Result<OltInput, String> {
     if !(60..=86400).contains(&req.poll_secs) {
         return Err("Interval polling harus 60-86400 detik".into());
     }
-    if !req.rx_weak_threshold.is_finite() || !(-45.0..=0.0).contains(&req.rx_weak_threshold) {
+    // Bawaan ambang lemah OLT baru = ambang lemah Dasbor (pengaturan
+    // rx_good_threshold), supaya SmartOLT dan Dasbor selalu sama.
+    let rx_weak_threshold = req.rx_weak_threshold.unwrap_or(dashboard_weak_threshold);
+    if !rx_weak_threshold.is_finite() || !(-45.0..=0.0).contains(&rx_weak_threshold) {
         return Err("Ambang RX lemah harus antara -45 dan 0 dBm".into());
     }
     Ok(OltInput { name, host, port: req.port,
         community: if community.is_empty() { None } else { Some(community) },
         profile: req.profile.clone(), polling_enabled: req.polling_enabled,
-        poll_secs: req.poll_secs, rx_weak_threshold: req.rx_weak_threshold })
+        poll_secs: req.poll_secs, rx_weak_threshold })
 }
 
 fn olt_audit_detail(olt: &OltRecord) -> String {
@@ -1219,7 +1221,8 @@ fn olt_audit_detail(olt: &OltRecord) -> String {
 }
 
 async fn create_olt(State(st): State<ApiState>, Json(req): Json<OltReq>) -> impl IntoResponse {
-    let input = match validate_olt_req(&req) {
+    let dashboard_weak = st.db.get_rx_thresholds().map(|t| t.good).unwrap_or(-24.0);
+    let input = match validate_olt_req(&req, dashboard_weak) {
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
     };
@@ -1233,7 +1236,8 @@ async fn create_olt(State(st): State<ApiState>, Json(req): Json<OltReq>) -> impl
 }
 
 async fn update_olt(State(st): State<ApiState>, Path(id): Path<i64>, Json(req): Json<OltReq>) -> impl IntoResponse {
-    let input = match validate_olt_req(&req) {
+    let dashboard_weak = st.db.get_rx_thresholds().map(|t| t.good).unwrap_or(-24.0);
+    let input = match validate_olt_req(&req, dashboard_weak) {
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
     };

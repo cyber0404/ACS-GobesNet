@@ -88,7 +88,7 @@ function oltForm() {
         <input id="oltFormPollSecs" class="mono" type="number" min="60" max="86400" value="300"></div>
       <div class="field"><label for="oltFormThreshold">${t('Batas sinyal lemah (RX, dBm)')}</label>
         <input id="oltFormThreshold" class="mono" type="number" min="-45" max="0" step="0.1" value="-24">
-        <p class="field-hint">${t('Sama dengan Dasbor: sinyal lemah bila RX ≤ -24 dBm, kritis bila ≤ -27 dBm.')}</p></div>
+        <p class="field-hint">${t('Samakan dengan ambang sinyal lemah di Dasbor supaya angka SmartOLT dan Dasbor tidak beda.')}</p></div>
     </div>
     <p class="muted">${t('Community tersamar dan tidak pernah ditampilkan lagi; kosong saat edit berarti dipertahankan. Dari STB ACS mungkin perlu izin sumber ACS di MikroTik UDP 161 ke OLT.')}</p>
     <div class="row-wrap">

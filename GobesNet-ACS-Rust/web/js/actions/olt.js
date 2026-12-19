@@ -86,7 +86,7 @@ function openForm(values) {
   set('#oltFormProfile', values.profile || 'HSGQ_E04ID_50224');
   set('#oltFormPolling', values.polling || 'false');
   set('#oltFormPollSecs', values.pollSecs || '300');
-  set('#oltFormThreshold', values.threshold || '-27');
+  set('#oltFormThreshold', values.threshold || document.querySelector('[data-threshold]')?.dataset.threshold || '-24');
   const title = $('#oltFormTitle');
   if (title) title.textContent = values.id ? t('Edit OLT {name}', { name: values.name }) : t('Tambah OLT');
   const res = $('#oltFormRes');
@@ -107,7 +107,7 @@ async function saveOlt() {
     profile: val('#oltFormProfile') || 'HSGQ_E04ID_50224',
     polling_enabled: val('#oltFormPolling') === 'true',
     poll_secs: Number(val('#oltFormPollSecs') || '300'),
-    rx_weak_threshold: Number(val('#oltFormThreshold') || '-27'),
+    rx_weak_threshold: Number(val('#oltFormThreshold') || '-24'),
   };
   const r = id
     ? await api(`/api/olts/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })

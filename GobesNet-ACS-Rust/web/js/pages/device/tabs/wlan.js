@@ -93,7 +93,7 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
         <td class="mono">${esc(snr)}</td>
         <td class="mono">${esc(item.mode || '-')}</td>
         <td class="mono">${esc(formatClientRate(item.rate))}</td>
-        <td>${item.isConnected ? `<span class="tag tag-on">${t('Terhubung')}</span>` : esc(item.auth || '-')}</td>
+        <td>${item.isConnected ? `<span class="tag tag-on">${t('Terhubung')}</span>` : `<span class="tag tag-warn">${t('Belum terautentikasi')}</span>`}</td>
       </tr>`;
   }).join('');
 
