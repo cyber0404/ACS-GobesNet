@@ -1,13 +1,13 @@
-import { $, toast } from '../core/api.js?v=0.2.2';
-import { logout } from '../core/auth.js?v=0.2.2';
-import { state } from '../core/state.js?v=0.2.2';
+import { $, toast } from '../core/api.js?v=0.2.3';
+import { logout } from '../core/auth.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.2.2';
-import { refresh } from '../core/actions.js?v=0.2.2';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.2.2';
+} from '../core/status.js?v=0.2.3';
+import { refresh } from '../core/actions.js?v=0.2.3';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.2.3';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -70,7 +70,7 @@ export const appActions = {
 
   'global-search': async (el, event) => {
     if (event && event.key !== 'Enter') return;
-    state.devSearch = el.value.trim(); state.devPage = 1; state.page = 'devices'; state.deviceId = null;
+    state.devSearch = el.value.trim(); state.devFilter = 'all'; state.devPage = 1; state.page = 'devices'; state.deviceId = null;
     await refresh({ skeleton: true });
   },
 

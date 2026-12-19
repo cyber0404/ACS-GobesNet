@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.2.2';
+import { t } from './i18n.js?v=0.2.3';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -34,6 +34,7 @@ export const state = {
   autoPollOn,
   autoPollMs,
   acsSearch: '',
+  oltSearch: '', oltFilterOlt: '', oltPort: '', oltStatus: '', oltSort: 'rx_asc',
   devSort: readLocalStorage('dev_sort', 'pppoe_asc'),
   devPage: 1,
   devLimit,

@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.2.2';
-import { icon } from '../core/icons.js?v=0.2.2';
-import { t } from '../core/i18n.js?v=0.2.2';
-import { renderPagination } from '../core/pagination.js?v=0.2.2';
-import { state } from '../core/state.js?v=0.2.2';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.2.2';
+import { api } from '../core/api.js?v=0.2.3';
+import { icon } from '../core/icons.js?v=0.2.3';
+import { t } from '../core/i18n.js?v=0.2.3';
+import { renderPagination } from '../core/pagination.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.2.3';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -95,6 +95,14 @@ function renderCards(devices, thresholds) {
             </div>
           </button>
           <div class="device-card-actions">
+            ${state.role === 'admin' ? `<button
+              type="button"
+              class="btn btn-ghost btn-sm btn-danger-ghost"
+              data-action="delete-device"
+              data-id="${esc(device.id)}"
+              data-label="${esc(device.pppoe_username || device.serial_number || '')}">
+              ${icon('trash', 'icon-sm')} ${t('Hapus')}
+            </button>` : ''}
             <button
               type="button"
               class="btn btn-ghost btn-sm"
@@ -188,7 +196,7 @@ function renderTable(devices, thresholds) {
                     data-label="${esc(device.pppoe_username || device.serial_number || device.id)}">
                     ${icon('tag', 'icon-sm')}
                   </button>
-                  <button
+                  ${state.role === 'admin' ? `<button
                     type="button"
                     class="btn btn-ghost btn-sm btn-danger-ghost"
                     title="${t('Hapus')}"
@@ -196,7 +204,7 @@ function renderTable(devices, thresholds) {
                     data-id="${esc(device.id)}"
                     data-label="${esc(device.pppoe_username || device.serial_number || '')}">
                     ${icon('trash', 'icon-sm')}
-                  </button>
+                  </button>` : ''}
                 </div>
               </td>
             </tr>`).join('')}
@@ -236,9 +244,9 @@ export async function renderDevices(view) {
         </div>
         <div class="page-header-actions">
           <span class="page-count">${t('{count} perangkat', { count: total })}</span>
-          <a class="btn btn-ghost btn-sm" href="/api/devices/export.csv?${buildQuery()}" download>
+          ${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/devices/export.csv?${buildQuery()}" download>
             ${icon('download', 'icon-sm')} ${t('Export CSV')}
-          </a>
+          </a>` : ''}
           <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">
             ${icon('refresh', 'icon-sm')} ${t('Muat ulang')}
           </button>
@@ -284,7 +292,7 @@ export async function renderDevices(view) {
               </button>
             </div>
 
-            <button
+            ${state.role === 'admin' ? `<button
               type="button"
               id="bulkDelDevBtn"
               class="btn btn-danger btn-sm"
@@ -292,7 +300,7 @@ export async function renderDevices(view) {
               ${state.selectedDeviceIds.size > 0 ? '' : 'hidden'}>
               ${icon('trash', 'icon-sm')}
               ${t('Hapus terpilih')} (<span id="bulkDelDevCnt">${state.selectedDeviceIds.size}</span>)
-            </button>
+            </button>` : ''}
           </div>
         </div>
 

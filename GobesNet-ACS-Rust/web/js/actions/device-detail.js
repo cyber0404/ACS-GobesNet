@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.2.2';
-import { state } from '../core/state.js?v=0.2.2';
-import { refresh } from '../core/actions.js?v=0.2.2';
-import { t } from '../core/i18n.js?v=0.2.2';
+import { $, api, toast } from '../core/api.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
+import { refresh } from '../core/actions.js?v=0.2.3';
+import { t } from '../core/i18n.js?v=0.2.3';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -396,6 +396,11 @@ export const deviceDetailActions = {
       const input = $(selector);
       if (input) input.value = value;
     };
+    const slotSel = $('#qw_slot');
+    if (slotSel && ![...slotSel.options].some((o) => o.value === '2')) {
+      toast(t('Slot WLAN 2 tidak terbaca di modem ini; pilih slot yang tersedia'), 'error');
+      return;
+    }
     setValue('#qw_slot', '2');
     setValue('#qw_en', 'true');
     setValue('#qw_sec', 'None');
@@ -420,24 +425,19 @@ export const deviceDetailActions = {
     if (slotOption.dataset.enabled === '1' && !confirm(t('WLAN {slot} sekarang SSID "{current}" dan Aktif. Ganti menjadi "{next}"?', {
       slot, current: slotOption.dataset.currentSsid || '-', next: ssid,
     }))) return;
-    const base = `InternetGatewayDevice.LANDevice.1.WLANConfiguration.${slot}`;
-
-    const updates = [
-      { name: `${base}.Enable`, value: enable, param_type: 'xsd:boolean' },
-      { name: `${base}.BeaconType`, value: security, param_type: 'xsd:string' },
-    ];
-    updates.push({ name: `${base}.SSID`, value: ssid, param_type: 'xsd:string' });
-    if (security !== 'None' && security !== 'Basic') {
-      updates.push({ name: `${base}.PreSharedKey.1.KeyPassphrase`, value: password, param_type: 'xsd:string' });
-    }
-
-    const result = await api(`/api/devices/${encodeURIComponent(id)}/params`, {
+    const result = await api(`/api/devices/${encodeURIComponent(id)}/wifi`, {
       method: 'POST',
-      body: JSON.stringify({ params: updates, summon: true }),
+      body: JSON.stringify({
+        wlan_index: slot,
+        enable: enable === 'true',
+        ssid,
+        security_mode: security,
+        password: security !== 'None' && security !== 'Basic' ? password : '',
+      }),
     });
 
     if (result.ok) {
-      toast(t('WLAN {slot} diantrekan ({count} parameter): {summon}', { slot, count: updates.length, summon: result.summon || 'OK' }));
+      toast(t('WLAN {slot} diantrekan: {summon}', { slot, summon: result.summon || 'OK' }));
       const panel = $('#quickWlanBox');
       if (panel) panel.hidden = true;
       setTimeout(() => refreshDevice(id), 3500);
@@ -572,11 +572,11 @@ export const deviceDetailActions = {
   'remove-tag': async (el) => {
     const id = el.dataset.id;
     const tag = el.dataset.tag;
-    await fetch(`/api/devices/${encodeURIComponent(id)}/tags/${encodeURIComponent(tag)}`, {
+    const result = await api(`/api/devices/${encodeURIComponent(id)}/tags/${encodeURIComponent(tag)}`, {
       method: 'DELETE',
     });
-    toast(t('Tag dihapus'));
-    await refresh();
+    toast(result.ok ? t('Tag dihapus') : (result.error || t('Gagal menghapus tag')), result.ok ? 'info' : 'error');
+    if (result.ok) await refresh();
   },
 
   'refresh-device': async (el) => {

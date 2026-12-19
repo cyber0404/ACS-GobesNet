@@ -1,8 +1,8 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.2.2';
-import { state } from '../core/state.js?v=0.2.2';
-import { updateAutoPollUi } from '../core/status.js?v=0.2.2';
-import { refresh } from '../core/actions.js?v=0.2.2';
-import { t } from '../core/i18n.js?v=0.2.2';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
+import { updateAutoPollUi } from '../core/status.js?v=0.2.3';
+import { refresh } from '../core/actions.js?v=0.2.3';
+import { t } from '../core/i18n.js?v=0.2.3';
 
 let searchTimer;
 
@@ -174,6 +174,7 @@ export const deviceActions = {
 
     const result = await api('/api/devices/' + encodeURIComponent(id), { method: 'DELETE' });
     if (result.ok) {
+      state.selectedDeviceIds.delete(id);
       toast(t('Perangkat ONT dihapus'));
       await refresh();
     } else {

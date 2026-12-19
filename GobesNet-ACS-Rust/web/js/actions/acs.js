@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.2.2';
-import { state } from '../core/state.js?v=0.2.2';
-import { refresh } from '../core/actions.js?v=0.2.2';
-import { t } from '../core/i18n.js?v=0.2.2';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
+import { refresh } from '../core/actions.js?v=0.2.3';
+import { t } from '../core/i18n.js?v=0.2.3';
 
 let searchTimer;
 
@@ -150,16 +150,19 @@ export const acsActions = {
     const endpoint = endpoints[kind];
     if (!endpoint) return;
 
-    await fetch(endpoint + encodeURIComponent(id), { method: 'DELETE' });
-    toast(t('Item dihapus'));
-    await refresh();
+    const result = await api(endpoint + encodeURIComponent(id), { method: 'DELETE' });
+    toast(result.ok ? t('Item dihapus') : (result.error || t('Gagal menghapus item')), result.ok ? 'info' : 'error');
+    if (result.ok) await refresh();
   },
 
   'search-acs': (el) => {
     state.acsSearch = el.value;
-    setPageLoading(true, { resultsSelector: '#acsResults' });
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => refresh(), 250);
+    searchTimer = setTimeout(async () => {
+      await refresh();
+      const input = $('#acsSearchInput');
+      if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+    }, 250);
   },
 
   'apply-preset-template': (el) => {
@@ -204,6 +207,18 @@ export const acsActions = {
     setFieldValue('#pr_pre', preset.precondition || '');
     setFieldValue('#pr_ev', JSON.stringify(preset.events || {}));
     setFieldValue('#pr_cfg', JSON.stringify(preset.configurations || []));
+    // Sinkronkan form visual dengan preset yang diedit agar sentuhan
+    // pertama tidak menimpa konfigurasi asli dengan default visual.
+    setFieldValue('#pr_ev_sel', JSON.stringify(preset.events || {}));
+    const cfg = Array.isArray(preset.configurations) ? preset.configurations[0] : null;
+    if (cfg) {
+      setFieldValue('#pr_act_type', cfg.type || 'value');
+      setFieldValue('#pr_act_name', cfg.name || cfg.tag || '');
+      setFieldValue('#pr_act_val', cfg.value ?? '');
+    }
+    if (Array.isArray(preset.configurations) && preset.configurations.length > 1) {
+      toast(t('Preset ini punya {count} aksi; form visual hanya menampilkan aksi pertama. Edit JSON teknis untuk mengubah semuanya.', { count: preset.configurations.length }));
+    }
   },
 
   'save-acs-preset': async () => {

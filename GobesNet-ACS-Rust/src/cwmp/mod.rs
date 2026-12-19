@@ -503,6 +503,14 @@ pub async fn cwmp_handler(
             let pc = if inf.product_class.is_empty() { "ONU".to_string() } else { inf.product_class.clone() };
             let sn = if inf.serial_number.is_empty() { "UNKNOWN".to_string() } else { inf.serial_number.clone() };
             let device_id = format!("{}-{}-{}", oui, pc, sn);
+            // Tombstone: perangkat yang sengaja dihapus admin tidak
+            // didaftarkan lagi oleh Inform berikutnya. Balas normal agar
+            // modem tidak retry agresif; admin bisa memulihkan dari
+            // Pengaturan > Data & Audit bila memang mau didaftarkan lagi.
+            if state.db.is_deleted_device(&device_id) {
+                let sid = existing_sid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                return soap_response(xml::build_inform_response(&inf.cwmp_id), &sid).into_response();
+            }
 
             let data_model = if inf.params.keys().any(|k| k.starts_with("Device."))
                 && !inf.params.keys().any(|k| k.starts_with("InternetGatewayDevice."))
@@ -643,6 +651,31 @@ pub async fn cwmp_handler(
                         true
                     };
                     if !event_match {
+                        continue;
+                    }
+                    // Precondition GenieACS: objek parameter->nilai harus
+                    // cocok semua; bentuk tak dikenal = jangan jalankan
+                    // (fail-closed, bukan berlaku ke semua modem).
+                    let precondition_json: serde_json::Value =
+                        serde_json::from_str(preset.precondition.trim()).unwrap_or(serde_json::Value::Null);
+                    let precondition_ok = match &precondition_json {
+                        serde_json::Value::Null => preset.precondition.trim().is_empty()
+                            || preset.precondition.trim() == "null",
+                        serde_json::Value::Object(map) if map.is_empty() => true,
+                        serde_json::Value::Object(map) => map.iter().all(|(k, v)| {
+                            let want = match v {
+                                serde_json::Value::String(x) => x.clone(),
+                                serde_json::Value::Bool(b) => b.to_string(),
+                                serde_json::Value::Number(n) => n.to_string(),
+                                _ => return false,
+                            };
+                            if k == "_id" { return device_id == want; }
+                            if k == "_tags" { return existing_device.as_ref().map(|d| d.tags.iter().any(|t| t == &want)).unwrap_or(false); }
+                            merged.get(k).map(|got| got == &want).unwrap_or(false)
+                        }),
+                        _ => false,
+                    };
+                    if !precondition_ok {
                         continue;
                     }
                     if let Some(cfgs) = preset.configurations.as_array() {

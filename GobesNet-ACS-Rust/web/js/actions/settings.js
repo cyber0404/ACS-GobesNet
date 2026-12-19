@@ -1,13 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.2.2';
-import { checkAuth } from '../core/auth.js?v=0.2.2';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.2.2';
-import { refresh } from '../core/actions.js?v=0.2.2';
-import { t } from '../core/i18n.js?v=0.2.2';
+import { $, api, toast } from '../core/api.js?v=0.2.3';
+import { checkAuth } from '../core/auth.js?v=0.2.3';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.2.3';
+import { refresh } from '../core/actions.js?v=0.2.3';
+import { t } from '../core/i18n.js?v=0.2.3';
+import { esc } from '../core/utils.js?v=0.2.3';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.2.2';
+} from '../core/vendor-ui.js?v=0.2.3';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -233,6 +234,13 @@ export const settingsActions = {
     if (input) input.value = el.dataset.seconds || '60';
   },
 
+  'restore-deleted-device': async (el) => {
+    if (!confirm(t('Pulihkan pendaftaran perangkat {id}? Modem akan terdaftar lagi pada Inform berikutnya.', { id: el.dataset.id }))) return;
+    const result = await api(`/api/devices/deleted/${encodeURIComponent(el.dataset.id)}/restore`, { method: 'POST' });
+    toast(result.ok ? t('Pendaftaran perangkat dipulihkan') : (result.error || t('Gagal memulihkan')), result.ok ? 'info' : 'error');
+    if (result.ok) await refresh();
+  },
+
   'save-settings': async () => {
     await saveSettings();
   },
@@ -294,8 +302,8 @@ export const settingsActions = {
     if (box) box.textContent = t('Memuat pratinjau…');
     const r = await api('/api/devices/bulk-preview', { method: 'POST', body: JSON.stringify({ target }) });
     if (box) box.innerHTML = r.ok
-      ? `<strong>${r.count} modem</strong> akan terkena aksi (total ${r.total}, online ${r.online}).<br>${(r.sample || []).map((d) => `${d.pppoe || '-'} · ${d.model || '-'} · ${d.serial || '-'}`).join('<br>')}`
-      : (r.error || t('Pratinjau gagal'));
+      ? `<strong>${esc(r.count)} modem</strong> akan terkena aksi (total ${esc(r.total)}, online ${esc(r.online)}).<br>${(r.sample || []).map((d) => `${esc(d.pppoe || '-')} · ${esc(d.model || '-')} · ${esc(d.serial || '-')}`).join('<br>')}`
+      : esc(r.error || t('Pratinjau gagal'));
   },
 
   'set-bulk-role': (el) => {
@@ -415,9 +423,13 @@ export const settingsActions = {
   },
 
   'reset-logo': async () => {
-    await fetch('/api/logo', { method: 'DELETE' });
-    resetLogoVisual();
-    toast(t('Logo direset ke default'));
+    const result = await api('/api/logo', { method: 'DELETE' });
+    if (result.ok) {
+      resetLogoVisual();
+      toast(t('Logo direset ke default'));
+    } else {
+      toast(result.error || t('Gagal mereset logo'), 'error');
+    }
   },
 
   'toggle-bulk-acs-state': (el) => {
@@ -450,7 +462,7 @@ export const settingsActions = {
     const confirmed = confirm(t('PERHATIAN: ubah URL TR-069 / ACS massal.\n\nURL baru: {url}\nTarget: {target}\n\nPastikan URL baru dapat diakses semua ONT target agar perangkat tidak terputus dari ACS.\nLanjutkan?', { url, target: targetLabel }));
     if (!confirmed) return;
 
-    await saveSettings();
+    { const saved = await saveSettings(); if (!saved?.ok) return; }
     setBulkResult('#bulkAcsResult', t('Mengantrekan perubahan URL TR-069 ke ONT target...'));
 
     const result = await api('/api/devices/bulk-acs-url', {
@@ -474,7 +486,7 @@ export const settingsActions = {
     const targetLabel = target === 'online' ? t('semua ONT online') : t('semua ONT terdaftar');
     if (!confirm(t('Terapkan PeriodicInformInterval = {seconds} detik ke {target} sekarang?', { seconds, target: targetLabel }))) return;
 
-    await saveSettings();
+    { const saved = await saveSettings(); if (!saved?.ok) return; }
     setBulkResult('#informBulkRes', t('Mengirim pengaturan interval ke ONT...'));
 
     const result = await api('/api/devices/bulk-inform-interval', {
@@ -527,7 +539,7 @@ export const settingsActions = {
     }));
     if (!confirmed) return;
 
-    await saveSettings();
+    { const saved = await saveSettings(); if (!saved?.ok) return; }
     setBulkResult('#bulkSuResult', t('Mengantrekan task SuperUser ke ONT target...'));
 
     const result = await api('/api/devices/bulk-superuser', {
@@ -586,7 +598,7 @@ export const settingsActions = {
     }));
     if (!confirmed) return;
 
-    await saveSettings();
+    { const saved = await saveSettings(); if (!saved?.ok) return; }
     setBulkResult('#bulkRuResult', t('Mengantrekan task User Biasa ke ONT target...'));
 
     const result = await api('/api/devices/bulk-user', {
@@ -645,7 +657,7 @@ export const settingsActions = {
     }));
     if (!confirmed) return;
 
-    await saveSettings();
+    { const saved = await saveSettings(); if (!saved?.ok) return; }
     setBulkResult('#bulkWuResult', t('Mengantrekan task WAN Remote User ke ONT target...'));
 
     const result = await api('/api/devices/bulk-wan-user', {

@@ -432,13 +432,36 @@ fn poll_one_with(
     if status.is_empty() {
         return Err("Status ONU OLT kosong".into());
     }
-    let macs = walk(&host, port, &community, &format!("{BASE}.2.1.7"))?;
+    // Walk MAC digabung-ulang seperti status: merge memakai kunci MAC,
+    // walk MAC parsial akan menghilangkan ONU dari cache.
+    let mut macs = HashMap::new();
+    for _ in 0..3 {
+        match walk(&host, port, &community, &format!("{BASE}.2.1.7")) {
+            Ok(m) => macs.extend(m),
+            Err(e) if macs.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+        if macs.len() >= status.len() { break; }
+    }
+    // Guard cache: hasil jauh lebih sedikit dari status = walk terpotong
+    // (OID menaik PON1..PON4, parsial menyisakan PON awal saja).
+    // Pertahankan cache lama, laporkan error, jangan timpa.
+    if macs.len() < status.len() {
+        return Err(format!(
+            "Walk SNMP OLT {} tidak lengkap ({}/{} ONU terbaca); cache lama dipertahankan, coba Refresh lagi",
+            olt.name, macs.len(), status.len()));
+    }
     let dist = walk(&host, port, &community, &format!("{BASE}.2.1.15")).unwrap_or_default();
     let rx = walk(&host, port, &community, &format!("{BASE}.3.1.4")).unwrap_or_default();
     let tx = walk(&host, port, &community, &format!("{BASE}.3.1.5")).unwrap_or_default();
     let mut onus = merge_onus(&status, &names, &macs, &dist, &rx, &tx);
     if onus.is_empty() {
         return Err("Tidak ada ONU terbaca dari OLT".into());
+    }
+    if onus.len() < status.len() {
+        return Err(format!(
+            "Hasil OLT {} tidak lengkap ({}/{} ONU); cache lama dipertahankan, coba Refresh lagi",
+            olt.name, onus.len(), status.len()));
     }
     for onu in &mut onus {
         onu.olt_id = olt.id;
@@ -586,6 +609,36 @@ mod tests {
             poll_secs: 300, rx_weak_threshold: -27.0 }).unwrap();
         let err = poll_one_with(&db, &olt_z, &walk).unwrap_err();
         assert!(err.contains("OLT Z") && err.contains("Community"));
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn poll_parsial_tidak_menimpa_cache() {
+        use crate::db::OltInput;
+        let path = std::env::temp_dir().join(format!("rust-acs-partial-{}-{}.db",
+            std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let olt = db.create_olt(&OltInput {
+            name: "OLT P".into(), host: "10.0.0.9".into(), port: 161,
+            community: Some("x".into()), profile: "HSGQ_E04ID_50224".into(),
+            polling_enabled: true, poll_secs: 300, rx_weak_threshold: -27.0,
+        }).unwrap();
+        // Status 4 ONU (PON1-4), MAC hanya 1 (walk terpotong).
+        let walk = |_h: &str, _p: u16, _c: &str, base: &str| -> Result<HashMap<String, String>, String> {
+            let mut m = HashMap::new();
+            if base.ends_with(".2.1.3") || base.ends_with(".2.1.2") {
+                for pon in 0..4 { m.insert(format!("{}", 16777472 + pon * 256), "1".into()); }
+            } else if base.ends_with(".2.1.7") {
+                m.insert("16777472".into(), "AA:BB:CC:DD:EE:01".into());
+            }
+            Ok(m)
+        };
+        let err = poll_one_with(&db, &olt, &walk).unwrap_err();
+        assert!(err.contains("tidak lengkap"), "{err}");
+        assert!(db.list_olt_onus(Some(olt.id)).unwrap().is_empty());
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));

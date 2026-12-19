@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.2.2';
-import { icon } from '../../core/icons.js?v=0.2.2';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.2.2';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.2';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.2';
-import { renderBrandingSection } from './sections/branding.js?v=0.2.2';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.2';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.2';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.2';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.2';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.2';
-import { esc } from '../../core/utils.js?v=0.2.2';
+import { api } from '../../core/api.js?v=0.2.3';
+import { icon } from '../../core/icons.js?v=0.2.3';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.2.3';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.3';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.3';
+import { renderBrandingSection } from './sections/branding.js?v=0.2.3';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.3';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.3';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.3';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.3';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.3';
+import { esc } from '../../core/utils.js?v=0.2.3';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Operasional'), t('Refresh, interval & redaman')],
@@ -42,12 +42,13 @@ function renderTabPanel(id, activeTab, content) {
 }
 
 export async function renderSettings(view) {
-  const [settings, profiles, audit, health, users] = await Promise.all([
+  const [settings, profiles, audit, health, users, deleted] = await Promise.all([
     api('/api/settings'),
     api('/api/profiles'),
     api('/api/audit-log?page=1&limit=20').catch(() => ({ items: [] })),
     api('/api/system-health').catch(() => null),
     api('/api/users').catch(() => ({ items: [], main_admin: 'admin' })),
+    api('/api/devices/deleted').catch(() => ({ items: [] })),
   ]);
 
   const activeTab = activeTabFromSession();
@@ -121,6 +122,7 @@ export async function renderSettings(view) {
               <h2>Data & Audit</h2>
               <p>Backup database SQLite dan riwayat aksi admin terakhir. Backup berisi data perangkat, simpan di tempat aman.</p>
               <div class="settings-data-actions"><a class="btn btn-ghost btn-sm" href="/api/backup.db" download>Download backup DB</a><a class="btn btn-ghost btn-sm" href="/api/devices/export.csv" download>Export semua perangkat CSV</a></div>
+              ${(deleted.items || []).length ? `<h3>${t('Perangkat terhapus (tidak didaftarkan lagi)')}</h3><div class="table-wrap"><table><thead><tr><th>ID</th><th>${t('Dihapus')}</th><th></th></tr></thead><tbody>${deleted.items.map((d) => `<tr><td class="mono">${esc(d.id)}</td><td class="mono">${esc(formatDateTime(d.deleted_at))}</td><td><button type="button" class="btn btn-ghost btn-sm" data-action="restore-deleted-device" data-id="${esc(d.id)}">${t('Pulihkan pendaftaran')}</button></td></tr>`).join('')}</tbody></table></div>` : ''}
               ${(audit.items || []).length ? `<div class="table-wrap settings-audit-table"><table><thead><tr><th>Waktu</th><th>Aktor</th><th>Role</th><th>Aksi</th><th>Target</th><th>Detail</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(formatDateTime(a.created_at))}</td><td>${esc(a.actor || 'admin')}</td><td>${esc(a.role || 'admin')}</td><td>${esc(a.action)}</td><td class="mono">${esc(a.target || '-')}</td><td>${esc(a.detail || '-')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Belum ada audit log.</p>'}
             </section>
           `)}

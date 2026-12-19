@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.2.2';
-import { icon } from '../core/icons.js?v=0.2.2';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.2';
-import { renderPagination } from '../core/pagination.js?v=0.2.2';
-import { state } from '../core/state.js?v=0.2.2';
-import { esc } from '../core/utils.js?v=0.2.2';
+import { api } from '../core/api.js?v=0.2.3';
+import { icon } from '../core/icons.js?v=0.2.3';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.3';
+import { renderPagination } from '../core/pagination.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
+import { esc } from '../core/utils.js?v=0.2.3';
 
 function renderScriptManager(items, tab) {
   const isVp = tab === 'vparams';
@@ -142,7 +142,11 @@ function presetActionsLabel(configurations) {
   return list.map((c) => {
     if (!c || typeof c !== 'object') return String(c);
     const type = String(c.type || '');
-    if (type === 'value') return `Set ${c.name || 'parameter'} = ${c.value ?? ''}`;
+    if (type === 'value') {
+      const sensitive = /pass(word|phrase)?|presharedkey|wpakey|secret/i.test(String(c.name || ''));
+      const shown = sensitive ? '••••••' : (c.value != null && typeof c.value === 'object' ? JSON.stringify(c.value) : (c.value ?? ''));
+      return `Set ${c.name || 'parameter'} = ${shown}`;
+    }
     if (type === 'provision') return `Jalankan provision ${c.name || ''}`;
     if (type === 'add_tag') return `Tambah tag ${c.tag || c.name || ''}`;
     if (type === 'delete_tag') return `Hapus tag ${c.tag || c.name || ''}`;

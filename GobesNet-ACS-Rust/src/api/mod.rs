@@ -200,6 +200,8 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/audit-log", get(list_audit_log))
         .route("/api/backup.db", get(download_backup))
         .route("/api/devices/bulk-delete", post(bulk_delete_devices))
+        .route("/api/devices/deleted", get(list_deleted_devices))
+        .route("/api/devices/deleted/{id}/restore", post(restore_deleted_device))
         .route("/api/devices/bulk-superuser", post(bulk_set_superuser))
         .route("/api/devices/bulk-user", post(bulk_set_regular_user))
         .route("/api/devices/bulk-wan-user", post(bulk_set_wan_user))
@@ -270,7 +272,9 @@ fn audit_actor_role(st: &ApiState, actor: &str, role: &str, action: &str, target
 fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     if role == "admin" { return true; }
     let admin_only_get = path == "/api/settings" || path == "/api/audit-log" || path == "/api/backup.db"
-        || path == "/api/devices/export.csv" || path == "/api/olt/export.csv" || path == "/api/report.csv" || path == "/api/users";
+        || path == "/api/devices/export.csv" || path == "/api/olt/export.csv" || path == "/api/report.csv" || path == "/api/users"
+        || path.starts_with("/api/acs/") || path == "/api/profiles" || path == "/api/system-health"
+        || path == "/api/devices/deleted";
     if *method == axum::http::Method::GET { return !admin_only_get; }
     if role != "teknisi" { return false; }
     // Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot,
@@ -373,7 +377,7 @@ fn redact_task_payload(payload: &str) -> String {
             serde_json::Value::Object(map) => {
                 let sensitive_name = map.get("name").and_then(|n| n.as_str()).map(|n| {
                     let low = n.to_lowercase();
-                    low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey")
+                    low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey") || low.contains("wpakey") || low.contains("sharedsecret") || low.contains("authkey")
                 }).unwrap_or(false);
                 for (k, val) in map.iter_mut() {
                     let low = k.to_lowercase();
@@ -652,7 +656,7 @@ async fn get_device_detail(
         let profile = vendor.profile_for_device(&dev.oui, &dev.manufacturer, &dev.model_name);
         let params: Vec<_> = params.into_iter().map(|mut pr| {
             let low = pr.path.to_lowercase();
-            if low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey") {
+            if low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey") || low.contains("wpakey") || low.contains("sharedsecret") || low.contains("authkey") {
                 if !pr.value.is_empty() { pr.value = "••••••".to_string(); }
             }
             pr
@@ -1104,7 +1108,7 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
         let needle = q.q.unwrap_or_default().trim().to_lowercase();
         onus.retain(|o| {
             let weak = o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
-            (needle.is_empty() || format!("{} {} {} pon{} {}", o.olt_name, o.name, o.mac, o.pon_port, o.status).to_lowercase().contains(&needle))
+            true
                 && q.port.as_deref().map(|p| p.is_empty() || o.pon_port.to_string() == p).unwrap_or(true)
                 && match q.status.as_deref() {
                     Some("weak") => weak,
@@ -1116,6 +1120,13 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
         let mut out = String::from("olt_id,olt,nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat\r\n");
         for o in &onus {
             let matched = db.olt_device_match(o).ok().flatten();
+            if !needle.is_empty() {
+                let extra = matched.as_ref().map(|m| format!("{} {}",
+                    m.get("pppoe_username").and_then(|v| v.as_str()).unwrap_or(""),
+                    m.get("odp_name").and_then(|v| v.as_str()).unwrap_or(""))).unwrap_or_default();
+                let hay = format!("{} {} {} pon{} {} {}", o.olt_name, o.name, o.mac, o.pon_port, o.status, extra).to_lowercase();
+                if !hay.contains(&needle) { continue; }
+            }
             let get = |k: &str| matched.as_ref().and_then(|m| m.get(k)).and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
             let row = [o.olt_id.to_string(), o.olt_name.clone(), o.name.clone(), o.mac.clone(), o.pon_port.to_string(), o.status.clone(),
                 if o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false) { "ya".into() } else { "tidak".into() },
@@ -1237,7 +1248,7 @@ async fn get_device_params_page(
         Ok(mut page) => {
             for pr in &mut page.items {
                 let low = pr.path.to_lowercase();
-                if (low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey")) && !pr.value.is_empty() {
+                if (low.contains("password") || low.contains("keypassphrase") || low.contains("presharedkey") || low.contains("wpakey") || low.contains("sharedsecret") || low.contains("authkey")) && !pr.value.is_empty() {
                     pr.value = "••••••".to_string();
                 }
             }
@@ -1255,6 +1266,7 @@ async fn delete_device_api(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     match st.db.delete_device(&id) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Perangkat tidak ditemukan" }))),
         Ok(_) => { audit(&st, "delete_device", &id, ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
@@ -1270,6 +1282,20 @@ async fn bulk_delete_devices(
     }
 }
 
+async fn list_deleted_devices(State(st): State<ApiState>) -> impl IntoResponse {
+    match st.db.list_deleted_devices() {
+        Ok(items) => (StatusCode::OK, Json(serde_json::json!({ "ok": true,
+            "items": items.iter().map(|(id, at)| serde_json::json!({ "id": id, "deleted_at": at })).collect::<Vec<_>>() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+async fn restore_deleted_device(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
+    match st.db.restore_deleted_device(&id) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Perangkat terhapus tidak ditemukan" }))),
+        Ok(_) => { audit(&st, "restore_deleted_device", &id, ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
 fn default_true() -> bool {
     true
 }
@@ -2009,10 +2035,7 @@ async fn reboot_device(
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
     };
-    let tid = st
-        .db
-        .enqueue_task(&id, "reboot", &serde_json::json!({}))
-        .unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "reboot", &serde_json::json!({})) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     audit(&st, "reboot", &id, &tid);
     let summon_res = cwmp::summon_device(
         &dev.connection_request_url,
@@ -2070,10 +2093,7 @@ async fn set_device_params(
             })
         })
         .collect();
-    let tid = st
-        .db
-        .enqueue_task(&id, "set_params", &serde_json::json!({ "params": items }))
-        .unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": items })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
 
     let summon_msg = if req.summon.unwrap_or(true) {
         cwmp::summon_device(
@@ -2178,10 +2198,7 @@ async fn quick_update_wifi(
             Json(serde_json::json!({ "ok": false, "error": "Isi SSID, Security Mode, atau Password (min 8 karakter)" })),
         );
     }
-    let tid = st
-        .db
-        .enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates }))
-        .unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     let summon_msg = cwmp::summon_device(
         &dev.connection_request_url,
         &dev.connection_request_user,
@@ -2202,7 +2219,7 @@ async fn factory_reset_device(
     let Some(dev) = st.db.get_device(&id).ok().flatten() else {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
     };
-    let tid = st.db.enqueue_task(&id, "factory_reset", &serde_json::json!({})).unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "factory_reset", &serde_json::json!({})) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     audit(&st, "factory_reset", &id, &tid);
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
@@ -2226,7 +2243,7 @@ async fn delete_device_object(
         obj.push('.');
     }
     audit(&st, "delete_object", &id, &obj);
-    let tid = st.db.enqueue_task(&id, "delete_object", &serde_json::json!({ "object_name": obj })).unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "delete_object", &serde_json::json!({ "object_name": obj })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
         .unwrap_or_else(|e| format!("Queued ({})", e));
@@ -2251,7 +2268,7 @@ async fn push_firmware_device(
         "url": req.url.trim(),
         "size": req.size.unwrap_or(0)
     });
-    let tid = st.db.enqueue_task(&id, "download", &payload).unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "download", &payload) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
         .unwrap_or_else(|e| format!("Queued ({})", e));
@@ -2266,10 +2283,7 @@ async fn full_scan_device(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
     };
     let root = if dev.data_model == "TR-181" { "Device." } else { "InternetGatewayDevice." };
-    let tid = st
-        .db
-        .enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [root] }))
-        .unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [root] })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
         .unwrap_or_else(|e| format!("Queued ({})", e));
@@ -2296,10 +2310,7 @@ async fn ping_diag_device(
         serde_json::json!({ "name": format!("{}.Timeout", prefix), "value": "2000", "type": "xsd:unsignedInt" }),
         serde_json::json!({ "name": format!("{}.DiagnosticsState", prefix), "value": "Requested", "type": "xsd:string" }),
     ];
-    let tid = st
-        .db
-        .enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates }))
-        .unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     let _ = st
         .db
         .enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [format!("{}.", prefix)] }));
@@ -2460,6 +2471,12 @@ async fn save_settings(
     }
 
 
+    if items.contains_key("admin_user") && merged("admin_user").trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username admin tidak boleh kosong." })));
+    }
+    if items.contains_key("admin_pass") && merged("admin_pass").is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password admin tidak boleh kosong." })));
+    }
     if enabled("alarm_webhook_enabled") && !valid_webhook_url(&merged("alarm_webhook_url")) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Alarm webhook aktif: URL http/https wajib valid." })));
     }
@@ -2995,9 +3012,7 @@ async fn add_port_mapping(
         }
     };
 
-    let tid = st
-        .db
-        .enqueue_task(
+    let tid = match st.db.enqueue_task(
             &id,
             "add_object",
             &serde_json::json!({
@@ -3005,8 +3020,7 @@ async fn add_port_mapping(
                 "next_set_params": updates,
                 "refresh_path": refresh_path
             }),
-        )
-        .unwrap_or_default();
+        ) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
 
     let summon_msg = cwmp::summon_device(
         &dev.connection_request_url,
@@ -3066,10 +3080,7 @@ async fn update_port_mapping(
 
     let all_params = st.db.get_device_params_map(&id).unwrap_or_default();
     let updates = build_port_mapping_updates(&all_params, &object_path, &req);
-    let tid = st
-        .db
-        .enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates }))
-        .unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
 
     let summon_msg = cwmp::summon_device(
         &dev.connection_request_url,

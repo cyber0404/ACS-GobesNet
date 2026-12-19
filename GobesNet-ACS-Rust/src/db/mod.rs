@@ -407,6 +407,7 @@ fn map_device_row(r: &rusqlite::Row) -> rusqlite::Result<DeviceRecord> {
 }
 
 
+fn like_pattern(q:&str)->String{let e=q.replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_");format!("%{e}%")}
 fn device_search_clause(search: &str) -> Option<(String, Vec<SqlValue>)> {
     let search = search.trim().to_lowercase();
     if search.is_empty() { return None; }
@@ -487,6 +488,7 @@ fn fill_wlan_ssids(conn: &Connection, devices: &mut [DeviceRecord]) -> Result<()
             let rest = &path[pos + ".WLANConfiguration.".len()..];
             let Some((idx, leaf)) = rest.split_once('.') else { continue };
             let Ok(idx) = idx.parse::<i64>() else { continue };
+            if !(1..=16).contains(&idx) { continue; }
             let entry = slots.entry(idx).or_default();
             if leaf == "SSID" { entry.0 = value.clone(); }
             if leaf == "Enable" { entry.1 = value; }
@@ -913,16 +915,21 @@ impl Db {
         let limit = limit.unwrap_or(100).clamp(1, 500);
         let requested_page = page.unwrap_or(1).max(1);
         let q = search.unwrap_or("").trim().to_lowercase();
+        // Nilai parameter rahasia tidak ikut dicari: mencegah oracle
+        // password WiFi lewat total hasil untuk viewer/teknisi.
+        let secret_guard = "lower(path) NOT LIKE '%password%' AND lower(path) NOT LIKE '%keypassphrase%' \
+            AND lower(path) NOT LIKE '%presharedkey%' AND lower(path) NOT LIKE '%wpakey%' \
+            AND lower(path) NOT LIKE '%sharedsecret%' AND lower(path) NOT LIKE '%authkey%'";
         let where_sql = if q.is_empty() {
-            "device_id = ?1"
+            "device_id = ?1".to_string()
         } else {
-            "device_id = ?1 AND (lower(path) LIKE ?2 OR lower(value) LIKE ?2)"
+            format!("device_id = ?1 AND (lower(path) LIKE ?2 ESCAPE '\\' OR ({secret_guard} AND lower(value) LIKE ?2 ESCAPE '\\'))")
         };
         let count_sql = format!("SELECT COUNT(*) FROM device_parameters WHERE {where_sql}");
         let total: i64 = if q.is_empty() {
             conn.query_row(&count_sql, params![device_id], |r| r.get(0))?
         } else {
-            conn.query_row(&count_sql, params![device_id, format!("%{q}%")], |r| r.get(0))?
+            conn.query_row(&count_sql, params![device_id, like_pattern(&q)], |r| r.get(0))?
         };
         let total_pages = if total <= 0 {
             0
@@ -953,11 +960,10 @@ impl Db {
                 items.push(row?);
             }
         } else {
-            let sql = "SELECT path, value, param_type, updated_at FROM device_parameters \
-                       WHERE device_id = ?1 AND (lower(path) LIKE ?2 OR lower(value) LIKE ?2) \
-                       ORDER BY path ASC LIMIT ?3 OFFSET ?4";
-            let mut stmt = conn.prepare(sql)?;
-            let pat = format!("%{q}%");
+            let sql = format!("SELECT path, value, param_type, updated_at FROM device_parameters \
+                       WHERE {where_sql} ORDER BY path ASC LIMIT ?3 OFFSET ?4");
+            let mut stmt = conn.prepare(&sql)?;
+            let pat = like_pattern(&q);
             let rows = stmt.query_map(params![device_id, pat, limit as i64, offset], map_row)?;
             for row in rows {
                 items.push(row?);
@@ -989,7 +995,7 @@ impl Db {
                  ORDER BY lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END) ASC, id ASC"
             );
             let mut stmt = conn.prepare(&sql)?;
-            let pat = format!("%{q}%");
+            let pat = like_pattern(&q);
             let rows = stmt.query_map(params![pat], map_device_row)?;
             for r in rows {
                 out.push(r?);
@@ -1556,21 +1562,54 @@ impl Db {
         Ok(n)
     }
 
-    pub fn delete_device(&self, id: &str) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM devices WHERE id = ?1", params![id])?;
-        Ok(())
+    /// Hapus perangkat tuntas dalam satu transaksi: semua tabel anak
+    /// (termasuk yang tanpa FK) ikut dibersihkan dan tombstone dicatat
+    /// agar Inform berikutnya tidak menghidupkan perangkat yang sengaja
+    /// dihapus admin. Mengembalikan jumlah perangkat yang benar terhapus.
+    pub fn delete_device(&self, id: &str) -> Result<usize> {
+        self.delete_devices_bulk(&[id.to_string()])
     }
 
     pub fn delete_devices_bulk(&self, ids: &[String]) -> Result<usize> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        tx.execute("CREATE TABLE IF NOT EXISTS deleted_devices (id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)", [])?;
         let mut deleted = 0usize;
         for id in ids {
-            deleted += tx.execute("DELETE FROM devices WHERE id = ?1", params![id])?;
+            let n = tx.execute("DELETE FROM devices WHERE id = ?1", params![id])?;
+            if n == 0 { continue; }
+            deleted += n;
+            for table in ["device_parameters", "tasks", "faults", "rx_history",
+                          "alarm_state", "device_notes", "device_odp", "device_status_history"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE device_id = ?1"), params![id])?;
+            }
+            tx.execute("INSERT INTO deleted_devices(id, deleted_at) VALUES(?1, ?2)
+                        ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at",
+                       params![id, now_rfc3339()])?;
         }
         tx.commit()?;
         Ok(deleted)
+    }
+
+    pub fn is_deleted_device(&self, id: &str) -> bool {
+        let conn = self.conn();
+        conn.query_row("SELECT 1 FROM deleted_devices WHERE id = ?1", params![id], |_| Ok(()))
+            .is_ok()
+    }
+
+    pub fn list_deleted_devices(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let _ = conn.execute("CREATE TABLE IF NOT EXISTS deleted_devices (id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)", []);
+        let mut stmt = conn.prepare("SELECT id, deleted_at FROM deleted_devices ORDER BY deleted_at DESC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows { out.push(r?); }
+        Ok(out)
+    }
+
+    pub fn restore_deleted_device(&self, id: &str) -> Result<usize> {
+        let conn = self.conn();
+        Ok(conn.execute("DELETE FROM deleted_devices WHERE id = ?1", params![id])?)
     }
 
     pub fn update_device_tags(&self, device_id: &str, tags: &[String]) -> Result<()> {
@@ -2013,7 +2052,12 @@ impl Db {
             let (id,wan_mac,serial,pppoe,model,last)=row?;
             let (m,sn)=(norm(&wan_mac),norm(&serial));
             let (pp,idn)=(norm(&pppoe),norm(&id)); if (!om.is_empty() && (om==m || om==sn || idn.ends_with(&om))) || (!on.is_empty() && (on==sn || on==pp || on==m)) {
-                let odp=self.device_odp(&id).unwrap_or_default();
+                // Jangan ambil koneksi pool kedua selagi stmt/rows hidup
+                // (deadlock pool): baca ODP lewat koneksi yang sama.
+                let odp: DeviceOdp = conn.query_row(
+                    "SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",
+                    params![id], |r| Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?}))
+                    .unwrap_or_default();
                 return Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,
                     "model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),
                     "odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m})));
@@ -2563,4 +2607,26 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
+
+    #[test]
+    fn delete_device_tombstone_dan_orphan_bersih() {
+        let path = std::env::temp_dir().join(format!("rust-acs-del-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.upsert_device_inform(&sample_device("dev-del"), &HashMap::new()).unwrap();
+        db.save_device_note("dev-del", "catatan").unwrap();
+        db.save_device_odp("dev-del", "ODP-1", Some(50)).unwrap();
+        assert_eq!(db.delete_device("tidak-ada").unwrap(), 0);
+        assert_eq!(db.delete_device("dev-del").unwrap(), 1);
+        assert!(db.get_device("dev-del").unwrap().is_none());
+        assert!(db.is_deleted_device("dev-del"));
+        assert_eq!(db.device_note("dev-del").unwrap(), "");
+        assert_eq!(db.device_odp("dev-del").unwrap().odp_name, "");
+        assert_eq!(db.list_deleted_devices().unwrap().len(), 1);
+        assert_eq!(db.restore_deleted_device("dev-del").unwrap(), 1);
+        assert!(!db.is_deleted_device("dev-del"));
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
 }

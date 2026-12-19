@@ -1,7 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.2.2';
-import { refresh } from '../core/actions.js?v=0.2.2';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.2';
-import { esc } from '../core/utils.js?v=0.2.2';
+import { $, api, toast } from '../core/api.js?v=0.2.3';
+import { refresh } from '../core/actions.js?v=0.2.3';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.3';
+import { esc } from '../core/utils.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
 
 function setResult(text, isError = false) {
   const box = $('#oltRes');
@@ -181,13 +182,14 @@ export const oltActions = {
     const port = $('#oltPort')?.value || '';
     const status = $('#oltStatus')?.value || '';
     const sort = $('#oltSort')?.value || 'rx_asc';
+    Object.assign(state, { oltSearch: q, oltFilterOlt: oltId, oltPort: port, oltStatus: status, oltSort: sort });
     const tbody = $('#oltRows');
     const rows = [...document.querySelectorAll('[data-olt-row]')];
     const num = (row, key) => (row.dataset[key] === '' ? null : Number(row.dataset[key]));
     const optAsc = (a, b) => (a == null && b == null ? 0 : a == null ? 1 : b == null ? -1 : a - b);
     rows.sort((a, b) => {
       if (sort === 'tx_asc') return optAsc(num(a, 'tx'), num(b, 'tx'));
-      if (sort === 'distance_desc') return optAsc(num(b, 'distance'), num(a, 'distance'));
+      if (sort === 'distance_desc') { const da = num(a, 'distance'); const db = num(b, 'distance'); return da == null && db == null ? 0 : da == null ? 1 : db == null ? -1 : db - da; }
       if (sort === 'name') return a.dataset.name.localeCompare(b.dataset.name);
       if (sort === 'pon') return Number(a.dataset.port) - Number(b.dataset.port) || optAsc(num(a, 'rx'), num(b, 'rx'));
       return optAsc(num(a, 'rx'), num(b, 'rx'));

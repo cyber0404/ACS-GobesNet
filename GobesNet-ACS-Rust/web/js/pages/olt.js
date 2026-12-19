@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.2.2';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.2';
-import { state } from '../core/state.js?v=0.2.2';
-import { esc } from '../core/utils.js?v=0.2.2';
+import { api } from '../core/api.js?v=0.2.3';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.3';
+import { state } from '../core/state.js?v=0.2.3';
+import { esc } from '../core/utils.js?v=0.2.3';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('cache belum pernah terisi');
@@ -135,23 +135,23 @@ export async function renderOlt(view) {
           : t('Belum ada OLT. Minta admin menambahkan OLT di menu SmartOLT.')}</p></div></section>`}
     <section class="panel"><div class="panel-body">
       <div class="row-wrap mb-12">
-        <input id="oltSearch" class="input-search" type="search" placeholder="${t('Cari OLT / nama / SN / MAC / PPPoE / ODP…')}" data-input="olt-filter">
+        <input id="oltSearch" class="input-search" type="search" value="${esc(state.oltSearch)}" placeholder="${t('Cari OLT / nama / SN / MAC / PPPoE / ODP…')}" data-input="olt-filter">
         <select id="oltFilterOlt" class="input-compact" data-change="olt-filter">
           <option value="">${t('Semua OLT')}</option>
-          ${olts.map((olt) => `<option value="${olt.id}">${esc(olt.name)}</option>`).join('')}
+          ${olts.map((olt) => `<option value="${olt.id}" ${String(state.oltFilterOlt) === String(olt.id) ? 'selected' : ''}>${esc(olt.name)}</option>`).join('')}
         </select>
         <select id="oltPort" class="input-compact" data-change="olt-filter">
-          <option value="">${t('Semua PON')}</option><option value="1">PON 1</option><option value="2">PON 2</option><option value="3">PON 3</option><option value="4">PON 4</option>
+          ${['', '1', '2', '3', '4'].map((v) => `<option value="${v}" ${state.oltPort === v ? 'selected' : ''}>${v ? 'PON ' + v : t('Semua PON')}</option>`).join('')}
         </select>
         <select id="oltStatus" class="input-compact" data-change="olt-filter">
-          <option value="">${t('Semua status')}</option><option value="online">Online</option><option value="offline">Offline</option><option value="weak">${t('RX lemah')}</option>
+          ${[['', t('Semua status')], ['online', 'Online'], ['offline', 'Offline'], ['weak', t('RX lemah')]].map(([v, l]) => `<option value="${v}" ${state.oltStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
         <select id="oltSort" class="input-compact" data-change="olt-filter">
-          <option value="rx_asc">${t('Urut RX terlemah')}</option>
-          <option value="tx_asc">${t('Urut TX terendah')}</option>
-          <option value="distance_desc">${t('Urut jarak terjauh')}</option>
-          <option value="name">${t('Urut nama')}</option>
-          <option value="pon">${t('Urut PON')}</option>
+          <option value="rx_asc" ${state.oltSort === 'rx_asc' ? 'selected' : ''}>${t('Urut RX terlemah')}</option>
+          <option value="tx_asc" ${state.oltSort === 'tx_asc' ? 'selected' : ''}>${t('Urut TX terendah')}</option>
+          <option value="distance_desc" ${state.oltSort === 'distance_desc' ? 'selected' : ''}>${t('Urut jarak terjauh')}</option>
+          <option value="name" ${state.oltSort === 'name' ? 'selected' : ''}>${t('Urut nama')}</option>
+          <option value="pon" ${state.oltSort === 'pon' ? 'selected' : ''}>${t('Urut PON')}</option>
         </select>
         <span id="oltCount" class="muted">${items.length} ONU</span>
       </div>
