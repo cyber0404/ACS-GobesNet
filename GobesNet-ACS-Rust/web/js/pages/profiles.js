@@ -1,11 +1,11 @@
-import { api } from '../core/api.js?v=0.1.17';
-import { icon } from '../core/icons.js?v=0.1.17';
-import { t } from '../core/i18n.js?v=0.1.17';
-import { esc } from '../core/utils.js?v=0.1.17';
+import { api } from '../core/api.js?v=0.1.18';
+import { icon } from '../core/icons.js?v=0.1.18';
+import { t } from '../core/i18n.js?v=0.1.18';
+import { esc } from '../core/utils.js?v=0.1.18';
 import {
   renderVendorDialog,
   setVendorProfilesCache,
-} from '../core/vendor-ui.js?v=0.1.17';
+} from '../core/vendor-ui.js?v=0.1.18';
 
 export async function renderProfiles(view) {
   const profiles = await api('/api/profiles');

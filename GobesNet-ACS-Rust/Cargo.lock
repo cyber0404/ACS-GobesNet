@@ -768,6 +768,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
+
+[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -989,13 +995,14 @@ dependencies = [
 
 [[package]]
 name = "rust-acs"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
  "md5",
  "mime_guess",
+ "qrcode",
  "quick-xml",
  "regex",
  "reqwest",

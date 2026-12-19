@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>Gobes Net ACS</title>
-  <link rel="stylesheet" href="/css/tokens.css?v=0.1.17">
-  <link rel="stylesheet" href="/css/base.css?v=0.1.17">
-  <link rel="stylesheet" href="/css/layout.css?v=0.1.17">
-  <link rel="stylesheet" href="/css/components.css?v=0.1.17">
-  <link rel="stylesheet" href="/css/detail.css?v=0.1.17">
-  <link rel="stylesheet" href="/css/pages.css?v=0.1.17">
+  <link rel="stylesheet" href="/css/tokens.css?v=0.1.18">
+  <link rel="stylesheet" href="/css/base.css?v=0.1.18">
+  <link rel="stylesheet" href="/css/layout.css?v=0.1.18">
+  <link rel="stylesheet" href="/css/components.css?v=0.1.18">
+  <link rel="stylesheet" href="/css/detail.css?v=0.1.18">
+  <link rel="stylesheet" href="/css/pages.css?v=0.1.18">
   <script>
     try {
       const theme = localStorage.getItem('rust_acs_theme');
@@ -46,6 +46,10 @@
         <button type="button" class="nav-item" data-action="go" data-page="faults">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
           <span>Faults</span>
+        </button>
+        <button type="button" class="nav-item" data-action="go" data-page="olt">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><circle cx="12" cy="17" r="1"/></svg>
+          <span>SmartOLT</span>
         </button>
         <button type="button" class="nav-item" data-action="go" data-page="acs">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>
@@ -118,7 +122,7 @@
 
       <footer class="footer">
         <span>
-          Gobes Net ACS v0.1.17 · <em>Created by Cyber004</em>
+          Gobes Net ACS v0.1.18 · <em>Created by Cyber004</em>
         </span>
         <span id="clock"></span>
       </footer>
@@ -146,7 +150,7 @@
       </div>
       <button type="submit" class="btn btn-block" data-i18n="Masuk">Masuk</button>
       <div class="form-error" id="lg_err" role="alert"></div>
-      <p class="login-credit">v0.1.17 · <em>Created by Cyber004</em></p>
+      <p class="login-credit">v0.1.18 · <em>Created by Cyber004</em></p>
     </form>
   </div>
 
@@ -176,6 +180,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=0.1.17"></script>
+  <script type="module" src="/js/app.js?v=0.1.18"></script>
 </body>
 </html>

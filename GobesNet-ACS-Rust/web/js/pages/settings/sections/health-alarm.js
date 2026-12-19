@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.1.17';
-import { icon } from '../../../core/icons.js?v=0.1.17';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.17';
+import { esc } from '../../../core/utils.js?v=0.1.18';
+import { icon } from '../../../core/icons.js?v=0.1.18';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.18';
 
 export function renderHealthAlarmSection(settings, healthResp) {
   const h = healthResp?.health || {};
@@ -31,8 +31,11 @@ export function renderHealthAlarmSection(settings, healthResp) {
           <div class="field"><label for="s_backup_auto">${t('Backup DB otomatis harian')}</label>
             <select id="s_backup_auto"><option value="false" ${settings.backup_auto_enabled !== 'true' ? 'selected' : ''}>${t('Nonaktif')}</option><option value="true" ${settings.backup_auto_enabled === 'true' ? 'selected' : ''}>${t('Aktif')}</option></select></div>
           <div class="field"><label for="s_backup_retention">${t('Retensi backup (hari)')}</label><input id="s_backup_retention" class="mono" type="number" min="1" max="90" value="${esc(settings.backup_retention_days || '14')}"></div>
+          <div class="field"><label for="s_report_auto">${t('Export laporan CSV terjadwal harian')}</label>
+            <select id="s_report_auto"><option value="false" ${settings.report_auto_enabled !== 'true' ? 'selected' : ''}>${t('Nonaktif')}</option><option value="true" ${settings.report_auto_enabled === 'true' ? 'selected' : ''}>${t('Aktif')}</option></select></div>
+          <div class="field"><label for="s_report_retention">${t('Retensi laporan (hari)')}</label><input id="s_report_retention" class="mono" type="number" min="1" max="365" value="${esc(settings.report_retention_days || '30')}"></div>
         </div>
-        <p class="field-hint">${t('Backup otomatis tersimpan di folder backups di samping database. Secret kosong berarti secret lama dipertahankan dan tidak pernah ditampilkan.')}</p>
+        <p class="field-hint">${t('Backup otomatis di folder backups, laporan terjadwal di folder reports, keduanya di samping database. Secret kosong berarti secret lama dipertahankan dan tidak pernah ditampilkan.')}</p>
         <div class="settings-actions"><div class="row-wrap">
           <button type="button" class="btn btn-sm" data-action="save-settings">${icon('save', 'icon-sm')} ${t('Simpan alarm & backup')}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="test-alarm-webhook">${t('Tes kirim webhook')}</button>

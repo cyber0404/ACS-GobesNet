@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.1.17';
-import { icon } from '../../../core/icons.js?v=0.1.17';
-import { t } from '../../../core/i18n.js?v=0.1.17';
+import { esc } from '../../../core/utils.js?v=0.1.18';
+import { icon } from '../../../core/icons.js?v=0.1.18';
+import { t } from '../../../core/i18n.js?v=0.1.18';
 
 const REFRESH_MODULES = [
   ['wan', t('<strong>WAN & optik</strong> (RX/TX, suhu, PPPoE, IP)')],
@@ -68,6 +68,11 @@ export function renderAutoRefreshSection(settings) {
           </div>
         </div>
 
+        <div class="form-grid mb-12"><div class="field">
+          <label for="s_refresh_jitter">${t('Jitter refresh terjadwal (detik)')}</label>
+          <input id="s_refresh_jitter" class="mono" type="number" min="0" max="900" value="${esc(settings.refresh_jitter_secs || '120')}">
+          <p class="field-hint">${t('Refresh rutin tiap modem digeser acak tetap 0 sampai nilai ini, biar tidak menumpuk bersamaan.')}</p>
+        </div></div>
         <div class="mb-12">
           <span class="section-label">${t('Data yang di-refresh otomatis')}</span>
           <div class="check-grid">

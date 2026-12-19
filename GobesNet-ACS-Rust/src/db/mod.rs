@@ -211,6 +211,8 @@ pub struct FaultRecord {
 pub struct AuditLogRecord {
     pub id: i64,
     pub actor: String,
+    #[serde(default)]
+    pub role: String,
     pub action: String,
     pub target: String,
     pub detail: String,
@@ -499,10 +501,40 @@ fn fill_wlan_ssids(conn: &Connection, devices: &mut [DeviceRecord]) -> Result<()
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelUser { pub username: String, pub role: String, #[serde(skip_serializing)] pub password_hash: String, pub enabled: bool, pub created_at: String, pub updated_at: String }
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusHistoryRecord { pub status: String, pub started_at: String, pub ended_at: String, pub uptime_seconds: i64 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OltOnuRecord { pub idx: String, pub name: String, pub mac: String, pub pon_port: i64, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub last_seen: String }
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DeviceOdp { pub odp_name: String, pub odp_distance_m: Option<i64> }
+
+pub fn hash_panel_password(password: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let salt = uuid::Uuid::new_v4().simple().to_string();
+    let mut digest = Sha256::digest(format!("{salt}:{password}").as_bytes()).to_vec();
+    for _ in 1..20000 { digest = Sha256::digest(&digest).to_vec(); }
+    format!("s256$20000${salt}${}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+pub fn verify_panel_password(password: &str, stored: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let parts: Vec<&str> = stored.split('$').collect();
+    if parts.len() != 4 || parts[0] != "s256" { return false; }
+    let Ok(iterations) = parts[1].parse::<u32>() else { return false };
+    if iterations == 0 || iterations > 200000 { return false; }
+    let mut digest = Sha256::digest(format!("{}:{}", parts[2], password).as_bytes()).to_vec();
+    for _ in 1..iterations { digest = Sha256::digest(&digest).to_vec(); }
+    let hex = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    hex.len() == parts[3].len() && hex.bytes().zip(parts[3].bytes()).fold(0u8, |a,(x,y)| a | (x ^ y)) == 0
+}
+
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
         let conn = open_connection(path)?;
         conn.execute_batch(INIT_SQL)?;
+        let has_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('audit_log') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
+        if !has_role { conn.execute("ALTER TABLE audit_log ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'", [])?; }
         let max = std::env::var("DB_POOL_SIZE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -1566,10 +1598,13 @@ impl Db {
     }
 
     pub fn add_audit_log(&self, actor: &str, action: &str, target: &str, detail: &str) -> Result<()> {
+        self.add_audit_log_role(actor, "admin", action, target, detail)
+    }
+    pub fn add_audit_log_role(&self, actor: &str, role: &str, action: &str, target: &str, detail: &str) -> Result<()> {
         let conn = self.conn();
         conn.execute(
-            "INSERT INTO audit_log (actor, action, target, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![actor, action, target, detail, now_rfc3339()],
+            "INSERT INTO audit_log (actor, role, action, target, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![actor, role, action, target, detail, now_rfc3339()],
         )?;
         conn.execute(
             "DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 5000)",
@@ -1587,10 +1622,10 @@ impl Db {
         let page = if total_pages == 0 { 1 } else { requested_page.min(total_pages) };
         let offset = ((page - 1) as i64) * limit as i64;
         let mut stmt = conn.prepare(
-            "SELECT id, actor, action, target, detail, created_at FROM audit_log ORDER BY id DESC LIMIT ?1 OFFSET ?2",
+            "SELECT id, actor, role, action, target, detail, created_at FROM audit_log ORDER BY id DESC LIMIT ?1 OFFSET ?2",
         )?;
         let rows = stmt.query_map(params![limit as i64, offset], |r| Ok(AuditLogRecord {
-            id: r.get(0)?, actor: r.get(1)?, action: r.get(2)?, target: r.get(3)?, detail: r.get(4)?, created_at: r.get(5)?,
+            id: r.get(0)?, actor: r.get(1)?, role: r.get(2)?, action: r.get(3)?, target: r.get(4)?, detail: r.get(5)?, created_at: r.get(6)?,
         }))?;
         let mut items = Vec::new();
         for row in rows { items.push(row?); }
@@ -1664,6 +1699,103 @@ impl Db {
         }
         Ok(Some(dest.to_string_lossy().to_string()))
     }
+
+    pub fn list_panel_users(&self) -> Result<Vec<PanelUser>> {
+        let conn=self.conn(); let mut stmt=conn.prepare("SELECT username,role,password_hash,enabled,created_at,updated_at FROM panel_users ORDER BY username")?;
+        let rows=stmt.query_map([],|r|Ok(PanelUser{username:r.get(0)?,role:r.get(1)?,password_hash:r.get(2)?,enabled:r.get::<_,i64>(3)?!=0,created_at:r.get(4)?,updated_at:r.get(5)?}))?;
+        let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
+    }
+    pub fn panel_user(&self, username:&str)->Result<Option<PanelUser>>{
+        let conn=self.conn();
+        Ok(conn.query_row("SELECT username,role,password_hash,enabled,created_at,updated_at FROM panel_users WHERE lower(username)=lower(?1)",params![username],|r|Ok(PanelUser{username:r.get(0)?,role:r.get(1)?,password_hash:r.get(2)?,enabled:r.get::<_,i64>(3)?!=0,created_at:r.get(4)?,updated_at:r.get(5)?})).ok())
+    }
+    pub fn upsert_panel_user(&self, username:&str, role:&str, password:Option<&str>, enabled:bool)->Result<()>{
+        let conn=self.conn(); let now=now_rfc3339();
+        if let Some(pw)=password.filter(|v|!v.is_empty()){
+            conn.execute("INSERT INTO panel_users(username,role,password_hash,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(username) DO UPDATE SET role=excluded.role,password_hash=excluded.password_hash,enabled=excluded.enabled,updated_at=excluded.updated_at",
+            params![username,role,hash_panel_password(pw),enabled as i64,now])?;
+        } else {
+            conn.execute("UPDATE panel_users SET role=?2,enabled=?3,updated_at=?4 WHERE username=?1",params![username,role,enabled as i64,now])?;
+        } Ok(())
+    }
+    pub fn delete_panel_user(&self, username:&str)->Result<usize>{
+        let conn=self.conn(); Ok(conn.execute("DELETE FROM panel_users WHERE username=?1",params![username])?)
+    }
+    pub fn record_status_snapshot(&self)->Result<usize>{
+        let mut conn=self.conn(); let tx=conn.transaction()?; let now=now_rfc3339();
+        let devices:Vec<(String,String,i64)>={let mut stmt=tx.prepare("SELECT id,last_inform,uptime_seconds FROM devices")?;
+            let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?; let mut v=Vec::new(); for r in rows{v.push(r?);} v};
+        let mut changed=0usize;
+        for (id,last,uptime) in devices {
+            let status=if is_recent_rfc3339(&last,600){"online"}else{"offline"};
+            let current:Option<(i64,String)>=tx.query_row("SELECT id,status FROM device_status_history WHERE device_id=?1 AND ended_at='' ORDER BY id DESC LIMIT 1",params![id],|r|Ok((r.get(0)?,r.get(1)?))).ok();
+            match current {
+                Some((_,cur)) if cur==status=>{ tx.execute("UPDATE device_status_history SET uptime_seconds=?2 WHERE device_id=?1 AND ended_at=''",params![id,uptime])?; }
+                Some((hid,_))=>{ tx.execute("UPDATE device_status_history SET ended_at=?2 WHERE id=?1",params![hid,now])?;
+                    tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,now,uptime])?; changed+=1; }
+                None=>{ tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,now,uptime])?; changed+=1; }
+            }
+        }
+        tx.execute("DELETE FROM device_status_history WHERE ended_at!='' AND julianday(ended_at)<julianday('now','-90 days')",[])?;
+        tx.commit()?; Ok(changed)
+    }
+    pub fn status_history(&self, device_id:&str, limit:Option<u32>)->Result<Vec<StatusHistoryRecord>>{
+        let conn=self.conn(); let limit=limit.unwrap_or(100).clamp(1,500);
+        let mut stmt=conn.prepare("SELECT status,started_at,ended_at,uptime_seconds FROM device_status_history WHERE device_id=?1 ORDER BY id DESC LIMIT ?2")?;
+        let rows=stmt.query_map(params![device_id,limit as i64],|r|Ok(StatusHistoryRecord{status:r.get(0)?,started_at:r.get(1)?,ended_at:r.get(2)?,uptime_seconds:r.get(3)?}))?;
+        let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
+    }
+    pub fn replace_olt_onus(&self, onus:&[OltOnuRecord])->Result<()>{
+        let mut conn=self.conn(); let tx=conn.transaction()?; tx.execute("DELETE FROM olt_onus",[])?;
+        {let mut stmt=tx.prepare("INSERT INTO olt_onus(idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
+        for o in onus{stmt.execute(params![o.idx,o.name,o.mac,o.pon_port,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;}}
+        tx.commit()?; Ok(())
+    }
+    pub fn list_olt_onus(&self)->Result<Vec<OltOnuRecord>>{
+        let conn=self.conn(); let mut stmt=conn.prepare("SELECT idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen FROM olt_onus ORDER BY pon_port,idx")?;
+        let rows=stmt.query_map([],|r|Ok(OltOnuRecord{idx:r.get(0)?,name:r.get(1)?,mac:r.get(2)?,pon_port:r.get(3)?,status:r.get(4)?,rx_power:r.get(5)?,tx_power:r.get(6)?,distance_m:r.get(7)?,last_seen:r.get(8)?}))?;
+        let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
+    }
+    pub fn olt_for_device(&self, mac:&str, serial:&str)->Result<Option<OltOnuRecord>>{
+        let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+        let (m,s)=(norm(mac),norm(serial));
+        Ok(self.list_olt_onus()?.into_iter().find(|o|{let om=norm(&o.mac); (!m.is_empty()&&om==m)||(!s.is_empty()&&(om==s||norm(&o.name)==s))}))
+    }
+    pub fn device_odp(&self, device_id:&str)->Result<DeviceOdp>{
+        let conn=self.conn();
+        Ok(conn.query_row("SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",params![device_id],|r|Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?})).unwrap_or_default())
+    }
+    pub fn save_device_odp(&self, device_id:&str, name:&str, distance:Option<i64>)->Result<()>{
+        let conn=self.conn(); conn.execute("INSERT INTO device_odp(device_id,odp_name,odp_distance_m,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(device_id) DO UPDATE SET odp_name=excluded.odp_name,odp_distance_m=excluded.odp_distance_m,updated_at=excluded.updated_at",
+        params![device_id,name.chars().take(120).collect::<String>(),distance,now_rfc3339()])?; Ok(())
+    }
+    pub fn scheduled_report_csv(&self, retention_days:i64)->Result<Option<String>>{
+        let db_path=std::path::Path::new(&self.inner.path);
+        let dir=db_path.parent().map(|p|p.join("reports")).unwrap_or_else(||std::path::PathBuf::from("reports"));
+        std::fs::create_dir_all(&dir)?;
+        let now=std::time::SystemTime::now();
+        if let Ok(entries)=std::fs::read_dir(&dir){for e in entries.flatten(){
+            if e.file_name().to_string_lossy().starts_with("gobesnet-acs-laporan-"){
+                if e.metadata().and_then(|m|m.modified()).map(|t|now.duration_since(t).map(|d|d.as_secs()<86400).unwrap_or(false)).unwrap_or(false){return Ok(None);}
+            }}}
+        let h=self.system_health()?;
+        let esc=|v:&str|format!("\"{}\"",v.replace('"',"\"\""));
+        let rows=[("tanggal_utc",now_rfc3339()),("total_perangkat",h.total_devices.to_string()),("online",h.online_devices.to_string()),
+        ("offline",h.offline_devices.to_string()),("rx_kritis",h.critical_devices.to_string()),("task_pending",h.pending_tasks.to_string()),
+        ("task_gagal",h.failed_tasks.to_string()),("fault",h.total_faults.to_string()),("inform_terakhir",h.last_inform)];
+        let mut csv=String::from("metrik,nilai\r\n");
+        for (k,v) in rows{csv.push_str(&format!("{},{}\r\n",esc(k),esc(&v)));}
+        let stamp=now_rfc3339().replace(':',"").replace('-',"");
+        let dest=dir.join(format!("gobesnet-acs-laporan-{stamp}.csv"));
+        std::fs::write(&dest,csv)?;
+        let cutoff=now-std::time::Duration::from_secs((retention_days.clamp(1,365) as u64)*86400);
+        if let Ok(entries)=std::fs::read_dir(&dir){for e in entries.flatten(){
+            if e.file_name().to_string_lossy().starts_with("gobesnet-acs-laporan-"){
+                if e.metadata().and_then(|m|m.modified()).map(|t|t<cutoff).unwrap_or(false){let _=std::fs::remove_file(e.path());}
+            }}}
+        Ok(Some(dest.to_string_lossy().to_string()))
+    }
+
 
     pub fn stats(&self) -> Result<DashboardStats> {
         let conn = self.conn();
@@ -1977,6 +2109,43 @@ mod tests {
         assert_eq!(sum, page.counts["all"]);
         let filtered = db.list_devices_page(&DeviceListQuery { vendor: Some("ciot".into()), ..Default::default() }).unwrap();
         assert_eq!(filtered.page.total, 0);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn panel_users_status_history_olt_and_report() {
+        let path = std::env::temp_dir().join(format!("rust-acs-0118-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.upsert_panel_user("teknisi1", "teknisi", Some("rahasia123"), true).unwrap();
+        let user = db.panel_user("TEKNISI1").unwrap().unwrap();
+        assert_eq!(user.role, "teknisi");
+        assert!(user.password_hash.starts_with("s256$"));
+        assert!(verify_panel_password("rahasia123", &user.password_hash));
+        assert!(!verify_panel_password("salah", &user.password_hash));
+        db.add_audit_log_role("teknisi1", "teknisi", "reboot", "dev", "").unwrap();
+        let audit = db.list_audit_log_page(Some(1), Some(5)).unwrap();
+        assert_eq!(audit.items[0].actor, "teknisi1");
+        assert_eq!(audit.items[0].role, "teknisi");
+
+        let mut dev = sample_device("dev-0118");
+        dev.wan_mac = "AA:BB:CC:DD:EE:FF".into();
+        dev.last_inform = now_rfc3339();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        assert_eq!(db.record_status_snapshot().unwrap(), 1);
+        assert_eq!(db.record_status_snapshot().unwrap(), 0);
+        assert_eq!(db.status_history("dev-0118", Some(10)).unwrap()[0].status, "online");
+
+        db.replace_olt_onus(&[OltOnuRecord {
+            idx: "16777472".into(), name: "ONU-1".into(), mac: "AA:BB:CC:DD:EE:FF".into(),
+            pon_port: 1, status: "online".into(), rx_power: Some(-23.15), tx_power: Some(2.12),
+            distance_m: Some(1234), last_seen: now_rfc3339(),
+        }]).unwrap();
+        assert_eq!(db.olt_for_device("aa-bb-cc-dd-ee-ff", "").unwrap().unwrap().distance_m, Some(1234));
+        db.save_device_odp("dev-0118", "ODP-1", Some(80)).unwrap();
+        assert_eq!(db.device_odp("dev-0118").unwrap().odp_distance_m, Some(80));
+        let report = db.scheduled_report_csv(30).unwrap().unwrap();
+        assert!(std::fs::read_to_string(&report).unwrap().contains("total_perangkat"));
+        assert!(db.scheduled_report_csv(30).unwrap().is_none());
+        let _ = std::fs::remove_file(report);
         let _ = std::fs::remove_file(path);
     }
 }

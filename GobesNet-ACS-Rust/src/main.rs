@@ -3,6 +3,7 @@ mod cwmp;
 mod db;
 mod integrations;
 mod nbi;
+mod olt;
 mod vendor;
 
 use axum::{routing::any, Router};
@@ -126,6 +127,26 @@ async fn main() -> anyhow::Result<()> {
         loop {
             ticker.tick().await;
             let settings = alarm_db.get_all_settings().unwrap_or_default();
+            { let db = alarm_db.clone();
+              let _ = tokio::task::spawn_blocking(move || db.record_status_snapshot()).await; }
+            if settings.get("report_auto_enabled").map(|v| v == "true").unwrap_or(false) {
+                let retention = settings.get("report_retention_days").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(30);
+                let db = alarm_db.clone();
+                let _ = tokio::task::spawn_blocking(move || db.scheduled_report_csv(retention)).await;
+            }
+            if settings.get("olt_enabled").map(|v| v == "true").unwrap_or(false) {
+                let poll_secs = settings.get("olt_poll_secs").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(300).clamp(60, 86400);
+                let due = settings.get("olt_last_poll_at")
+                    .map(|v| !db::is_recent_rfc3339(v, poll_secs)).unwrap_or(true);
+                if due {
+                    let db = alarm_db.clone();
+                    match tokio::task::spawn_blocking(move || olt::poll_olt(&db)).await {
+                        Ok(Ok(count)) => info!("SmartOLT: {count} ONU terbaca"),
+                        Ok(Err(e)) => tracing::warn!("SmartOLT polling gagal: {e}"),
+                        Err(_) => {}
+                    }
+                }
+            }
             if settings.get("backup_auto_enabled").map(|v| v == "true").unwrap_or(false) {
                 let retention = settings.get("backup_retention_days").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(14);
                 let db = alarm_db.clone();

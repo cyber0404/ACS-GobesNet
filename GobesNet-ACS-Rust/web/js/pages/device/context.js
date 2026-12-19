@@ -1,15 +1,15 @@
-import { icon } from '../../core/icons.js?v=0.1.17';
-import { esc } from '../../core/utils.js?v=0.1.17';
-import { t } from '../../core/i18n.js?v=0.1.17';
+import { icon } from '../../core/icons.js?v=0.1.18';
+import { esc } from '../../core/utils.js?v=0.1.18';
+import { t } from '../../core/i18n.js?v=0.1.18';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.1.17';
+} from './derive.js?v=0.1.18';
 
-export function createDeviceContext(device, params, tasks, thresholds = null, profile = null, rxHistory = [], note = '') {
+export function createDeviceContext(device, params, tasks, thresholds = null, profile = null, rxHistory = [], note = '', extra = {}) {
   const pmap = {};
   params.forEach((param) => {
     pmap[param.path] = param.value;
@@ -61,5 +61,8 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
     wifi: getWifiSummary(params, profile, device),
     rxHistory,
     note,
+    olt: extra.olt || null,
+    odp: extra.odp || {},
+    statusHistory: extra.status_history || [],
   };
 }

@@ -1,11 +1,11 @@
-import { state } from './state.js?v=0.1.17';
+import { state } from './state.js?v=0.1.18';
 
 const FILTERS = new Set(['all', 'online', 'offline', 'crit', 'incomplete', 'zte', 'ciot', 'huawei', 'zicg', 'nokia', 'fiberhome', 'other']);
 const SORTS = new Set(['pppoe_asc', 'serial_asc', 'online_first', 'rx_worst', 'inform_desc']);
 const LIMITS = new Set([25, 50, 100]);
 const DETAIL_TABS = new Set(['summary', 'wan', 'wlan', 'lan', 'user', 'diag', 'params', 'tasks']);
 const ACS_TABS = new Set(['vparams', 'provisions', 'presets', 'files', 'tasks']);
-const SIMPLE_PAGES = new Set(['dashboard', 'devices', 'faults', 'acs', 'settings', 'import', 'profiles']);
+const SIMPLE_PAGES = new Set(['dashboard', 'devices', 'faults', 'olt', 'acs', 'settings', 'import', 'profiles']);
 
 function parsePositiveInt(raw, fallback = 1) {
   const value = parseInt(raw || '', 10);
@@ -105,6 +105,9 @@ export function serializeStateToUrl() {
     case 'acs':
       path = '/acs';
       if (state.acsTab !== 'vparams') params.set('tab', state.acsTab);
+      break;
+    case 'olt':
+      path = '/olt';
       break;
     case 'faults':
       path = '/faults';

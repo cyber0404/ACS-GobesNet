@@ -156,7 +156,17 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('alarm_webhook_secret', ''),
     ('alarm_webhook_cooldown_secs', '3600'),
     ('backup_auto_enabled', 'false'),
-    ('backup_retention_days', '14');
+    ('backup_retention_days', '14'),
+    ('refresh_jitter_secs', '120'),
+    ('report_auto_enabled', 'false'),
+    ('report_retention_days', '30'),
+    ('olt_enabled', 'false'),
+    ('olt_host', '10.243.48.8'),
+    ('olt_port', '161'),
+    ('olt_community', ''),
+    ('olt_poll_secs', '300'),
+    ('olt_last_poll_at', ''),
+    ('olt_last_error', '');
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,5 +199,42 @@ CREATE TABLE IF NOT EXISTS alarm_state (
 CREATE TABLE IF NOT EXISTS device_notes (
     device_id TEXT PRIMARY KEY,
     note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS panel_users (
+    username TEXT PRIMARY KEY,
+    role TEXT NOT NULL CHECK(role IN ('admin','teknisi','viewer')),
+    password_hash TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS device_status_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('online','offline')),
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL DEFAULT '',
+    uptime_seconds INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_status_history_device ON device_status_history(device_id, id DESC);
+CREATE TABLE IF NOT EXISTS olt_onus (
+    idx TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    mac TEXT NOT NULL DEFAULT '',
+    pon_port INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'offline',
+    rx_power REAL,
+    tx_power REAL,
+    distance_m INTEGER,
+    last_seen TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac);
+CREATE INDEX IF NOT EXISTS idx_olt_onus_port ON olt_onus(pon_port);
+CREATE TABLE IF NOT EXISTS device_odp (
+    device_id TEXT PRIMARY KEY,
+    odp_name TEXT NOT NULL DEFAULT '',
+    odp_distance_m INTEGER,
     updated_at TEXT NOT NULL DEFAULT ''
 );

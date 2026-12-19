@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.1.17';
+import { t } from './i18n.js?v=0.1.18';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -42,6 +42,8 @@ export const state = {
   devFilter: 'all',
   devSearch: '',
   faultPage: 1,
+  user: '',
+  role: 'admin',
   faultSearch: '',
   faultLimit: 25,
   acsTaskPage: 1,
@@ -64,6 +66,7 @@ export const pageTitles = {
   detail: t('Detail Perangkat ONT'),
   acs: 'GenieACS Engine',
   faults: 'Faults',
+  olt: 'SmartOLT',
   settings: t('Pengaturan'),
   import: t('Impor GenieACS'),
   profiles: t('Profil Vendor'),

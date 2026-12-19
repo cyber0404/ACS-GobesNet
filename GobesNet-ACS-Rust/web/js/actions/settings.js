@@ -1,13 +1,13 @@
-import { $, api, toast } from '../core/api.js?v=0.1.17';
-import { checkAuth } from '../core/auth.js?v=0.1.17';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.1.17';
-import { refresh } from '../core/actions.js?v=0.1.17';
-import { t } from '../core/i18n.js?v=0.1.17';
+import { $, api, toast } from '../core/api.js?v=0.1.18';
+import { checkAuth } from '../core/auth.js?v=0.1.18';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.1.18';
+import { refresh } from '../core/actions.js?v=0.1.18';
+import { t } from '../core/i18n.js?v=0.1.18';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.1.17';
+} from '../core/vendor-ui.js?v=0.1.18';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -151,6 +151,14 @@ export async function saveSettings() {
     alarm_webhook_cooldown_secs: fieldValue('#s_alarm_cooldown', '3600'),
     backup_auto_enabled: fieldValue('#s_backup_auto', 'false'),
     backup_retention_days: fieldValue('#s_backup_retention', '14'),
+    refresh_jitter_secs: fieldValue('#s_refresh_jitter', '120'),
+    report_auto_enabled: fieldValue('#s_report_auto', 'false'),
+    report_retention_days: fieldValue('#s_report_retention', '30'),
+    olt_enabled: fieldValue('#s_olt_enabled', 'false'),
+    olt_host: fieldValue('#s_olt_host', '10.243.48.8').trim(),
+    olt_port: fieldValue('#s_olt_port', '161'),
+    olt_community: fieldValue('#s_olt_community', ''),
+    olt_poll_secs: fieldValue('#s_olt_poll_secs', '300'),
   };
 
   const result = await api('/api/settings', {
@@ -254,6 +262,27 @@ export const settingsActions = {
     try {
       sessionStorage.setItem('rustacs.settings.tab', tab);
     } catch (_) {}
+  },
+
+  'save-panel-user': async () => {
+    const r = await api('/api/users', { method: 'POST', body: JSON.stringify({
+      username: fieldValue('#u_username', '').trim(), role: fieldValue('#u_role', 'viewer'),
+      password: fieldValue('#u_password', ''), enabled: fieldValue('#u_enabled', 'true') === 'true',
+    }) });
+    toast(r.ok ? t('User panel tersimpan') : (r.error || t('Gagal menyimpan user')), r.ok ? 'info' : 'error');
+    if (r.ok) await refresh();
+  },
+  'edit-panel-user': (el) => {
+    const set = (sel, v) => { const n = $(sel); if (n) n.value = v; };
+    set('#u_username', el.dataset.username || ''); set('#u_role', el.dataset.role || 'viewer');
+    set('#u_enabled', el.dataset.enabled || 'true'); set('#u_password', '');
+    $('#u_password')?.focus();
+  },
+  'delete-panel-user': async (el) => {
+    if (!confirm(t('Hapus user {username}?', { username: el.dataset.username }))) return;
+    const r = await api('/api/users/' + encodeURIComponent(el.dataset.username), { method: 'DELETE' });
+    toast(r.ok ? t('User dihapus') : (r.error || t('Gagal menghapus user')), r.ok ? 'info' : 'error');
+    if (r.ok) await refresh();
   },
 
   'test-alarm-webhook': async () => {

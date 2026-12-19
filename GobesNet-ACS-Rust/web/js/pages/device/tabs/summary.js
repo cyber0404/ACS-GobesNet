@@ -1,14 +1,14 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.1.17';
-import { icon } from '../../../core/icons.js?v=0.1.17';
-import { state } from '../../../core/state.js?v=0.1.17';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.17';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.1.18';
+import { icon } from '../../../core/icons.js?v=0.1.18';
+import { state } from '../../../core/state.js?v=0.1.18';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.18';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   rxQuality,
   shortBand,
-} from '../derive.js?v=0.1.17';
+} from '../derive.js?v=0.1.18';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -62,6 +62,9 @@ export function renderSummaryTab({
   thresholds,
   rxHistory = [],
   note = '',
+  olt = null,
+  odp = {},
+  statusHistory = [],
 }) {
   const informPath = device.data_model === 'TR-181'
     ? 'Device.ManagementServer.PeriodicInformInterval'
@@ -167,6 +170,27 @@ export function renderSummaryTab({
       ${renderSection('wifi', t('WiFi Info'), 'wifi', wifiBody)}
     </div>
 
+    <section class="detail-section"><div class="detail-section-body">
+      <span class="section-label">SmartOLT & ODP</span>
+      ${olt ? `
+        ${infoRow('Status OLT', esc(olt.status || '-'))}
+        ${infoRow('PON OLT', esc(olt.pon_port ? 'PON ' + olt.pon_port : '-'))}
+        ${infoRow('RX / TX OLT', `<span class="mono">${olt.rx_power == null ? 'N/A' : Number(olt.rx_power).toFixed(2) + ' dBm'} / ${olt.tx_power == null ? 'N/A' : Number(olt.tx_power).toFixed(2) + ' dBm'}</span>`)}
+        ${infoRow('Jarak dari OLT', `<span class="mono">${olt.distance_m == null ? '-' : esc(olt.distance_m) + ' m'}</span>`)}
+        ${infoRow('Nama / MAC OLT', esc((olt.name || '-') + ' · ' + (olt.mac || '-')))}
+      ` : '<p class="muted">Belum cocok dengan cache SmartOLT. Polling OLT dulu atau periksa MAC/serial modem.</p>'}
+      ${infoRow('Jarak dari ODP', `<span class="mono">${odp.odp_distance_m == null ? 'belum diisi' : esc(odp.odp_distance_m) + ' m'}</span>`)}
+      <div class="form-grid">
+        <div class="field"><label for="odpName">Nama ODP</label><input id="odpName" maxlength="120" value="${esc(odp.odp_name || '')}" placeholder="ODP-…"></div>
+        <div class="field"><label for="odpDistance">Jarak modem ke ODP (meter)</label><input id="odpDistance" type="number" min="0" max="100000" value="${odp.odp_distance_m == null ? '' : esc(odp.odp_distance_m)}"></div>
+      </div>
+      <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-odp" data-id="${esc(device.id)}">Simpan ODP</button></div>
+      <span class="section-label">Riwayat offline / uptime</span>
+      ${statusHistory.length ? statusHistory.slice(0, 10).map((h) => infoRow(
+        h.status === 'online' ? 'Online' : 'Offline',
+        `<span class="mono">${esc(formatDateTime(h.started_at))} s/d ${h.ended_at ? esc(formatDateTime(h.ended_at)) : 'sekarang'} · uptime ${esc(formatUptime(h.uptime_seconds))}</span>`)).join('')
+        : '<p class="muted">Riwayat mulai tercatat sesudah versi ini berjalan.</p>'}
+    </div></section>
     <section class="detail-section"><div class="detail-section-body">
       <label class="section-label" for="deviceNote">${t('Catatan teknisi')}</label>
       <textarea id="deviceNote" rows="3" maxlength="2000" placeholder="${t('Catatan lapangan, ODP, port, keluhan…')}">${esc(note)}</textarea>

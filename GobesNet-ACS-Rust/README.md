@@ -373,3 +373,18 @@ Dibangun dengan ⚡ <b>Rust + Tokio + Axum + SQLite</b> &nbsp;·&nbsp; UI <b>Van
 
 
 *Created by Cyber004*
+
+## 0.1.18
+
+- Role panel admin/teknisi/viewer dengan manajemen user di Pengaturan,
+  password hash aman, audit log aktor+role. Teknisi terbatas pada detail,
+  password WiFi, summon/refresh, reboot, catatan/ODP, dan polling OLT.
+- SmartOLT HSGQ-E04ID EPON 4 PON (profil HSGQ_E04ID_50224): total/online/
+  offline/sinyal lemah per PON, daftar ONU RX/TX/jarak, cache + waktu
+  polling + error jujur, pengaturan host/port/community tersamar
+  (nonaktif bawaan), tes koneksi, data OLT + jarak ODP di detail modem.
+  Polling asli dari STB ACS mungkin perlu izin sumber ACS di MikroTik
+  UDP 161 ke OLT.
+- Refresh terjadwal berjitter, riwayat offline/uptime per modem,
+  QR code sungguhan pada label modem (tanpa password), dan export
+  laporan CSV terjadwal opsional.

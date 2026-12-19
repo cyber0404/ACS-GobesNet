@@ -26,8 +26,15 @@ struct WebAssets;
 pub struct ApiState {
     pub db: Db,
     pub vendor: VendorEngine,
-    pub auth_tokens: Arc<Mutex<HashMap<String, Instant>>>,
+    pub auth_tokens: Arc<Mutex<HashMap<String, SessionInfo>>>,
     pub login_limits: Arc<Mutex<HashMap<String, LoginAttempt>>>,
+}
+
+#[derive(Clone)]
+pub struct SessionInfo { pub username: String, pub role: String, pub expires: Instant }
+tokio::task_local! { static CURRENT_ACTOR: (String, String); }
+fn current_actor() -> (String, String) {
+    CURRENT_ACTOR.try_with(|a| a.clone()).unwrap_or_else(|_| ("admin".into(), "admin".into()))
 }
 
 const LOGIN_MAX_FAILURES: u32 = 5;
@@ -169,6 +176,11 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/system-health", get(system_health))
         .route("/api/report.csv", get(daily_report_csv))
         .route("/api/alarm-webhook/test", post(test_alarm_webhook))
+        .route("/api/users", get(list_users).post(save_user))
+        .route("/api/users/{username}", delete(delete_user))
+        .route("/api/olt", get(get_olt))
+        .route("/api/olt/poll", post(poll_olt_now))
+        .route("/api/olt/test", post(poll_olt_now))
         .route("/api/devices/bulk-preview", post(bulk_preview))
         .route("/api/profiles", get(list_profiles).post(create_profile))
         .route(
@@ -197,6 +209,9 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/devices/{id}/download", post(push_firmware_device))
         .route("/api/devices/{id}/tags", post(add_device_tag))
         .route("/api/devices/{id}/note", post(save_device_note))
+        .route("/api/devices/{id}/odp", post(save_device_odp))
+        .route("/api/devices/{id}/status-history", get(get_status_history))
+        .route("/api/devices/{id}/label-qr.svg", get(device_label_qr))
         .route("/api/devices/{id}/tags/{tag}", delete(remove_device_tag))
         .route("/api/devices/{id}/params", get(get_device_params_page).post(set_device_params))
         .route("/api/devices/{id}/wifi", post(quick_update_wifi))
@@ -225,21 +240,38 @@ pub fn admin_router(state: ApiState) -> Router {
         .with_state(state)
 }
 
-fn session_valid(st: &ApiState, headers: &HeaderMap) -> bool {
-    let Some(tok) = extract_auth_cookie(headers) else { return false };
+fn session_info(st: &ApiState, headers: &HeaderMap) -> Option<SessionInfo> {
+    let tok = extract_auth_cookie(headers)?;
     let mut tokens = st.auth_tokens.lock().unwrap();
     let now = Instant::now();
-    tokens.retain(|_, exp| *exp > now);
-    tokens.contains_key(&tok)
+    tokens.retain(|_, info| info.expires > now);
+    tokens.get(&tok).cloned()
 }
+fn session_valid(st: &ApiState, headers: &HeaderMap) -> bool { session_info(st, headers).is_some() }
 
 fn audit(st: &ApiState, action: &str, target: &str, detail: &str) {
-    let _ = st.db.add_audit_log("admin", action, target, detail);
+    let (actor, role) = current_actor();
+    let _ = st.db.add_audit_log_role(&actor, &role, action, target, detail);
 }
-
 fn audit_actor(st: &ApiState, actor: &str, action: &str, target: &str, detail: &str) {
+    audit_actor_role(st, actor, "admin", action, target, detail);
+}
+fn audit_actor_role(st: &ApiState, actor: &str, role: &str, action: &str, target: &str, detail: &str) {
     let actor: String = actor.chars().take(64).collect();
-    let _ = st.db.add_audit_log(&actor, action, target, detail);
+    let _ = st.db.add_audit_log_role(&actor, role, action, target, detail);
+}
+fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
+    if role == "admin" { return true; }
+    let admin_only_get = path == "/api/settings" || path == "/api/audit-log" || path == "/api/backup.db"
+        || path == "/api/devices/export.csv" || path == "/api/report.csv" || path == "/api/users";
+    if *method == axum::http::Method::GET { return !admin_only_get; }
+    if role != "teknisi" { return false; }
+    // Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot,
+    // catatan/ODP, polling OLT manual. Sisanya admin.
+    path == "/api/olt/poll" || path == "/api/olt/test"
+        || (path.starts_with("/api/devices/")
+            && ["/summon", "/refresh", "/full-scan", "/ping", "/reboot", "/wifi", "/note", "/odp"]
+                .iter().any(|suffix| path.ends_with(suffix)))
 }
 
 
@@ -378,21 +410,30 @@ async fn require_admin_auth(
         }
     }
 
+    let mut actor = ("admin".to_string(), "admin".to_string());
     if is_protected_api {
         let s = st.db.get_all_settings().unwrap_or_default();
         // Fail-closed: setting hilang/rusak berarti login wajib.
         if s.get("auth_enabled").map(|v| v != "false").unwrap_or(true) {
-            let authed = session_valid(&st, req.headers());
-            if !authed {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({ "ok": false, "error": "Unauthorized — silakan login terlebih dahulu" })),
-                )
-                    .into_response();
+            match session_info(&st, req.headers()) {
+                Some(info) => {
+                    if !role_allowed(&info.role, req.method(), path) {
+                        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
+                            "ok": false, "error": "Role Anda tidak berhak melakukan aksi ini"
+                        }))).into_response();
+                    }
+                    actor = (info.username, info.role);
+                }
+                None => {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({ "ok": false, "error": "Unauthorized — silakan login terlebih dahulu" })),
+                    ).into_response();
+                }
             }
         }
     }
-    let mut response = next.run(req).await.into_response();
+    let mut response = CURRENT_ACTOR.scope(actor, next.run(req)).await.into_response();
     response.headers_mut().insert(
         "x-app-version",
         env!("CARGO_PKG_VERSION").parse().unwrap(),
@@ -608,9 +649,12 @@ async fn get_device_detail(
             pr
         }).collect();
         let note = db.device_note(&device_id).unwrap_or_default();
+        let olt = db.olt_for_device(&dev.wan_mac, &dev.serial_number).ok().flatten();
+        let odp = db.device_odp(&device_id).unwrap_or_default();
+        let status_history = db.status_history(&device_id, Some(30)).unwrap_or_default();
         Ok(Some(serde_json::json!({
             "device": sanitize_device(dev),
-            "note": note,
+            "note": note, "olt": olt, "odp": odp, "status_history": status_history,
             "parameters": params,
             "tasks": tasks,
             "thresholds": thresholds,
@@ -644,6 +688,143 @@ async fn save_device_note(State(st): State<ApiState>, Path(id): Path<String>, Js
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
+
+#[derive(Deserialize)]
+struct UserReq { username: String, role: String, #[serde(default)] password: String, #[serde(default = "default_true")] enabled: bool }
+async fn list_users(State(st): State<ApiState>) -> impl IntoResponse {
+    let settings = st.db.get_all_settings().unwrap_or_default();
+    let main_admin = settings.get("admin_user").cloned().unwrap_or_else(|| "admin".into());
+    match st.db.list_panel_users() {
+        Ok(users) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "main_admin": main_admin,
+            "items": users.iter().map(|u| serde_json::json!({"username":u.username,"role":u.role,"enabled":u.enabled,"created_at":u.created_at,"updated_at":u.updated_at})).collect::<Vec<_>>() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+async fn save_user(State(st): State<ApiState>, Json(req): Json<UserReq>) -> impl IntoResponse {
+    let username = req.username.trim().to_string();
+    let settings = st.db.get_all_settings().unwrap_or_default();
+    let main_admin = settings.get("admin_user").map(|v| v.as_str()).unwrap_or("admin");
+    if username.len() < 3 || username.len() > 32 || !username.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.'|'_'|'-')) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username 3-32 karakter: huruf, angka, titik, garis bawah, strip" })));
+    }
+    if username.eq_ignore_ascii_case(main_admin) {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Username itu dipakai admin utama (Pengaturan Identitas)" })));
+    }
+    if !matches!(req.role.as_str(), "admin" | "teknisi" | "viewer") {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Role harus admin/teknisi/viewer" })));
+    }
+    let exists = st.db.panel_user(&username).ok().flatten().is_some();
+    if !exists && req.password.len() < 8 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password user baru minimal 8 karakter" })));
+    }
+    if !req.password.is_empty() && req.password.len() < 8 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password minimal 8 karakter" })));
+    }
+    match st.db.upsert_panel_user(&username, &req.role, if req.password.is_empty() { None } else { Some(&req.password) }, req.enabled) {
+        Ok(()) => {
+            // Sesi user ini dicabut agar role/password baru berlaku seketika.
+            st.auth_tokens.lock().unwrap().retain(|_, info| !info.username.eq_ignore_ascii_case(&username));
+            audit(&st, "save_user", &username, &format!("Role {} {}", req.role, if req.enabled { "aktif" } else { "nonaktif" }));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+async fn delete_user(State(st): State<ApiState>, Path(username): Path<String>) -> impl IntoResponse {
+    let (actor, _) = current_actor();
+    if actor.eq_ignore_ascii_case(&username) {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Tidak bisa menghapus user sendiri" })));
+    }
+    match st.db.delete_panel_user(&username) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "User tidak ditemukan" }))),
+        Ok(_) => {
+            st.auth_tokens.lock().unwrap().retain(|_, info| !info.username.eq_ignore_ascii_case(&username));
+            audit(&st, "delete_user", &username, "");
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+async fn get_olt(State(st): State<ApiState>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match run_blocking(move || {
+        let s = db.get_all_settings().unwrap_or_default();
+        let onus = db.list_olt_onus()?;
+        let thresholds = db.get_rx_thresholds().unwrap_or_default();
+        let weak = onus.iter().filter(|o| o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false)).count();
+        let mut pon = Vec::new();
+        for port in 1..=4 {
+            let items: Vec<_> = onus.iter().filter(|o| o.pon_port == port).collect();
+            pon.push(serde_json::json!({ "port": port, "total": items.len(),
+                "online": items.iter().filter(|o| o.status == "online").count(),
+                "offline": items.iter().filter(|o| o.status != "online").count(),
+                "weak": items.iter().filter(|o| o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false)).count() }));
+        }
+        Ok::<_, anyhow::Error>(serde_json::json!({
+            "ok": true, "profile": "HSGQ_E04ID_50224", "model": "HSGQ-E04ID EPON 4 PON",
+            "enabled": s.get("olt_enabled").map(|v| v == "true").unwrap_or(false),
+            "host": s.get("olt_host").cloned().unwrap_or_default(),
+            "port": s.get("olt_port").cloned().unwrap_or_else(|| "161".into()),
+            "community_set": s.get("olt_community").map(|v| !v.is_empty()).unwrap_or(false),
+            "poll_secs": s.get("olt_poll_secs").cloned().unwrap_or_else(|| "300".into()),
+            "last_poll_at": s.get("olt_last_poll_at").cloned().unwrap_or_default(),
+            "last_error": s.get("olt_last_error").cloned().unwrap_or_default(),
+            "total": onus.len(), "online": onus.iter().filter(|o| o.status == "online").count(),
+            "offline": onus.iter().filter(|o| o.status != "online").count(), "weak": weak,
+            "pon": pon, "items": onus,
+        }))
+    }).await {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+async fn poll_olt_now(State(st): State<ApiState>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match tokio::task::spawn_blocking(move || crate::olt::poll_olt(&db)).await {
+        Ok(Ok(count)) => { audit(&st, "olt_poll", "", &format!("{count} ONU terbaca")); (StatusCode::OK, Json(serde_json::json!({ "ok": true, "count": count }))) }
+        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e }))),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": "Polling OLT gagal dijalankan" }))),
+    }
+}
+#[derive(Deserialize)]
+struct OdpReq { #[serde(default)] odp_name: String, #[serde(default)] odp_distance_m: Option<i64> }
+async fn save_device_odp(State(st): State<ApiState>, Path(id): Path<String>, Json(req): Json<OdpReq>) -> impl IntoResponse {
+    if st.db.get_device(&id).ok().flatten().is_none() {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+    }
+    let distance = req.odp_distance_m.filter(|v| (0..=100000).contains(v));
+    match st.db.save_device_odp(&id, req.odp_name.trim(), distance) {
+        Ok(()) => { audit(&st, "device_odp", &id, "Data ODP diperbarui"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+async fn get_status_history(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match run_blocking(move || db.status_history(&id, Some(100))).await {
+        Ok(items) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "items": items }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+async fn device_label_qr(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
+    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Device not found" }))).into_response();
+    };
+    // QR label tanpa password/kredensial apa pun.
+    let payload = format!("Gobes Net ACS\nPPPoE: {}\nModel: {}\nSerial: {}\nSSID: {}\nID: {}",
+        dev.pppoe_username, dev.model_name, dev.serial_number, dev.wlan_ssid, dev.id);
+    match qrcode::QrCode::new(payload.as_bytes()) {
+        Ok(code) => {
+            let svg = code.render::<qrcode::render::svg::Color>()
+                .min_dimensions(240, 240).quiet_zone(true).build();
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, "image/svg+xml".parse().unwrap());
+            h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            (StatusCode::OK, h, svg).into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Gagal membuat QR" }))).into_response(),
+    }
+}
+
 
 async fn daily_report_csv(State(st): State<ApiState>) -> impl IntoResponse {
     let db = st.db.clone();
@@ -1841,7 +2022,7 @@ async fn clear_faults(State(st): State<ApiState>) -> impl IntoResponse {
 
 const SECRET_SETTING_KEYS: &[&str] = &[
     "admin_pass", "cr_password", "nbi_auth_pass", "cwmp_auth_pass",
-    "bulk_superuser_pass", "bulk_user_pass", "bulk_wan_user_pass", "bulk_acs_pass", "alarm_webhook_secret",
+    "bulk_superuser_pass", "bulk_user_pass", "bulk_wan_user_pass", "bulk_acs_pass", "alarm_webhook_secret", "olt_community",
 ];
 
 async fn get_settings(State(st): State<ApiState>) -> impl IntoResponse {
@@ -1880,6 +2061,7 @@ async fn save_settings(
         "bulk_wan_user_enabled","bulk_wan_user_auto","bulk_wan_user_target","bulk_wan_user_user","bulk_wan_user_pass",
         "bulk_acs_url_enabled","bulk_acs_url_auto","bulk_acs_url_target","bulk_acs_url","bulk_acs_user","bulk_acs_pass",
         "alarm_webhook_enabled","alarm_webhook_url","alarm_webhook_secret","alarm_webhook_cooldown_secs","backup_auto_enabled","backup_retention_days",
+        "refresh_jitter_secs","report_auto_enabled","report_retention_days","olt_enabled","olt_host","olt_port","olt_community","olt_poll_secs",
     ];
     items.retain(|k, _| ALLOWED.contains(&k.as_str()));
     let merged = |key: &str| items.get(key).cloned().or_else(|| existing.get(key).cloned()).unwrap_or_default();
@@ -1912,6 +2094,18 @@ async fn save_settings(
     if let Some(v) = items.get_mut("backup_retention_days") {
         let n = v.trim().parse::<i64>().unwrap_or(14).clamp(1, 90);
         *v = n.to_string();
+    }
+    for (key, lo, hi, fallback) in [("refresh_jitter_secs", 0, 900, 120), ("report_retention_days", 1, 365, 30),
+        ("olt_port", 1, 65535, 161), ("olt_poll_secs", 60, 86400, 300)] {
+        if let Some(v) = items.get_mut(key) {
+            let n = v.trim().parse::<i64>().unwrap_or(fallback).clamp(lo, hi);
+            *v = n.to_string();
+        }
+    }
+    if let Some(host) = items.get("olt_host") {
+        if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Host OLT tidak valid" })));
+        }
     }
     if let Some(v) = items.get_mut("alarm_webhook_cooldown_secs") {
         let n = v.trim().parse::<i64>().unwrap_or(3600).clamp(300, 86400);
@@ -2551,13 +2745,14 @@ async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoRes
     let s = st.db.get_all_settings().unwrap_or_default();
     let enabled = s.get("auth_enabled").map(|v| v != "false").unwrap_or(true);
     if !enabled {
-        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin" }));
+        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin", "role": "admin" }));
     }
-    let authed = session_valid(&st, &headers);
+    let info = session_info(&st, &headers);
     Json(serde_json::json!({
-        "authenticated": authed,
+        "authenticated": info.is_some(),
         "auth_enabled": true,
-        "user": if authed { s.get("admin_user").cloned().unwrap_or_else(|| "admin".into()) } else { String::new() }
+        "user": info.as_ref().map(|i| i.username.clone()).unwrap_or_default(),
+        "role": info.as_ref().map(|i| i.role.clone()).unwrap_or_default()
     }))
 }
 
@@ -2608,11 +2803,24 @@ async fn auth_login(
     let s = st.db.get_all_settings().unwrap_or_default();
     let u = s.get("admin_user").map(|v| v.as_str()).unwrap_or("admin");
     let p = s.get("admin_pass").map(|v| v.as_str()).unwrap_or("admin123");
-    if req.username == u && req.password == p {
-        audit_actor(&st, &req.username, "login", "panel", &format!("Login berhasil dari {}", peer.ip()));
+    // User panel tambahan (teknisi/viewer/admin) hash aman; admin utama
+    // dari Pengaturan tetap jalan seperti sebelumnya.
+    let panel_user = st.db.panel_user(req.username.trim()).ok().flatten();
+    let (login_ok, role) = match &panel_user {
+        Some(user) if !req.username.eq_ignore_ascii_case(u) => (
+            user.enabled && crate::db::verify_panel_password(&req.password, &user.password_hash),
+            user.role.clone(),
+        ),
+        _ => (req.username == u && req.password == p, "admin".to_string()),
+    };
+    if login_ok {
+        audit_actor_role(&st, &req.username, &role, "login", "panel", &format!("Login berhasil dari {}", peer.ip()));
         st.login_limits.lock().unwrap().remove(&attempt_key);
         let tok = uuid::Uuid::new_v4().to_string();
-        st.auth_tokens.lock().unwrap().insert(tok.clone(), Instant::now() + Duration::from_secs(86400));
+        st.auth_tokens.lock().unwrap().insert(tok.clone(), SessionInfo {
+            username: req.username.trim().to_string(), role: role.clone(),
+            expires: Instant::now() + Duration::from_secs(86400),
+        });
         let mut h = HeaderMap::new();
         h.insert(
             header::SET_COOKIE,
@@ -2620,7 +2828,7 @@ async fn auth_login(
                 .parse()
                 .unwrap(),
         );
-        (StatusCode::OK, h, Json(serde_json::json!({ "ok": true }))).into_response()
+        (StatusCode::OK, h, Json(serde_json::json!({ "ok": true, "role": role }))).into_response()
     } else {
         let mut locked_now = false;
         {
@@ -2640,7 +2848,7 @@ async fn auth_login(
                 locked_now = true;
             }
         }
-        audit_actor(&st, &req.username, if locked_now { "login_locked" } else { "login_failed" }, "panel", &format!("Login gagal dari {}", peer.ip()));
+        audit_actor_role(&st, &req.username, &role, if locked_now { "login_locked" } else { "login_failed" }, "panel", &format!("Login gagal dari {}", peer.ip()));
         if locked_now {
             let mut h = HeaderMap::new();
             h.insert(
@@ -2667,9 +2875,9 @@ async fn auth_login(
 
 async fn auth_logout(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
     if let Some(tok) = extract_auth_cookie(&headers) {
-        let existed = st.auth_tokens.lock().unwrap().remove(&tok).is_some();
-        if existed {
-            audit(&st, "logout", "panel", "Logout dari panel");
+        let removed = st.auth_tokens.lock().unwrap().remove(&tok);
+        if let Some(info) = removed {
+            audit_actor_role(&st, &info.username, &info.role, "logout", "panel", "Logout dari panel");
         }
     }
     let mut h = HeaderMap::new();
@@ -2873,5 +3081,26 @@ fn serve_asset(path: &str) -> impl IntoResponse {
                 .into_response()
         }
         None => (StatusCode::NOT_FOUND, "404 Not Found").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+    #[test]
+    fn role_permissions() {
+        use axum::http::Method;
+        assert!(role_allowed("admin", &Method::POST, "/api/settings"));
+        assert!(role_allowed("teknisi", &Method::POST, "/api/devices/x/reboot"));
+        assert!(role_allowed("teknisi", &Method::POST, "/api/devices/x/wifi"));
+        assert!(role_allowed("teknisi", &Method::POST, "/api/devices/x/note"));
+        assert!(!role_allowed("teknisi", &Method::POST, "/api/settings"));
+        assert!(!role_allowed("teknisi", &Method::POST, "/api/devices/bulk-delete"));
+        assert!(!role_allowed("teknisi", &Method::DELETE, "/api/devices/x"));
+        assert!(!role_allowed("teknisi", &Method::GET, "/api/settings"));
+        assert!(role_allowed("viewer", &Method::GET, "/api/devices"));
+        assert!(role_allowed("viewer", &Method::GET, "/api/olt"));
+        assert!(!role_allowed("viewer", &Method::POST, "/api/devices/x/reboot"));
+        assert!(!role_allowed("viewer", &Method::GET, "/api/backup.db"));
     }
 }

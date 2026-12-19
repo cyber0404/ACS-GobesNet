@@ -872,9 +872,16 @@ pub async fn cwmp_handler(
             // get_params subtree penuh tiap menit untuk semua modem sekaligus
             // (gelombang antrean + lonjakan RAM/CPU). Maksimal sekali per
             // 5 menit per perangkat; full/boot/missing-RX tetap segera.
+            // Jitter deterministik per modem: refresh rutin tersebar,
+            // tidak menumpuk di detik yang sama untuk 228 modem.
+            let jitter = settings.get("refresh_jitter_secs")
+                .and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(120).clamp(0, 900);
+            let jitter_offset = if jitter > 0 {
+                (device_id.bytes().fold(0i64, |a, b| (a * 31 + b as i64) % 100000) % jitter).abs()
+            } else { 0 };
             let recent_get = pending.iter().any(|t| {
                 t.task_type == "get_params"
-                    && crate::db::is_recent_rfc3339(&t.created_at, 300)
+                    && crate::db::is_recent_rfc3339(&t.created_at, 300 + jitter_offset)
             });
             if !has_pending_get && auto_refresh_on && (full_refresh || !recent_get) {
                 let subtrees = if full_refresh {

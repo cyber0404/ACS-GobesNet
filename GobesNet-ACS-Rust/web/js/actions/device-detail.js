@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.1.17';
-import { state } from '../core/state.js?v=0.1.17';
-import { refresh } from '../core/actions.js?v=0.1.17';
-import { t } from '../core/i18n.js?v=0.1.17';
+import { $, api, toast } from '../core/api.js?v=0.1.18';
+import { state } from '../core/state.js?v=0.1.18';
+import { refresh } from '../core/actions.js?v=0.1.18';
+import { t } from '../core/i18n.js?v=0.1.18';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -81,6 +81,15 @@ export const deviceDetailActions = {
     const r = await api(`/api/devices/${encodeURIComponent(el.dataset.id)}/note`, { method: 'POST', body: JSON.stringify({ note }) });
     toast(r.ok ? t('Catatan teknisi tersimpan') : (r.error || t('Gagal menyimpan catatan')), r.ok ? 'info' : 'error');
   },
+  'save-device-odp': async (el) => {
+    const raw = document.querySelector('#odpDistance')?.value || '';
+    const r = await api(`/api/devices/${encodeURIComponent(el.dataset.id)}/odp`, { method: 'POST', body: JSON.stringify({
+      odp_name: document.querySelector('#odpName')?.value || '',
+      odp_distance_m: raw === '' ? null : Number(raw),
+    }) });
+    toast(r.ok ? t('Data ODP tersimpan') : (r.error || t('Gagal menyimpan ODP')), r.ok ? 'info' : 'error');
+    if (r.ok) await refresh();
+  },
   'print-device-label': async (el) => {
     const r = await api('/api/devices/' + encodeURIComponent(el.dataset.id));
     const d = r.device || {};
@@ -88,7 +97,7 @@ export const deviceDetailActions = {
     const w = window.open('', '_blank', 'width=420,height=520');
     if (!w) { toast(t('Popup cetak diblokir browser'), 'error'); return; }
     const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    w.document.write(`<!doctype html><title>Label modem</title><style>body{font-family:Arial,sans-serif;padding:24px}.label{border:2px solid #111;border-radius:12px;padding:18px}h1{font-size:22px;margin:0 0 12px}.row{margin:7px 0}.k{color:#555;font-size:12px;text-transform:uppercase}.v{font-size:17px;font-weight:700;word-break:break-all}.bars{height:54px;margin-top:16px;background:repeating-linear-gradient(90deg,#111 0 3px,#fff 3px 6px,#111 6px 7px,#fff 7px 12px)}</style><div class="label"><h1>Gobes Net</h1><div class="row"><div class="k">PPPoE</div><div class="v">${escHtml(d.pppoe_username || '-')}</div></div><div class="row"><div class="k">Model / Serial</div><div class="v">${escHtml(d.model_name || '-')} · ${escHtml(d.serial_number || '-')}</div></div><div class="row"><div class="k">SSID</div><div class="v">${escHtml(ssids.join(' · ') || '-')}</div></div><div class="bars"></div><div class="row">${escHtml(d.id || '')}</div></div><script>window.print()<\/script>`);
+    w.document.write(`<!doctype html><title>Label modem</title><style>body{font-family:Arial,sans-serif;padding:24px}.label{border:2px solid #111;border-radius:12px;padding:18px}h1{font-size:22px;margin:0 0 12px}.row{margin:7px 0}.k{color:#555;font-size:12px;text-transform:uppercase}.v{font-size:17px;font-weight:700;word-break:break-all}</style><div class="label"><h1>Gobes Net</h1><div class="row"><div class="k">PPPoE</div><div class="v">${escHtml(d.pppoe_username || '-')}</div></div><div class="row"><div class="k">Model / Serial</div><div class="v">${escHtml(d.model_name || '-')} · ${escHtml(d.serial_number || '-')}</div></div><div class="row"><div class="k">SSID</div><div class="v">${escHtml(ssids.join(' · ') || '-')}</div></div><div style="text-align:center;margin-top:14px"><img alt="QR label modem" width="220" height="220" src="/api/devices/${encodeURIComponent(el.dataset.id)}/label-qr.svg"></div><div class="row">${escHtml(d.id || '')}</div></div><script>window.print()<\/script>`);
     w.document.close();
   },
 

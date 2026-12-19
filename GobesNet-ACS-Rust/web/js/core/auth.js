@@ -1,10 +1,15 @@
-import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.1.17';
+import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.1.18';
+import { state } from './state.js?v=0.1.18';
 
 export async function checkAuth() {
   const result = await api('/api/auth/me');
   const logoutButton = $('#logoutBtn');
   const shouldShowLogin = result.auth_enabled && !result.authenticated;
 
+  state.user = result.user || '';
+  state.role = result.role || (result.auth_enabled ? '' : 'admin');
+  document.querySelectorAll('#nav [data-page="settings"], #nav [data-page="import"], #nav [data-page="acs"]')
+    .forEach((el) => { el.hidden = state.role !== 'admin'; });
   if (logoutButton) {
     logoutButton.hidden = !(result.auth_enabled && result.authenticated);
   }
