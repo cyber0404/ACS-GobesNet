@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.2.6';
+import { t } from '../../core/i18n.js?v=0.2.7';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -759,14 +759,14 @@ export function bandBreakdownHtml(clientsByBand) {
     <span class="band-item">
       <span class="band-label">${label}:</span>
       <strong class="band-count">${count}</strong>
-      <span class="band-unit">${t('client')}</span>
+      <span class="band-unit">${t('klien')}</span>
     </span>`;
 
   return `<span class="band-breakdown">${item('2.4 GHz', count24)}${item('5 GHz', count5)}${unknown > 0 ? item(t('Tanpa band'), unknown) : ''}</span>`;
 }
 
 export function clientDisplayName(client) {
-  return client.name || client.hostName || 'Tanpa nama';
+  return client.name || client.hostName || t('Tanpa nama');
 }
 
 export function ssidClientListHtml(wifi, escFn) {
@@ -782,12 +782,25 @@ export function ssidClientListHtml(wifi, escFn) {
     return `<details class="ssid-client"><summary><strong>${esc(clientDisplayName(client))}</strong>${bits ? ` <small class="muted mono">${esc(bits)}</small>` : ''}</summary>
       <div class="muted fs-115 mono">MAC ${esc(client.mac || '-')} · IP ${esc(client.ip || '-')} · Band ${esc(shortBand(client.radio) || '-')} · RSSI ${client.rssi !== '' && client.rssi != null ? esc(client.rssi) + ' dBm' : '-'} · SNR ${client.snr !== '' && client.snr != null ? esc(client.snr) + ' dB' : '-'} · Mode ${esc(client.mode || '-')} · Rate ${esc(formatClientRate(client.rate))}</div></details>`;
   };
-  const groups = (wifi.wlans || []).map((wlan) => {
-    const clients = wifi.clientsByWlan?.[wlan.idx] || [];
-    const status = wlan.synthetic ? 'Belum terbaca' : wlan.enabled ? 'Aktif' : 'Nonaktif';
+  const seenIdx = new Set();
+  const groups = (wifi.wlans || []).filter((wlan) => {
+    if (seenIdx.has(wlan.idx)) return false;
+    seenIdx.add(wlan.idx);
+    return true;
+  }).map((wlan) => {
+    const seenMac = new Set();
+    const clients = (wifi.clientsByWlan?.[wlan.idx] || []).filter((client) => {
+      const key = String(client.mac || '').toUpperCase();
+      if (!key || key === '-') return true;
+      if (seenMac.has(key)) return false;
+      seenMac.add(key);
+      return true;
+    });
+    const status = wlan.synthetic ? t('Belum terbaca') : wlan.enabled ? t('Aktif') : t('Nonaktif');
+    const meta = [shortBand(wlan.band), status, t('{count} klien', { count: clients.length })].filter(Boolean).join(' · ');
     return `<div class="ssid-client-group">
-      <div><strong>WLAN ${wlan.idx}: ${esc(wlan.ssid || '(kosong)')}</strong> <small class="muted">${esc(shortBand(wlan.band))} · ${status} · ${clients.length} client</small></div>
-      ${clients.length ? clients.map(clientLine).join('') : '<div class="muted fs-115">Tidak ada client terhubung</div>'}
+      <div><strong>WLAN ${wlan.idx}: ${esc(wlan.ssid || t('(SSID kosong)'))}</strong> <small class="muted">${esc(meta)}</small></div>
+      ${clients.length ? clients.map(clientLine).join('') : `<div class="muted fs-115">${t('Tidak ada klien terhubung')}</div>`}
     </div>`;
   }).join('');
   const unmapped = wifi.unmappedClients || [];
@@ -795,5 +808,5 @@ export function ssidClientListHtml(wifi, escFn) {
       <div><strong>Client belum terpetakan ke SSID</strong> <small class="muted">${unmapped.length} client · modem tidak melaporkan slot WLAN-nya</small></div>
       ${unmapped.map(clientLine).join('')}
     </div>` : '';
-  return groups + unmappedHtml;
+  return groups + unmappedHtml || '<div class="muted fs-115">Belum ada slot SSID terbaca dari modem ini.</div>';
 }

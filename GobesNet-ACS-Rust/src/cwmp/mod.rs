@@ -311,7 +311,7 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
     };
 
     while let Ok(Some(task)) = state.db.pop_next_pending_task(&sess.device_id) {
-        let cwmp_id = format!("task-{}", &task.id[..8]);
+        let cwmp_id = format!("task-{}", task.id.chars().take(8).collect::<String>());
         let mut payload: serde_json::Value =
             serde_json::from_str(&task.payload).unwrap_or_default();
 
@@ -326,6 +326,10 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
                             .collect()
                     })
                     .unwrap_or_default();
+                if paths.is_empty() || paths.iter().any(|p| p.trim().is_empty()) {
+                    let _ = state.db.finish_task(&task.id, "failed", "Task get_params tanpa path valid");
+                    continue;
+                }
                 task_paths = paths.clone();
                 xml::build_get_parameter_values(&cwmp_id, &paths)
             }
@@ -359,7 +363,7 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
                             skipped.join(", ")
                         )
                     };
-                    let _ = state.db.finish_task(&task.id, "done", &result);
+                    let _ = state.db.finish_task(&task.id, "failed", &result);
                     continue;
                 }
 
@@ -397,16 +401,28 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
                 xml::build_set_parameter_values(&cwmp_id, &updates)
             }
             "add_object" => {
-                let obj = payload["object_name"].as_str().unwrap_or("");
+                let obj = payload["object_name"].as_str().unwrap_or("").trim();
+                if !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) || !obj.ends_with('.') {
+                    let _ = state.db.finish_task(&task.id, "failed", "Task add_object tanpa object_name valid");
+                    continue;
+                }
                 xml::build_add_object(&cwmp_id, obj)
             }
             "delete_object" => {
-                let obj = payload["object_name"].as_str().unwrap_or("");
+                let obj = payload["object_name"].as_str().unwrap_or("").trim();
+                if !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) || !obj.ends_with('.') {
+                    let _ = state.db.finish_task(&task.id, "failed", "Task delete_object tanpa object_name valid");
+                    continue;
+                }
                 xml::build_delete_object(&cwmp_id, obj)
             }
             "download" => {
                 let ft = payload["file_type"].as_str().unwrap_or("1 Firmware Upgrade Image");
-                let url = payload["url"].as_str().unwrap_or("");
+                let url = payload["url"].as_str().unwrap_or("").trim();
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    let _ = state.db.finish_task(&task.id, "failed", "Task download tanpa URL http/https valid");
+                    continue;
+                }
                 let sz = payload["size"].as_u64().unwrap_or(0);
                 xml::build_download(&cwmp_id, ft, url, sz)
             }
@@ -1129,12 +1145,12 @@ pub async fn cwmp_handler(
                                 skipped.join(", ")
                             )
                         };
-                        let _ = state.db.finish_task(&tid, "done", &result);
+                        let _ = state.db.finish_task(&tid, if status > 1 { "failed" } else { "done" }, &result);
                         // If this task was a CR auth sync, persist applied CR username/password on device.
                         // Use the filtered session payload so parameters skipped due to learned
                         // unsupported names are never persisted as if the ONT accepted them.
                         if let Some(pl) = sess.active_task_payload.as_ref() {
-                            if pl["cr_sync"].as_bool().unwrap_or(false) {
+                            if status == 0 && pl["cr_sync"].as_bool().unwrap_or(false) {
                                 let mut applied_u = None;
                                 let mut applied_p = None;
                                 if let Some(arr) = pl["params"].as_array() {
@@ -1166,7 +1182,7 @@ pub async fn cwmp_handler(
                     }
                     // Immediately persist successfully applied params to DB & detect touched WLAN slots
                     let mut touched_wlan_prefixes: Vec<String> = Vec::new();
-                    if let Some(ref pl) = sess.active_task_payload {
+                    if status == 0 { if let Some(ref pl) = sess.active_task_payload {
                         if let Some(arr) = pl["params"].as_array() {
                             let mut applied_map: HashMap<String, (String, String)> = HashMap::new();
                             for item in arr {
@@ -1193,6 +1209,7 @@ pub async fn cwmp_handler(
                                 }
                             }
                         }
+                    }
                     }
                     // Immediately refresh touched WLAN slot(s) & WAN in the SAME session so UI updates right away!
                     let pending = state.db.list_tasks(Some(&sess.device_id)).unwrap_or_default();
@@ -1275,6 +1292,13 @@ pub async fn cwmp_handler(
         xml::CwmpMessage::AddObjectResponse { instance_number, status, .. } => {
             if let Some(sid) = existing_sid {
                 if let Some(sess) = state.sessions.lock().unwrap().get(&sid).cloned() {
+                    if instance_number == 0 || status > 1 {
+                        if let Some(tid) = sess.active_task_id {
+                            let _ = state.db.finish_task(&tid, "failed",
+                                &format!("AddObject gagal: instance={} (status={})", instance_number, status));
+                        }
+                        return dispatch_next_or_close(&state, &sid);
+                    }
                     if let Some(tid) = sess.active_task_id {
                         let _ = state.db.finish_task(
                             &tid,
@@ -1368,7 +1392,7 @@ pub async fn cwmp_handler(
                         if let Some(tid) = sess.active_task_id {
                             let _ = state.db.finish_task(
                                 &tid,
-                                "done",
+                                "failed",
                                 "Skipped: subtree opsional tidak didukung model ONT ini",
                             );
                         }
@@ -1541,6 +1565,11 @@ fn digest_hash(algo: &str, input: &str) -> String {
 pub async fn summon_device(url: &str, username: &str, password: &str) -> Result<String, String> {
     if url.trim().is_empty() {
         return Err("ConnectionRequestURL kosong pada perangkat ini".to_string());
+    }
+    match reqwest::Url::parse(url.trim()) {
+        Ok(u) if matches!(u.scheme(), "http"|"https") && u.host_str().is_some()
+            && u.username().is_empty() && u.password().is_none() && u.fragment().is_none() => {}
+        _ => return Err("ConnectionRequestURL tidak valid (harus http/https tanpa kredensial tertanam)".to_string()),
     }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(7))

@@ -1,15 +1,49 @@
-import { icon } from '../../core/icons.js?v=0.2.6';
-import { esc } from '../../core/utils.js?v=0.2.6';
-import { t } from '../../core/i18n.js?v=0.2.6';
+import { icon } from '../../core/icons.js?v=0.2.7';
+import { esc } from '../../core/utils.js?v=0.2.7';
+import { t } from '../../core/i18n.js?v=0.2.7';
+import { state } from '../../core/state.js?v=0.2.7';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.2.6';
+} from './derive.js?v=0.2.7';
+
+// Nilai sensitif (password WLAN/PPPoE/akun, preshared key, secret) tidak
+// pernah masuk DOM sebagai plaintext: tampilan ••••••, data-value kosong,
+// title hanya path, dan pencarian parameter tidak mencocokkan nilainya.
+// Nilai asli hanya di memori modul ini untuk tombol Lihat khusus admin.
+const secretStore = new Map();
+
+export function isSensitivePath(path) {
+  return /pass(word|phrase)?|presharedkey|wpa.?key|secret|community/i.test(String(path || ''));
+}
+
+export function registerSecret(key, value) {
+  if (value === undefined || value === null || String(value) === '' || /^•+$/.test(String(value))) {
+    secretStore.delete(key);
+    return;
+  }
+  secretStore.set(key, String(value));
+}
+
+export function getSecret(key) {
+  return secretStore.get(key) || '';
+}
+
+export function secretRevealHtml(path, value) {
+  const raw = value === undefined || value === null ? '' : String(value);
+  if (!raw || /^•+$/.test(raw)) return `<span class="mono">-</span>`;
+  registerSecret(path, raw);
+  const reveal = state.role === 'admin'
+    ? ` <button type="button" class="btn btn-ghost btn-sm secret-reveal-btn" data-action="toggle-secret" data-path="${esc(path)}" aria-pressed="false">${t('Lihat')}</button>`
+    : '';
+  return `<span class="mono secret-value" data-secret-for="${esc(path)}">••••••</span>${reveal}`;
+}
 
 export function createDeviceContext(device, params, tasks, thresholds = null, profile = null, rxHistory = [], note = '', extra = {}) {
+  secretStore.clear();
   const pmap = {};
   params.forEach((param) => {
     pmap[param.path] = param.value;
@@ -23,12 +57,19 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
       data-action="edit-param"
       data-id="${esc(device.id)}"
       data-path="${esc(path)}"
-      data-value="${esc(value ?? '')}">
+      data-value="${isSensitivePath(path) ? '' : esc(value ?? '')}">
       ${icon('edit', 'icon-sm')}
     </button>`;
 
   const editCell = (path, value) => {
     const raw = value === undefined || value === null ? '' : String(value);
+    if (isSensitivePath(path)) {
+      return `
+    <span class="edit-cell">
+      ${editButton(path, value)}
+      ${secretRevealHtml(path, raw)}
+    </span>`;
+    }
     const isEnable = /(^|\.)Enable$/.test(path) || path.endsWith('Enable');
     const display = raw === '' ? '-'
       : isEnable && ['1', 'true', 'yes'].includes(raw.trim().toLowerCase()) ? t('Aktif')
@@ -53,6 +94,7 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
     pmap,
     editButton,
     editCell,
+    secretRevealHtml,
     webIp,
     wans,
     optical: getOpticalInfo(pmap, device),

@@ -1,21 +1,23 @@
-import { esc } from '../../../core/utils.js?v=0.2.6';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.6';
+import { esc } from '../../../core/utils.js?v=0.2.7';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.7';
 
 export function renderTasksTab({ tasks }) {
+  const queue = tasks.filter((task) => ['pending', 'running'].includes(task.status)).length;
   return `
+    <p class="muted fs-115 gap-bottom">${t('Antrean perangkat ini (menunggu + berjalan): {queue} · Riwayat terbaca: {total}', { queue, total: tasks.length })}</p>
     <div class="table-wrap">
-      <table>
+      <table class="fit-table">
         <thead>
           <tr>
             <th>${t('Waktu')}</th>
-            <th>${t('Task')}</th>
+            <th>${t('Tugas')}</th>
             <th>${t('Status')}</th>
             <th>${t('Hasil')}</th><th>${t('Aksi')}</th>
           </tr>
         </thead>
         <tbody>
           ${tasks.length === 0
-            ? `<tr><td colspan="5" class="empty-state">${t('Belum ada task untuk perangkat ini.')}</td></tr>`
+            ? `<tr><td colspan="5" class="empty-state">${t('Belum ada riwayat tugas untuk perangkat ini.')}</td></tr>`
             : tasks.map((task) => `
                 <tr>
                   <td class="mono">${esc(formatDateTime(task.created_at))}</td>

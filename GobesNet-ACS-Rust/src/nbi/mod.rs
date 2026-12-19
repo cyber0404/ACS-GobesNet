@@ -59,6 +59,15 @@ pub fn nbi_router(state: NbiState) -> Router {
         .with_state(state)
 }
 
+/// Nama file di disk dari hash ID: "a.b" dan "a_b" tidak lagi bertabrakan
+/// (pemetaan lama replace '.'/'/' -> '_' membuat hapus satu file bisa
+/// menghapus file lain).
+pub fn acs_file_disk_name(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+fn legacy_acs_file_disk_name(id: &str) -> String { id.replace(['/', '\\', '.'], "_") }
+
 fn basic_auth_matches(headers: &HeaderMap, expected_user: &str, expected_pass: &str) -> bool {
     if expected_user.is_empty() && expected_pass.is_empty() {
         return false;
@@ -85,7 +94,9 @@ fn basic_auth_matches(headers: &HeaderMap, expected_user: &str, expected_pass: &
     let Some((user, pass)) = text.split_once(':') else {
         return false;
     };
-    user == expected_user && pass == expected_pass
+    let eq = |a: &str, b: &str| a.len() == b.len()
+        && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0;
+    eq(user, expected_user) & eq(pass, expected_pass)
 }
 
 async fn require_nbi_auth(
@@ -231,6 +242,7 @@ fn build_nbi_regex(raw: &str, extra_options: &str) -> Option<regex::Regex> {
         (trimmed, "")
     };
 
+    if pattern.len() > 512 { return None; }
     let flags = format!("{literal_flags}{extra_options}").to_ascii_lowercase();
     let cache_key = format!("{pattern}\0{flags}");
 
@@ -254,6 +266,7 @@ fn build_nbi_regex(raw: &str, extra_options: &str) -> Option<regex::Regex> {
     }
     let built = builder.build().ok();
     if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 128 { guard.clear(); }
         guard.insert(cache_key, built.clone());
     }
     built
@@ -282,7 +295,9 @@ fn compare_nbi_value(value: &str, bound: &Value) -> Option<Ordering> {
     }
 }
 
-fn matches_nbi_condition(values: &[String], cond: &Value) -> bool {
+fn matches_nbi_condition(values: &[String], cond: &Value) -> bool { matches_nbi_condition_d(values, cond, 0) }
+fn matches_nbi_condition_d(values: &[String], cond: &Value, depth: usize) -> bool {
+    if depth > 16 { return false; }
     match cond {
         Value::Object(ops) => {
             if ops.is_empty() {
@@ -324,30 +339,30 @@ fn matches_nbi_condition(values: &[String], cond: &Value) -> bool {
                         }
                     }
                     "$ne" => {
-                        if matches_nbi_condition(values, operand) {
+                        if matches_nbi_condition_d(values, operand, depth + 1) {
                             return false;
                         }
                     }
                     "$not" => {
-                        if matches_nbi_condition(values, operand) {
+                        if matches_nbi_condition_d(values, operand, depth + 1) {
                             return false;
                         }
                     }
                     "$in" => {
                         let Some(items) = operand.as_array() else { return false };
-                        if !items.iter().any(|item| matches_nbi_condition(values, item)) {
+                        if !items.iter().any(|item| matches_nbi_condition_d(values, item, depth + 1)) {
                             return false;
                         }
                     }
                     "$nin" => {
                         let Some(items) = operand.as_array() else { return false };
-                        if items.iter().any(|item| matches_nbi_condition(values, item)) {
+                        if items.iter().any(|item| matches_nbi_condition_d(values, item, depth + 1)) {
                             return false;
                         }
                     }
                     "$all" => {
                         let Some(items) = operand.as_array() else { return false };
-                        if !items.iter().all(|item| matches_nbi_condition(values, item)) {
+                        if !items.iter().all(|item| matches_nbi_condition_d(values, item, depth + 1)) {
                             return false;
                         }
                     }
@@ -379,7 +394,7 @@ fn matches_nbi_condition(values: &[String], cond: &Value) -> bool {
             values.iter().any(|v| v.eq_ignore_ascii_case(&want))
         }
         Value::Null => values.is_empty(),
-        Value::Array(items) => items.iter().any(|item| matches_nbi_condition(values, item)),
+        Value::Array(items) => items.iter().any(|item| matches_nbi_condition_d(values, item, depth + 1)),
     }
 }
 
@@ -487,25 +502,27 @@ fn field_values_for_nbi(
     }
 }
 
-fn matches_nbi_query(d: &DeviceRecord, db: &Db, q: &Value) -> bool {
+fn matches_nbi_query(d: &DeviceRecord, db: &Db, q: &Value) -> bool { matches_nbi_query_d(d, db, q, 0) }
+fn matches_nbi_query_d(d: &DeviceRecord, db: &Db, q: &Value, depth: usize) -> bool {
+    if depth > 16 { return false; }
     let Some(map) = q.as_object() else { return true };
     for (key, cond) in map {
         match key.as_str() {
             "$or" => {
                 let Some(items) = cond.as_array() else { return false };
-                if !items.iter().any(|item| matches_nbi_query(d, db, item)) {
+                if !items.iter().any(|item| matches_nbi_query_d(d, db, item, depth + 1)) {
                     return false;
                 }
             }
             "$and" => {
                 let Some(items) = cond.as_array() else { return false };
-                if !items.iter().all(|item| matches_nbi_query(d, db, item)) {
+                if !items.iter().all(|item| matches_nbi_query_d(d, db, item, depth + 1)) {
                     return false;
                 }
             }
             "$nor" => {
                 let Some(items) = cond.as_array() else { return false };
-                if items.iter().any(|item| matches_nbi_query(d, db, item)) {
+                if items.iter().any(|item| matches_nbi_query_d(d, db, item, depth + 1)) {
                     return false;
                 }
             }
@@ -532,7 +549,10 @@ async fn nbi_list_devices(
             _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Query NBI harus JSON object valid" }))).into_response(),
         },
     };
-    let all = st.db.list_devices(None).unwrap_or_default();
+    let all = match st.db.list_devices(None) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    };
     let filtered: Vec<DeviceRecord> = all
         .into_iter()
         .filter(|d| query_val.as_ref().map(|qv| matches_nbi_query(d, &st.db, qv)).unwrap_or(true))
@@ -557,11 +577,9 @@ async fn nbi_list_devices(
         })
         .unwrap_or(false);
 
-    let out: Vec<Value> = filtered
-        .into_iter()
-        .skip(skip)
-        .take(limit)
-        .map(|d| {
+    let mut out: Vec<Value> = Vec::new();
+    for d in filtered.into_iter().skip(skip).take(limit) {
+        let value = {
             if metadata_only {
                 let paths = projections.as_ref().unwrap();
                 let mut obj = Map::new();
@@ -600,19 +618,20 @@ async fn nbi_list_devices(
                         obj.insert("VirtualParameters".into(), vp.clone());
                     }
                 }
-                return Value::Object(obj);
+                Value::Object(obj)
+            } else {
+            let plist: Vec<(String, String, String)> = match st.db.get_device_params_list(&d.id) {
+                Ok(v) => v,
+                Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
             }
-
-            let plist: Vec<(String, String, String)> = st
-                .db
-                .get_device_params_list(&d.id)
-                .unwrap_or_default()
                 .into_iter()
                 .map(|p| (p.path, p.value, p.param_type))
                 .collect();
             device_to_genie_json(&d, &plist)
-        })
-        .collect();
+            }
+        };
+        out.push(value);
+    }
 
     let mut headers = HeaderMap::new();
     headers.insert("Total", total.to_string().parse().unwrap());
@@ -621,12 +640,11 @@ async fn nbi_list_devices(
 }
 
 async fn nbi_delete_device(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let exists = st.db.get_device(&id).ok().flatten().is_some();
-    if !exists {
-        return StatusCode::NOT_FOUND;
+    match st.db.delete_device(&id) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Device not found" }))).into_response(),
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
     }
-    let _ = st.db.delete_device(&id);
-    StatusCode::OK
 }
 
 async fn nbi_create_task(
@@ -635,11 +653,10 @@ async fn nbi_create_task(
     Query(q): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Device not found" })),
-        );
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Device not found" }))),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))),
     };
 
     let name = body["name"].as_str().unwrap_or("");
@@ -662,6 +679,7 @@ async fn nbi_create_task(
                 "device": id,
                 "name": name,
                 "status": "queued",
+                "task_created": false,
                 "summon": summon
             })),
         );
@@ -671,9 +689,12 @@ async fn nbi_create_task(
             let Some(arr) = body["parameterNames"].as_array() else {
                 return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterNames harus array" })));
             };
+            if arr.iter().any(|v| v.as_str().map(|s| s.trim().is_empty()).unwrap_or(true)) {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterNames harus array string non-kosong" })));
+            }
             let paths: Vec<String> = arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
-            if paths.is_empty() {
-                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterNames kosong" })));
+            if paths.is_empty() || paths.len() > 200 {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterNames harus 1-200 item" })));
             }
             ("get_params", serde_json::json!({ "paths": paths }))
         }
@@ -687,17 +708,27 @@ async fn nbi_create_task(
             ("get_params", serde_json::json!({ "paths": [obj] }))
         }
         "addObject" => {
-            let obj = body["objectName"].as_str().unwrap_or("");
+            let obj = body["objectName"].as_str().unwrap_or("").trim();
+            if !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) || !obj.ends_with('.') {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "objectName harus path TR-069 berakhiran titik" })));
+            }
             ("add_object", serde_json::json!({ "object_name": obj }))
         }
         "deleteObject" => {
-            let obj = body["objectName"].as_str().unwrap_or("");
+            let obj = body["objectName"].as_str().unwrap_or("").trim();
+            if !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) || !obj.ends_with('.') {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "objectName harus path TR-069 berakhiran titik" })));
+            }
             ("delete_object", serde_json::json!({ "object_name": obj }))
         }
         "setParameterValues" => {
             // GenieACS format: parameterValues: [[name, value, type], ...]
             let mut list = Vec::new();
-            if let Some(arr) = body["parameterValues"].as_array() {
+            let Some(arr) = body["parameterValues"].as_array() else {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterValues harus array" })));
+            };
+            {
+                let arr = arr;
                 for item in arr {
                     if let Some(tuple) = item.as_array() {
                         let pname = tuple.first().and_then(|v| v.as_str()).unwrap_or("");
@@ -706,13 +737,19 @@ async fn nbi_create_task(
                             Value::Number(n) => Some(n.to_string()),
                             Value::Bool(b) => Some(b.to_string()),
                             _ => None,
-                        }) else { continue };
+                        }) else {
+                            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterValues: tiap item harus [nama, nilai, tipe]" })));
+                        };
                         let ptype = tuple.get(2).and_then(|v| v.as_str()).unwrap_or("xsd:string");
-                        if !pname.is_empty() {
-                            list.push(serde_json::json!({ "name": pname, "value": pval, "type": ptype }));
+                        if pname.trim().is_empty() {
+                            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterValues: nama parameter kosong" })));
                         }
+                        list.push(serde_json::json!({ "name": pname, "value": pval, "type": ptype }));
                     }
                 }
+            }
+            if list.is_empty() || list.len() > 200 {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "parameterValues harus 1-200 item" })));
             }
             ("set_params", serde_json::json!({ "params": list }))
         }
@@ -737,7 +774,10 @@ async fn nbi_create_task(
         }
     };
 
-    let tid = st.db.enqueue_task(&id, task_type, &payload).unwrap_or_default();
+    let tid = match st.db.enqueue_task(&id, task_type, &payload) {
+        Ok(t) => t,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))),
+    };
     if q.get("connection_request").map(|v| v != "false" && v != "0").unwrap_or(false) {
         let _ = cwmp::summon_device(
             &dev.connection_request_url,
@@ -762,30 +802,50 @@ async fn nbi_add_tag(
     State(st): State<NbiState>,
     Path((id, tag)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    if let Ok(Some(mut d)) = st.db.get_device(&id) {
-        if !d.tags.contains(&tag) {
-            d.tags.push(tag);
-            let _ = st.db.update_device_tags(&id, &d.tags);
-        }
-        return StatusCode::OK;
+    if tag.trim().is_empty() || tag.chars().count() > 64 || tag.chars().any(|c| c.is_control() || c == ',') {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Tag tidak valid" }))).into_response();
     }
-    StatusCode::NOT_FOUND
+    match st.db.get_device(&id) {
+        Ok(Some(mut d)) => {
+            if !d.tags.contains(&tag) {
+                d.tags.push(tag);
+                match st.db.update_device_tags(&id, &d.tags) {
+                    Ok(0) => return StatusCode::NOT_FOUND.into_response(),
+                    Ok(_) => {}
+                    Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+                }
+            }
+            StatusCode::OK.into_response()
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_delete_tag(
     State(st): State<NbiState>,
     Path((id, tag)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    if let Ok(Some(mut d)) = st.db.get_device(&id) {
-        d.tags.retain(|t| t != &tag);
-        let _ = st.db.update_device_tags(&id, &d.tags);
-        return StatusCode::OK;
+    match st.db.get_device(&id) {
+        Ok(Some(mut d)) => {
+            if !d.tags.iter().any(|t| t == &tag) { return StatusCode::NOT_FOUND.into_response(); }
+            d.tags.retain(|t| t != &tag);
+            match st.db.update_device_tags(&id, &d.tags) {
+                Ok(0) => StatusCode::NOT_FOUND.into_response(),
+                Ok(_) => StatusCode::OK.into_response(),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+            }
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
     }
-    StatusCode::NOT_FOUND
 }
 
 async fn nbi_list_tasks(State(st): State<NbiState>) -> impl IntoResponse {
-    let tasks = st.db.list_tasks(None).unwrap_or_default();
+    let tasks = match st.db.list_tasks(None) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    };
     let out: Vec<Value> = tasks
         .into_iter()
         .map(|t| {
@@ -808,29 +868,41 @@ async fn nbi_list_tasks(State(st): State<NbiState>) -> impl IntoResponse {
                 "timestamp": t.created_at,
                 "created_at": t.created_at,
                 "result": t.result,
-                "payload": t.payload,
+                "payload": crate::api::redact_task_payload(&t.payload),
             })
         })
         .collect();
-    Json(out)
+    Json(out).into_response()
 }
 
 async fn nbi_delete_task(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_task(&id);
-    StatusCode::OK
+    match st.db.delete_task(&id) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_list_faults(State(st): State<NbiState>) -> impl IntoResponse {
-    Json(st.db.list_faults().unwrap_or_default())
+    match st.db.list_faults() {
+        Ok(items) => Json(items).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_delete_fault(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_fault(&id);
-    StatusCode::OK
+    match st.db.delete_fault(&id) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_list_presets(State(st): State<NbiState>) -> impl IntoResponse {
-    Json(st.db.list_presets().unwrap_or_default())
+    match st.db.list_presets() {
+        Ok(items) => Json(items).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_put_preset(
@@ -846,17 +918,28 @@ async fn nbi_put_preset(
         events: body.get_mut("events").map(|v| v.take()).unwrap_or_else(|| serde_json::json!({})),
         configurations: body.get_mut("configurations").map(|v| v.take()).unwrap_or_else(|| serde_json::json!([])),
     };
-    let _ = st.db.upsert_preset(&p);
-    StatusCode::OK
+    if p.id.trim().is_empty() || !p.events.is_object() || !p.configurations.is_array() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Preset: id wajib, events object, configurations array" }))).into_response();
+    }
+    match st.db.upsert_preset(&p) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_delete_preset(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_preset(&id);
-    StatusCode::OK
+    match st.db.delete_preset(&id) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_list_provisions(State(st): State<NbiState>) -> impl IntoResponse {
-    Json(st.db.list_provisions().unwrap_or_default())
+    match st.db.list_provisions() {
+        Ok(items) => Json(items).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_put_provision(
@@ -864,21 +947,34 @@ async fn nbi_put_provision(
     Path(id): Path<String>,
     body: String,
 ) -> impl IntoResponse {
-    let script = serde_json::from_str::<Value>(&body)
-        .ok()
-        .and_then(|v| v["script"].as_str().map(|s| s.to_string()))
-        .unwrap_or(body);
-    let _ = st.db.upsert_provision(&id, &script);
-    StatusCode::OK
+    let script = if body.trim_start().starts_with('{') {
+        match serde_json::from_str::<Value>(&body).ok().and_then(|v| v["script"].as_str().map(|s| s.to_string())) {
+            Some(s) => s,
+            None => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Body JSON harus memuat script string" }))).into_response(),
+        }
+    } else { body };
+    if id.trim().is_empty() || script.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "ID dan script wajib diisi" }))).into_response();
+    }
+    match st.db.upsert_provision(&id, &script) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_delete_provision(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_provision(&id);
-    StatusCode::OK
+    match st.db.delete_provision(&id) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_list_vparams(State(st): State<NbiState>) -> impl IntoResponse {
-    Json(st.db.list_virtual_parameters().unwrap_or_default())
+    match st.db.list_virtual_parameters() {
+        Ok(items) => Json(items).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_put_vparam(
@@ -886,26 +982,45 @@ async fn nbi_put_vparam(
     Path(id): Path<String>,
     body: String,
 ) -> impl IntoResponse {
-    let script = serde_json::from_str::<Value>(&body)
-        .ok()
-        .and_then(|v| v["script"].as_str().map(|s| s.to_string()))
-        .unwrap_or(body);
-    let _ = st.db.upsert_virtual_parameter(&id, &script);
-    StatusCode::OK
+    let script = if body.trim_start().starts_with('{') {
+        match serde_json::from_str::<Value>(&body).ok().and_then(|v| v["script"].as_str().map(|s| s.to_string())) {
+            Some(s) => s,
+            None => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Body JSON harus memuat script string" }))).into_response(),
+        }
+    } else { body };
+    if id.trim().is_empty() || script.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "ID dan script wajib diisi" }))).into_response();
+    }
+    match st.db.upsert_virtual_parameter(&id, &script) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_delete_vparam(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_virtual_parameter(&id);
-    StatusCode::OK
+    match st.db.delete_virtual_parameter(&id) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_list_files(State(st): State<NbiState>) -> impl IntoResponse {
-    Json(st.db.list_acs_files().unwrap_or_default())
+    match st.db.list_acs_files() {
+        Ok(items) => Json(items).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
-async fn nbi_get_file(Path(id): Path<String>) -> impl IntoResponse {
-    let safe_name = id.replace(['/', '\\', '.'], "_");
-    match std::fs::read(format!("acs_files/{}", safe_name)) {
+async fn nbi_get_file(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
+    match st.db.list_acs_files() {
+        Ok(files) if files.iter().any(|f| f.id == id) => {}
+        Ok(_) => return (StatusCode::NOT_FOUND, "Firmware file not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
+    let bytes = std::fs::read(format!("acs_files/{}", acs_file_disk_name(&id)))
+        .or_else(|_| std::fs::read(format!("acs_files/{}", legacy_acs_file_disk_name(&id))));
+    match bytes {
         Ok(bytes) => (
             StatusCode::OK,
             [(axum::http::header::CONTENT_TYPE, "application/octet-stream".to_string())],
@@ -922,9 +1037,18 @@ async fn nbi_put_file(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let _ = std::fs::create_dir_all("acs_files");
-    let safe_name = id.replace(['/', '\\', '.'], "_");
-    let _ = std::fs::write(format!("acs_files/{}", safe_name), &body);
+    if id.trim().is_empty() || body.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "ID dan isi file wajib diisi" }))).into_response();
+    }
+    if let Err(e) = std::fs::create_dir_all("acs_files") {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response();
+    }
+    let dest = format!("acs_files/{}", acs_file_disk_name(&id));
+    let tmp = format!("{dest}.tmp-{}", uuid::Uuid::new_v4());
+    if let Err(e) = std::fs::write(&tmp, &body).and_then(|_| std::fs::rename(&tmp, &dest)) {
+        let _ = std::fs::remove_file(&tmp);
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response();
+    }
     let h = |k: &str| {
         headers
             .get(k)
@@ -943,13 +1067,34 @@ async fn nbi_put_file(
         version: h("version"),
         size: body.len() as i64,
     };
-    let _ = st.db.upsert_acs_file(&rec);
-    StatusCode::CREATED
+    match st.db.upsert_acs_file(&rec) {
+        Ok(()) => StatusCode::CREATED.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("File tertulis tetapi record gagal disimpan: {e}") }))).into_response(),
+    }
 }
 
 async fn nbi_delete_file(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let safe_name = id.replace(['/', '\\', '.'], "_");
-    let _ = std::fs::remove_file(format!("acs_files/{}", safe_name));
-    let _ = st.db.delete_acs_file(&id);
-    StatusCode::OK
+    match st.db.delete_acs_file(&id) {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => {
+            for name in [acs_file_disk_name(&id), legacy_acs_file_disk_name(&id)] {
+                match std::fs::remove_file(format!("acs_files/{name}")) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("Record terhapus tetapi file di disk gagal dihapus: {e}") }))).into_response(),
+                }
+            }
+            StatusCode::OK.into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod file_name_tests {
+    #[test]
+    fn nama_file_disk_tidak_bertabrakan() {
+        assert_ne!(super::acs_file_disk_name("a.b"), super::acs_file_disk_name("a_b"));
+        assert_ne!(super::acs_file_disk_name("a/b"), super::acs_file_disk_name("a_b"));
+    }
 }

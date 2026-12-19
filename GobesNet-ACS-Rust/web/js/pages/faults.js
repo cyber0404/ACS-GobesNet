@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.2.6';
-import { icon } from '../core/icons.js?v=0.2.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.6';
-import { renderPagination } from '../core/pagination.js?v=0.2.6';
-import { state } from '../core/state.js?v=0.2.6';
-import { esc } from '../core/utils.js?v=0.2.6';
+import { api } from '../core/api.js?v=0.2.7';
+import { icon } from '../core/icons.js?v=0.2.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.7';
+import { renderPagination } from '../core/pagination.js?v=0.2.7';
+import { state } from '../core/state.js?v=0.2.7';
+import { esc } from '../core/utils.js?v=0.2.7';
 
 function decodeXmlEntities(value) {
   return String(value || '')
@@ -61,7 +61,7 @@ function renderFaultDetail(detail, hasParams) {
   const pretty = raw.includes('<')
     ? raw.replace(/\r\n/g, '\n').replace(/>\s*</g, '>\n<')
     : raw;
-  const summary = hasParams ? t('Lihat detail fault XML') : t('Lihat detail');
+  const summary = hasParams ? t('Lihat detail penyebab (XML)') : t('Lihat detail');
   return `<details class="fault-detail"><summary>${summary}</summary><pre>${esc(pretty)}</pre></details>`;
 }
 
@@ -76,11 +76,11 @@ export async function renderFaults(view) {
     return `
     <tr>
       <td class="mono">${esc(formatDateTime(fault.created_at))}</td>
-      <td class="mono wrap-anywhere">${esc(fault.device_id)}</td>
-      <td><span class="tag tag-off">${esc(fault.code)}</span></td>
+      <td class="mono wrap-anywhere">${esc(fault.device_id || '-')}</td>
+      <td><span class="tag tag-off">${esc(fault.code || '-')}</span></td>
       <td class="wrap">
         <div class="fault-message">
-          <div>${esc(fault.message)}</div>
+          <div>${esc(fault.message || t('Modem tidak memberi pesan penyebab'))}</div>
           ${renderFaultParams(entries)}
           ${renderFaultDetail(fault.detail, entries.length > 0)}
         </div>
@@ -101,11 +101,11 @@ export async function renderFaults(view) {
     <div class="page faults-page">
       <header class="page-header">
         <div class="page-header-copy">
-          <h1>${t('Riwayat fault')}</h1>
-          <p>${t('Catatan kegagalan CWMP yang diterima dari perangkat terdaftar, termasuk parameter yang ditolak perangkat.')}</p>
+          <h1>${t('Riwayat perintah gagal')}</h1>
+          <p>${t('Catatan perintah dari ACS yang gagal atau ditolak modem, beserta penyebabnya.')}</p>
         </div>
         <div class="page-header-actions">
-          <input id="faultSearchInput" class="input-search" type="search" placeholder="${t('Cari device / kode / pesan…')}" value="${esc(state.faultSearch)}" data-input="search-faults">
+          <input id="faultSearchInput" class="input-search" type="search" placeholder="${t('Cari modem / kode / pesan…')}" value="${esc(state.faultSearch)}" data-input="search-faults">
           <span class="page-count">${t('{count} catatan', { count: total })}</span>
           ${total > 0
             ? `<button type="button" class="btn btn-danger btn-sm" data-action="clear-faults">
@@ -114,18 +114,19 @@ export async function renderFaults(view) {
             : ''}
         </div>
       </header>
+      <p class="page-help">${t('Isi halaman ini: catatan perintah yang gagal diterima modem. Klik Lihat detail untuk tahu penyebabnya. Ini hanya catatan lama — menghapus catatan tidak memperbaiki modem.')}</p>
 
       <section class="panel panel-flush">
         ${total === 0
-          ? `<p class="empty-state good">${state.faultSearch ? t('Tidak ada fault yang cocok.') : t('Tidak ada fault tercatat.')}</p>`
+          ? `<p class="empty-state good">${state.faultSearch ? t('Tidak ada catatan yang cocok dengan pencarian.') : t('Bagus, tidak ada perintah yang gagal tercatat.')}</p>`
           : `<div class="table-wrap">
-              <table>
+              <table class="fit-table">
                 <thead>
                   <tr>
                     <th>${t('Waktu')}</th>
-                    <th>${t('Device')}</th>
-                    <th>${t('Code')}</th>
-                    <th>${t('Message / parameter')}</th>
+                    <th>${t('Modem')}</th>
+                    <th>${t('Kode')}</th>
+                    <th>${t('Pesan / data yang ditolak modem')}</th>
                   </tr>
                 </thead>
                 <tbody>${rows}</tbody>

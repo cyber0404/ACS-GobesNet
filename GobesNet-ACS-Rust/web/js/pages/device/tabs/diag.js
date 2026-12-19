@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.2.6';
-import { icon } from '../../../core/icons.js?v=0.2.6';
-import { t } from '../../../core/i18n.js?v=0.2.6';
+import { esc } from '../../../core/utils.js?v=0.2.7';
+import { icon } from '../../../core/icons.js?v=0.2.7';
+import { t } from '../../../core/i18n.js?v=0.2.7';
 
 export function renderDiagTab({ device, pmap, editCell }) {
   const pingPath = device.data_model === 'TR-181'
@@ -38,7 +38,7 @@ export function renderDiagTab({ device, pmap, editCell }) {
     </div>
 
     <div class="table-wrap gap-bottom">
-      <table>
+      <table class="fit-table">
         <tbody>
           <tr>
             <th class="w-210">${t('Diagnostics State')}</th>
@@ -65,7 +65,7 @@ export function renderDiagTab({ device, pmap, editCell }) {
 
     <h4 class="mb-10">${t('Waktu & NTP server ONT')}</h4>
     <div class="table-wrap">
-      <table>
+      <table class="fit-table">
         <tbody>
           <tr>
             <th class="w-210">${t('Current Local Time')}</th>

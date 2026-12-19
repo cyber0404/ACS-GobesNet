@@ -176,6 +176,10 @@ async fn main() -> anyhow::Result<()> {
                 });
                 if let Err(e) = api::send_alarm_webhook(&alarm_db, payload).await {
                     tracing::warn!("Alarm webhook gagal: {e}");
+                    // Kirim gagal tidak boleh menghabiskan cooldown:
+                    // lepas klaim agar dicoba lagi pada siklus berikut.
+                    let db = alarm_db.clone();
+                    let _ = tokio::task::spawn_blocking(move || db.release_alarm(&c.device_id, &c.kind)).await;
                 }
             }
         }

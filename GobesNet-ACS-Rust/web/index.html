@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>Gobes Net ACS</title>
-  <link rel="stylesheet" href="/css/tokens.css?v=0.2.6">
-  <link rel="stylesheet" href="/css/base.css?v=0.2.6">
-  <link rel="stylesheet" href="/css/layout.css?v=0.2.6">
-  <link rel="stylesheet" href="/css/components.css?v=0.2.6">
-  <link rel="stylesheet" href="/css/detail.css?v=0.2.6">
-  <link rel="stylesheet" href="/css/pages.css?v=0.2.6">
+  <link rel="stylesheet" href="/css/tokens.css?v=0.2.7">
+  <link rel="stylesheet" href="/css/base.css?v=0.2.7">
+  <link rel="stylesheet" href="/css/layout.css?v=0.2.7">
+  <link rel="stylesheet" href="/css/components.css?v=0.2.7">
+  <link rel="stylesheet" href="/css/detail.css?v=0.2.7">
+  <link rel="stylesheet" href="/css/pages.css?v=0.2.7">
   <script>
     try {
       const theme = localStorage.getItem('rust_acs_theme');
@@ -22,44 +22,44 @@
   <div class="app-shell">
     <aside class="sidebar" id="sidebar" aria-label="Navigasi aplikasi" data-i18n-aria-label="Navigasi aplikasi">
       <div class="sidebar-head">
-        <button type="button" class="brand" data-action="go" data-page="dashboard" aria-label="Kembali ke Dashboard" data-i18n-aria-label="Kembali ke Dashboard">
+        <button type="button" class="brand" data-action="go" data-page="dashboard" aria-label="Kembali ke Dasbor" data-i18n-aria-label="Kembali ke Dasbor">
           <span class="brand-mark" id="brandOrb">
             <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
           </span>
           <span class="brand-text">
             <strong id="brandTitle">Gobes Net ACS</strong>
-            <small id="brandSubtitle" data-i18n="Panel administrasi">Panel administrasi</small>
+            <small id="brandSubtitle" data-i18n="Panel pengelola modem pelanggan">Panel pengelola modem pelanggan</small>
           </span>
         </button>
       </div>
 
       <div class="sidebar-section-label" data-i18n="Menu">Menu</div>
       <nav class="sidebar-nav" id="nav" aria-label="Navigasi utama" data-i18n-aria-label="Navigasi utama">
-        <button type="button" class="nav-item active" data-action="go" data-page="dashboard">
+        <button type="button" class="nav-item active" data-action="go" data-page="dashboard" title="Ringkasan jaringan: modem online dan sinyal lemah" data-i18n-title="Ringkasan jaringan: modem online dan sinyal lemah">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-          <span>Dashboard</span>
+          <span data-i18n="Dasbor">Dasbor</span>
         </button>
-        <button type="button" class="nav-item" data-action="go" data-page="devices">
+        <button type="button" class="nav-item" data-action="go" data-page="devices" title="Daftar modem pelanggan" data-i18n-title="Daftar modem pelanggan">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 18h.01M10 18h.01M15 10v4M17.84 7.17a4 4 0 0 0-5.66 0M20.66 4.34a8 8 0 0 0-11.31 0"/></svg>
           <span data-i18n="Perangkat">Perangkat</span>
         </button>
-        <button type="button" class="nav-item" data-action="go" data-page="faults">
+        <button type="button" class="nav-item" data-action="go" data-page="faults" title="Catatan perintah yang gagal diterima modem" data-i18n-title="Catatan perintah yang gagal diterima modem">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
-          <span>Faults</span>
+          <span data-i18n="Gangguan">Gangguan</span>
         </button>
-        <button type="button" class="nav-item" data-action="go" data-page="olt">
+        <button type="button" class="nav-item" data-action="go" data-page="olt" title="Lihat OLT dan sinyal modem pelanggan" data-i18n-title="Lihat OLT dan sinyal modem pelanggan">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><circle cx="12" cy="17" r="1"/></svg>
           <span>SmartOLT</span>
         </button>
-        <button type="button" class="nav-item" data-action="go" data-page="acs">
+        <button type="button" class="nav-item" data-action="go" data-page="acs" title="Aturan otomatis modem, jarang diubah" data-i18n-title="Aturan otomatis modem, jarang diubah">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>
           <span>ACS</span>
         </button>
-        <button type="button" class="nav-item" data-action="go" data-page="settings">
+        <button type="button" class="nav-item" data-action="go" data-page="settings" title="Pengaturan panel" data-i18n-title="Pengaturan panel">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
           <span data-i18n="Pengaturan">Pengaturan</span>
         </button>
-        <button type="button" class="nav-item" data-action="go" data-page="import">
+        <button type="button" class="nav-item" data-action="go" data-page="import" title="Pindah data dari GenieACS lama" data-i18n-title="Pindah data dari GenieACS lama">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span data-i18n="Impor">Impor</span>
         </button>
@@ -67,11 +67,11 @@
 
       <div class="sidebar-foot">
         <div class="endpoint-row">
-          <span>CWMP</span>
+          <span title="Jalur modem melapor ke ACS" data-i18n-title="Jalur modem melapor ke ACS">CWMP (modem)</span>
           <strong>:7547</strong>
         </div>
         <div class="endpoint-row">
-          <span>NBI</span>
+          <span title="Jalur aplikasi lain membaca data ACS" data-i18n-title="Jalur aplikasi lain membaca data ACS">NBI (aplikasi)</span>
           <strong>:7557</strong>
         </div>
         <div class="endpoint-row">
@@ -96,8 +96,11 @@
             aria-expanded="false">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
           </button>
-          <span class="topbar-title" id="pageTitle">Dashboard</span>
-          <input id="globalSearch" class="input-search global-search" type="search" placeholder="Cari modem / SSID / PPPoE / MAC…" aria-label="Pencarian global" data-keydown="global-search">
+          <span class="topbar-title" id="pageTitle">Dasbor</span>
+          <span class="global-search-wrap">
+            <input id="globalSearch" class="input-search global-search" type="search" placeholder="Cari modem: akun internet, nama WiFi, MAC…" data-i18n-placeholder="Cari modem: akun internet, nama WiFi, MAC…" aria-label="Pencarian global" data-i18n-aria-label="Pencarian global" autocomplete="off" data-input="global-search-suggest" data-keydown="global-search">
+            <span id="globalSearchSuggest" class="global-search-suggest" role="listbox" hidden></span>
+          </span>
         </div>
 
         <div class="topbar-actions">
@@ -107,7 +110,7 @@
           </button>
           <button type="button" class="status-pill" id="autoPollBtn" data-action="toggle-auto-poll" title="Jeda/aktifkan muat ulang otomatis" data-i18n-title="Jeda/aktifkan muat ulang otomatis">
             <span class="status-dot" aria-hidden="true"></span>
-            <span id="autoPollLabel">Auto 15 dtk</span>
+            <span id="autoPollLabel" data-i18n="Auto 15 dtk">Auto 15 dtk</span>
           </button>
           <button type="button" class="icon-button" data-action="toggle-theme" title="Ganti tema" aria-label="Ganti tema" data-i18n-title="Ganti tema" data-i18n-aria-label="Ganti tema">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -121,15 +124,15 @@
       <main class="content" id="view"></main>
 
       <nav class="bottom-nav" aria-label="Navigasi bawah">
-        <button type="button" class="bottom-nav-item active" data-action="go" data-page="dashboard"><span>Dashboard</span></button>
+        <button type="button" class="bottom-nav-item active" data-action="go" data-page="dashboard"><span data-i18n="Dasbor">Dasbor</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="devices"><span data-i18n="Perangkat">Perangkat</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="olt"><span>SmartOLT</span></button>
-        <button type="button" class="bottom-nav-item" data-action="go" data-page="faults"><span>Faults</span></button>
+        <button type="button" class="bottom-nav-item" data-action="go" data-page="faults"><span data-i18n="Gangguan">Gangguan</span></button>
         <button type="button" class="bottom-nav-item" data-action="toggle-sidebar"><span>Menu</span></button>
       </nav>
       <footer class="footer">
         <span>
-          Gobes Net ACS v0.2.6 · <em>Created by Cyber004</em>
+          Gobes Net ACS v0.2.7 · <em>Created by Cyber004</em>
         </span>
         <span id="clock"></span>
       </footer>
@@ -146,18 +149,18 @@
         <svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <h2 id="loginTitle" data-i18n="Masuk Gobes Net ACS">Masuk Gobes Net ACS</h2>
-      <p class="muted" id="loginSub" data-i18n="Panel administrasi">Panel administrasi</p>
+      <p class="muted" id="loginSub" data-i18n="Panel pengelola modem pelanggan">Panel pengelola modem pelanggan</p>
       <div class="field">
-        <label for="lg_user">Username</label>
+        <label for="lg_user" data-i18n="Nama pengguna">Nama pengguna</label>
         <input id="lg_user" name="username" autocomplete="username" value="admin" required>
       </div>
       <div class="field">
-        <label for="lg_pass">Password</label>
+        <label for="lg_pass" data-i18n="Kata sandi">Kata sandi</label>
         <input id="lg_pass" name="password" type="password" autocomplete="current-password" required>
       </div>
       <button type="submit" class="btn btn-block" data-i18n="Masuk">Masuk</button>
       <div class="form-error" id="lg_err" role="alert"></div>
-      <p class="login-credit">v0.2.6 · <em>Created by Cyber004</em></p>
+      <p class="login-credit">v0.2.7 · <em>Created by Cyber004</em></p>
     </form>
   </div>
 
@@ -187,6 +190,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=0.2.6"></script>
+  <script type="module" src="/js/app.js?v=0.2.7"></script>
 </body>
 </html>

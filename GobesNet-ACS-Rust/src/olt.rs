@@ -58,7 +58,8 @@ pub fn merge_onus(
     keys.into_iter()
         .map(|idx| {
             let first: i64 = idx.split('.').next().and_then(|x| x.parse().ok()).unwrap_or(0);
-            let pon_port = if first >= 16777472 { (first - 16777472) / 256 + 1 } else { 0 };
+            let pon_raw = if first >= 16777472 { (first - 16777472) / 256 + 1 } else { 0 };
+            let pon_port = if (1..=4).contains(&pon_raw) { pon_raw } else { 0 };
             let st: i64 = status.get(idx).and_then(|v| v.parse().ok()).unwrap_or(0);
             let power = |m: &HashMap<String, String>| -> Option<f64> {
                 m.get(idx)
@@ -76,7 +77,7 @@ pub fn merge_onus(
                 status: if st == 1 { "online".into() } else { "offline".into() },
                 rx_power: power(&rx),
                 tx_power: power(&tx),
-                distance_m: dist.get(idx).and_then(|v| v.parse().ok()).filter(|v| *v >= 0),
+                distance_m: dist.get(idx).and_then(|v| v.parse().ok()).filter(|v| (0..=200000).contains(v)),
                 last_seen: now.clone(),
             }
         })
@@ -131,7 +132,7 @@ fn oid_dec(body: &[u8]) -> String {
     let mut parts = vec![(body[0] / 40) as u32, (body[0] % 40) as u32];
     let mut cur: u32 = 0;
     for &b in &body[1..] {
-        cur = (cur << 7) | (b & 0x7f) as u32;
+        cur = cur.wrapping_shl(7) | (b & 0x7f) as u32;
         if b & 0x80 == 0 {
             parts.push(cur);
             cur = 0;
@@ -232,7 +233,7 @@ fn parse_int(body: &[u8]) -> i64 {
     let neg = !body.is_empty() && body[0] & 0x80 != 0;
     let mut v: i64 = if neg { -1 } else { 0 };
     for &b in body {
-        v = (v << 8) | b as i64;
+        v = v.wrapping_shl(8) | b as i64;
     }
     v
 }
@@ -313,7 +314,7 @@ pub fn snmp_walk(
     let mut max_rep: i64 = 20;
     for _ in 0..4000 {
         if Instant::now() >= deadline {
-            break;
+            return Err(format!("Walk SNMP {base} ke {host}:{port} melewati tenggat 90 detik ({} baris terbaca); hasil parsial tidak dipakai", out.len()));
         }
         let mut response = None;
         let mut attempt_rep = max_rep;
@@ -361,20 +362,15 @@ pub fn snmp_walk(
             }
         }
         let Some(resp) = response else {
-            return if out.is_empty() {
-                Err(format!(
-                    "Timeout SNMP ke {host}:{port} — snmpget manual perlu dibandingkan; cek community tersimpan di ACS sama dengan Billing/OLT"
-                ))
+            return Err(if out.is_empty() {
+                format!("Timeout SNMP ke {host}:{port} — snmpget manual perlu dibandingkan; cek community tersimpan di ACS sama dengan Billing/OLT")
             } else {
-                Ok(out)
-            };
+                format!("Walk SNMP {base} ke {host}:{port} terputus di tengah ({} baris terbaca); hasil parsial tidak dipakai", out.len())
+            });
         };
         if resp.error_status != 0 {
-            return if out.is_empty() {
-                Err(format!("OLT {host}:{port} menolak SNMP (error-status {})", resp.error_status))
-            } else {
-                Ok(out)
-            };
+            return Err(format!("OLT {host}:{port} menolak SNMP (error-status {}){}", resp.error_status,
+                if out.is_empty() { String::new() } else { format!(" sesudah {} baris; hasil parsial tidak dipakai", out.len()) }));
         }
         if resp.varbinds.is_empty() {
             break;
@@ -408,8 +404,12 @@ pub fn poll_olt(db: &Db, olt_id: i64) -> Result<usize, String> {
         return Err(format!("Polling OLT {} sedang berjalan, tunggu sampai selesai lalu coba lagi", olt.name));
     };
     let result = poll_one(db, &olt);
-    let _ = db.set_olt_poll_result(olt_id, result.is_ok(),
-        result.as_ref().err().map(|e| e.as_str()).unwrap_or_default());
+    if let Err(e) = db.set_olt_poll_result(olt_id, result.is_ok(),
+        result.as_ref().err().map(|e| e.as_str()).unwrap_or_default()) {
+        if result.is_ok() {
+            return Err(format!("Polling berhasil tetapi hasil gagal dicatat: {e}"));
+        }
+    }
     result
 }
 
@@ -449,6 +449,7 @@ fn poll_one_with(
         if !names_failed {
             match walk(&host, port, &community, &format!("{BASE}.2.1.2")) {
                 Ok(m) => names.extend(m),
+                Err(e) if names.is_empty() => return Err(format!("Nama ONU OLT gagal dibaca: {e}")),
                 Err(_) => names_failed = true,
             }
         }
@@ -478,9 +479,12 @@ fn poll_one_with(
             "Walk SNMP OLT {} tidak lengkap ({}/{} ONU terbaca); cache lama dipertahankan, coba Refresh lagi",
             olt.name, macs.len(), status.len()));
     }
-    let dist = walk(&host, port, &community, &format!("{BASE}.2.1.15")).unwrap_or_default();
-    let rx = walk(&host, port, &community, &format!("{BASE}.3.1.4")).unwrap_or_default();
-    let tx = walk(&host, port, &community, &format!("{BASE}.3.1.5")).unwrap_or_default();
+    let dist = walk(&host, port, &community, &format!("{BASE}.2.1.15"))
+        .map_err(|e| format!("Jarak ONU OLT gagal dibaca, cache lama dipertahankan: {e}"))?;
+    let rx = walk(&host, port, &community, &format!("{BASE}.3.1.4"))
+        .map_err(|e| format!("RX ONU OLT gagal dibaca, cache lama dipertahankan: {e}"))?;
+    let tx = walk(&host, port, &community, &format!("{BASE}.3.1.5"))
+        .map_err(|e| format!("TX ONU OLT gagal dibaca, cache lama dipertahankan: {e}"))?;
     let mut onus = merge_onus(&status, &names, &macs, &dist, &rx, &tx);
     if onus.is_empty() {
         return Err("Tidak ada ONU terbaca dari OLT".into());
@@ -494,19 +498,24 @@ fn poll_one_with(
         onu.olt_id = olt.id;
         onu.olt_name = olt.name.clone();
     }
+    match db.get_olt(olt.id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err("OLT sudah dihapus saat polling berjalan; cache tidak ditulis".into()),
+        Err(e) => return Err(e.to_string()),
+    }
     db.replace_olt_onus(olt.id, &onus).map_err(|e| e.to_string())?;
     Ok(onus.len())
 }
 
 /// Refresh semua OLT berurutan (SNMP berat, STB kecil: jangan paralel).
 /// Kegagalan satu OLT tidak menghentikan OLT berikutnya.
-pub fn poll_all_olts(db: &Db) -> Vec<(OltRecord, Result<usize, String>)> {
-    db.list_olts().unwrap_or_default().into_iter()
+pub fn poll_all_olts(db: &Db) -> Result<Vec<(OltRecord, Result<usize, String>)>, String> {
+    Ok(db.list_olts().map_err(|e| e.to_string())?.into_iter()
         .map(|olt| {
             let result = poll_olt(db, olt.id);
             (olt, result)
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.2.6';
-import { state } from '../core/state.js?v=0.2.6';
-import { refresh } from '../core/actions.js?v=0.2.6';
-import { t } from '../core/i18n.js?v=0.2.6';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.2.7';
+import { state } from '../core/state.js?v=0.2.7';
+import { refresh } from '../core/actions.js?v=0.2.7';
+import { t } from '../core/i18n.js?v=0.2.7';
 
 let searchTimer;
 
@@ -102,8 +102,11 @@ export const acsActions = {
   },
 
   'reset-acs-form': () => {
+    // Nama ikut kosong (placeholder hanya contoh "mis. …", bukan nilai).
     setFieldValue('#acs_s_id', '');
     setFieldValue('#acs_s_code', '');
+    $('#acs_s_id')?.focus();
+    toast(t('Form dikosongkan'));
   },
 
   'edit-acs-script': (el) => {

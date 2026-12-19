@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.2.6';
-import { icon } from '../../../core/icons.js?v=0.2.6';
-import { t } from '../../../core/i18n.js?v=0.2.6';
+import { esc } from '../../../core/utils.js?v=0.2.7';
+import { icon } from '../../../core/icons.js?v=0.2.7';
+import { t } from '../../../core/i18n.js?v=0.2.7';
 
 function targetOptions(profiles, selected) {
   const target = selected || 'online';
@@ -47,7 +47,7 @@ export function renderBulkAcsSection(settings, profiles) {
             <label for="s_acs_user">${t('ACS username / password (opsional)')}</label>
             <div class="row">
               <input id="s_acs_user" class="mono" placeholder="${t('Username')}" value="${esc(settings.bulk_acs_user || '')}">
-              <input id="s_acs_pass" type="password" class="mono" value="" placeholder="Kosongkan bila tidak diganti">
+              <input id="s_acs_pass" type="password" class="mono" value="" placeholder="${t('Kosongkan bila tidak diganti')}">
             </div>
           </div>
         </div>

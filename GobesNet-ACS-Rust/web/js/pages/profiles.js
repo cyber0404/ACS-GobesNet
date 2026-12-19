@@ -1,11 +1,11 @@
-import { api } from '../core/api.js?v=0.2.6';
-import { icon } from '../core/icons.js?v=0.2.6';
-import { t } from '../core/i18n.js?v=0.2.6';
-import { esc } from '../core/utils.js?v=0.2.6';
+import { api } from '../core/api.js?v=0.2.7';
+import { icon } from '../core/icons.js?v=0.2.7';
+import { t } from '../core/i18n.js?v=0.2.7';
+import { esc } from '../core/utils.js?v=0.2.7';
 import {
   renderVendorDialog,
   setVendorProfilesCache,
-} from '../core/vendor-ui.js?v=0.2.6';
+} from '../core/vendor-ui.js?v=0.2.7';
 
 export async function renderProfiles(view) {
   const profiles = await api('/api/profiles');
@@ -13,10 +13,10 @@ export async function renderProfiles(view) {
 
   const rows = profiles.map((profile) => `
     <tr>
-      <td><strong>${esc(profile.name)}</strong></td>
-      <td><span class="tag tag-info">${esc(profile.id)}</span></td>
-      <td class="wrap mono fs-11">${esc((profile.rx_power_paths || []).slice(0, 3).join(' · '))}</td>
-      <td class="wrap mono fs-11">${esc((profile.vlan_paths || []).slice(0, 3).join(' · '))}</td>
+      <td><strong>${esc(profile.name || '-')}</strong></td>
+      <td><span class="tag tag-info">${esc(profile.id || '-')}</span></td>
+      <td class="wrap mono fs-11">${esc((profile.rx_power_paths || []).slice(0, 3).join(' · ') || '-')}</td>
+      <td class="wrap mono fs-11">${esc((profile.vlan_paths || []).slice(0, 3).join(' · ') || '-')}</td>
       <td class="cell-actions">
         <div class="row row-actions">
           <button
@@ -59,7 +59,7 @@ export async function renderProfiles(view) {
 
       <section class="panel panel-flush">
         <div class="table-wrap">
-          <table>
+          <table class="fit-table">
             <thead>
               <tr>
                 <th>${t('Nama profil')}</th>

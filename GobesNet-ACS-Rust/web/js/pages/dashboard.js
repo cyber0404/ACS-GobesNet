@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.2.6';
-import { icon } from '../core/icons.js?v=0.2.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.6';
-import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.2.6';
-import { esc, rxMeter } from '../core/utils.js?v=0.2.6';
+import { api } from '../core/api.js?v=0.2.7';
+import { icon } from '../core/icons.js?v=0.2.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.7';
+import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.2.7';
+import { esc, rxMeter } from '../core/utils.js?v=0.2.7';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -31,7 +31,7 @@ export async function renderDashboard(view) {
       <header class="page-header">
         <div class="page-header-copy">
           <h1>${t('Ringkasan jaringan')}</h1>
-          <p>${t('Pantau kualitas optik, status koneksi, dan antrean pekerjaan seluruh perangkat.')}</p>
+          <p>${t('Lihat cepat: berapa modem online, sinyal mana yang lemah, dan perintah yang masih antre.')}</p>
         </div>
         <div class="page-header-actions">
           <div class="refresh-control">
@@ -60,31 +60,32 @@ export async function renderDashboard(view) {
             ${icon('upload', 'icon-sm')} ${t('Impor data')}
           </button>` : ''}
           <button type="button" class="btn btn-sm" data-action="go" data-page="devices">
-            ${icon('router', 'icon-sm')} ${t('Lihat perangkat')}
+            ${icon('router', 'icon-sm')} ${t('Lihat daftar modem')}
           </button>
         </div>
       </header>
+      <p class="page-help">${t('Cara pakai: lihat angka modem online dan sinyal lemah di atas. Modem yang bermasalah ada di daftar Perangkat perlu perhatian di bawah — klik Detail untuk membuka modemnya.')}</p>
 
       <section class="overview-strip" aria-label="${t('Statistik utama')}">
         <div class="overview-cell">
           <span class="overview-label">${t('Total perangkat')}</span>
-          <strong class="overview-value">${esc(stats.total_devices)}</strong>
-          <span class="overview-note">${t('{count} vendor terdeteksi', { count: vendorCount })}</span>
+          <strong class="overview-value">${esc(stats.total_devices || 0)}</strong>
+          <span class="overview-note">${t('{count} merek modem terdeteksi', { count: vendorCount })}</span>
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Sedang online')}</span>
-          <strong class="overview-value text-accent">${esc(stats.online_devices)}</strong>
-          <span class="overview-note">${t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices) })}</span>
+          <strong class="overview-value text-accent">${esc(stats.online_devices || 0)}</strong>
+          <span class="overview-note">${t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices || 0) })}</span>
         </div>
         <div class="overview-cell">
-          <span class="overview-label">${t('Redaman kritis')}</span>
-          <strong class="overview-value text-danger">${esc(stats.high_rx_devices)}</strong>
-          <span class="overview-note">${t('Ambang &le; {value} dBm', { value: esc(thr(thresholds.alarm)) })}</span>
+          <span class="overview-label">${t('Sinyal sangat lemah')}</span>
+          <strong class="overview-value text-danger">${esc(stats.high_rx_devices || 0)}</strong>
+          <span class="overview-note">${t('Sinyal masuk (RX) &le; {value} dBm', { value: esc(thr(thresholds.alarm)) })}</span>
         </div>
         <div class="overview-cell">
-          <span class="overview-label">${t('Antrean tugas')}</span>
-          <strong class="overview-value">${esc(stats.pending_tasks)}</strong>
-          <span class="overview-note">${t('{count} fault tercatat', { count: esc(stats.total_faults) })}</span>
+          <span class="overview-label">${t('Antrean tugas (menunggu + berjalan)')}</span>
+          <strong class="overview-value">${esc((health.pending_tasks ?? stats.pending_tasks ?? 0) + (health.running_tasks || 0))}</strong>
+          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(health.pending_tasks ?? stats.pending_tasks ?? 0), running: esc(health.running_tasks || 0), failed: esc(health.failed_tasks || 0) })}</span>
         </div>
       </section>
 
@@ -92,13 +93,13 @@ export async function renderDashboard(view) {
         <section class="panel dashboard-span-7">
           <div class="panel-head">
             <div>
-              <h2>${t('Sebaran redaman optik')}</h2>
-              <p>${t('Kualitas sinyal RX seluruh perangkat terdaftar')}</p>
+              <h2>${t('Kekuatan sinyal modem (RX)')}</h2>
+              <p>${t('RX adalah sinyal yang masuk ke modem. Makin dekat ke 0 makin bagus; makin negatif makin lemah.')}</p>
             </div>
             <span class="panel-unit">dBm</span>
           </div>
           <div class="panel-body">
-            <div class="spectrum-bar" role="img" aria-label="${t('Sebaran redaman optik')}">
+            <div class="spectrum-bar" role="img" aria-label="${t('Kekuatan sinyal modem (RX)')}">
               <div class="spectrum-seg excellent" style="width:${percent(stats.rx_excellent || 0)}%"></div>
               <div class="spectrum-seg good" style="width:${percent(stats.rx_good || 0)}%"></div>
               <div class="spectrum-seg warning" style="width:${percent(stats.rx_warning || 0)}%"></div>
@@ -138,8 +139,8 @@ export async function renderDashboard(view) {
         <section class="panel dashboard-span-5">
           <div class="panel-head">
             <div>
-              <h2>${t('Distribusi vendor')}</h2>
-              <p>${t('Pengelompokan sama dengan chip vendor di halaman Perangkat')}</p>
+              <h2>${t('Merek modem')}</h2>
+              <p>${t('Jumlah modem tiap merek, sama seperti saringan merek di halaman Perangkat')}</p>
             </div>
           </div>
           <div class="panel-body">
@@ -149,8 +150,8 @@ export async function renderDashboard(view) {
                   ${vendors.map((vendor, vendorIndex) => `
                     <div class="vendor-row">
                       <div class="vendor-row-head">
-                        <strong>${esc(vendor.name)}</strong>
-                        <span class="mono">${t('{count} unit · {percent}%', { count: esc(vendor.count), percent: vendorPercents[vendorIndex] })}</span>
+                        <strong>${esc(vendor.name || '-')}</strong>
+                        <span class="mono">${t('{count} unit · {percent}%', { count: esc(vendor.count || 0), percent: vendorPercents[vendorIndex] })}</span>
                       </div>
                       <div class="bar-track">
                         <div class="bar-fill" style="width:${percent(vendor.count)}%"></div>
@@ -165,35 +166,35 @@ export async function renderDashboard(view) {
           <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' })}</p></div>${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a>` : ''}</div>
           <div class="panel-body"><div class="health-grid">
             <span>DB <strong>${fmtBytes(health.db_bytes)}</strong></span><span>WAL <strong>${fmtBytes(health.wal_bytes)}</strong></span>
-            <span>${t('Task pending/running/gagal')} <strong>${health.pending_tasks||0}/${health.running_tasks||0}/${health.failed_tasks||0}</strong></span>
-            <span>Fault <strong>${health.total_faults||0}</strong></span>
+            <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${health.pending_tasks||0}/${health.running_tasks||0}/${health.failed_tasks||0}</strong></span>
+            <span>${t('Gangguan')} <strong>${health.total_faults||0}</strong></span>
             <span>${t('Modem baru 24 jam')} <strong>${health.new_devices_24h||0}</strong></span>
-            <span>${t('Serial duplikat')} <strong>${health.duplicate_serial_groups||0}</strong></span>
-            <span>${t('RX memburuk 24 jam')} <strong>${health.rx_worsening_24h||0}</strong></span>
-            <span>${t('Firmware terbanyak')} <strong>${esc((health.firmware_inventory||[]).slice(0,3).map(f=>`${f.name} (${f.count})`).join(' · ') || '-')}</strong></span>
+            <span>${t('Nomor seri dobel')} <strong>${health.duplicate_serial_groups||0}</strong></span>
+            <span>${t('Sinyal (RX) memburuk 24 jam')} <strong>${health.rx_worsening_24h||0}</strong></span>
+            <span>${t('Versi pembaruan (firmware) terbanyak')} <strong>${esc((health.firmware_inventory||[]).slice(0,3).map(f=>`${f.name || '-'} (${f.count || 0})`).join(' · ') || '-')}</strong></span>
           </div></div>
         </section>
         <section class="panel dashboard-span-12">
           <div class="panel-head">
             <div>
               <h2>${t('Perangkat perlu perhatian')}</h2>
-              <p>${t('Redaman optik berada pada ambang kritis (&le; {value} dBm)', { value: esc(thr(thresholds.alarm)) })}</p>
+              <p>${t('Sinyal masuk (RX) sangat lemah (&le; {value} dBm), perlu dicek kabel/ODP-nya', { value: esc(thr(thresholds.alarm)) })}</p>
             </div>
             <span class="tag tag-off">${t('{count} perangkat', { count: esc(stats.high_rx_devices || 0) })}</span>
           </div>
           ${criticalDevices.length === 0
-            ? `<div class="panel-body"><p class="empty-state good">${t('Semua perangkat dengan data optik berada dalam ambang normal.')}</p></div>`
+            ? `<div class="panel-body"><p class="empty-state good">${t('Bagus, tidak ada modem yang sinyalnya sangat lemah.')}</p></div>`
             : `<div class="table-wrap">
-                <table>
+                <table class="fit-table">
                   <thead>
                     <tr>
                       <th>${t('Aksi')}</th>
                       <th>${t('Model')}</th>
-                      <th>${t('Serial Number')}</th>
-                      <th>${t('PPPoE')}</th>
-                      <th>${t('RX Power')}</th>
+                      <th>${t('Nomor seri')}</th>
+                      <th>${t('Akun internet (PPPoE)')}</th>
+                      <th>${t('Sinyal masuk (RX)')}</th>
                       <th>${t('Suhu')}</th>
-                      <th>${t('SSID')}</th>
+                      <th>${t('Nama WiFi (SSID)')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -204,8 +205,8 @@ export async function renderDashboard(view) {
                             ${icon('eye', 'icon-sm')} ${t('Detail')}
                           </button>
                         </td>
-                        <td><strong>${esc(device.model_name)}</strong></td>
-                        <td class="mono">${esc(device.serial_number)}</td>
+                        <td><strong>${esc(device.model_name || '-')}</strong></td>
+                        <td class="mono">${esc(device.serial_number || '-')}</td>
                         <td>${esc(device.pppoe_username || '-')}</td>
                         <td>${rxMeter(device.rx_power, thresholds)}</td>
                         <td class="mono">${device.temperature != null ? esc(device.temperature) + '°C' : '-'}</td>

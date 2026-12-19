@@ -1,32 +1,33 @@
-import { icon } from '../core/icons.js?v=0.2.6';
-import { t } from '../core/i18n.js?v=0.2.6';
+import { icon } from '../core/icons.js?v=0.2.7';
+import { t } from '../core/i18n.js?v=0.2.7';
 
 export function renderImport(view) {
   view.innerHTML = `
     <div class="page import-page">
       <header class="page-header">
         <div class="page-header-copy">
-          <h1>${t('Impor data GenieACS')}</h1>
-          <p>${t('Salin perangkat ONT, parameter TR-069, dan konfigurasi terkait dari endpoint NBI.')}</p>
+          <h1>${t('Pindah data dari GenieACS lama')}</h1>
+          <p>${t('Salin data modem dan pengaturannya dari server GenieACS lama ke panel ini.')}</p>
         </div>
       </header>
+      <p class="page-help">${t('Cara pakai: isi alamat server lama, klik Lihat dulu (pratinjau) untuk memeriksa, baru klik Mulai impor. Modem yang sama akan diperbarui datanya, bukan didobel.')}</p>
 
       <div class="import-layout">
         <section class="panel">
           <div class="panel-head">
             <div>
-              <h2>${t('Endpoint sumber')}</h2>
-              <p>${t('Masukkan alamat NBI server GenieACS yang dapat dijangkau dari panel ini.')}</p>
+              <h2>${t('Alamat server lama')}</h2>
+              <p>${t('Isi alamat jalur data (NBI) server GenieACS lama. Panel ini harus bisa menjangkau alamat itu.')}</p>
             </div>
           </div>
           <div class="panel-body">
             <div class="field">
-              <label for="imp_url">${t('GenieACS NBI endpoint')}</label>
+              <label for="imp_url">${t('Alamat NBI GenieACS lama')}</label>
               <input id="imp_url" class="mono" value="" placeholder="http://host:7557">
             </div>
-            <p class="field-hint">${t('Proses impor dapat berlangsung beberapa saat bergantung jumlah perangkat di server sumber.')}</p>
+            <p class="field-hint">${t('Prosesnya bisa beberapa menit, tergantung jumlah modem di server lama. Jangan tutup halaman ini selama berjalan.')}</p>
             <div class="import-actions">
-              <button type="button" class="btn btn-ghost" data-action="preview-import">${t('Pratinjau dulu')}</button>
+              <button type="button" class="btn btn-ghost" data-action="preview-import">${t('Lihat dulu (pratinjau)')}</button>
               <button type="button" class="btn" data-action="do-import">
                 ${icon('upload', 'icon-sm')} ${t('Mulai impor')}
               </button>
@@ -38,16 +39,16 @@ export function renderImport(view) {
         <aside class="panel">
           <div class="panel-head">
             <div>
-              <h2>${t('Cakupan sinkronisasi')}</h2>
-              <p>${t('Data yang ditarik ke panel saat proses impor berjalan.')}</p>
+              <h2>${t('Data yang akan dipindah')}</h2>
+              <p>${t('Semua ini disalin ke panel ini saat impor berjalan.')}</p>
             </div>
           </div>
           <div class="panel-body">
             <ul class="check-list">
-              <li>${t('Perangkat ONT beserta parameter TR-069 dan nilai telemetri.')}</li>
-              <li>${t('Redaman optik, suhu transceiver, PPPoE, dan informasi WAN.')}</li>
-              <li>${t('Preset, provision, serta virtual parameter dari server sumber.')}</li>
-              <li>${t('File firmware dan riwayat task yang tersedia di NBI.')}</li>
+              <li>${t('Data modem beserta data teknisnya (parameter TR-069).')}</li>
+              <li>${t('Sinyal optik, suhu modul optik, akun internet (PPPoE), dan info internet (WAN).')}</li>
+              <li>${t('Aturan siap pakai (preset), perintah otomatis (provision), dan data buatan (parameter virtual).')}</li>
+              <li>${t('File pembaruan (firmware) dan riwayat perintah yang ada di server lama.')}</li>
             </ul>
           </div>
         </aside>

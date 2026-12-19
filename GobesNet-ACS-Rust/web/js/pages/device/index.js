@@ -1,18 +1,18 @@
-import { api } from '../../core/api.js?v=0.2.6';
-import { icon } from '../../core/icons.js?v=0.2.6';
-import { state } from '../../core/state.js?v=0.2.6';
-import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.2.6';
-import { t } from '../../core/i18n.js?v=0.2.6';
-import { createDeviceContext } from './context.js?v=0.2.6';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.2.6';
-import { renderSummaryTab } from './tabs/summary.js?v=0.2.6';
-import { renderWanTab } from './tabs/wan.js?v=0.2.6';
-import { renderWlanTab } from './tabs/wlan.js?v=0.2.6';
-import { renderLanTab } from './tabs/lan.js?v=0.2.6';
-import { renderUserTab } from './tabs/user.js?v=0.2.6';
-import { renderDiagTab } from './tabs/diag.js?v=0.2.6';
-import { renderParamsTab } from './tabs/params.js?v=0.2.6';
-import { renderTasksTab } from './tabs/tasks.js?v=0.2.6';
+import { api } from '../../core/api.js?v=0.2.7';
+import { icon } from '../../core/icons.js?v=0.2.7';
+import { state } from '../../core/state.js?v=0.2.7';
+import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.2.7';
+import { t } from '../../core/i18n.js?v=0.2.7';
+import { createDeviceContext } from './context.js?v=0.2.7';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.2.7';
+import { renderSummaryTab } from './tabs/summary.js?v=0.2.7';
+import { renderWanTab } from './tabs/wan.js?v=0.2.7';
+import { renderWlanTab } from './tabs/wlan.js?v=0.2.7';
+import { renderLanTab } from './tabs/lan.js?v=0.2.7';
+import { renderUserTab } from './tabs/user.js?v=0.2.7';
+import { renderDiagTab } from './tabs/diag.js?v=0.2.7';
+import { renderParamsTab } from './tabs/params.js?v=0.2.7';
+import { renderTasksTab } from './tabs/tasks.js?v=0.2.7';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -25,7 +25,7 @@ const TAB_RENDERERS = {
   tasks: renderTasksTab,
 };
 
-function tabButton(tab, label, iconName, activeTab, count) {
+function tabButton(tab, label, iconName, activeTab, count, countTitle = '') {
   return `
     <button
       type="button"
@@ -33,6 +33,7 @@ function tabButton(tab, label, iconName, activeTab, count) {
       role="tab"
       aria-selected="${activeTab === tab}"
       data-action="set-detail-tab"
+      ${countTitle ? `title="${esc(countTitle)}"` : ''}
       data-tab="${tab}">
       ${iconName ? icon(iconName, 'icon-sm') : ''}
       <span>${label}</span>
@@ -57,7 +58,10 @@ export async function renderDeviceDetail(view) {
     view.innerHTML = `
       <div class="detail-shell">
         <div class="detail-empty-card">
-          <p class="empty-state">${t('Perangkat tidak ditemukan.')}</p>
+          <p class="empty-state">${t('Modem tidak ditemukan.')}</p>
+          <button type="button" class="detail-action-btn" data-action="go" data-page="devices">
+            ${icon('back', 'icon-sm')} ${t('Kembali ke daftar modem')}
+          </button>
         </div>
       </div>`;
     return;
@@ -75,7 +79,7 @@ export async function renderDeviceDetail(view) {
     view.innerHTML = `
       <div class="detail-shell">
         <div class="detail-empty-card">
-          <p class="empty-state">${t('Perangkat tidak ditemukan.')}</p>
+          <p class="empty-state">${t('Modem tidak ditemukan.')}</p>
           <button type="button" class="detail-action-btn" data-action="go" data-page="devices">
             ${icon('back', 'icon-sm')} ${t('Kembali')}
           </button>
@@ -84,12 +88,16 @@ export async function renderDeviceDetail(view) {
     return;
   }
 
+  const tabLabels = {
+    summary: t('Ringkasan'), wan: t('Internet (WAN)'), wlan: t('WiFi (WLAN)'), lan: t('Perangkat di rumah (LAN)'),
+    user: t('Akun modem'), diag: t('Tes koneksi'), params: t('Data teknis modem'), tasks: t('Riwayat perintah'),
+  };
   const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile, rxHistoryResponse.items || [], response.note || '', response);
   const { optical, wifi } = context;
   const online = isOnline(device.last_inform);
   const txPowerLabel = optical.tx != null
-    ? t('TX {value}', { value: formatDbm(optical.tx, true) })
-    : t('TX -');
+    ? t('Sinyal keluar (TX) {value}', { value: formatDbm(optical.tx, true) })
+    : t('Sinyal keluar (TX) -');
   const rxTone = optical.rx == null
     ? ''
     : optical.rx <= context.thresholds.alarm
@@ -114,7 +122,14 @@ export async function renderDeviceDetail(view) {
               ${icon('back')}
             </button>
             <div class="detail-hero-text">
-              <h1 class="detail-hero-title">${t('Device Detail')}</h1>
+              <nav class="detail-breadcrumb" aria-label="${t('Jejak halaman')}">
+                <button type="button" class="detail-breadcrumb-link" data-action="go" data-page="devices">${t('Perangkat')}</button>
+                <span aria-hidden="true">/</span>
+                <span>${t('Detail perangkat')}</span>
+                <span aria-hidden="true">/</span>
+                <span aria-current="page">${esc(tabLabels[state.tab] || tabLabels.summary)}</span>
+              </nav>
+              <h1 class="detail-hero-title">${t('Detail modem')}</h1>
               <p class="detail-hero-sub">
                 <span class="mono">${esc(device.serial_number || device.id)}</span>
                 <span class="detail-dot">·</span>
@@ -140,19 +155,20 @@ export async function renderDeviceDetail(view) {
       </section>
 
       <div class="detail-actions">
-        ${actionButton('summon-device', t('Summon'), 'zap', device.id, 'primary', t('Kirim Connection Request ke perangkat'))}
-        ${actionButton('refresh-device', t('Refresh Parameters'), 'refresh', device.id, '', t('Antrekan Refresh Parameters saat Inform'))}
-        ${actionButton('full-scan-device', t('Full scan'), 'scan', device.id, '', t('Tarik seluruh pohon parameter'))}
-        ${actionButton('push-firmware', t('Firmware'), 'upload', device.id, '', t('Kirim URL firmware ke perangkat'))}
-        ${actionButton('reboot-device', t('Reboot'), 'power', device.id, '', t('Reboot ONT'))}
+        ${actionButton('summon-device', t('Panggil modem sekarang'), 'zap', device.id, 'primary', t('Suruh modem melapor saat ini juga (Summon / Connection Request)'))}
+        ${actionButton('refresh-device', t('Ambil data terbaru modem'), 'refresh', device.id, '', t('Minta data terbaru saat modem melapor berikutnya'))}
+        ${actionButton('full-scan-device', t('Ambil semua data modem'), 'scan', device.id, '', t('Ambil seluruh data teknis modem, lebih lama dari ambil data terbaru'))}
+        ${actionButton('push-firmware', t('Kirim pembaruan (firmware)'), 'upload', device.id, '', t('Kirim file pembaruan ke modem'))}
+        ${actionButton('reboot-device', t('Nyalakan ulang (reboot)'), 'power', device.id, '', t('Modem mati lalu menyala lagi, internet pelanggan putus sebentar'))}
         ${actionButton('print-device-label', t('Label modem'), 'tag', device.id, '', t('Cetak label serial/PPPoE/SSID'))}
-        ${actionButton('factory-reset-device', t('Factory reset'), 'alert', device.id, '', t('Factory reset ONT'))}
+        ${actionButton('factory-reset-device', t('Reset pabrik'), 'alert', device.id, '', t('Hati-hati: semua pengaturan modem kembali seperti baru, akun internet & WiFi harus diatur ulang'))}
       </div>
+      <p class="page-help">${t('Aksi utama ada di tombol di atas: Panggil modem sekarang menyuruh modem melapor saat ini juga. Ganti nama dan kata sandi WiFi di tab WiFi, akun internet di tab Internet. RX adalah sinyal yang masuk ke modem, TX sinyal yang keluar.')}</p>
 
       <section class="detail-metrics" aria-label="${t('Ringkasan metrik perangkat')}">
         <article class="detail-metric">
           <div class="detail-metric-label">
-            <span>${t('Optical power')}</span>
+            <span>${t('Sinyal masuk (RX)')}</span>
             ${icon('signal', 'icon-sm')}
           </div>
           <div class="detail-metric-value ${rxTone}">
@@ -162,7 +178,7 @@ export async function renderDeviceDetail(view) {
         </article>
         <article class="detail-metric">
           <div class="detail-metric-label">
-            <span>${t('Suhu transceiver')}</span>
+            <span>${t('Suhu modul optik')}</span>
             ${icon('therm', 'icon-sm')}
           </div>
           <div class="detail-metric-value">
@@ -170,13 +186,13 @@ export async function renderDeviceDetail(view) {
           </div>
           <div class="detail-metric-note">
             ${optical.biasCurrent != null
-              ? t('Bias {value} mA', { value: esc(Number(optical.biasCurrent).toFixed(2)) })
-              : t('Bias -')}
+              ? t('Arus laser modul (bias) {value} mA', { value: esc(Number(optical.biasCurrent).toFixed(2)) })
+              : t('Arus laser modul (bias) -')}
           </div>
         </article>
         <article class="detail-metric">
           <div class="detail-metric-label">
-            <span>${t('Client WiFi aktif')}</span>
+            <span>${t('Perangkat terhubung WiFi')}</span>
             ${icon('users', 'icon-sm')}
           </div>
           <div class="detail-metric-value text-info">${esc(wifi.activeClientCount)}</div>
@@ -184,7 +200,7 @@ export async function renderDeviceDetail(view) {
         </article>
         <article class="detail-metric">
           <div class="detail-metric-label">
-            <span>${t('Uptime / PON mode')}</span>
+            <span>${t('Lama menyala / jenis PON')}</span>
             ${icon('clock', 'icon-sm')}
           </div>
           <div class="detail-metric-value">${formatUptime(device.uptime_seconds)}</div>
@@ -194,14 +210,14 @@ export async function renderDeviceDetail(view) {
 
       <section class="detail-tabs-card">
         <div class="detail-tabs" role="tablist" aria-label="${t('Bagian detail perangkat')}">
-          ${tabButton('summary', t('Summary'), 'grid', state.tab)}
-          ${tabButton('wan', t('WAN'), 'globe', state.tab)}
-          ${tabButton('wlan', t('WLAN'), 'wifi', state.tab)}
-          ${tabButton('lan', t('LAN'), 'lan', state.tab)}
-          ${tabButton('user', t('User'), 'key', state.tab)}
-          ${tabButton('diag', t('Diagnostik'), 'radio', state.tab)}
-          ${tabButton('params', t('Semua parameter'), 'list', state.tab, params.length)}
-          ${tabButton('tasks', t('Tasks'), 'check', state.tab, tasks.length)}
+          ${tabButton('summary', t('Ringkasan'), 'grid', state.tab)}
+          ${tabButton('wan', t('Internet (WAN)'), 'globe', state.tab)}
+          ${tabButton('wlan', t('WiFi (WLAN)'), 'wifi', state.tab)}
+          ${tabButton('lan', t('Perangkat di rumah (LAN)'), 'lan', state.tab)}
+          ${tabButton('user', t('Akun modem'), 'key', state.tab)}
+          ${tabButton('diag', t('Tes koneksi'), 'radio', state.tab)}
+          ${tabButton('params', t('Data teknis modem'), 'list', state.tab, params.length)}
+          ${tabButton('tasks', t('Riwayat perintah'), 'check', state.tab, tasks.length, t('Angka = riwayat tugas terbaca, bukan antrean aktif'))}
         </div>
         <div id="tabBody" class="detail-tab-content"></div>
       </section>

@@ -1,12 +1,12 @@
-import { esc } from '../../../core/utils.js?v=0.2.6';
-import { icon } from '../../../core/icons.js?v=0.2.6';
-import { t } from '../../../core/i18n.js?v=0.2.6';
+import { esc } from '../../../core/utils.js?v=0.2.7';
+import { icon } from '../../../core/icons.js?v=0.2.7';
+import { t } from '../../../core/i18n.js?v=0.2.7';
 import {
   collectPortMappings,
   collectWanSlots,
   isPortMappingEnabled,
   pickLeaf,
-} from '../derive.js?v=0.2.6';
+} from '../derive.js?v=0.2.7';
 
 const WAN_SLOTS = [1, 2, 3, 4];
 const WLAN_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -91,14 +91,14 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
         </td>
         <td>${editCell(wan.base + '.Enable', wan.leaves.Enable)}</td>
         <td>${editCell(wan.base + '.ConnectionType', wan.leaves.ConnectionType)}</td>
-        <td>${editCell(wan.base + '.' + svcKey, svcValue)}</td>
-        <td>${editCell(wan.base + '.' + vlanKey, vlanValue)}</td>
+        <td>${svcKey ? editCell(wan.base + '.' + svcKey, svcValue) : '-'}</td>
+        <td>${vlanKey ? editCell(wan.base + '.' + vlanKey, vlanValue) : '-'}</td>
         <td>${dhcpValue !== '' ? editCell(wan.base + '.' + dhcpKey, dhcpValue) : '-'}</td>
         <td>${isPpp ? editCell(wan.base + '.Username', wan.leaves.Username) : '-'}</td>
-        <td>${isPpp ? editCell(wan.base + '.Password', wan.leaves.Password ? '••••••' : '') : '-'}</td>
+        <td>${isPpp ? editCell(wan.base + '.Password', wan.leaves.Password || '') : '-'}</td>
         <td class="mono">${esc(wan.leaves.ExternalIPAddress || '-')}</td>
         <td class="mono">${esc(wan.leaves.MACAddress || '-')}</td>
-        <td>${editCell(wan.base + '.' + bindKey, bindValue)}</td>
+        <td>${bindKey ? editCell(wan.base + '.' + bindKey, bindValue) : '-'}</td>
       </tr>`;
   }).join('');
 

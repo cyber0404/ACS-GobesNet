@@ -1,7 +1,7 @@
-import { t, translateServerText } from './i18n.js?v=0.2.6';
+import { t, translateServerText } from './i18n.js?v=0.2.7';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.2.6';
+export const APP_VERSION = '0.2.7';
 let versionReloading = false;
 
 // SPA yang sudah terbuka sebelum deploy tidak memuat modul baru hanya
@@ -104,7 +104,7 @@ export async function api(url, options = {}) {
   });
 
   if (checkServerVersion(response.headers.get('x-app-version'))) {
-    return { ok: false, error: 'Memuat versi baru…' };
+    return { ok: false, error: t('Memuat versi baru…') };
   }
   let data = {};
   try {

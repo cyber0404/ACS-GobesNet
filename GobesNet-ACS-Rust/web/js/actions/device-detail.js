@@ -1,7 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.2.6';
-import { state } from '../core/state.js?v=0.2.6';
-import { refresh } from '../core/actions.js?v=0.2.6';
-import { t } from '../core/i18n.js?v=0.2.6';
+import { $, api, toast } from '../core/api.js?v=0.2.7';
+import { state } from '../core/state.js?v=0.2.7';
+import { refresh } from '../core/actions.js?v=0.2.7';
+import { t } from '../core/i18n.js?v=0.2.7';
+import { getSecret } from '../pages/device/context.js?v=0.2.7';
+import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.2.7';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -403,10 +405,37 @@ export const deviceDetailActions = {
     }
     setValue('#qw_slot', '2');
     setValue('#qw_en', 'true');
-    setValue('#qw_sec', 'None');
+    // Ikut keamanan SSID 1 (data-default-sec), bukan terbuka/None.
+    setValue('#qw_sec', $('#qw_sec')?.dataset.defaultSec || 'WPAand11i');
     setValue('#qw_pass', '');
     if (!$('#qw_ssid')?.value) setValue('#qw_ssid', 'HOTSPOT');
     toast(t('Preset hotspot diterapkan'));
+  },
+
+  'qw-take-ssid1': (el) => {
+    const sec = $('#qw_sec');
+    if (sec && el.dataset.sec) sec.value = el.dataset.sec;
+    const pass = $('#qw_pass');
+    if (pass) { pass.value = ''; pass.dataset.inheritSsid1 = '1'; }
+    toast(t('Keamanan dan password SSID 1 diambil'));
+  },
+
+  'qw-forward-ssid1': (el) => {
+    const slotSel = $('#qw_slot');
+    if (slotSel?.value === '1') {
+      const other = [...slotSel.options].find((o) => o.value !== '1');
+      if (!other) { toast(t('Hanya ada satu slot WLAN terbaca, tidak ada slot tujuan untuk meneruskan SSID 1'), 'error'); return; }
+      slotSel.value = other.value;
+    }
+    const sec = $('#qw_sec');
+    if (sec && el.dataset.sec) sec.value = el.dataset.sec;
+    const ssid = $('#qw_ssid');
+    if (ssid && el.dataset.ssid) ssid.value = el.dataset.ssid;
+    const pass = $('#qw_pass');
+    if (pass) { pass.value = ''; pass.dataset.inheritSsid1 = '1'; }
+    const en = $('#qw_en');
+    if (en) en.value = 'true';
+    toast(t('SSID 1 diteruskan ke slot {slot}', { slot: slotSel?.value || '-' }));
   },
 
   'submit-quick-wlan': async (el) => {
@@ -414,8 +443,9 @@ export const deviceDetailActions = {
     const slot = parseInt($('#qw_slot')?.value || '2', 10);
     const enable = $('#qw_en')?.value || 'true';
     const ssid = ($('#qw_ssid')?.value || '').trim();
-    const security = $('#qw_sec')?.value || 'None';
-    const password = $('#qw_pass')?.value || '';
+    const security = $('#qw_sec')?.value || 'WPAand11i';
+    const typedPass = $('#qw_pass')?.value || '';
+    const password = typedPass || ($('#qw_pass')?.dataset.inheritSsid1 === '1' ? getSecret('__qw_ssid1_pass') : '');
     const slotOption = $('#qw_slot')?.selectedOptions?.[0];
     if (!slotOption) { toast(t('Slot WLAN belum terbaca; refresh perangkat dulu'), 'error'); return; }
     if (!ssid || new TextEncoder().encode(ssid).length > 32) { toast(t('SSID wajib 1-32 byte'), 'error'); return; }
@@ -630,10 +660,27 @@ export const deviceDetailActions = {
       : (result.error || t('Factory reset gagal')), result.ok ? 'info' : 'error');
   },
 
+  'toggle-secret': (el) => {
+    if (state.role !== 'admin') { toast(t('Hanya admin yang dapat melihat nilai ini'), 'error'); return; }
+    const path = el.dataset.path || '';
+    const span = document.querySelector(`[data-secret-for="${CSS.escape(path)}"]`);
+    if (!span) return;
+    const shown = el.getAttribute('aria-pressed') === 'true';
+    span.textContent = shown ? '••••••' : (getSecret(path) || '••••••');
+    el.setAttribute('aria-pressed', String(!shown));
+    el.textContent = shown ? t('Lihat') : t('Sembunyikan');
+  },
+
   'filter-params': (el) => {
-    const query = el.value.toLowerCase();
-    document.querySelectorAll('#pTable tbody tr').forEach((row) => {
-      row.style.display = row.textContent.toLowerCase().includes(query) ? '' : 'none';
-    });
+    state.paramFilter = el.value;
+    state.paramPage = 1;
+    refreshParamPageDom();
+  },
+
+  'param-page': (el) => {
+    const dir = parseInt(el.dataset.dir || '0', 10);
+    if (!dir) return;
+    state.paramPage = Math.max(1, state.paramPage + dir);
+    refreshParamPageDom();
   },
 };

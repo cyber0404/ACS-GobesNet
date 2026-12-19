@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.2.6';
+import { t } from './i18n.js?v=0.2.7';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -53,6 +53,9 @@ export const state = {
   acsProvisions: [],
   acsVparams: [],
   detectedUserPaths: [],
+  paramFilter: '',
+  paramPage: 1,
+  paramDeviceId: null,
   detailSections: {
     deviceInfo: true,
     connection: true,
@@ -62,13 +65,13 @@ export const state = {
 };
 
 export const pageTitles = {
-  dashboard: 'Dashboard',
-  devices: t('Perangkat ONT'),
-  detail: t('Detail Perangkat ONT'),
-  acs: 'GenieACS Engine',
-  faults: 'Faults',
-  olt: 'SmartOLT',
+  dashboard: t('Dasbor'),
+  devices: t('Daftar modem pelanggan'),
+  detail: t('Detail modem'),
+  acs: t('Aturan otomatis (ACS)'),
+  faults: t('Gangguan'),
+  olt: t('SmartOLT (OLT & sinyal modem)'),
   settings: t('Pengaturan'),
-  import: t('Impor GenieACS'),
-  profiles: t('Profil Vendor'),
+  import: t('Pindah data GenieACS'),
+  profiles: t('Profil merek modem'),
 };

@@ -1811,15 +1811,18 @@ select.input-compact{text-overflow:ellipsis}
 /* Filter bertumpuk: cari satu baris penuh, 4 dropdown sebaris sama lebar,
    reset + jumlah di baris bawah. Di 980 tiap dropdown ~166px. */
 @media(min-width:761px) and (max-width:1280px){
-  .olt-filter-bar{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-  .olt-filter-bar .input-search{grid-column:1/-1;font-size:12.5px;min-width:0}
-  .olt-filter-bar select{font-size:12.5px;min-width:0;padding:8px 10px}
-  .olt-filter-bar [data-action="olt-filter-reset"]{grid-column:1/3;justify-self:start;white-space:nowrap}
-  .olt-count{grid-column:3/5;justify-self:end;align-self:center;font-size:12.5px}
+  /* Reset + jumlah sebaris dengan pencarian (baris pertama), 4 dropdown
+     sebaris di bawahnya; Reset tidak lagi jatuh ke baris tersendiri. */
+  .olt-filter-bar{grid-template-columns:repeat(4,minmax(0,1fr)) auto auto;gap:8px}
+  .olt-filter-bar .input-search{grid-column:1/5;grid-row:1;font-size:12.5px;min-width:0}
+  .olt-filter-bar select{grid-row:2;font-size:11.5px;min-width:0;padding:8px 6px}
+  #oltFilterOlt{grid-column:1}#oltPort{grid-column:2}#oltStatus{grid-column:3}#oltSort{grid-column:4}
+  .olt-filter-bar [data-action="olt-filter-reset"]{grid-column:5;grid-row:1;justify-self:end;white-space:nowrap}
+  .olt-count{grid-column:6;grid-row:1;justify-self:end;align-self:center;font-size:12.5px}
 }
 /* Filter sebaris hanya bila isi panel cukup lebar untuk placeholder utuh. */
 @media(min-width:1281px) and (max-width:1400px){
-  .olt-filter-bar{grid-template-columns:minmax(240px,1fr) 118px 104px 118px 152px auto auto;gap:6px}
+  .olt-filter-bar{grid-template-columns:minmax(260px,1fr) 110px 96px 110px 146px auto auto;gap:6px}
   .olt-filter-bar select,.olt-filter-bar .input-search{font-size:12px;min-width:0}
   .olt-filter-bar select{padding:7px 8px}
   .olt-filter-bar .btn{padding:7px 9px;font-size:12px;white-space:nowrap}
@@ -1897,3 +1900,205 @@ html:has(.olt-detail-overlay:not([hidden])),body:has(.olt-detail-overlay:not([hi
 }
 @keyframes olt-detail-up{from{transform:translateY(28px);opacity:.4}to{transform:none;opacity:1}}
 @media(prefers-reduced-motion:reduce){.olt-detail-drawer{animation:none}}
+
+/* Audit frontend: tidak ada scroll horizontal halaman utama,
+   tabel yang seharusnya muat tidak lagi bergeser di dalam panel,
+   dan teks panjang membungkus, bukan terpotong. */
+html,body{overflow-x:clip}
+.result-text:empty,.form-error:empty{display:none}
+.topbar-title{min-width:0}
+@media(max-width:1250px){.global-search{width:min(220px,24vw)}}
+@media(max-width:1024px){.global-search{display:none}}
+@media(max-width:420px){
+  .topbar{gap:6px}
+  .topbar-actions{gap:4px}
+  #autoPollLabel{display:none}
+  .status-pill{padding:4px 7px}
+}
+/* Tabel muat: lebar penuh panel, sel membungkus (dashboard kritis, fault,
+   profil, ACS, audit/user settings, tab detail LAN/diag/user/task/param,
+   riwayat drawer ONU). Tabel sangat lebar (WAN 13 kolom, WLAN, perangkat
+   mode kartu di HP) tetap scroll terkendali di dalam panelnya. */
+.fit-table{width:100%;min-width:0;table-layout:auto}
+.page .panel .fit-table th,.page .panel .fit-table td,
+.fit-table th,.fit-table td{padding:8px 10px;white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.fit-table td.wrap{min-width:0}
+.fit-table th.w-210{width:22%}
+.fit-table .row-actions{flex-wrap:wrap}
+.fit-table .script-preview{max-width:100%}
+.script-preview{max-width:min(520px,100%)}
+/* Perangkat + task: muat desktop 761-1400 tanpa scroll horizontal panel */
+@media(min-width:761px) and (max-width:1400px){
+  .device-table-wrap{overflow-x:visible;scrollbar-gutter:auto}
+  .device-table{width:100%;min-width:0;table-layout:fixed;font-size:11.5px}
+  .page .panel .device-table th,.page .panel .device-table td{padding:8px 6px;overflow-wrap:anywhere}
+  .device-table th{white-space:normal}
+  .device-table .device-cell,.device-table .rx-meter{min-width:0}
+  .device-table .rx-meter{width:100%}
+  .device-table .row-actions{flex-wrap:wrap;gap:2px}
+  .device-table th:nth-child(1),.device-table td:nth-child(1){width:4%}
+  .device-table th:nth-child(2),.device-table td:nth-child(2){width:19%}
+  .device-table th:nth-child(3),.device-table td:nth-child(3){width:10%}
+  .device-table th:nth-child(4),.device-table td:nth-child(4){width:18%}
+  .device-table th:nth-child(5),.device-table td:nth-child(5){width:13%}
+  .device-table th:nth-child(6),.device-table td:nth-child(6){width:18%}
+  .device-table th:nth-child(7),.device-table td:nth-child(7){width:7%}
+  .device-table th:nth-child(8),.device-table td:nth-child(8){width:11%}
+  .tasks-table-wrap{overflow-x:visible;scrollbar-gutter:auto}
+  .tasks-table{width:100%;min-width:0;table-layout:fixed}
+  .tasks-table th{white-space:normal}
+  .tasks-table .mono{white-space:normal;overflow-wrap:anywhere}
+  .tasks-table .task-result{min-width:0;max-width:none}
+}
+/* ACS: editor + tabel berdampingan hanya bila cukup lebar */
+@media(max-width:1180px){
+  .acs-split,.acs-split-wide{grid-template-columns:1fr}
+  .acs-editor{border-right:none;border-bottom:1px solid var(--border)}
+}
+/* Settings: panel Data & Audit punya padding seperti panel lain;
+   pasangan blok dan pilihan role membungkus mengikuti lebar nyata */
+.settings-data-audit{padding:16px}
+.settings-data-audit>h2{font-size:13.5px;margin-bottom:2px}
+.settings-data-audit>p{font-size:11.5px;color:var(--muted);margin-bottom:12px}
+.settings-data-audit h3{font-size:12.5px;margin:14px 0 8px}
+.settings-pair{grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+.bulk-role-switch{grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}
+.check-option{flex-wrap:wrap}
+.check-option .input-inline{flex:1 1 140px;max-width:none;min-width:0}
+.form-grid{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+.check-grid{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+.profile-grid{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
+.device-grid{grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}
+/* Impor: tombol membungkus, hasil pratinjau tidak menempel tepi panel */
+.import-actions{display:flex;flex-wrap:wrap;gap:8px}
+#importPreview{padding:0 16px 16px}
+#importPreview:empty{padding:0}
+/* Drawer ONU: riwayat RX/TX/jarak muat utuh, kolom JARAK tidak terpotong */
+.olt-detail-body .table-wrap{overflow-x:visible}
+.olt-detail-body table{width:100%;min-width:0;table-layout:fixed;font-size:11.5px}
+.page .panel .olt-detail-body th,.page .panel .olt-detail-body td,
+.olt-detail-body th,.olt-detail-body td{padding:7px 6px;white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.olt-detail-body th:nth-child(1),.olt-detail-body td:nth-child(1){width:34%}
+.olt-detail-body th:nth-child(2),.olt-detail-body td:nth-child(2){width:18%}
+.olt-detail-body th:nth-child(3),.olt-detail-body td:nth-child(3){width:17%}
+.olt-detail-body th:nth-child(4),.olt-detail-body td:nth-child(4){width:17%}
+.olt-detail-body th:nth-child(5),.olt-detail-body td:nth-child(5){width:14%}
+.rx-history{max-width:100%}
+.rx-history svg{width:min(220px,100%)!important;height:auto!important;aspect-ratio:220/40}
+.olt-detail-body .row-wrap .btn{white-space:normal;text-align:center}
+/* Client per SSID: kelompok terpisah rapi, ringkasan panjang membungkus */
+.ssid-client-group{padding:8px 0;border-bottom:1px solid var(--border)}
+.ssid-client-group:last-child{border-bottom:none}
+.ssid-client{padding:4px 0 4px 12px}
+.ssid-client summary{overflow-wrap:anywhere}
+.ssid-client>div{overflow-wrap:anywhere}
+.detail-tag-input{max-width:100%}
+/* Dialog + toast tidak tertutup menu bawah / tepi layar HP */
+.tag-dialog-actions{flex-wrap:wrap}
+.vendor-dialog,.vendor-dialog-card{max-height:calc(100dvh - 24px)}
+@media(max-width:760px){
+  .toast{left:16px;right:16px;bottom:calc(72px + env(safe-area-inset-bottom));max-width:none}
+  .page-header-actions{width:100%}
+  .page-header-actions .btn{flex:1 1 auto;white-space:normal;text-align:center}
+  .page-header-actions .refresh-control{flex:1 1 auto}
+  .page-header-actions .refresh-control select{flex:1;min-width:0}
+  .detail-action-btn{flex:1 1 30%;min-height:44px;white-space:normal;text-align:center}
+  .detail-tabs,.acs-tabs-wrap{scrollbar-width:thin}
+  .detail-tabs::-webkit-scrollbar,.acs-tabs-wrap::-webkit-scrollbar{display:block;height:4px}
+  .settings-data-audit{padding:14px}
+  .btn{white-space:normal;text-align:center}
+  .olt-filter-bar .btn{white-space:nowrap}
+}
+.settings-audit-table table.fit-table{min-width:0}
+.settings-audit-table td:last-child{min-width:0}
+@media(max-width:760px){.settings-audit-table table.fit-table{min-width:0}}
+.fit-table pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+
+/* Putaran 2 audit 0.2.7 */
+/* Breadcrumb detail + tombol Lihat nilai sensitif + pager parameter */
+.detail-breadcrumb{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);margin-bottom:2px}
+.detail-breadcrumb-link{background:none;border:none;padding:0;color:var(--accent);font:inherit;cursor:pointer}
+.detail-breadcrumb-link:hover{text-decoration:underline}
+.secret-reveal-btn{padding:2px 8px;font-size:11px;min-height:0}
+.param-pager{flex-wrap:wrap;gap:8px}
+.chip-count-note{margin-top:8px}
+.result-text.text-danger{color:var(--danger)}
+/* Tab detail tidak terpotong: membungkus, Tugas selalu terlihat */
+@media(max-width:1180px){
+  .detail-tabs{flex-wrap:wrap;overflow-x:visible}
+  .detail-tab{flex:1 1 auto;justify-content:center;padding:10px 8px}
+}
+/* Tabel 980: WLAN/klien/LAN/ACS muat tanpa meluber panel.
+   WAN 13 kolom tetap scroll terkendali di panelnya (putaran 1). */
+@media(min-width:761px) and (max-width:1400px){
+  .detail-tab-content .table-wrap:has(> .wlan-table),
+  .detail-tab-content .table-wrap:has(> .assoc-table),
+  .detail-tab-content .table-wrap:has(> .fit-table){overflow-x:visible;scrollbar-gutter:auto}
+  .wlan-table,.assoc-table{width:100%;min-width:0;table-layout:fixed;font-size:11.5px}
+  .wlan-table th,.wlan-table td,.assoc-table th,.assoc-table td{padding:7px 6px;white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+  .wlan-table .edit-cell,.assoc-table .edit-cell{flex-wrap:wrap}
+  .detail-tab-content .fit-table{table-layout:fixed}
+  .param-table th:nth-child(1),.param-table td:nth-child(1){width:7%}
+  .param-table th:nth-child(2),.param-table td:nth-child(2){width:52%}
+  .param-table th:nth-child(3),.param-table td:nth-child(3){width:27%}
+  .param-table th:nth-child(4),.param-table td:nth-child(4){width:14%}
+  .acs-page .fit-table{table-layout:fixed}
+  .acs-page .fit-table th,.acs-page .fit-table td{overflow-wrap:anywhere}
+}
+@media(max-width:760px){
+  .wlan-table,.assoc-table{min-width:0}
+  .wlan-table th,.wlan-table td,.assoc-table th,.assoc-table td{white-space:normal;overflow-wrap:anywhere}
+}
+/* Pengaturan: judul/deskripsi/tabel tampil utuh membungkus, bukan ellipsis */
+.settings-page .settings-nav-copy strong,
+.settings-page .settings-nav-copy small,
+.settings-page .panel-head h2,
+.settings-page .panel-head p,
+.settings-page .settings-data-audit h2,
+.settings-page .settings-data-audit p,
+.settings-page .settings-data-audit h3{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.settings-page .panel-head>div{min-width:0;flex:1 1 auto}
+.settings-page .fit-table th,.settings-page .fit-table td{white-space:normal;overflow-wrap:anywhere}
+.settings-page select.input-compact{text-overflow:clip;max-width:100%}
+.script-preview{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+/* Pencarian global: dropdown saran modem/SSID/ONU */
+.global-search-wrap{position:relative;display:inline-flex;margin-left:14px}
+.global-search-wrap .global-search{margin-left:0}
+.global-search-suggest{position:absolute;top:calc(100% + 6px);left:0;z-index:400;width:min(420px,80vw);display:flex;flex-direction:column;gap:2px;padding:6px;background:var(--surface);border:1px solid var(--border-strong,var(--border));border-radius:var(--radius-lg);box-shadow:0 18px 48px rgba(0,0,0,.35)}
+.global-search-suggest[hidden]{display:none}
+.global-suggest-item{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;padding:8px 10px;text-align:left;background:transparent;border:1px solid transparent;border-radius:var(--radius);color:var(--text);cursor:pointer;font:inherit}
+.global-suggest-item small{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.global-suggest-item:hover,.global-suggest-item.active{background:var(--surface-2);border-color:var(--accent)}
+.global-suggest-hint,.global-suggest-empty{padding:6px 10px;font-size:11px;color:var(--muted)}
+@media(max-width:1024px){.global-search-wrap{display:none}}
+
+/* Bahasa sederhana 0.2.7: bantuan singkat tiap menu + tombol utama menonjol.
+   Prinsip Imam: sesimpel semudah mungkin digunakan/membaca/melihat. */
+.page-help{
+  margin:0;padding:10px 14px;font-size:13px;line-height:1.55;color:var(--text);
+  background:var(--accent-soft);border:1px solid var(--border);
+  border-left:4px solid var(--accent);border-radius:var(--radius-lg);
+  overflow-wrap:anywhere;
+}
+.page-header p{font-size:13.5px;line-height:1.5}
+.panel-head p{font-size:12.5px}
+/* Tombol utama (bukan ghost/danger) di kepala halaman: besar, jelas, 1 klik */
+.page-header-actions .btn:not(.btn-ghost):not(.btn-danger),
+.row-wrap .btn:not(.btn-ghost):not(.btn-danger),
+.import-actions .btn:not(.btn-ghost),
+.settings-actions .btn:not(.btn-ghost){
+  min-height:44px;padding:10px 18px;font-size:14px;font-weight:700;
+  box-shadow:0 2px 10px rgba(0,0,0,.25);
+}
+.detail-action-btn.primary{min-height:46px;padding:10px 18px;font-size:14px;font-weight:700;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+/* Target sentuh nyaman: tombol kecil & menu minimal 40px */
+.btn-sm{min-height:40px}
+.nav-item{min-height:44px;font-size:14px}
+.input-search{min-height:44px;font-size:14px}
+.detail-tab{min-height:44px}
+.acs-tab{min-height:44px}
+.settings-nav-item{min-height:48px}
+@media(max-width:760px){
+  .page-help{font-size:13.5px;padding:10px 12px}
+  .page-header h1{font-size:20px}
+}

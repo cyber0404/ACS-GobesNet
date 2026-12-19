@@ -1,5 +1,5 @@
-import { esc } from '../../../core/utils.js?v=0.2.6';
-import { t } from '../../../core/i18n.js?v=0.2.6';
+import { esc } from '../../../core/utils.js?v=0.2.7';
+import { t } from '../../../core/i18n.js?v=0.2.7';
 
 export function renderLanTab({ params, pmap, editCell }) {
   const lhBase = 'InternetGatewayDevice.LANDevice.1.LANHostConfigManagement';
@@ -150,7 +150,7 @@ export function renderLanTab({ params, pmap, editCell }) {
   return `
     <h4 class="mb-10">${t('Konfigurasi IP LAN & DHCP server')}</h4>
     <div class="table-wrap gap-bottom">
-      <table>
+      <table class="fit-table">
         <tbody>
           <tr>
             <th class="w-210">${t('IP Modem (LAN)')}</th>
@@ -176,7 +176,7 @@ export function renderLanTab({ params, pmap, editCell }) {
 
     <h4 class="mb-10">${t('Port Ethernet LAN ({count})', { count: ethernetPorts.length })}</h4>
     <div class="table-wrap gap-bottom">
-      <table>
+      <table class="fit-table">
         <thead>
           <tr>
             <th>${t('Port')}</th>
@@ -197,7 +197,7 @@ export function renderLanTab({ params, pmap, editCell }) {
 
     <h4 class="mb-10">${t('Client / host terhubung ({count})', { count: hosts.length })}</h4>
     <div class="table-wrap">
-      <table>
+      <table class="fit-table">
         <thead>
           <tr>
             <th>#</th>

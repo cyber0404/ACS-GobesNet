@@ -1,30 +1,30 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.2.6';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.6';
-import { checkAuth, login } from './core/auth.js?v=0.2.6';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.2.6';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.6';
-import { pageTitles, state } from './core/state.js?v=0.2.6';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.6';
-import { esc } from './core/utils.js?v=0.2.6';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.6';
+import { $, setPageLoading, toast } from './core/api.js?v=0.2.7';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.7';
+import { checkAuth, login } from './core/auth.js?v=0.2.7';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.2.7';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.7';
+import { pageTitles, state } from './core/state.js?v=0.2.7';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.7';
+import { esc } from './core/utils.js?v=0.2.7';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.7';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.2.6';
-import { renderDevices } from './pages/devices.js?v=0.2.6';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.2.6';
-import { renderAcs } from './pages/acs.js?v=0.2.6';
-import { renderFaults } from './pages/faults.js?v=0.2.6';
-import { renderOlt } from './pages/olt.js?v=0.2.6';
-import { renderSettings } from './pages/settings/index.js?v=0.2.6';
-import { renderImport } from './pages/import.js?v=0.2.6';
-import { renderProfiles } from './pages/profiles.js?v=0.2.6';
+import { renderDashboard } from './pages/dashboard.js?v=0.2.7';
+import { renderDevices } from './pages/devices.js?v=0.2.7';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.2.7';
+import { renderAcs } from './pages/acs.js?v=0.2.7';
+import { renderFaults } from './pages/faults.js?v=0.2.7';
+import { renderOlt } from './pages/olt.js?v=0.2.7';
+import { renderSettings } from './pages/settings/index.js?v=0.2.7';
+import { renderImport } from './pages/import.js?v=0.2.7';
+import { renderProfiles } from './pages/profiles.js?v=0.2.7';
 
-import { acsActions } from './actions/acs.js?v=0.2.6';
-import { appActions } from './actions/app.js?v=0.2.6';
-import { deviceActions } from './actions/devices.js?v=0.2.6';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.2.6';
-import { faultsActions, importActions } from './actions/misc.js?v=0.2.6';
-import { settingsActions } from './actions/settings.js?v=0.2.6';
-import { oltActions } from './actions/olt.js?v=0.2.6';
+import { acsActions } from './actions/acs.js?v=0.2.7';
+import { appActions } from './actions/app.js?v=0.2.7';
+import { deviceActions } from './actions/devices.js?v=0.2.7';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.2.7';
+import { faultsActions, importActions } from './actions/misc.js?v=0.2.7';
+import { settingsActions } from './actions/settings.js?v=0.2.7';
+import { oltActions } from './actions/olt.js?v=0.2.7';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -139,6 +139,10 @@ function bindEvents() {
   });
 
   document.addEventListener('click', async (event) => {
+    if (!event.target.closest('.global-search-wrap')) {
+      const suggest = document.querySelector('#globalSearchSuggest');
+      if (suggest) { suggest.hidden = true; suggest.innerHTML = ''; }
+    }
     // Sidebar overlay (layar sempit) wajib tertutup seketika saat menu
     // diklik, sebelum fetch halaman baru dimulai.
     if (event.target.closest('#nav [data-action="go"], .brand[data-action="go"]')) {
@@ -190,6 +194,10 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', async (event) => {
+    if (event.key === 'Escape') {
+      const suggest = document.querySelector('#globalSearchSuggest');
+      if (suggest && !suggest.hidden) { suggest.hidden = true; suggest.innerHTML = ''; return; }
+    }
     if (event.key === 'Escape' && document.body.classList.contains('sidebar-open')) {
       document.body.classList.remove('sidebar-open');
       const toggle = $('#sidebarToggle');

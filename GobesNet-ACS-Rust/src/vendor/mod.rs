@@ -209,7 +209,7 @@ impl VendorEngine {
         profile: VendorProfile,
     ) -> Result<VendorProfile, String> {
         let incoming_id = profile.id.trim();
-        if !incoming_id.is_empty() && incoming_id.to_lowercase() != existing_id {
+        if !incoming_id.is_empty() && !incoming_id.eq_ignore_ascii_case(existing_id) {
             return Err("ID profil vendor tidak dapat diubah".to_string());
         }
         let mut incoming = profile;

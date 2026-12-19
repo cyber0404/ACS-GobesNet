@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.2.6';
-import { icon } from '../core/icons.js?v=0.2.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.6';
-import { renderPagination } from '../core/pagination.js?v=0.2.6';
-import { state } from '../core/state.js?v=0.2.6';
-import { esc } from '../core/utils.js?v=0.2.6';
+import { api } from '../core/api.js?v=0.2.7';
+import { icon } from '../core/icons.js?v=0.2.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.7';
+import { renderPagination } from '../core/pagination.js?v=0.2.7';
+import { state } from '../core/state.js?v=0.2.7';
+import { esc } from '../core/utils.js?v=0.2.7';
 
 function renderScriptManager(items, tab) {
   const isVp = tab === 'vparams';
@@ -40,7 +40,7 @@ function renderScriptManager(items, tab) {
 
           <div class="field mb-10">
             <label for="acs_s_id">${t('Nama {label} (_id)', { label })}</label>
-            <input id="acs_s_id" class="mono" placeholder="${isVp ? 'RXPower' : 'bootstrap'}">
+            <input id="acs_s_id" class="mono" placeholder="${isVp ? t('mis. RXPower') : t('mis. bootstrap')}">
           </div>
           <div class="field mb-12">
             <label for="acs_s_code">${t('Script {label}', { label })}</label>
@@ -76,7 +76,7 @@ function renderScriptManager(items, tab) {
         </div>
 
         <div class="table-wrap">
-          <table>
+          <table class="fit-table">
             <thead>
               <tr>
                 <th>${t('Aksi')}</th>
@@ -144,14 +144,34 @@ function presetActionsLabel(configurations) {
     const type = String(c.type || '');
     if (type === 'value') {
       const sensitive = /pass(word|phrase)?|presharedkey|wpakey|secret/i.test(String(c.name || ''));
-      const shown = sensitive ? '••••••' : (c.value != null && typeof c.value === 'object' ? JSON.stringify(c.value) : (c.value ?? ''));
+      const shown = sensitive ? '••••••'
+        : c.value === true ? t('Aktif')
+        : c.value === false ? t('Nonaktif')
+        : c.value == null ? '-'
+        : typeof c.value === 'object' ? t('nilai terstruktur (lihat Detail teknis)')
+        : c.value;
       return `Set ${c.name || 'parameter'} = ${shown}`;
     }
     if (type === 'provision') return `Jalankan provision ${c.name || ''}`;
     if (type === 'add_tag') return `Tambah tag ${c.tag || c.name || ''}`;
     if (type === 'delete_tag') return `Hapus tag ${c.tag || c.name || ''}`;
-    return [type, c.name, c.value].filter((x) => x !== undefined && x !== '').join(' ');
+    return [type, c.name, c.value === true ? t('Aktif') : c.value === false ? t('Nonaktif') : c.value]
+      .filter((x) => x !== undefined && x !== null && x !== '').join(' ') || t('Aksi tidak dikenal');
   }).join('; ');
+}
+
+function redactSensitiveJson(value, keyHint = '') {
+  if (Array.isArray(value)) return value.map((item) => redactSensitiveJson(item, keyHint));
+  if (value && typeof value === 'object') {
+    const sensitiveName = /pass(word|phrase)?|presharedkey|wpakey|secret/i.test(String(value.name || ''));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      key,
+      (key === 'value' && sensitiveName) || /pass(word|phrase)?|secret/i.test(key)
+        ? '••••••'
+        : redactSensitiveJson(item, key),
+    ]));
+  }
+  return value;
 }
 
 function renderPresetsManager(presets) {
@@ -179,11 +199,11 @@ function renderPresetsManager(presets) {
         </div>
       </td>
       <td class="mono"><strong>${esc(preset._id)}</strong></td>
-      <td class="mono">${esc(preset.weight)}</td>
+      <td class="mono">${preset.weight == null ? '-' : esc(preset.weight)}</td>
       <td>${esc(presetEventsLabel(preset.events))}</td>
       <td>${esc(presetActionsLabel(preset.configurations))}
         <details class="advanced-box"><summary>${t('Detail teknis')}</summary>
-        <pre class="mono fs-11">${esc(JSON.stringify({ events: preset.events, configurations: preset.configurations }, null, 2))}</pre></details></td>
+        <pre class="mono fs-11">${esc(JSON.stringify(redactSensitiveJson({ events: preset.events, configurations: preset.configurations }), null, 2))}</pre></details></td>
     </tr>`).join('');
 
   return `
@@ -191,8 +211,8 @@ function renderPresetsManager(presets) {
       <section class="acs-editor">
         <div class="acs-pane-head">
           <div>
-            <h2>${t('Builder preset')}</h2>
-            <p>${t('Susun pemicu dan aksi otomatis untuk perangkat.')}</p>
+            <h2>${t('Buat aturan siap pakai (preset)')}</h2>
+            <p>${t('Pilih kapan aturan jalan dan apa yang dilakukan ke modem.')}</p>
           </div>
         </div>
         <div class="acs-pane-body">
@@ -241,7 +261,7 @@ function renderPresetsManager(presets) {
               <input id="pr_act_val" class="mono" value="60" data-input="sync-preset-visual">
             </div>
             <div class="field">
-              <label for="pr_w">${t('Weight / prioritas')}</label>
+              <label for="pr_w">${t('Bobot / prioritas')}</label>
               <input id="pr_w" type="number" value="0">
             </div>
           </div>
@@ -250,11 +270,11 @@ function renderPresetsManager(presets) {
             <summary>${t('Mode lanjut (JSON raw events &amp; configurations)')}</summary>
             <div class="form-grid mt-8">
               <div class="field">
-                <label for="pr_ch">${t('Channel')}</label>
+                <label for="pr_ch">${t('Kanal')}</label>
                 <input id="pr_ch" class="mono">
               </div>
               <div class="field">
-                <label for="pr_pre">${t('Precondition')}</label>
+                <label for="pr_pre">${t('Prasyarat')}</label>
                 <input id="pr_pre" class="mono">
               </div>
               <div class="field">
@@ -277,24 +297,24 @@ function renderPresetsManager(presets) {
       <section class="acs-data" id="acsResults">
         <div class="acs-pane-head">
           <div>
-            <h2>${t('Preset tersimpan')}</h2>
+            <h2>${t('Aturan siap pakai tersimpan')}</h2>
             <p>${t('{count} preset terdaftar', { count: presets.length })}</p>
           </div>
         </div>
         <div class="table-wrap">
-          <table>
+          <table class="fit-table">
             <thead>
               <tr>
                 <th>${t('Aksi')}</th>
                 <th>${t('ID Preset')}</th>
-                <th>${t('Weight')}</th>
-                <th>${t('Events')}</th>
-                <th>${t('Configurations')}</th>
+                <th>${t('Bobot')}</th>
+                <th>${t('Peristiwa')}</th>
+                <th>${t('Konfigurasi')}</th>
               </tr>
             </thead>
             <tbody>
               ${presets.length === 0
-                ? `<tr><td colspan="6" class="empty-state">${t('Belum ada preset.')}</td></tr>`
+                ? `<tr><td colspan="5" class="empty-state">${t('Belum ada preset.')}</td></tr>`
                 : rows}
             </tbody>
           </table>
@@ -308,21 +328,21 @@ function renderFiles(files) {
     <div class="acs-view">
       <div class="acs-pane-head">
         <div>
-          <h2>${t('File firmware')}</h2>
-          <p>${t('File yang tersimpan di endpoint NBI dan siap dikirim ke perangkat.')}</p>
+          <h2>${t('File pembaruan modem (firmware)')}</h2>
+          <p>${t('File pembaruan yang tersimpan dan siap dikirim ke modem.')}</p>
         </div>
         <span class="page-count">${t('{count} file', { count: files.length })}</span>
       </div>
       <div class="table-wrap">
-        <table>
+        <table class="fit-table">
           <thead>
             <tr>
               <th>${t('Aksi')}</th>
-              <th>${t('Filename')}</th>
-              <th>${t('Type')}</th>
+              <th>${t('Nama berkas')}</th>
+              <th>${t('Tipe')}</th>
               <th>${t('OUI / Product')}</th>
-              <th>${t('Version')}</th>
-              <th>${t('Size')}</th>
+              <th>${t('Versi')}</th>
+              <th>${t('Ukuran')}</th>
             </tr>
           </thead>
           <tbody>
@@ -342,10 +362,10 @@ function renderFiles(files) {
                       </button>
                     </td>
                     <td class="mono"><strong>${esc(file._id)}</strong></td>
-                    <td>${esc(file.file_type)}</td>
-                    <td class="mono">${esc(file.oui)} ${esc(file.product_class)}</td>
-                    <td class="mono">${esc(file.version)}</td>
-                    <td class="mono">${t('{size} B', { size: esc(file.size) })}</td>
+                    <td>${esc(file.file_type || '-')}</td>
+                    <td class="mono">${esc([file.oui, file.product_class].filter(Boolean).join(' ') || '-')}</td>
+                    <td class="mono">${esc(file.version || '-')}</td>
+                    <td class="mono">${file.size == null ? '-' : t('{size} B', { size: esc(file.size) })}</td>
                   </tr>`).join('')}
           </tbody>
         </table>
@@ -353,7 +373,7 @@ function renderFiles(files) {
     </div>`;
 }
 
-function renderTasks(tasksPage) {
+function renderTasks(tasksPage, health = {}) {
   const tasks = tasksPage.items || [];
   const total = tasksPage.total || 0;
   const pagination = renderPagination({
@@ -369,25 +389,25 @@ function renderTasks(tasksPage) {
     <div class="acs-view">
       <div class="acs-pane-head">
         <div>
-          <h2>${t('Antrean task')}</h2>
-          <p>${t('Aktivitas yang dijadwalkan atau sudah diproses ACS.')}</p>
+          <h2>${t('Riwayat perintah ke modem')}</h2>
+          <p>${t('Semua tugas yang pernah dijadwalkan/diproses ACS. Antrean aktif hanya yang menunggu + berjalan.')}</p>
         </div>
-        <span class="page-count">${t('{count} task', { count: total })}</span>
+        <span class="page-count">${t('Antrean (menunggu + berjalan): {queue} · Riwayat total: {total}', { queue: (health.pending_tasks || 0) + (health.running_tasks || 0), total })}</span>
       </div>
       <div class="table-wrap tasks-table-wrap">
         <table class="tasks-table">
           <thead>
             <tr>
               <th>${t('Waktu')}</th>
-              <th>${t('Device')}</th>
-              <th>${t('Task')}</th>
+              <th>${t('Perangkat')}</th>
+              <th>${t('Tugas')}</th>
               <th>${t('Status')}</th>
-              <th>${t('Result')}</th><th>${t('Aksi')}</th>
+              <th>${t('Hasil')}</th><th>${t('Aksi')}</th>
             </tr>
           </thead>
           <tbody>
             ${tasks.length === 0
-              ? `<tr><td colspan="6" class="empty-state">${t('Belum ada task.')}</td></tr>`
+              ? `<tr><td colspan="6" class="empty-state">${t('Belum ada riwayat tugas.')}</td></tr>`
               : tasks.map((task) => `
                   <tr>
                     <td class="mono">${esc(formatDateTime(task.created_at))}</td>
@@ -405,13 +425,15 @@ function renderTasks(tasksPage) {
 }
 
 export async function renderAcs(view) {
-  const [presets, provisions, vparams, files, tasksPage] = await Promise.all([
+  const [presets, provisions, vparams, files, tasksPage, healthResp] = await Promise.all([
     api('/api/acs/presets'),
     api('/api/acs/provisions'),
     api('/api/acs/virtual_parameters'),
     api('/api/acs/files'),
     api(`/api/tasks?page=${state.acsTaskPage}&limit=${state.acsTaskLimit}`),
+    api('/api/system-health').catch(() => null),
   ]);
+  const health = healthResp?.health || {};
 
   state.acsPresets = presets;
   state.acsProvisions = provisions;
@@ -419,11 +441,11 @@ export async function renderAcs(view) {
   state.acsTaskPage = tasksPage.page || 1;
 
   const tabs = [
-    ['vparams', t('Virtual Parameters'), vparams.length],
-    ['provisions', t('Provisions'), provisions.length],
-    ['presets', t('Presets'), presets.length],
-    ['files', t('Files'), files.length],
-    ['tasks', t('Tasks'), tasksPage.total || 0],
+    ['vparams', t('Data buatan (parameter virtual)'), vparams.length],
+    ['provisions', t('Perintah otomatis (provision)'), provisions.length],
+    ['presets', t('Aturan siap pakai (preset)'), presets.length],
+    ['files', t('File pembaruan (firmware)'), files.length],
+    ['tasks', t('Riwayat perintah'), tasksPage.total || 0],
   ];
 
   let body = '';
@@ -431,19 +453,20 @@ export async function renderAcs(view) {
   else if (state.acsTab === 'provisions') body = renderScriptManager(provisions, 'provisions');
   else if (state.acsTab === 'presets') body = renderPresetsManager(presets);
   else if (state.acsTab === 'files') body = renderFiles(files);
-  else body = renderTasks(tasksPage);
+  else body = renderTasks(tasksPage, health);
 
   view.innerHTML = `
     <div class="page acs-page">
       <header class="page-header">
         <div class="page-header-copy">
-          <h1>${t('Otomasi &amp; provisioning')}</h1>
-          <p>${t('Kelola virtual parameter, provision, preset, firmware, dan antrean task ACS.')}</p>
+          <h1>${t('Aturan otomatis (ACS)')}</h1>
+          <p>${t('Aturan yang berjalan sendiri ke modem. Jarang perlu diubah; untuk cek perintah yang sudah jalan, buka Riwayat perintah.')}</p>
         </div>
         <div class="page-header-actions">
-          <span class="tag tag-on">${t('NBI :7557 aktif')}</span>
+          <span class="tag tag-on">${t('Jalur aplikasi lain (NBI :7557) aktif')}</span>
         </div>
       </header>
+      <p class="page-help">${t('Menu ini untuk aturan otomatis dan jarang perlu diubah. Preset adalah aturan siap pakai, provision adalah perintah otomatis, parameter virtual adalah data buatan dari data modem, firmware adalah file pembaruan modem. Kalau ragu, jangan ubah apa pun — cukup lihat Riwayat perintah.')}</p>
 
       <section class="panel acs-panel">
         <div class="acs-tabs-wrap">
@@ -453,6 +476,7 @@ export async function renderAcs(view) {
                 type="button"
                 class="acs-tab ${state.acsTab === key ? 'active' : ''}"
                 data-action="set-acs-tab"
+                ${key === 'tasks' ? `title="${t('Angka = riwayat total tugas, bukan antrean aktif')}"` : ''}
                 data-tab="${key}">
                 ${label}
                 <span class="acs-tab-count">${count}</span>

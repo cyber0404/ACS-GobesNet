@@ -1,7 +1,7 @@
-import { esc } from '../../../core/utils.js?v=0.2.6';
-import { icon } from '../../../core/icons.js?v=0.2.6';
-import { state } from '../../../core/state.js?v=0.2.6';
-import { t } from '../../../core/i18n.js?v=0.2.6';
+import { esc } from '../../../core/utils.js?v=0.2.7';
+import { icon } from '../../../core/icons.js?v=0.2.7';
+import { state } from '../../../core/state.js?v=0.2.7';
+import { t } from '../../../core/i18n.js?v=0.2.7';
 
 const KNOWN_USERS = [
   [t('SuperAdmin User (Tenda)'), 'InternetGatewayDevice.X_TDTC_UserInterface.X_TDTC_WebUserInfo.AdminName'],
@@ -106,7 +106,7 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
 
     <h4 class="mb-10">${t('Parameter akun web GUI terdeteksi ({count})', { count: detected.length })}</h4>
     <div class="table-wrap">
-      <table>
+      <table class="fit-table">
         <thead>
           <tr>
             <th>${t('Akun / Label')}</th>
@@ -118,7 +118,7 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
           ${rows.length === 0 ? `<tr><td colspan="3" class="empty-state">${t('Parameter akun belum terbaca. Refresh perangkat dulu; form dinonaktifkan agar tidak mengirim ke path tebakan.')}</td></tr>` : rows.map(([label, path]) => `
             <tr>
               <td><strong>${esc(label)}</strong></td>
-              <td>${editCell(path, /pass/i.test(path) && pmap[path] ? '••••••' : pmap[path])}</td>
+              <td>${editCell(path, pmap[path])}</td>
               <td class="mono muted fs-11">${esc(path)}</td>
             </tr>`).join('')}
         </tbody>

@@ -276,6 +276,7 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     let admin_only_get = path == "/api/settings" || path == "/api/audit-log" || path == "/api/backup.db"
         || path == "/api/devices/export.csv" || path == "/api/olt/export.csv" || path == "/api/report.csv" || path == "/api/users"
         || path.starts_with("/api/acs/") || path == "/api/profiles" || path == "/api/system-health"
+        || path == "/api/faults" || path == "/api/tasks"
         || path == "/api/devices/deleted";
     if *method == axum::http::Method::GET { return !admin_only_get; }
     if role != "teknisi" { return false; }
@@ -373,8 +374,11 @@ async fn bulk_preview(State(st): State<ApiState>, Json(req): Json<BulkPreviewReq
     }
 }
 
-fn redact_task_payload(payload: &str) -> String {
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(payload) else { return payload.to_string() };
+pub(crate) fn redact_task_payload(payload: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(payload) else {
+        // Payload bukan JSON tidak boleh bocor mentah (bisa memuat secret).
+        return "[payload tidak terbaca]".to_string();
+    };
     fn walk(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::Object(map) => {
@@ -384,7 +388,9 @@ fn redact_task_payload(payload: &str) -> String {
                 }).unwrap_or(false);
                 for (k, val) in map.iter_mut() {
                     let low = k.to_lowercase();
-                    if sensitive_name && k == "value" || low.contains("password") || low.contains("keypassphrase") {
+                    if sensitive_name && k == "value" || low.contains("password") || low.contains("keypassphrase")
+                        || low.contains("presharedkey") || low.contains("secret") || low.contains("token")
+                        || low.contains("community") || low.contains("authkey") || low.contains("wpakey") {
                         *val = serde_json::Value::String("••••••".into());
                     } else { walk(val); }
                 }
@@ -652,10 +658,10 @@ async fn get_device_detail(
         let Some(dev) = db.get_device(&device_id)? else {
             return Ok(None);
         };
-        let params = db.get_device_params_list(&device_id).unwrap_or_default();
-        let mut tasks = db.list_tasks(Some(&device_id)).unwrap_or_default();
+        let params = db.get_device_params_list(&device_id)?;
+        let mut tasks = db.list_tasks(Some(&device_id))?;
         for t in &mut tasks { t.payload = redact_task_payload(&t.payload); }
-        let thresholds = db.get_rx_thresholds().unwrap_or_default();
+        let thresholds = db.get_rx_thresholds()?;
         let profile = vendor.profile_for_device(&dev.oui, &dev.manufacturer, &dev.model_name);
         let params: Vec<_> = params.into_iter().map(|mut pr| {
             let low = pr.path.to_lowercase();
@@ -664,10 +670,10 @@ async fn get_device_detail(
             }
             pr
         }).collect();
-        let note = db.device_note(&device_id).unwrap_or_default();
-        let olt = db.olt_for_device(&dev.wan_mac, &dev.serial_number).ok().flatten();
-        let odp = db.device_odp(&device_id).unwrap_or_default();
-        let status_history = db.status_history(&device_id, Some(30)).unwrap_or_default();
+        let note = db.device_note(&device_id)?;
+        let olt = db.olt_for_device(&dev.wan_mac, &dev.serial_number)?;
+        let odp = db.device_odp(&device_id)?;
+        let status_history = db.status_history(&device_id, Some(30))?;
         Ok(Some(serde_json::json!({
             "device": sanitize_device(dev),
             "note": note, "olt": olt, "odp": odp, "status_history": status_history,
@@ -696,8 +702,13 @@ async fn get_device_detail(
 #[derive(Deserialize)]
 struct NoteReq { note: String }
 async fn save_device_note(State(st): State<ApiState>, Path(id): Path<String>, Json(req): Json<NoteReq>) -> impl IntoResponse {
-    if st.db.get_device(&id).ok().flatten().is_none() {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+    match st.db.get_device(&id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+    if req.note.chars().count() > 2000 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Catatan maksimal 2000 karakter" })));
     }
     match st.db.save_device_note(&id, req.note.trim()) {
         Ok(()) => { audit(&st, "device_note", &id, "Catatan teknisi diperbarui"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
@@ -708,7 +719,10 @@ async fn save_device_note(State(st): State<ApiState>, Path(id): Path<String>, Js
 #[derive(Deserialize)]
 struct UserReq { username: String, role: String, #[serde(default)] password: String, #[serde(default = "default_true")] enabled: bool }
 async fn list_users(State(st): State<ApiState>) -> impl IntoResponse {
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let settings = match st.db.get_all_settings() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     let main_admin = settings.get("admin_user").cloned().unwrap_or_else(|| "admin".into());
     match st.db.list_panel_users() {
         Ok(users) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "main_admin": main_admin,
@@ -718,7 +732,10 @@ async fn list_users(State(st): State<ApiState>) -> impl IntoResponse {
 }
 async fn save_user(State(st): State<ApiState>, Json(req): Json<UserReq>) -> impl IntoResponse {
     let username = req.username.trim().to_string();
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let settings = match st.db.get_all_settings() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     let main_admin = settings.get("admin_user").map(|v| v.as_str()).unwrap_or("admin");
     if username.len() < 3 || username.len() > 32 || !username.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.'|'_'|'-')) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username 3-32 karakter: huruf, angka, titik, garis bawah, strip" })));
@@ -729,7 +746,10 @@ async fn save_user(State(st): State<ApiState>, Json(req): Json<UserReq>) -> impl
     if !matches!(req.role.as_str(), "admin" | "teknisi" | "viewer") {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Role harus admin/teknisi/viewer" })));
     }
-    let exists = st.db.panel_user(&username).ok().flatten().is_some();
+    let exists = match st.db.panel_user(&username) {
+        Ok(v) => v.is_some(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     if !exists && req.password.len() < 8 {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password user baru minimal 8 karakter" })));
     }
@@ -737,7 +757,8 @@ async fn save_user(State(st): State<ApiState>, Json(req): Json<UserReq>) -> impl
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password minimal 8 karakter" })));
     }
     match st.db.upsert_panel_user(&username, &req.role, if req.password.is_empty() { None } else { Some(&req.password) }, req.enabled) {
-        Ok(()) => {
+        Ok(false) => (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "User tidak ditemukan; isi password untuk membuat user baru" }))),
+        Ok(true) => {
             // Sesi user ini dicabut agar role/password baru berlaku seketika.
             st.auth_tokens.lock().unwrap().retain(|_, info| !info.username.eq_ignore_ascii_case(&username));
             audit(&st, "save_user", &username, &format!("Role {} {}", req.role, if req.enabled { "aktif" } else { "nonaktif" }));
@@ -910,8 +931,10 @@ async fn update_olt(State(st): State<ApiState>, Path(id): Path<i64>, Json(req): 
     match st.db.update_olt(id, &input) {
         Ok(Some(olt)) => {
             audit(&st, "olt_update", &format!("{}:{}", olt.id, olt.name), &olt_audit_detail(&olt));
-            let onus = st.db.list_olt_onus(Some(id)).unwrap_or_default();
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "olt": olt_json(&olt, &onus) })))
+            match st.db.list_olt_onus(Some(id)) {
+                Ok(onus) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "olt": olt_json(&olt, &onus) }))),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+            }
         }
         Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -919,7 +942,10 @@ async fn update_olt(State(st): State<ApiState>, Path(id): Path<i64>, Json(req): 
 }
 
 async fn delete_olt(State(st): State<ApiState>, Path(id): Path<i64>) -> impl IntoResponse {
-    let existing = st.db.get_olt(id).ok().flatten();
+    let existing = match st.db.get_olt(id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     match st.db.delete_olt(id) {
         Ok(true) => {
             let name = existing.map(|o| o.name).unwrap_or_default();
@@ -932,8 +958,10 @@ async fn delete_olt(State(st): State<ApiState>, Path(id): Path<i64>) -> impl Int
 }
 
 async fn poll_olt_audited(st: &ApiState, olt_id: i64, action: &str) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(olt) = st.db.get_olt(olt_id).ok().flatten() else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" })));
+    let olt = match st.db.get_olt(olt_id) {
+        Ok(Some(o)) => o,
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" }))),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let db = st.db.clone();
     match tokio::task::spawn_blocking(move || crate::olt::poll_olt(&db, olt_id)).await {
@@ -961,7 +989,8 @@ async fn test_one_olt(State(st): State<ApiState>, Path(id): Path<i64>) -> impl I
 async fn poll_all_olts_now(State(st): State<ApiState>) -> impl IntoResponse {
     let db = st.db.clone();
     match tokio::task::spawn_blocking(move || crate::olt::poll_all_olts(&db)).await {
-        Ok(results) => {
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+        Ok(Ok(results)) => {
             let mut total = 0usize;
             let mut items = Vec::new();
             for (olt, result) in &results {
@@ -1016,7 +1045,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
         let mut items_json = Vec::new();
         for o in &onus {
-            let matched = db.olt_device_match(o).ok().flatten();
+            let matched = db.olt_device_match(o)?;
             items_json.push(serde_json::json!({
                 "olt_id": o.olt_id, "olt_name": o.olt_name,
                 "idx": o.idx, "name": o.name, "mac": o.mac, "pon_port": o.pon_port,
@@ -1030,7 +1059,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             }));
         }
         let matched_onu = items_json.iter().filter(|i| !i["device_id"].is_null()).count();
-        let acs_total = db.list_devices(None).map(|v| v.len()).unwrap_or(0);
+        let acs_total = db.list_devices(None)?.len();
         let first = olts.first();
         let last_success = olts.iter().map(|o| o.last_success_at.clone()).max().unwrap_or_default();
         let cache_age_secs = crate::db::rfc3339_age_secs(&last_success);
@@ -1082,16 +1111,16 @@ async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(
             1 => matches.into_iter().next().unwrap(),
             _ => return Ok(Err((400, "Idx ONU ada di beberapa OLT, sebutkan ?olt_id=".into()))),
         };
-        let olt = db.get_olt(onu.olt_id).ok().flatten();
+        let olt = db.get_olt(onu.olt_id)?;
         let threshold = olt.as_ref().map(|o| o.rx_weak_threshold).unwrap_or(-27.0);
-        let matched = db.olt_device_match(&onu).ok().flatten();
-        let history = db.olt_history(onu.olt_id, &onu.idx, Some(100)).unwrap_or_default();
+        let matched = db.olt_device_match(&onu)?;
+        let history = db.olt_history(onu.olt_id, &onu.idx, Some(100))?;
         Ok(Ok(serde_json::json!({ "ok": true, "onu": onu,
             "olt": olt.as_ref().map(|o| serde_json::json!({ "id": o.id, "name": o.name,
                 "host": o.host, "port": o.port, "profile": o.profile })),
             "weak": onu.rx_power.map(|rx| rx <= threshold).unwrap_or(false),
             "weak_threshold": threshold, "device": matched, "history": history,
-            "device_options": db.list_devices(None).unwrap_or_default().iter().map(|d| serde_json::json!({
+            "device_options": db.list_devices(None)?.iter().map(|d| serde_json::json!({
                 "id": d.id, "pppoe_username": d.pppoe_username, "serial_number": d.serial_number, "model_name": d.model_name })).collect::<Vec<_>>() })))
     }).await {
         Ok(Ok(v)) => (StatusCode::OK, Json(v)),
@@ -1120,10 +1149,19 @@ async fn map_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Json(r
     }
 }
 async fn olt_label_qr(State(st): State<ApiState>, Path(idx): Path<String>, Query(q): Query<OltListQuery>) -> impl IntoResponse {
-    let filter = parse_olt_id(&q.olt_id).ok().flatten();
-    let found = st.db.list_olt_onus(filter).unwrap_or_default().into_iter().filter(|o| o.idx == idx).collect::<Vec<_>>();
-    if found.len() != 1 {
+    let filter = match parse_olt_id(&q.olt_id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    };
+    let found = match st.db.list_olt_onus(filter) {
+        Ok(v) => v.into_iter().filter(|o| o.idx == idx).collect::<Vec<_>>(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    };
+    if found.is_empty() {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "ONU tidak ditemukan" }))).into_response();
+    }
+    if found.len() > 1 {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "Idx ONU ada di beberapa OLT, sebutkan ?olt_id=" }))).into_response();
     }
     let o = &found[0];
     // Label QR ONU tanpa community/password.
@@ -1171,7 +1209,7 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
         sort_onus(&mut onus, q.sort.as_deref().unwrap_or("rx_asc"));
         let mut out = String::from("olt_id,olt,nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat\r\n");
         for o in &onus {
-            let matched = db.olt_device_match(o).ok().flatten();
+            let matched = db.olt_device_match(o)?;
             if !needle.is_empty() {
                 let extra = matched.as_ref().map(|m| format!("{} {}",
                     m.get("pppoe_username").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1224,10 +1262,18 @@ fn sort_onus(onus: &mut [crate::db::OltOnuRecord], sort: &str) {
 #[derive(Deserialize)]
 struct OdpReq { #[serde(default)] odp_name: String, #[serde(default)] odp_distance_m: Option<i64> }
 async fn save_device_odp(State(st): State<ApiState>, Path(id): Path<String>, Json(req): Json<OdpReq>) -> impl IntoResponse {
-    if st.db.get_device(&id).ok().flatten().is_none() {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+    match st.db.get_device(&id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
-    let distance = req.odp_distance_m.filter(|v| (0..=100000).contains(v));
+    if req.odp_name.trim().chars().count() > 120 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Nama ODP maksimal 120 karakter" })));
+    }
+    if req.odp_distance_m.map(|v| !(0..=100000).contains(&v)).unwrap_or(false) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Jarak ODP harus 0-100000 meter" })));
+    }
+    let distance = req.odp_distance_m;
     match st.db.save_device_odp(&id, req.odp_name.trim(), distance) {
         Ok(()) => { audit(&st, "device_odp", &id, "Data ODP diperbarui"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -1241,8 +1287,12 @@ async fn get_status_history(State(st): State<ApiState>, Path(id): Path<String>) 
     }
 }
 async fn device_label_qr(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Device not found" }))).into_response();
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
     };
     // QR label tanpa password/kredensial apa pun.
     let payload = format!("Gobes Net ACS\nPPPoE: {}\nModel: {}\nSerial: {}\nSSID: {}\nID: {}",
@@ -1328,8 +1378,16 @@ async fn bulk_delete_devices(
     State(st): State<ApiState>,
     Json(req): Json<BulkDeleteStrReq>,
 ) -> impl IntoResponse {
-    match st.db.delete_devices_bulk(&req.ids) {
-        Ok(cnt) => { audit(&st, "bulk_delete_devices", "", &format!("{} perangkat", cnt)); (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": cnt }))) }
+    let mut ids: Vec<String> = Vec::new();
+    for id in &req.ids { let id = id.trim().to_string(); if !id.is_empty() && !ids.contains(&id) { ids.push(id); } }
+    if ids.is_empty() || ids.len() > 1000 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Pilih 1-1000 perangkat untuk dihapus" })));
+    }
+    match st.db.delete_devices_bulk(&ids) {
+        Ok(cnt) => { audit(&st, "bulk_delete_devices", "", &format!("{cnt}/{} perangkat", ids.len()));
+            (if cnt == ids.len() { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
+             Json(serde_json::json!({ "ok": cnt == ids.len(), "deleted": cnt, "requested": ids.len(),
+                "error": if cnt == ids.len() { String::new() } else { format!("{} perangkat tidak ditemukan", ids.len() - cnt) } }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
@@ -1364,11 +1422,16 @@ struct BulkSuperUserReq {
     summon: bool,
 }
 
+fn bulk_target_valid(st: &ApiState, target: &str) -> bool {
+    target == "online" || target == "all"
+        || st.vendor.list_profiles().iter().any(|p| p.id == target)
+}
+
 async fn bulk_set_superuser(
     State(st): State<ApiState>,
     Json(req): Json<BulkSuperUserReq>,
 ) -> impl IntoResponse {
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let settings = match st.db.get_all_settings() { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
     let enabled = settings
         .get("bulk_superuser_enabled")
         .map(|v| v == "true")
@@ -1423,8 +1486,14 @@ async fn bulk_set_superuser(
             .unwrap_or_else(|| "online".to_string())
     };
 
-    let all_devs = st.db.list_devices(None).unwrap_or_default();
+    if !bulk_target_valid(&st, &target) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("Target bulk tidak dikenal: {target}") })));
+    }
+    let all_devs = match st.db.list_devices(None) { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
     let mut queued = 0usize;
+    let mut matched_count = 0usize;
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
@@ -1438,18 +1507,16 @@ async fn bulk_set_superuser(
         if !matched {
             continue;
         }
+        matched_count += 1;
 
-        let pmap = st.db.get_device_params_map(&d.id).unwrap_or_default();
+        let pmap = match st.db.get_device_params_map(&d.id) { Ok(v) => v, Err(_) => { failed += 1; continue; } };
         let updates = cwmp::resolve_superuser_params(&d.vendor_profile, &pmap, &username, &password);
         if updates.is_empty() {
+            skipped += 1;
             continue;
         }
 
-        if st
-            .db
-            .enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates }))
-            .is_ok()
-        {
+        if st.db.enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates })).is_ok() {
             queued += 1;
             if req.summon && !d.connection_request_url.trim().is_empty() {
                 to_summon.push((
@@ -1481,10 +1548,14 @@ async fn bulk_set_superuser(
         });
     }
 
+    let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
+    audit(&st, "bulk_set_superuser", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
-        StatusCode::OK,
+        if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
-            "ok": true,
+            "ok": failed_total == 0,
+            "failed": failed_total,
+            "skipped": skipped,
             "queued": queued,
             "summon_dispatched": summon_dispatched,
             "total_devices": all_devs.len(),
@@ -1510,7 +1581,7 @@ async fn bulk_set_regular_user(
     State(st): State<ApiState>,
     Json(req): Json<BulkRegularUserReq>,
 ) -> impl IntoResponse {
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let settings = match st.db.get_all_settings() { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
     let enabled = settings
         .get("bulk_user_enabled")
         .map(|v| v == "true")
@@ -1565,8 +1636,14 @@ async fn bulk_set_regular_user(
             .unwrap_or_else(|| "online".to_string())
     };
 
-    let all_devs = st.db.list_devices(None).unwrap_or_default();
+    if !bulk_target_valid(&st, &target) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("Target bulk tidak dikenal: {target}") })));
+    }
+    let all_devs = match st.db.list_devices(None) { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
     let mut queued = 0usize;
+    let mut matched_count = 0usize;
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
@@ -1580,18 +1657,16 @@ async fn bulk_set_regular_user(
         if !matched {
             continue;
         }
+        matched_count += 1;
 
-        let pmap = st.db.get_device_params_map(&d.id).unwrap_or_default();
+        let pmap = match st.db.get_device_params_map(&d.id) { Ok(v) => v, Err(_) => { failed += 1; continue; } };
         let updates = cwmp::resolve_regular_user_params(&d.vendor_profile, &pmap, &username, &password);
         if updates.is_empty() {
+            skipped += 1;
             continue;
         }
 
-        if st
-            .db
-            .enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates }))
-            .is_ok()
-        {
+        if st.db.enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates })).is_ok() {
             queued += 1;
             if req.summon && !d.connection_request_url.trim().is_empty() {
                 to_summon.push((
@@ -1623,10 +1698,14 @@ async fn bulk_set_regular_user(
         });
     }
 
+    let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
+    audit(&st, "bulk_set_regular_user", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
-        StatusCode::OK,
+        if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
-            "ok": true,
+            "ok": failed_total == 0,
+            "failed": failed_total,
+            "skipped": skipped,
             "queued": queued,
             "summon_dispatched": summon_dispatched,
             "total_devices": all_devs.len(),
@@ -1652,7 +1731,7 @@ async fn bulk_set_wan_user(
     State(st): State<ApiState>,
     Json(req): Json<BulkWanUserReq>,
 ) -> impl IntoResponse {
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let settings = match st.db.get_all_settings() { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
     let enabled = settings
         .get("bulk_wan_user_enabled")
         .map(|v| v == "true")
@@ -1707,8 +1786,14 @@ async fn bulk_set_wan_user(
             .unwrap_or_else(|| "online".to_string())
     };
 
-    let all_devs = st.db.list_devices(None).unwrap_or_default();
+    if !bulk_target_valid(&st, &target) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("Target bulk tidak dikenal: {target}") })));
+    }
+    let all_devs = match st.db.list_devices(None) { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
     let mut queued = 0usize;
+    let mut matched_count = 0usize;
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
@@ -1722,18 +1807,16 @@ async fn bulk_set_wan_user(
         if !matched {
             continue;
         }
+        matched_count += 1;
 
-        let pmap = st.db.get_device_params_map(&d.id).unwrap_or_default();
+        let pmap = match st.db.get_device_params_map(&d.id) { Ok(v) => v, Err(_) => { failed += 1; continue; } };
         let updates = cwmp::resolve_wan_user_params(&d.vendor_profile, &pmap, &username, &password);
         if updates.is_empty() {
+            skipped += 1;
             continue;
         }
 
-        if st
-            .db
-            .enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates }))
-            .is_ok()
-        {
+        if st.db.enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates })).is_ok() {
             queued += 1;
             if req.summon && !d.connection_request_url.trim().is_empty() {
                 to_summon.push((
@@ -1765,10 +1848,14 @@ async fn bulk_set_wan_user(
         });
     }
 
+    let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
+    audit(&st, "bulk_set_wan_user", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
-        StatusCode::OK,
+        if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
-            "ok": true,
+            "ok": failed_total == 0,
+            "failed": failed_total,
+            "skipped": skipped,
             "queued": queued,
             "summon_dispatched": summon_dispatched,
             "total_devices": all_devs.len(),
@@ -1801,8 +1888,9 @@ async fn bulk_set_inform_interval(
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Target bulk inform harus online atau all" })));
     }
 
-    let all_devs = st.db.list_devices(None).unwrap_or_default();
+    let all_devs = match st.db.list_devices(None) { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
     let mut queued = 0usize;
+    let mut matched_count = 0usize;
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
@@ -1810,6 +1898,7 @@ async fn bulk_set_inform_interval(
         if target == "online" && !is_online {
             continue;
         }
+        matched_count += 1;
         let prefix = if d.data_model == "TR-181" {
             "Device.ManagementServer"
         } else {
@@ -1854,10 +1943,12 @@ async fn bulk_set_inform_interval(
         });
     }
 
+    audit(&st, "bulk_inform_interval", &target, &format!("{queued}/{matched_count} ONT diantrekan interval {sec} detik"));
     (
-        StatusCode::OK,
+        if matched_count == queued { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
-            "ok": true,
+            "ok": matched_count == queued,
+            "failed": matched_count - queued,
             "interval": sec,
             "queued": queued,
             "summon_dispatched": summon_dispatched,
@@ -1884,7 +1975,7 @@ async fn bulk_set_acs_url(
     State(st): State<ApiState>,
     Json(req): Json<BulkAcsUrlReq>,
 ) -> impl IntoResponse {
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let settings = match st.db.get_all_settings() { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
     let enabled = settings
         .get("bulk_acs_url_enabled")
         .map(|v| v == "true")
@@ -1938,8 +2029,14 @@ async fn bulk_set_acs_url(
             .unwrap_or_else(|| "online".to_string())
     };
 
-    let all_devs = st.db.list_devices(None).unwrap_or_default();
+    if !bulk_target_valid(&st, &target) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("Target bulk tidak dikenal: {target}") })));
+    }
+    let all_devs = match st.db.list_devices(None) { Ok(v) => v, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))) };
+    let failed = 0usize;
+    let skipped = 0usize;
     let mut queued = 0usize;
+    let mut matched_count = 0usize;
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
@@ -1952,6 +2049,7 @@ async fn bulk_set_acs_url(
         if !matched {
             continue;
         }
+        matched_count += 1;
         let prefix = if d.data_model == "TR-181" {
             "Device.ManagementServer"
         } else {
@@ -1966,11 +2064,7 @@ async fn bulk_set_acs_url(
         if !acs_pass.is_empty() {
             updates.push(serde_json::json!({ "name": format!("{}.Password", prefix), "value": acs_pass, "type": "xsd:string" }));
         }
-        if st
-            .db
-            .enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates }))
-            .is_ok()
-        {
+        if st.db.enqueue_task(&d.id, "set_params", &serde_json::json!({ "params": updates })).is_ok() {
             queued += 1;
             if req.summon && !d.connection_request_url.trim().is_empty() {
                 to_summon.push((
@@ -2001,10 +2095,14 @@ async fn bulk_set_acs_url(
         });
     }
 
+    let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
+    audit(&st, "bulk_set_acs_url", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
-        StatusCode::OK,
+        if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
-            "ok": true,
+            "ok": failed_total == 0,
+            "failed": failed_total,
+            "skipped": skipped,
             "url": url,
             "queued": queued,
             "summon_dispatched": summon_dispatched,
@@ -2017,11 +2115,15 @@ async fn summon_device(
     State(st): State<ApiState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     match cwmp::summon_device(
         &dev.connection_request_url,
@@ -2042,24 +2144,31 @@ async fn refresh_device(
     State(st): State<ApiState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let mut last_tid = String::new();
+    let mut queued = 0usize;
+    let mut failed = 0usize;
     let unsupported = cwmp::get_unsupported_subtrees(&st.db, &id);
     for subtree in st.vendor.refresh_subtrees_for(&dev.data_model) {
         if unsupported.contains(&subtree) {
             continue;
         }
-        if let Ok(tid) = st
-            .db
-            .enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [subtree] }))
-        {
-            last_tid = tid;
+        match st.db.enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [subtree] })) {
+            Ok(tid) => { last_tid = tid; queued += 1; }
+            Err(_) => failed += 1,
         }
+    }
+    if queued == 0 {
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": "Tidak ada subtree yang bisa diantrekan untuk refresh (semua tidak didukung atau gagal dibuat)" })));
     }
     let summon_res = cwmp::summon_device(
         &dev.connection_request_url,
@@ -2070,7 +2179,8 @@ async fn refresh_device(
     (
         StatusCode::OK,
         Json(serde_json::json!({
-            "ok": true,
+            "ok": failed == 0,
+            "queued": queued, "failed": failed,
             "task_id": last_tid,
             "summon": summon_res.unwrap_or_else(|e| format!("Queued (summon note: {})", e))
         })),
@@ -2081,11 +2191,15 @@ async fn reboot_device(
     State(st): State<ApiState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let tid = match st.db.enqueue_task(&id, "reboot", &serde_json::json!({})) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     audit(&st, "reboot", &id, &tid);
@@ -2110,19 +2224,26 @@ async fn set_device_params(
     Path(id): Path<String>,
     Json(req): Json<SetParamsReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
-    if req.params.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Parameter kosong" })));
+    if req.params.is_empty() || req.params.len() > 200 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Parameter harus 1-200 item" })));
     }
     for p in &req.params {
         let lower = p.name.to_lowercase();
         let masked = !p.value.is_empty() && p.value.chars().all(|c| c == '•');
-        if p.name.trim().is_empty() || masked {
+        if p.name.trim().is_empty() || masked
+            || !(p.name.starts_with("InternetGatewayDevice.") || p.name.starts_with("Device."))
+            || p.name.chars().any(|c| c.is_whitespace() || c.is_control())
+            || p.value.chars().any(|c| c.is_control() && c != '\t') {
             return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Nilai masker/kosong tidak boleh dikirim ke ONT" })));
         }
         if lower.ends_with(".ssid") && (p.value.is_empty() || p.value.len() > 32) {
@@ -2141,7 +2262,10 @@ async fn set_device_params(
             serde_json::json!({
                 "name": p.name,
                 "value": p.value,
-                "type": p.param_type.unwrap_or_else(|| "xsd:string".to_string())
+                "type": match p.param_type.as_deref() {
+                    Some(t @ ("xsd:string"|"xsd:boolean"|"xsd:int"|"xsd:unsignedInt"|"xsd:dateTime")) => t.to_string(),
+                    _ => "xsd:string".to_string(),
+                }
             })
         })
         .collect();
@@ -2170,19 +2294,23 @@ async fn quick_update_wifi(
     Path(id): Path<String>,
     Json(req): Json<QuickWifiReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let idx = req.wlan_index.unwrap_or(1);
     if !(1..=8).contains(&idx) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Indeks WLAN harus 1-8" })));
     }
     if let Some(ssid) = &req.ssid {
-        if ssid.trim().chars().count() > 32 {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "SSID maksimal 32 karakter" })));
+        if ssid.trim().len() > 32 {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "SSID maksimal 32 byte" })));
         }
     }
     if let Some(pass) = &req.password {
@@ -2214,6 +2342,9 @@ async fn quick_update_wifi(
     }
     if let Some(sec) = req.security_mode {
         let s = sec.trim();
+        if !s.is_empty() && !matches!(s, "None"|"WPA"|"11i"|"WPAand11i"|"WPA2-PSK"|"WPA/WPA2-PSK"|"WPA3-SAE"|"WPA2-WPA3-PSK") {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Security mode tidak dikenal" })));
+        }
         if !s.is_empty() {
             let beacon = if s.eq_ignore_ascii_case("None") { "None" } else { s };
             updates.push(serde_json::json!({
@@ -2268,8 +2399,12 @@ async fn factory_reset_device(
     State(st): State<ApiState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let tid = match st.db.enqueue_task(&id, "factory_reset", &serde_json::json!({})) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
     audit(&st, "factory_reset", &id, &tid);
@@ -2284,8 +2419,12 @@ async fn delete_device_object(
     Path(id): Path<String>,
     Json(req): Json<DeleteObjReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let mut obj = req.object_name.trim().to_string();
     if obj.is_empty() || obj == "." || obj.contains("..") || !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) {
@@ -2294,8 +2433,8 @@ async fn delete_device_object(
     if !obj.ends_with('.') {
         obj.push('.');
     }
-    audit(&st, "delete_object", &id, &obj);
     let tid = match st.db.enqueue_task(&id, "delete_object", &serde_json::json!({ "object_name": obj })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
+    audit(&st, "delete_object", &id, &obj);
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
         .unwrap_or_else(|e| format!("Queued ({})", e));
@@ -2307,20 +2446,25 @@ async fn push_firmware_device(
     Path(id): Path<String>,
     Json(req): Json<PushFirmwareReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let fw_url = req.url.trim();
     if !(fw_url.starts_with("http://") || fw_url.starts_with("https://")) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "URL Firmware harus http/https" })));
     }
-    audit(&st, "push_firmware", &id, fw_url.split('?').next().unwrap_or(""));
+    let fw_audit = fw_url.split('?').next().unwrap_or("").to_string();
     let payload = serde_json::json!({
         "file_type": req.file_type.unwrap_or_else(|| "1 Firmware Upgrade Image".to_string()),
         "url": req.url.trim(),
         "size": req.size.unwrap_or(0)
     });
     let tid = match st.db.enqueue_task(&id, "download", &payload) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
+    audit(&st, "push_firmware", &id, &fw_audit);
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
         .unwrap_or_else(|e| format!("Queued ({})", e));
@@ -2331,8 +2475,12 @@ async fn full_scan_device(
     State(st): State<ApiState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let root = if dev.data_model == "TR-181" { "Device." } else { "InternetGatewayDevice." };
     let tid = match st.db.enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [root] })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
@@ -2347,11 +2495,15 @@ async fn ping_diag_device(
     Path(id): Path<String>,
     Json(req): Json<PingDiagReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let host = req.host.trim();
-    if host.is_empty() {
+    if host.is_empty() || host.len() > 255 || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Host tujuan ping wajib diisi" })));
     }
     let count = req.count.unwrap_or(4).clamp(1, 10);
@@ -2363,9 +2515,9 @@ async fn ping_diag_device(
         serde_json::json!({ "name": format!("{}.DiagnosticsState", prefix), "value": "Requested", "type": "xsd:string" }),
     ];
     let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
-    let _ = st
-        .db
-        .enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [format!("{}.", prefix)] }));
+    if let Err(e) = st.db.enqueue_task(&id, "get_params", &serde_json::json!({ "paths": [format!("{}.", prefix)] })) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Ping diantrekan tetapi task baca hasil gagal dibuat: {e}") })));
+    }
     let summon = cwmp::summon_device(&dev.connection_request_url, &dev.connection_request_user, &dev.connection_request_pass)
         .await
         .unwrap_or_else(|e| format!("Queued ({})", e));
@@ -2378,29 +2530,45 @@ async fn add_device_tag(
     Json(req): Json<TagReq>,
 ) -> impl IntoResponse {
     let tag = req.tag.trim().to_string();
-    if tag.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Tag kosong" })));
+    if tag.is_empty() || tag.chars().count() > 64 || tag.chars().any(|c| c.is_control() || c == ',') {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Tag harus 1-64 karakter tanpa koma/kontrol" })));
     }
-    if let Ok(Some(mut dev)) = st.db.get_device(&id) {
-        if !dev.tags.contains(&tag) {
-            dev.tags.push(tag);
-            let _ = st.db.update_device_tags(&id, &dev.tags);
+    match st.db.get_device(&id) {
+        Ok(Some(mut dev)) => {
+            if !dev.tags.contains(&tag) {
+                dev.tags.push(tag);
+                match st.db.update_device_tags(&id, &dev.tags) {
+                    Ok(0) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+                    Ok(_) => {}
+                    Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+                }
+            }
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "tags": dev.tags })))
         }
-        return (StatusCode::OK, Json(serde_json::json!({ "ok": true, "tags": dev.tags })));
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
-    (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })))
 }
 
 async fn remove_device_tag(
     State(st): State<ApiState>,
     Path((id, tag)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    if let Ok(Some(mut dev)) = st.db.get_device(&id) {
-        dev.tags.retain(|t| t != &tag);
-        let _ = st.db.update_device_tags(&id, &dev.tags);
-        return (StatusCode::OK, Json(serde_json::json!({ "ok": true, "tags": dev.tags })));
+    match st.db.get_device(&id) {
+        Ok(Some(mut dev)) => {
+            if !dev.tags.iter().any(|t| t == &tag) {
+                return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Tag tidak ditemukan" })));
+            }
+            dev.tags.retain(|t| t != &tag);
+            match st.db.update_device_tags(&id, &dev.tags) {
+                Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+                Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "tags": dev.tags }))),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+            }
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
-    (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })))
 }
 
 async fn list_tasks(
@@ -2461,13 +2629,16 @@ const SECRET_SETTING_KEYS: &[&str] = &[
 ];
 
 async fn get_settings(State(st): State<ApiState>) -> impl IntoResponse {
-    let mut settings = st.db.get_all_settings().unwrap_or_default();
+    let mut settings = match st.db.get_all_settings() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    };
     for key in SECRET_SETTING_KEYS {
         let is_set = settings.get(*key).map(|v| !v.is_empty()).unwrap_or(false);
         settings.insert(format!("{key}_set"), if is_set { "true".into() } else { "false".into() });
         settings.insert((*key).to_string(), String::new());
     }
-    Json(settings)
+    Json(settings).into_response()
 }
 
 async fn save_settings(
@@ -2476,7 +2647,10 @@ async fn save_settings(
 ) -> impl IntoResponse {
     // Secret kosong berarti pertahankan nilai lama (GET settings tidak lagi
     // mengembalikan password). Hapus penanda *_set dari klien.
-    let existing = st.db.get_all_settings().unwrap_or_default();
+    let existing = match st.db.get_all_settings() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     items.retain(|k, _| !k.ends_with("_set"));
     for key in SECRET_SETTING_KEYS {
         if items.get(*key).map(|v| v.is_empty()).unwrap_or(false) {
@@ -2498,16 +2672,51 @@ async fn save_settings(
         "alarm_webhook_enabled","alarm_webhook_url","alarm_webhook_secret","alarm_webhook_cooldown_secs","backup_auto_enabled","backup_retention_days",
         "refresh_jitter_secs","report_auto_enabled","report_retention_days",
     ];
-    items.retain(|k, _| ALLOWED.contains(&k.as_str()));
-    let merged = |key: &str| items.get(key).cloned().or_else(|| existing.get(key).cloned()).unwrap_or_default();
-    let enabled = |key: &str| merged(key) == "true";
+    if let Some(bad) = items.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("Pengaturan tidak dikenal: {bad}") })));
+    }
+    for key in ["auth_enabled","cwmp_auth_enabled","nbi_auth_enabled","auto_refresh_enabled","auto_cr_sync_enabled","auto_ntp_enabled",
+                "bulk_superuser_enabled","bulk_superuser_auto","bulk_user_enabled","bulk_user_auto","bulk_wan_user_enabled","bulk_wan_user_auto",
+                "bulk_acs_url_enabled","bulk_acs_url_auto","alarm_webhook_enabled","backup_auto_enabled","report_auto_enabled"] {
+        if let Some(v) = items.get(key) {
+            if v != "true" && v != "false" {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("{key} harus true/false") })));
+            }
+        }
+    }
+    for (key, lo, hi) in [("periodic_inform_interval", 30i64, 86400i64), ("backup_retention_days", 1, 90),
+                          ("refresh_jitter_secs", 0, 900), ("report_retention_days", 1, 365),
+                          ("alarm_webhook_cooldown_secs", 300, 86400)] {
+        if let Some(v) = items.get(key) {
+            match v.trim().parse::<i64>() {
+                Ok(n) if (lo..=hi).contains(&n) => {}
+                _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("{key} harus angka {lo}-{hi}") }))),
+            }
+        }
+    }
+    for key in ["rx_optimal_threshold","rx_good_threshold","rx_alarm_threshold"] {
+        if let Some(v) = items.get(key) {
+            if v.trim().parse::<f64>().map(|n| !n.is_finite() || !(-45.0..=0.0).contains(&n)).unwrap_or(true) {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("{key} harus -45 sampai 0 dBm") })));
+            }
+        }
+    }
+    for key in ["bulk_superuser_target","bulk_user_target","bulk_wan_user_target","bulk_acs_url_target"] {
+        if let Some(v) = items.get(key) {
+            if !bulk_target_valid(&st, v.trim()) {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("Target bulk tidak dikenal: {v}") })));
+            }
+        }
+    }
+    fn merged(items: &HashMap<String,String>, existing: &HashMap<String,String>, key: &str) -> String { items.get(key).cloned().or_else(|| existing.get(key).cloned()).unwrap_or_default() }
+    let enabled = |items: &HashMap<String,String>, key: &str| merged(items, &existing, key) == "true";
     for (enable_key, user_key, pass_key, label) in [
         ("nbi_auth_enabled", "nbi_auth_user", "nbi_auth_pass", "NBI"),
         ("cwmp_auth_enabled", "cwmp_auth_user", "cwmp_auth_pass", "CWMP"),
     ] {
-        if enabled(enable_key) {
-            let u_owned = merged(user_key);
-            let p_owned = merged(pass_key);
+        if enabled(&items, enable_key) {
+            let u_owned = merged(&items, &existing, user_key);
+            let p_owned = merged(&items, &existing, pass_key);
             let u = u_owned.trim();
             let p = p_owned.trim();
             if u.is_empty() || p.is_empty() {
@@ -2523,30 +2732,33 @@ async fn save_settings(
     }
 
 
-    if items.contains_key("admin_user") && merged("admin_user").trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username admin tidak boleh kosong." })));
+    if items.contains_key("admin_user") {
+        let au = merged(&items, &existing, "admin_user");
+        let au = au.trim();
+        if au.len() < 3 || au.len() > 32 || !au.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.'|'_'|'-')) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username admin 3-32 karakter: huruf, angka, titik, garis bawah, strip" })));
+        }
+        match st.db.panel_user(au) {
+            Ok(Some(_)) => return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Username admin utama bentrok dengan user panel yang sudah ada" }))),
+            Ok(None) => {}
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+        }
+        items.insert("admin_user".into(), au.to_string());
     }
-    if items.contains_key("admin_pass") && merged("admin_pass").is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password admin tidak boleh kosong." })));
+    if items.get("admin_pass").map(|v| !v.is_empty() && v.len() < 8).unwrap_or(false) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password admin baru minimal 8 karakter" })));
     }
-    if enabled("alarm_webhook_enabled") && !valid_webhook_url(&merged("alarm_webhook_url")) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Alarm webhook aktif: URL http/https wajib valid." })));
-    }
-    if let Some(v) = items.get_mut("backup_retention_days") {
-        let n = v.trim().parse::<i64>().unwrap_or(14).clamp(1, 90);
-        *v = n.to_string();
-    }
-    for (key, lo, hi, fallback) in [("refresh_jitter_secs", 0, 900, 120), ("report_retention_days", 1, 365, 30)] {
-        if let Some(v) = items.get_mut(key) {
-            let n = v.trim().parse::<i64>().unwrap_or(fallback).clamp(lo, hi);
-            *v = n.to_string();
+    {
+        let parse_rx = |k: &str, d: f64| merged(&items, &existing, k).trim().parse::<f64>().unwrap_or(d);
+        let (o, g, a) = (parse_rx("rx_optimal_threshold", -20.0), parse_rx("rx_good_threshold", -24.0), parse_rx("rx_alarm_threshold", -27.0));
+        if !(o > g && g > a) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Ambang RX harus optimal > baik > alarm (mis. -20 > -24 > -27)" })));
         }
     }
-    if let Some(v) = items.get_mut("alarm_webhook_cooldown_secs") {
-        let n = v.trim().parse::<i64>().unwrap_or(3600).clamp(300, 86400);
-        *v = n.to_string();
+    if merged(&items, &existing, "alarm_webhook_enabled") == "true" && !valid_webhook_url(&merged(&items, &existing, "alarm_webhook_url")) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Alarm webhook aktif: URL http/https wajib valid." })));
     }
-    let previous = st.db.get_all_settings().unwrap_or_default();
+    let previous = existing.clone();
     match st.db.save_settings(&items) {
         Ok(_) => {
             if let Ok(all) = st.db.get_all_settings() {
@@ -2588,19 +2800,22 @@ async fn save_device_cr_creds(
     Path(id): Path<String>,
     Json(req): Json<DeviceCrCredsReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let u = req.username.trim();
     let p = req.password.trim();
-    if let Err(e) = st.db.update_device_cr_creds(&id, u, p) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        );
+    match st.db.update_device_cr_creds(&id, u, p) {
+        Ok(0) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Ok(_) => {}
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
     if req.push_to_modem {
         let prefix = if dev.data_model == "TR-181" {
@@ -2608,7 +2823,7 @@ async fn save_device_cr_creds(
         } else {
             "InternetGatewayDevice.ManagementServer"
         };
-        let _ = st.db.enqueue_task(
+        if let Err(e) = st.db.enqueue_task(
             &id,
             "set_params",
             &serde_json::json!({
@@ -2618,8 +2833,11 @@ async fn save_device_cr_creds(
                     { "name": format!("{}.ConnectionRequestPassword", prefix), "value": p, "type": "xsd:string" }
                 ]
             }),
-        );
+        ) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Kredensial tersimpan tetapi gagal diantrekan ke modem: {e}") })));
+        }
     }
+    audit(&st, "device_cr_creds", &id, if req.push_to_modem { "Kredensial CR disimpan + diantrekan" } else { "Kredensial CR disimpan" });
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -2664,20 +2882,43 @@ async fn add_wan_config(
     Path(id): Path<String>,
     Json(req): Json<AddWanReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device tidak ditemukan" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
-    let all_params = st.db.get_device_params_map(&id).unwrap_or_default();
+    let all_params = match st.db.get_device_params_map(&id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     let wcd = req.wan_conn_dev.unwrap_or(1);
     let slot = req.slot_index.unwrap_or(1);
-    let slot_type = if req.slot_type == "WANIPConnection" {
-        "WANIPConnection"
-    } else {
-        "WANPPPConnection"
+    if !(1..=16).contains(&wcd) || !(1..=16).contains(&slot) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "WANConnectionDevice dan slot harus 1-16" })));
+    }
+    let slot_type = match req.slot_type.trim() {
+        "WANIPConnection" => "WANIPConnection",
+        "WANPPPConnection" => "WANPPPConnection",
+        _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "slot_type harus WANPPPConnection atau WANIPConnection" }))),
     };
+    if !matches!(req.conn_mode.trim(), "IP_Routed"|"PPPoE_Routed"|"PPPoE_Bridged"|"IP_Bridged") {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "conn_mode tidak dikenal" })));
+    }
+    if let Some(v) = &req.vlan_id {
+        let v = v.trim();
+        if !v.is_empty() && v.parse::<u32>().map(|n| n > 4094).unwrap_or(true) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "VLAN ID harus angka 0-4094" })));
+        }
+    }
+    if req.service_list.chars().any(|c| c.is_control()) || req.service_list.len() > 128
+        || req.bind_interfaces.as_deref().map(|b| b.len() > 1024 || b.chars().any(|c| c.is_control())).unwrap_or(false) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Service list / bind interface tidak valid" })));
+    }
     let create_new = req.create_new_object.unwrap_or(true);
     let wcd_prefix = format!("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.{}.", wcd);
     let wcd_exists = all_params.keys().any(|k| k.starts_with(&wcd_prefix));
@@ -2861,7 +3102,7 @@ async fn add_wan_config(
         }
     }
 
-    let tid = if create_new {
+    let tid_result = if create_new {
         if !wcd_exists {
             // Step 1: Create WANConnectionDevice.{WCD}, then auto-chain child WANIP/PPPConnection.{SLOT}, then SetParameterValues!
             st.db
@@ -2874,7 +3115,6 @@ async fn add_wan_config(
                         "next_set_params": updates
                     }),
                 )
-                .unwrap_or_default()
         } else {
             // WANConnectionDevice.{wcd} exists: create child slot, then auto-chain SetParameterValues!
             let obj_parent = format!("{}.{}.", wcd_base, slot_type);
@@ -2887,20 +3127,21 @@ async fn add_wan_config(
                         "next_set_params": updates
                     }),
                 )
-                .unwrap_or_default()
         }
     } else {
-        let t = st
-            .db
-            .enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates }))
-            .unwrap_or_default();
-        let _ = st.db.enqueue_task(
-            &id,
-            "get_params",
-            &serde_json::json!({ "paths": ["InternetGatewayDevice.WANDevice.1."] }),
-        );
+        let t = st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates }));
+        if t.is_ok() {
+            if let Err(e) = st.db.enqueue_task(&id, "get_params", &serde_json::json!({ "paths": ["InternetGatewayDevice.WANDevice.1."] })) {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("WAN diantrekan tetapi task refresh gagal dibuat: {e}") })));
+            }
+        }
         t
     };
+    let tid = match tid_result {
+        Ok(t) => t,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task WAN: {e}") }))),
+    };
+    audit(&st, "add_wan", &id, &base);
 
     let summon_msg = cwmp::summon_device(
         &dev.connection_request_url,
@@ -2923,8 +3164,8 @@ async fn add_wan_config(
 }
 
 fn validate_port_mapping_input(req: &AddPortMappingReq) -> Result<(), &'static str> {
-    if req.internal_client.trim().is_empty() {
-        return Err("IP tujuan internal wajib diisi");
+    if req.internal_client.trim().parse::<std::net::Ipv4Addr>().is_err() {
+        return Err("IP tujuan internal harus alamat IPv4 valid");
     }
     if req.external_port == 0
         || req.external_port > 65535
@@ -2932,6 +3173,19 @@ fn validate_port_mapping_input(req: &AddPortMappingReq) -> Result<(), &'static s
         || req.internal_port > 65535
     {
         return Err("Port harus di rentang 1–65535");
+    }
+    if !matches!(req.protocol.trim().to_ascii_uppercase().as_str(), ""|"TCP"|"UDP"|"TCP/UDP"|"BOTH") {
+        return Err("Protocol harus TCP, UDP, atau TCP/UDP");
+    }
+    if req.external_port_end.map(|e| e < req.external_port || e > 65535).unwrap_or(false)
+        || req.internal_port_end.map(|e| e < req.internal_port || e > 65535).unwrap_or(false) {
+        return Err("Port akhir rentang harus >= port awal dan <= 65535");
+    }
+    if !req.remote_host.trim().is_empty() && req.remote_host.trim().parse::<std::net::Ipv4Addr>().is_err() {
+        return Err("Remote host harus alamat IPv4 valid atau kosong");
+    }
+    if req.description.chars().count() > 128 || req.description.chars().any(|c| c.is_control()) {
+        return Err("Deskripsi port mapping maksimal 128 karakter");
     }
     Ok(())
 }
@@ -3025,11 +3279,15 @@ async fn add_port_mapping(
     Path(id): Path<String>,
     Json(req): Json<AddPortMappingReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device tidak ditemukan" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     if let Err(msg) = validate_port_mapping_input(&req) {
         return (
@@ -3052,7 +3310,10 @@ async fn add_port_mapping(
     let mapping_base = format!("{}.PortMapping.", base);
     // {SLOT} is replaced by the instance number returned by AddObjectResponse.
     let param_prefix = format!("{}.PortMapping.{{SLOT}}", base);
-    let all_params = st.db.get_device_params_map(&id).unwrap_or_default();
+    let all_params = match st.db.get_device_params_map(&id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     let updates = build_port_mapping_updates(&all_params, &param_prefix, &req);
 
     let refresh_path = {
@@ -3099,11 +3360,15 @@ async fn update_port_mapping(
     Path(id): Path<String>,
     Json(req): Json<AddPortMappingReq>,
 ) -> impl IntoResponse {
-    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": "Device tidak ditemukan" })),
         );
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     if let Err(msg) = validate_port_mapping_input(&req) {
         return (
@@ -3130,7 +3395,10 @@ async fn update_port_mapping(
         );
     }
 
-    let all_params = st.db.get_device_params_map(&id).unwrap_or_default();
+    let all_params = match st.db.get_device_params_map(&id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
     let updates = build_port_mapping_updates(&all_params, &object_path, &req);
     let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
 
@@ -3171,10 +3439,13 @@ fn extract_auth_cookie(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
-    let s = st.db.get_all_settings().unwrap_or_default();
+    let s = match st.db.get_all_settings() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "authenticated": false, "error": e.to_string() }))).into_response(),
+    };
     let enabled = s.get("auth_enabled").map(|v| v != "false").unwrap_or(true);
     if !enabled {
-        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin", "role": "admin" }));
+        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin", "role": "admin" })).into_response();
     }
     let info = session_info(&st, &headers);
     Json(serde_json::json!({
@@ -3182,7 +3453,7 @@ async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoRes
         "auth_enabled": true,
         "user": info.as_ref().map(|i| i.username.clone()).unwrap_or_default(),
         "role": info.as_ref().map(|i| i.role.clone()).unwrap_or_default()
-    }))
+    })).into_response()
 }
 
 async fn auth_login(
@@ -3229,25 +3500,33 @@ async fn auth_login(
         }
     }
 
-    let s = st.db.get_all_settings().unwrap_or_default();
-    let u = s.get("admin_user").map(|v| v.as_str()).unwrap_or("admin");
-    let p = s.get("admin_pass").map(|v| v.as_str()).unwrap_or("admin123");
+    let s = match st.db.get_all_settings() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Database tidak terbaca: {e}") }))).into_response(),
+    };
+    let u = s.get("admin_user").map(|v| v.trim()).filter(|v| !v.is_empty()).unwrap_or("admin");
+    let p = s.get("admin_pass").map(|v| v.as_str()).filter(|v| !v.is_empty()).unwrap_or("admin123");
+    let username = req.username.trim().to_string();
     // User panel tambahan (teknisi/viewer/admin) hash aman; admin utama
     // dari Pengaturan tetap jalan seperti sebelumnya.
-    let panel_user = st.db.panel_user(req.username.trim()).ok().flatten();
+    let panel_user = match st.db.panel_user(&username) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Database tidak terbaca: {e}") }))).into_response(),
+    };
     let (login_ok, role) = match &panel_user {
-        Some(user) if !req.username.eq_ignore_ascii_case(u) => (
-            user.enabled && crate::db::verify_panel_password(&req.password, &user.password_hash),
+        Some(user) if !username.eq_ignore_ascii_case(u) => (
+            user.enabled && matches!(user.role.as_str(), "admin"|"teknisi"|"viewer")
+                && crate::db::verify_panel_password(&req.password, &user.password_hash),
             user.role.clone(),
         ),
-        _ => (req.username == u && req.password == p, "admin".to_string()),
+        _ => (username.eq_ignore_ascii_case(u) && req.password == p, "admin".to_string()),
     };
     if login_ok {
-        audit_actor_role(&st, &req.username, &role, "login", "panel", &format!("Login berhasil dari {}", peer.ip()));
+        audit_actor_role(&st, &username, &role, "login", "panel", &format!("Login berhasil dari {}", peer.ip()));
         st.login_limits.lock().unwrap().remove(&attempt_key);
         let tok = uuid::Uuid::new_v4().to_string();
         st.auth_tokens.lock().unwrap().insert(tok.clone(), SessionInfo {
-            username: req.username.trim().to_string(), role: role.clone(),
+            username: username.clone(), role: role.clone(),
             expires: Instant::now() + Duration::from_secs(86400),
         });
         let mut h = HeaderMap::new();
@@ -3277,7 +3556,7 @@ async fn auth_login(
                 locked_now = true;
             }
         }
-        audit_actor_role(&st, &req.username, &role, if locked_now { "login_locked" } else { "login_failed" }, "panel", &format!("Login gagal dari {}", peer.ip()));
+        audit_actor_role(&st, &username, &role, if locked_now { "login_locked" } else { "login_failed" }, "panel", &format!("Login gagal dari {}", peer.ip()));
         if locked_now {
             let mut h = HeaderMap::new();
             h.insert(
@@ -3340,19 +3619,22 @@ async fn upload_logo(_headers: HeaderMap, body: Bytes) -> impl IntoResponse {
             })),
         );
     };
-    for old in ["custom-logo.png", "custom-logo.jpg", "custom-logo.svg", "custom-logo.webp"] {
-        let _ = std::fs::remove_file(old);
-    }
     let fname = format!("custom-logo.{}", ext);
-    match std::fs::write(&fname, &body) {
-        Ok(_) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "ok": true, "file": fname, "size": body.len() })),
-        ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        ),
+    let tmp = format!("{fname}.tmp-{}", uuid::Uuid::new_v4());
+    // Tulis file baru dulu; logo lama hanya dihapus sesudah pengganti
+    // berhasil ditulis, agar kegagalan tulis tidak menghilangkan logo.
+    let written = std::fs::write(&tmp, &body).and_then(|_| std::fs::rename(&tmp, &fname));
+    match written {
+        Ok(_) => {
+            for old in ["custom-logo.png", "custom-logo.jpg", "custom-logo.svg", "custom-logo.webp"] {
+                if old != fname { let _ = std::fs::remove_file(old); }
+            }
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "file": fname, "size": body.len() })))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() })))
+        }
     }
 }
 
@@ -3399,36 +3681,59 @@ async fn get_logo(headers: HeaderMap) -> impl IntoResponse {
 }
 
 async fn delete_logo() -> impl IntoResponse {
+    let mut removed = 0usize;
     for old in ["custom-logo.png", "custom-logo.jpg", "custom-logo.svg", "custom-logo.webp"] {
-        let _ = std::fs::remove_file(old);
+        match std::fs::remove_file(old) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+        }
     }
-    Json(serde_json::json!({ "ok": true }))
+    if removed == 0 {
+        (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Tidak ada logo kustom" })))
+    } else {
+        (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": removed })))
+    }
 }
 
 // --- Admin UI CRUD for GenieACS Core Objects (Presets, Provisions, Virtual Parameters, Files) ---
 
 async fn acs_list_presets(State(st): State<ApiState>) -> impl IntoResponse {
-    Json(st.db.list_presets().unwrap_or_default())
+    match st.db.list_presets() {
+        Ok(items) => (StatusCode::OK, Json(serde_json::to_value(items).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
 }
 async fn acs_save_preset(
     State(st): State<ApiState>,
     Json(p): Json<crate::db::PresetRecord>,
 ) -> impl IntoResponse {
-    if p.id.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "ID Preset wajib diisi" })));
+    let mut p = p;
+    p.id = p.id.trim().to_string();
+    if p.id.is_empty() || p.id.chars().count() > 128 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "ID Preset wajib diisi (maks 128 karakter)" })));
+    }
+    if !p.events.is_object() || !p.configurations.is_array() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Preset: events harus object, configurations harus array" })));
     }
     match st.db.upsert_preset(&p) {
-        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+        Ok(_) => { audit(&st, "acs_save_preset", &p.id, ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
 async fn acs_delete_preset(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_preset(&id);
-    Json(serde_json::json!({ "ok": true }))
+    match st.db.delete_preset(&id) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Preset tidak ditemukan" }))),
+        Ok(_) => { audit(&st, "acs_delete_preset", &id, ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
 }
 
 async fn acs_list_provisions(State(st): State<ApiState>) -> impl IntoResponse {
-    Json(st.db.list_provisions().unwrap_or_default())
+    match st.db.list_provisions() {
+        Ok(items) => (StatusCode::OK, Json(serde_json::to_value(items).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
 }
 async fn acs_save_provision(
     State(st): State<ApiState>,
@@ -3437,18 +3742,27 @@ async fn acs_save_provision(
     if r.id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Nama Provision wajib diisi" })));
     }
+    if r.script.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Script tidak boleh kosong" })));
+    }
     match st.db.upsert_provision(r.id.trim(), &r.script) {
-        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+        Ok(_) => { audit(&st, "acs_save_provision", r.id.trim(), ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
 async fn acs_delete_provision(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_provision(&id);
-    Json(serde_json::json!({ "ok": true }))
+    match st.db.delete_provision(&id) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Provision tidak ditemukan" }))),
+        Ok(_) => { audit(&st, "acs_delete_provision", &id, ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
 }
 
 async fn acs_list_vparams(State(st): State<ApiState>) -> impl IntoResponse {
-    Json(st.db.list_virtual_parameters().unwrap_or_default())
+    match st.db.list_virtual_parameters() {
+        Ok(items) => (StatusCode::OK, Json(serde_json::to_value(items).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
 }
 async fn acs_save_vparam(
     State(st): State<ApiState>,
@@ -3457,24 +3771,43 @@ async fn acs_save_vparam(
     if r.id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Nama Virtual Parameter wajib diisi" })));
     }
+    if r.script.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Script tidak boleh kosong" })));
+    }
     match st.db.upsert_virtual_parameter(r.id.trim(), &r.script) {
-        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+        Ok(_) => { audit(&st, "acs_save_vparam", r.id.trim(), ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
 async fn acs_delete_vparam(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let _ = st.db.delete_virtual_parameter(&id);
-    Json(serde_json::json!({ "ok": true }))
+    match st.db.delete_virtual_parameter(&id) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Virtual Parameter tidak ditemukan" }))),
+        Ok(_) => { audit(&st, "acs_delete_vparam", &id, ""); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
 }
 
 async fn acs_list_files(State(st): State<ApiState>) -> impl IntoResponse {
-    Json(st.db.list_acs_files().unwrap_or_default())
+    match st.db.list_acs_files() {
+        Ok(items) => (StatusCode::OK, Json(serde_json::to_value(items).unwrap_or_default())).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
 }
 async fn acs_delete_file(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
-    let safe = id.replace(['/', '\\', '.'], "_");
-    let _ = std::fs::remove_file(format!("acs_files/{}", safe));
-    let _ = st.db.delete_acs_file(&id);
-    Json(serde_json::json!({ "ok": true }))
+    match st.db.delete_acs_file(&id) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "File tidak ditemukan" }))),
+        Ok(_) => {
+            let safe = crate::nbi::acs_file_disk_name(&id);
+            match std::fs::remove_file(format!("acs_files/{}", safe)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Record terhapus tetapi file di disk gagal dihapus: {e}") }))),
+            }
+            audit(&st, "acs_delete_file", &id, "");
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
 }
 
 async fn serve_static(Path(path): Path<String>) -> impl IntoResponse {
@@ -3544,5 +3877,10 @@ mod role_tests {
         assert!(role_allowed("admin", &Method::DELETE, "/api/olts/1"));
         assert!(!role_allowed("viewer", &Method::POST, "/api/devices/x/reboot"));
         assert!(!role_allowed("viewer", &Method::GET, "/api/backup.db"));
+        assert!(!role_allowed("viewer", &Method::GET, "/api/faults"));
+        assert!(!role_allowed("teknisi", &Method::GET, "/api/tasks"));
+        assert!(redact_task_payload("bukan json password=rahasia").contains("tidak terbaca"));
+        assert!(!redact_task_payload(r#"{"params":[{"name":"X.Password","value":"rahasia"}]}"#).contains("rahasia"));
+        assert!(!redact_task_payload(r#"{"alarm_webhook_secret":"rahasia"}"#).contains("rahasia"));
     }
 }

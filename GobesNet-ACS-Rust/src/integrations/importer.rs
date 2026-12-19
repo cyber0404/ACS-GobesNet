@@ -47,6 +47,9 @@ fn validate_nbi_url(nbi_url: &str) -> Result<String, String> {
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("URL NBI GenieACS harus http/https dengan host yang jelas".into());
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("URL NBI GenieACS tidak boleh memuat query/fragment".into());
+    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("URL NBI GenieACS tidak boleh memuat username/password".into());
     }
@@ -91,13 +94,17 @@ pub async fn preview_from_genieacs_nbi(nbi_url: &str, db: &Db) -> Result<Value, 
         fetch("provisions"),
         fetch("virtual_parameters")
     );
-    let presets = presets.unwrap_or_default();
-    let provisions = provisions.unwrap_or_default();
-    let vparams = vparams.unwrap_or_default();
+    let presets = presets.map_err(|e| format!("Preset GenieACS gagal dibaca: {e}"))?;
+    let provisions = provisions.map_err(|e| format!("Provision GenieACS gagal dibaca: {e}"))?;
+    let vparams = vparams.map_err(|e| format!("Virtual parameter GenieACS gagal dibaca: {e}"))?;
     let mut existing = 0usize; let mut sample = Vec::new();
     for d in &devices {
         let Some(id) = d.get("_id").and_then(|v| v.as_str()) else { continue };
-        if db.get_device(id).ok().flatten().is_some() { existing += 1; }
+        match db.get_device(id) {
+            Ok(Some(_)) => existing += 1,
+            Ok(None) => {}
+            Err(e) => return Err(format!("Database lokal gagal dibaca: {e}")),
+        }
         if sample.len() < 10 {
             let did = d.get("_deviceId");
             sample.push(serde_json::json!({
@@ -107,7 +114,7 @@ pub async fn preview_from_genieacs_nbi(nbi_url: &str, db: &Db) -> Result<Value, 
             }));
         }
     }
-    let total = devices.iter().filter(|d| d.get("_id").is_some()).count();
+    let total = devices.iter().filter(|d| d.get("_id").and_then(|v| v.as_str()).map(|x| !x.is_empty()).unwrap_or(false)).count();
     Ok(serde_json::json!({
         "ok": true, "devices": total, "existing": existing, "new": total.saturating_sub(existing),
         "presets": presets.len(), "provisions": provisions.len(), "virtual_parameters": vparams.len(), "sample": sample,
@@ -150,6 +157,7 @@ pub async fn import_from_genieacs_nbi(
         .map_err(|e| format!("Gagal parse JSON GenieACS: {}", e))?;
 
     let mut imported = 0usize;
+    let mut failures: Vec<String> = Vec::new();
     for d in list {
         let Some(id) = d.get("_id").and_then(|v| v.as_str()) else {
             continue;
@@ -298,17 +306,32 @@ pub async fn import_from_genieacs_nbi(
             uptime_seconds: tel.uptime_seconds,
         };
 
-        if db.upsert_device_inform(&rec, &raw_params).is_ok() {
-            imported += 1;
+        match db.upsert_device_inform(&rec, &raw_params) {
+            Ok(()) => imported += 1,
+            Err(e) => failures.push(format!("perangkat {id}: {e}")),
         }
     }
 
     // Also import Presets, Provisions, and Virtual Parameters from GenieACS NBI!
     let base = &base_input;
-    if let Ok(r) = client.get(format!("{}/presets", base)).send().await {
-        if let Ok(items) = r.json::<Vec<Value>>().await {
-            for item in items {
-                if let Some(id) = item["_id"].as_str() {
+    let fetch_items = |path: &'static str| {
+        let client = client.clone();
+        let url = format!("{base}/{path}");
+        async move {
+            let resp = client.get(&url).send().await
+                .map_err(|e| format!("{path}: {}", e.without_url()))?;
+            if !resp.status().is_success() {
+                return Err(format!("{path}: HTTP {}", resp.status().as_u16()));
+            }
+            let bytes = resp.bytes().await.map_err(|e| format!("{path}: {}", e.without_url()))?;
+            if bytes.len() > 20 * 1024 * 1024 { return Err(format!("{path}: respons >20 MB")); }
+            serde_json::from_slice::<Vec<Value>>(&bytes).map_err(|e| format!("{path}: JSON tidak valid: {e}"))
+        }
+    };
+    match fetch_items("presets").await {
+        Ok(items) => for item in items {
+            match item["_id"].as_str() {
+                Some(id) => {
                     let p = crate::db::PresetRecord {
                         id: id.to_string(),
                         channel: item["channel"].as_str().unwrap_or("").to_string(),
@@ -317,28 +340,38 @@ pub async fn import_from_genieacs_nbi(
                         events: item.get("events").cloned().unwrap_or_else(|| serde_json::json!({})),
                         configurations: item.get("configurations").cloned().unwrap_or_else(|| serde_json::json!([])),
                     };
-                    let _ = db.upsert_preset(&p);
+                    if let Err(e) = db.upsert_preset(&p) { failures.push(format!("preset {id}: {e}")); }
                 }
+                None => failures.push("preset tanpa _id".into()),
             }
-        }
+        },
+        Err(e) => failures.push(e),
     }
-    if let Ok(r) = client.get(format!("{}/provisions", base)).send().await {
-        if let Ok(items) = r.json::<Vec<Value>>().await {
-            for item in items {
-                if let Some(id) = item["_id"].as_str() {
-                    let _ = db.upsert_provision(id, item["script"].as_str().unwrap_or(""));
-                }
+    match fetch_items("provisions").await {
+        Ok(items) => for item in items {
+            match item["_id"].as_str() {
+                Some(id) => if let Err(e) = db.upsert_provision(id, item["script"].as_str().unwrap_or("")) {
+                    failures.push(format!("provision {id}: {e}"));
+                },
+                None => failures.push("provision tanpa _id".into()),
             }
-        }
+        },
+        Err(e) => failures.push(e),
     }
-    if let Ok(r) = client.get(format!("{}/virtual_parameters", base)).send().await {
-        if let Ok(items) = r.json::<Vec<Value>>().await {
-            for item in items {
-                if let Some(id) = item["_id"].as_str() {
-                    let _ = db.upsert_virtual_parameter(id, item["script"].as_str().unwrap_or(""));
-                }
+    match fetch_items("virtual_parameters").await {
+        Ok(items) => for item in items {
+            match item["_id"].as_str() {
+                Some(id) => if let Err(e) = db.upsert_virtual_parameter(id, item["script"].as_str().unwrap_or("")) {
+                    failures.push(format!("virtual_parameter {id}: {e}"));
+                },
+                None => failures.push("virtual_parameter tanpa _id".into()),
             }
-        }
+        },
+        Err(e) => failures.push(e),
+    }
+    if !failures.is_empty() {
+        return Err(format!("Impor parsial: {imported} perangkat masuk, {} kegagalan: {}",
+            failures.len(), failures.into_iter().take(5).collect::<Vec<_>>().join("; ")));
     }
 
     Ok(imported)

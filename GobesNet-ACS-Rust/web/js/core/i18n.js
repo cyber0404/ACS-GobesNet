@@ -1,9 +1,9 @@
-import { en as commonEn } from './locales/common.js?v=0.2.6';
-import { en as pagesEn } from './locales/pages.js?v=0.2.6';
-import { en as deviceEn } from './locales/device.js?v=0.2.6';
-import { en as settingsEn } from './locales/settings.js?v=0.2.6';
-import { en as actionsEn } from './locales/actions.js?v=0.2.6';
-import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.2.6';
+import { en as commonEn } from './locales/common.js?v=0.2.7';
+import { en as pagesEn } from './locales/pages.js?v=0.2.7';
+import { en as deviceEn } from './locales/device.js?v=0.2.7';
+import { en as settingsEn } from './locales/settings.js?v=0.2.7';
+import { en as actionsEn } from './locales/actions.js?v=0.2.7';
+import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.2.7';
 
 export const SUPPORTED_LANGUAGES = ['id', 'en'];
 export const LANGUAGE_STORAGE_KEY = 'rust_acs_lang';
@@ -33,9 +33,14 @@ export function getLanguage() {
 
 function interpolate(template, vars) {
   if (!vars) return template;
-  return String(template).replace(/\{(\w+)\}/g, (match, name) => (
-    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
-  ));
+  return String(template).replace(/\{(\w+)\}/g, (match, name) => {
+    if (!Object.prototype.hasOwnProperty.call(vars, name)) return match;
+    const value = vars[name];
+    if (value === null || value === undefined) return '-';
+    if (value === true) return t('Aktif');
+    if (value === false) return t('Nonaktif');
+    return String(value);
+  });
 }
 
 export function t(key, vars) {

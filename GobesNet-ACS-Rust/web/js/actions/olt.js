@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.2.6';
-import { refresh } from '../core/actions.js?v=0.2.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.2.6';
-import { esc } from '../core/utils.js?v=0.2.6';
-import { state } from '../core/state.js?v=0.2.6';
+import { $, api, toast } from '../core/api.js?v=0.2.7';
+import { refresh } from '../core/actions.js?v=0.2.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.7';
+import { esc } from '../core/utils.js?v=0.2.7';
+import { state } from '../core/state.js?v=0.2.7';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -168,8 +168,8 @@ async function detail(idx, oltId) {
       <span>Model <strong>${esc(dev.model_name || '-')}</strong></span>
       <span>Serial <strong class="mono">${esc(dev.serial_number || '-')}</strong></span>
       <span>ACS <strong>${dev.online ? 'Online' : 'Offline'}</strong></span>
-      <span>ODP <strong>${esc(dev.odp_name || '-')}</strong></span>
-      <span>${t('Jarak ODP')} <strong>${dev.odp_distance_m == null ? '-' : esc(dev.odp_distance_m) + ' m'}</strong></span>
+      <span>ODP <strong>${dev.odp_name ? esc(dev.odp_name) : `<a href="/devices/${encodeURIComponent(dev.id)}">${t('belum diisi — isi di detail modem')}</a>`}</strong></span>
+      <span>${t('Jarak ODP')} <strong>${dev.odp_distance_m == null ? t('belum diisi') : esc(dev.odp_distance_m) + ' m'}</strong></span>
     </div>` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
     <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
       <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : ''}
@@ -181,11 +181,11 @@ async function detail(idx, oltId) {
       <a class="btn btn-ghost btn-sm" href="/api/olt/${encodeURIComponent(o.idx)}/label-qr.svg?olt_id=${encodeURIComponent(o.olt_id)}" target="_blank" rel="noopener">${t('Label QR ONU')}</a>
     </div>
     <div class="row-wrap">${sparkline(r.history || [], 'rx_power', 'RX OLT')}${sparkline(r.history || [], 'tx_power', 'TX OLT')}</div>
-    ${(r.history || []).length ? `<div class="table-wrap mt-12"><table><thead><tr><th>${t('Waktu')}</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th></tr></thead>
-      <tbody>${r.history.slice(0, 20).map((h) => `<tr><td class="mono">${esc(formatDateTime(h.created_at))}</td><td>${esc(h.status)}</td>
+    ${(r.history || []).length ? `<div class="table-wrap mt-12"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th></tr></thead>
+      <tbody>${r.history.slice(0, 20).map((h) => `<tr><td class="mono">${esc(formatDateTime(h.created_at))}</td><td>${esc(h.status || '-')}</td>
         <td class="mono">${h.rx_power == null ? 'N/A' : Number(h.rx_power).toFixed(2) + ' dBm'}</td>
         <td class="mono">${h.tx_power == null ? 'N/A' : Number(h.tx_power).toFixed(2) + ' dBm'}</td>
-        <td class="mono">${h.distance_m == null ? '-' : esc(h.distance_m) + ' m'}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+        <td class="mono">${h.distance_m == null ? '-' : esc(h.distance_m) + ' m'}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted mt-12">${t('Belum ada riwayat RX/TX/jarak untuk ONU ini. Riwayat tercatat sesudah polling berikutnya.')}</p>`}`;
 }
 
 export const oltActions = {
