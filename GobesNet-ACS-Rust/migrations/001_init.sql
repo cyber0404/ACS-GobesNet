@@ -219,8 +219,28 @@ CREATE TABLE IF NOT EXISTS device_status_history (
     uptime_seconds INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_status_history_device ON device_status_history(device_id, id DESC);
+-- Multi-OLT (0.2.0): satu baris per OLT fisik. Setting olt_* lama di
+-- tabel settings dimigrasi Db::open menjadi OLT pertama (penanda
+-- settings.olts_migrated mencegah OLT bangkit lagi sesudah dihapus).
+CREATE TABLE IF NOT EXISTS olts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    host TEXT NOT NULL DEFAULT '',
+    port INTEGER NOT NULL DEFAULT 161,
+    community TEXT NOT NULL DEFAULT '',
+    profile TEXT NOT NULL DEFAULT 'HSGQ_E04ID_50224',
+    polling_enabled INTEGER NOT NULL DEFAULT 0,
+    poll_secs INTEGER NOT NULL DEFAULT 300,
+    rx_weak_threshold REAL NOT NULL DEFAULT -27.0,
+    last_poll_at TEXT NOT NULL DEFAULT '',
+    last_success_at TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS olt_onus (
-    idx TEXT PRIMARY KEY,
+    olt_id INTEGER NOT NULL DEFAULT 0,
+    idx TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
     mac TEXT NOT NULL DEFAULT '',
     pon_port INTEGER NOT NULL DEFAULT 0,
@@ -228,20 +248,24 @@ CREATE TABLE IF NOT EXISTS olt_onus (
     rx_power REAL,
     tx_power REAL,
     distance_m INTEGER,
-    last_seen TEXT NOT NULL DEFAULT ''
+    last_seen TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (olt_id, idx),
+    FOREIGN KEY (olt_id) REFERENCES olts(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac);
-CREATE INDEX IF NOT EXISTS idx_olt_onus_port ON olt_onus(pon_port);
+-- idx_olt_onus_port(olt_id,pon_port): dibuat migrate_multi_olt (DB lama belum punya olt_id saat INIT jalan).
 CREATE TABLE IF NOT EXISTS olt_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    olt_id INTEGER NOT NULL DEFAULT 0,
     idx TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'offline',
     rx_power REAL,
     tx_power REAL,
     distance_m INTEGER,
-    created_at TEXT NOT NULL DEFAULT ''
+    created_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (olt_id) REFERENCES olts(id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_olt_history_idx ON olt_history(idx, id DESC);
+-- idx_olt_history_idx(olt_id,idx,id): dibuat migrate_multi_olt, alasan sama.
 CREATE TABLE IF NOT EXISTS device_odp (
     device_id TEXT PRIMARY KEY,
     odp_name TEXT NOT NULL DEFAULT '',

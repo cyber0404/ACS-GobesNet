@@ -1,14 +1,14 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.1.19';
-import { icon } from '../../../core/icons.js?v=0.1.19';
-import { state } from '../../../core/state.js?v=0.1.19';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.1.19';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.2.0';
+import { icon } from '../../../core/icons.js?v=0.2.0';
+import { state } from '../../../core/state.js?v=0.2.0';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.2.0';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   rxQuality,
   shortBand,
-} from '../derive.js?v=0.1.19';
+} from '../derive.js?v=0.2.0';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -173,6 +173,7 @@ export function renderSummaryTab({
     <section class="detail-section"><div class="detail-section-body">
       <span class="section-label">SmartOLT & ODP</span>
       ${olt ? `
+        ${infoRow('OLT', esc(olt.olt_name || '-'))}
         ${infoRow('Status OLT', esc(olt.status || '-'))}
         ${infoRow('PON OLT', esc(olt.pon_port ? 'PON ' + olt.pon_port : '-'))}
         ${infoRow('RX / TX OLT', `<span class="mono">${olt.rx_power == null ? 'N/A' : Number(olt.rx_power).toFixed(2) + ' dBm'} / ${olt.tx_power == null ? 'N/A' : Number(olt.tx_power).toFixed(2) + ' dBm'}</span>`)}

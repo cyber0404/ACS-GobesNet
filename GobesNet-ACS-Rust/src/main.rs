@@ -134,15 +134,20 @@ async fn main() -> anyhow::Result<()> {
                 let db = alarm_db.clone();
                 let _ = tokio::task::spawn_blocking(move || db.scheduled_report_csv(retention)).await;
             }
-            if settings.get("olt_enabled").map(|v| v == "true").unwrap_or(false) {
-                let poll_secs = settings.get("olt_poll_secs").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(300).clamp(60, 86400);
-                let due = settings.get("olt_last_poll_at")
-                    .map(|v| !db::is_recent_rfc3339(v, poll_secs)).unwrap_or(true);
-                if due {
+            // Polling SmartOLT per OLT: tiap OLT due menurut interval dan
+            // last_poll-nya sendiri; berurutan agar SNMP tidak menumpuk.
+            {
+                let due_olts: Vec<db::OltRecord> = alarm_db.list_olts().unwrap_or_default()
+                    .into_iter()
+                    .filter(|o| o.polling_enabled
+                        && !db::is_recent_rfc3339(&o.last_poll_at, o.poll_secs.clamp(60, 86400)))
+                    .collect();
+                for olt in due_olts {
                     let db = alarm_db.clone();
-                    match tokio::task::spawn_blocking(move || olt::poll_olt(&db)).await {
-                        Ok(Ok(count)) => info!("SmartOLT: {count} ONU terbaca"),
-                        Ok(Err(e)) => tracing::warn!("SmartOLT polling gagal: {e}"),
+                    let (olt_id, olt_name) = (olt.id, olt.name.clone());
+                    match tokio::task::spawn_blocking(move || olt::poll_olt(&db, olt_id)).await {
+                        Ok(Ok(count)) => info!("SmartOLT {olt_name}: {count} ONU terbaca"),
+                        Ok(Err(e)) => tracing::warn!("SmartOLT {olt_name} polling gagal: {e}"),
                         Err(_) => {}
                     }
                 }
@@ -166,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
                     "kind": c.kind, "device_id": c.device_id, "serial": c.serial_number,
                     "model": c.model_name, "pppoe": c.pppoe_username,
                     "rx_power": c.rx_power, "last_inform": c.last_inform,
+                    "olt_id": c.olt_id, "olt_name": c.olt_name,
                     "sent_at": db::now_rfc3339(),
                 });
                 if let Err(e) = api::send_alarm_webhook(&alarm_db, payload).await {

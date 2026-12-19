@@ -1,4 +1,4 @@
-use crate::db::{now_rfc3339, Db, OltOnuRecord};
+use crate::db::{now_rfc3339, Db, OltOnuRecord, OltRecord};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -44,6 +44,8 @@ pub fn merge_onus(
                     .filter(|v| (-45.0..=10.0).contains(v))
             };
             OltOnuRecord {
+                olt_id: 0,
+                olt_name: String::new(),
                 idx: idx.clone(),
                 name: names.get(idx).cloned().unwrap_or_default(),
                 mac: macs.get(idx).cloned().unwrap_or_default(),
@@ -236,59 +238,91 @@ pub fn snmp_walk(
     }
 }
 
-pub fn poll_olt(db: &Db) -> Result<usize, String> {
-    let s = db.get_all_settings().unwrap_or_default();
-    let host = s.get("olt_host").map(|v| v.trim().to_string()).unwrap_or_default();
-    let port: u16 = s.get("olt_port").and_then(|v| v.trim().parse().ok()).unwrap_or(161);
-    let community = s.get("olt_community").cloned().unwrap_or_default();
-    let result = (|| -> Result<usize, String> {
-        if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err("Host OLT belum diisi/valid di Pengaturan SmartOLT".into());
-        }
-        if community.is_empty() {
-            return Err("Community SNMP belum diisi di Pengaturan SmartOLT".into());
-        }
-        // Walk status/nama khusus: gabung maks 3x (parsial di OLT ini).
-        let mut status = HashMap::new();
-        let mut names = HashMap::new();
-        let mut last_err = String::new();
-        for _ in 0..3 {
-            match snmp_walk(&host, port, &community, &format!("{BASE}.2.1.3")) {
-                Ok(m) => status.extend(m),
-                Err(e) => last_err = e,
-            }
-            if let Ok(m) = snmp_walk(&host, port, &community, &format!("{BASE}.2.1.2")) {
-                names.extend(m);
-            }
-            if status.len() >= names.len() && !status.is_empty() && names.len() == status.len() {
-                break;
-            }
-        }
-        if status.is_empty() {
-            return Err(if last_err.is_empty() { "Status ONU OLT kosong".into() } else { last_err });
-        }
-        let macs = snmp_walk(&host, port, &community, &format!("{BASE}.2.1.7"))?;
-        let dist = snmp_walk(&host, port, &community, &format!("{BASE}.2.1.15")).unwrap_or_default();
-        let rx = snmp_walk(&host, port, &community, &format!("{BASE}.3.1.4")).unwrap_or_default();
-        let tx = snmp_walk(&host, port, &community, &format!("{BASE}.3.1.5")).unwrap_or_default();
-        let onus = merge_onus(&status, &names, &macs, &dist, &rx, &tx);
-        if onus.is_empty() {
-            return Err("Tidak ada ONU terbaca dari OLT".into());
-        }
-        db.replace_olt_onus(&onus).map_err(|e| e.to_string())?;
-        Ok(onus.len())
-    })();
-    let mut update = HashMap::new();
-    update.insert("olt_last_poll_at".to_string(), now_rfc3339());
-    if result.is_ok() {
-        update.insert("olt_last_success_at".to_string(), now_rfc3339());
-    }
-    update.insert(
-        "olt_last_error".to_string(),
-        result.as_ref().err().cloned().unwrap_or_default(),
-    );
-    let _ = db.save_settings(&update);
+/// Poll satu OLT (multi-OLT): baca konfigurasi dari baris olts, ganti
+/// cache ONU milik OLT itu saja, catat last_poll/success/error di barisnya.
+/// Profil generic memakai pohon MIB HSGQ 50224 yang sama (satu-satunya
+/// MIB yang terbukti); label profil membedakan pencatatan saja.
+/// Community tidak pernah masuk error/log.
+pub fn poll_olt(db: &Db, olt_id: i64) -> Result<usize, String> {
+    let olt = db.get_olt(olt_id).ok().flatten()
+        .ok_or_else(|| "OLT tidak ditemukan".to_string())?;
+    let result = poll_one(db, &olt);
+    let _ = db.set_olt_poll_result(olt_id, result.is_ok(),
+        result.as_ref().err().map(|e| e.as_str()).unwrap_or_default());
     result
+}
+
+fn poll_one(db: &Db, olt: &OltRecord) -> Result<usize, String> {
+    poll_one_with(db, olt, &snmp_walk)
+}
+
+/// Inti poll dengan walk SNMP yang bisa disuntik (unit test memakai walk
+/// tiruan; produksi selalu snmp_walk UDP asli).
+fn poll_one_with(
+    db: &Db,
+    olt: &OltRecord,
+    walk: &dyn Fn(&str, u16, &str, &str) -> Result<HashMap<String, String>, String>,
+) -> Result<usize, String> {
+    let host = olt.host.trim().to_string();
+    let port: u16 = u16::try_from(olt.port).unwrap_or(161);
+    let community = olt.community.clone();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("Host OLT {} belum diisi/valid", olt.name));
+    }
+    if community.is_empty() {
+        return Err(format!("Community SNMP OLT {} belum diisi", olt.name));
+    }
+    // Walk status/nama khusus: gabung maks 3x (parsial di OLT ini).
+    let mut status = HashMap::new();
+    let mut names = HashMap::new();
+    let mut names_failed = false;
+    for _ in 0..3 {
+        match walk(&host, port, &community, &format!("{BASE}.2.1.3")) {
+            Ok(m) => status.extend(m),
+            // Gagal total (timeout/kirim gagal, belum ada data): mengulang
+            // walk yang sama hanya menambah 10 dtk per putaran, apalagi
+            // pada refresh semua OLT. Data parsial tetap digabung di atas.
+            Err(e) if status.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+        if !names_failed {
+            match walk(&host, port, &community, &format!("{BASE}.2.1.2")) {
+                Ok(m) => names.extend(m),
+                Err(_) => names_failed = true,
+            }
+        }
+        if status.len() >= names.len() && !status.is_empty() && names.len() == status.len() {
+            break;
+        }
+    }
+    if status.is_empty() {
+        return Err("Status ONU OLT kosong".into());
+    }
+    let macs = walk(&host, port, &community, &format!("{BASE}.2.1.7"))?;
+    let dist = walk(&host, port, &community, &format!("{BASE}.2.1.15")).unwrap_or_default();
+    let rx = walk(&host, port, &community, &format!("{BASE}.3.1.4")).unwrap_or_default();
+    let tx = walk(&host, port, &community, &format!("{BASE}.3.1.5")).unwrap_or_default();
+    let mut onus = merge_onus(&status, &names, &macs, &dist, &rx, &tx);
+    if onus.is_empty() {
+        return Err("Tidak ada ONU terbaca dari OLT".into());
+    }
+    for onu in &mut onus {
+        onu.olt_id = olt.id;
+        onu.olt_name = olt.name.clone();
+    }
+    db.replace_olt_onus(olt.id, &onus).map_err(|e| e.to_string())?;
+    Ok(onus.len())
+}
+
+/// Refresh semua OLT berurutan (SNMP berat, STB kecil: jangan paralel).
+/// Kegagalan satu OLT tidak menghentikan OLT berikutnya.
+pub fn poll_all_olts(db: &Db) -> Vec<(OltRecord, Result<usize, String>)> {
+    db.list_olts().unwrap_or_default().into_iter()
+        .map(|olt| {
+            let result = poll_olt(db, olt.id);
+            (olt, result)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -326,5 +360,56 @@ mod tests {
         assert!((with_rx[0].rx_power.unwrap() + 23.15).abs() < 0.001);
         assert!((with_rx[0].tx_power.unwrap() - 2.12).abs() < 0.001);
         assert!(onus.iter().all(|o| o.distance_m.unwrap() >= 501));
+    }
+
+    #[test]
+    fn poll_sukses_dua_olt_isolasi_cache() {
+        use crate::db::OltInput;
+        let path = std::env::temp_dir().join(format!("rust-acs-poll-{}-{}.db",
+            std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mk = |name: &str, host: &str| db.create_olt(&OltInput {
+            name: name.into(), host: host.into(), port: 161,
+            community: Some("rahasia".into()), profile: "HSGQ_E04ID_50224".into(),
+            polling_enabled: true, poll_secs: 300, rx_weak_threshold: -27.0,
+        }).unwrap();
+        let olt_x = mk("OLT X", "10.0.0.1");
+        let olt_y = mk("OLT Y", "10.0.0.2");
+        // Walk tiruan: idx sama di kedua OLT, nama/jumlah beda per host.
+        let walk = |host: &str, _port: u16, community: &str, base: &str|
+            -> Result<HashMap<String, String>, String> {
+            assert_eq!(community, "rahasia");
+            let (prefix, count) = if host == "10.0.0.1" { ("ONU-X", 3) } else { ("ONU-Y", 2) };
+            let mut m = HashMap::new();
+            for i in 0..count {
+                let idx = format!("{}", 16777472 + i);
+                if base.ends_with(".2.1.3") { m.insert(idx, "1".into()); }
+                else if base.ends_with(".2.1.2") { m.insert(idx, format!("{prefix}-{}", i + 1)); }
+                else if base.ends_with(".2.1.7") { m.insert(idx, format!("AA:BB:CC:DD:EE:{i:02X}")); }
+                else if base.ends_with(".2.1.15") { m.insert(idx, format!("{}", 600 + i)); }
+                else if base.ends_with(".3.1.4") { m.insert(format!("{idx}.0.0"), "-2315".into()); }
+                else if base.ends_with(".3.1.5") { m.insert(format!("{idx}.0.0"), "212".into()); }
+            }
+            Ok(m)
+        };
+        assert_eq!(poll_one_with(&db, &olt_x, &walk).unwrap(), 3);
+        assert_eq!(poll_one_with(&db, &olt_y, &walk).unwrap(), 2);
+        let all = db.list_olt_onus(None).unwrap();
+        assert_eq!(all.len(), 5, "idx sama di dua OLT harus coexist");
+        assert_eq!(db.list_olt_onus(Some(olt_x.id)).unwrap().len(), 3);
+        assert_eq!(db.list_olt_onus(Some(olt_y.id)).unwrap()[0].olt_name, "OLT Y");
+        // Poll ulang OLT X tidak menyentuh cache OLT Y.
+        assert_eq!(poll_one_with(&db, &olt_x, &walk).unwrap(), 3);
+        assert_eq!(db.list_olt_onus(Some(olt_y.id)).unwrap().len(), 2);
+        // Community kosong -> error jujur menyebut nama OLT, tanpa nilai rahasia.
+        let olt_z = db.create_olt(&OltInput { name: "OLT Z".into(), host: "10.0.0.3".into(),
+            port: 161, community: None, profile: "generic".into(), polling_enabled: false,
+            poll_secs: 300, rx_weak_threshold: -27.0 }).unwrap();
+        let err = poll_one_with(&db, &olt_z, &walk).unwrap_err();
+        assert!(err.contains("OLT Z") && err.contains("Community"));
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 }

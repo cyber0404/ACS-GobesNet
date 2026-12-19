@@ -1,5 +1,5 @@
-import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.1.19';
-import { state } from './state.js?v=0.1.19';
+import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.2.0';
+import { state } from './state.js?v=0.2.0';
 
 export async function checkAuth() {
   const result = await api('/api/auth/me');

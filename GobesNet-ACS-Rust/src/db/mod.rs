@@ -314,6 +314,9 @@ pub struct AlarmCandidate {
     pub pppoe_username: String,
     pub rx_power: Option<f64>,
     pub last_inform: String,
+    // Asal alarm SmartOLT (0/'' untuk alarm modem ACS biasa).
+    pub olt_id: i64,
+    pub olt_name: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -510,10 +513,133 @@ fn fill_wlan_ssids(conn: &Connection, devices: &mut [DeviceRecord]) -> Result<()
 pub struct PanelUser { pub username: String, pub role: String, #[serde(skip_serializing)] pub password_hash: String, pub enabled: bool, pub created_at: String, pub updated_at: String }
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusHistoryRecord { pub status: String, pub started_at: String, pub ended_at: String, pub uptime_seconds: i64 }
+/// Satu OLT fisik (multi-OLT 0.2.0). Community tidak pernah diserialisasi
+/// ke API/log: skip_serializing adalah pengaman terakhir selain pemetaan
+/// JSON manual di lapisan API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OltOnuRecord { pub idx: String, pub name: String, pub mac: String, pub pon_port: i64, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub last_seen: String }
+pub struct OltRecord {
+    pub id: i64, pub name: String, pub host: String, pub port: i64,
+    #[serde(skip_serializing)] pub community: String,
+    pub profile: String, pub polling_enabled: bool, pub poll_secs: i64,
+    pub rx_weak_threshold: f64, pub last_poll_at: String,
+    pub last_success_at: String, pub last_error: String,
+    pub created_at: String, pub updated_at: String,
+}
+impl OltRecord { pub fn community_set(&self) -> bool { !self.community.is_empty() } }
+/// Masukan CRUD OLT; community None/kosong pada update = pertahankan lama.
+#[derive(Debug, Clone)]
+pub struct OltInput {
+    pub name: String, pub host: String, pub port: i64,
+    pub community: Option<String>, pub profile: String,
+    pub polling_enabled: bool, pub poll_secs: i64, pub rx_weak_threshold: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OltOnuRecord { #[serde(default)] pub olt_id: i64, #[serde(default)] pub olt_name: String, pub idx: String, pub name: String, pub mac: String, pub pon_port: i64, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub last_seen: String }
 #[derive(Debug, Clone, Serialize)]
-pub struct OltHistoryRecord { pub idx: String, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub created_at: String }
+pub struct OltHistoryRecord { pub olt_id: i64, pub idx: String, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub created_at: String }
+fn map_olt_row(r: &rusqlite::Row) -> rusqlite::Result<OltRecord> {
+    Ok(OltRecord { id: r.get(0)?, name: r.get(1)?, host: r.get(2)?, port: r.get(3)?,
+        community: r.get(4)?, profile: r.get(5)?, polling_enabled: r.get::<_, i64>(6)? != 0,
+        poll_secs: r.get(7)?, rx_weak_threshold: r.get(8)?, last_poll_at: r.get(9)?,
+        last_success_at: r.get(10)?, last_error: r.get(11)?, created_at: r.get(12)?, updated_at: r.get(13)? })
+}
+const OLT_COLUMNS: &str = "id,name,host,port,community,profile,polling_enabled,poll_secs,rx_weak_threshold,last_poll_at,last_success_at,last_error,created_at,updated_at";
+
+/// Migrasi multi-OLT idempoten: buat tabel olts, pindahkan setting olt_*
+/// lama menjadi OLT pertama (host/community/polling/interval/error tidak
+/// hilang), beri olt_id pada cache ONU + histori lama, dan ubah PK
+/// olt_onus menjadi (olt_id, idx) agar idx sama boleh ada di OLT berbeda.
+/// Penanda settings.olts_migrated memastikan OLT yang sengaja dihapus
+/// admin tidak bangkit lagi dari setting lama pada restart berikutnya.
+fn migrate_multi_olt(conn: &Connection) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS olts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '',
+            port INTEGER NOT NULL DEFAULT 161, community TEXT NOT NULL DEFAULT '',
+            profile TEXT NOT NULL DEFAULT 'HSGQ_E04ID_50224',
+            polling_enabled INTEGER NOT NULL DEFAULT 0,
+            poll_secs INTEGER NOT NULL DEFAULT 300,
+            rx_weak_threshold REAL NOT NULL DEFAULT -27.0,
+            last_poll_at TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '',
+            last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '');")?;
+    let setting = |key: &str| -> String {
+        tx.query_row("SELECT value FROM settings WHERE key=?1", params![key], |r| r.get::<_, String>(0)).unwrap_or_default()
+    };
+    let count = |table: &str| -> i64 {
+        tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap_or(0)
+    };
+    let insert_legacy = |tx: &rusqlite::Transaction| -> Result<i64> {
+        let host = setting("olt_host");
+        let host = if host.trim().is_empty() { "10.243.48.8".to_string() } else { host.trim().to_string() };
+        let port = setting("olt_port").trim().parse::<i64>().unwrap_or(161).clamp(1, 65535);
+        let poll_secs = setting("olt_poll_secs").trim().parse::<i64>().unwrap_or(300).clamp(60, 86400);
+        let threshold = setting("rx_alarm_threshold").trim().parse::<f64>().ok()
+            .filter(|v| v.is_finite()).unwrap_or(-27.0);
+        let now = now_rfc3339();
+        tx.execute(
+            "INSERT INTO olts(name,host,port,community,profile,polling_enabled,poll_secs,rx_weak_threshold,last_poll_at,last_success_at,last_error,created_at,updated_at)
+             VALUES('OLT Utama',?1,?2,?3,'HSGQ_E04ID_50224',?4,?5,?6,?7,?8,?9,?10,?10)",
+            params![host, port, setting("olt_community"),
+                (setting("olt_enabled") == "true") as i64, poll_secs, threshold,
+                setting("olt_last_poll_at"), setting("olt_last_success_at"), setting("olt_last_error"), now])?;
+        Ok(tx.last_insert_rowid())
+    };
+    if setting("olts_migrated") != "true" {
+        if count("olts") == 0 { insert_legacy(&tx)?; }
+        tx.execute("INSERT INTO settings(key,value) VALUES('olts_migrated','true')
+                    ON CONFLICT(key) DO UPDATE SET value='true'", [])?;
+    }
+    // Cache lama tanpa pemilik (mis. semua OLT terhapus manual di DB)
+    // tetap tidak boleh hilang: buatkan OLT penampung dari setting lama.
+    if count("olts") == 0 && (count("olt_onus") > 0 || count("olt_history") > 0) {
+        insert_legacy(&tx)?;
+    }
+    let first_id: Option<i64> = tx.query_row("SELECT MIN(id) FROM olts", [], |r| r.get(0)).ok().flatten();
+    // olt_onus: bangun ulang bila belum ada olt_id atau PK masih idx saja.
+    let (has_olt_id, pk_cols): (bool, Vec<String>) = {
+        let mut stmt = tx.prepare("SELECT name, pk FROM pragma_table_info('olt_onus') ORDER BY pk")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut has = false; let mut pk = Vec::new();
+        for row in rows { let (name, pk_pos) = row?; if name == "olt_id" { has = true; } if pk_pos > 0 { pk.push(name); } }
+        (has, pk)
+    };
+    if pk_cols != ["olt_id", "idx"] {
+        let owner = first_id.unwrap_or(0);
+        let olt_expr = if has_olt_id { format!("COALESCE(NULLIF(olt_id,0),{owner})") } else { owner.to_string() };
+        tx.execute_batch(&format!(
+            "CREATE TABLE olt_onus_new (
+                olt_id INTEGER NOT NULL DEFAULT 0, idx TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '', mac TEXT NOT NULL DEFAULT '',
+                pon_port INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'offline',
+                rx_power REAL, tx_power REAL, distance_m INTEGER,
+                last_seen TEXT NOT NULL DEFAULT '', PRIMARY KEY (olt_id, idx));
+             INSERT OR IGNORE INTO olt_onus_new(olt_id,idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen)
+                SELECT {olt_expr},idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen FROM olt_onus;
+             DROP TABLE olt_onus;
+             ALTER TABLE olt_onus_new RENAME TO olt_onus;"))?;
+    } else if let Some(owner) = first_id {
+        tx.execute("UPDATE olt_onus SET olt_id=?1 WHERE olt_id=0", params![owner])?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac);
+         CREATE INDEX IF NOT EXISTS idx_olt_onus_port ON olt_onus(olt_id, pon_port);")?;
+    // olt_history cukup ditambah kolom (PK id tidak berubah).
+    let hist_has: bool = tx.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('olt_history') WHERE name='olt_id'", [], |r| r.get::<_, i64>(0))
+        .map(|n| n > 0).unwrap_or(false);
+    if !hist_has {
+        tx.execute("ALTER TABLE olt_history ADD COLUMN olt_id INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if let Some(owner) = first_id {
+        tx.execute("UPDATE olt_history SET olt_id=?1 WHERE olt_id=0", params![owner])?;
+    }
+    tx.execute("CREATE INDEX IF NOT EXISTS idx_olt_history_idx ON olt_history(olt_id, idx, id DESC)", [])?;
+    tx.commit()?;
+    Ok(())
+}
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct DeviceOdp { pub odp_name: String, pub odp_distance_m: Option<i64> }
 
@@ -542,6 +668,7 @@ impl Db {
         conn.execute_batch(INIT_SQL)?;
         let has_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('audit_log') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
         if !has_role { conn.execute("ALTER TABLE audit_log ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'", [])?; }
+        migrate_multi_olt(&conn)?;
         // Baseline modem baru: fleet lama hasil migrasi/import massal tidak
         // dihitung sebagai modem baru 24 jam sesudah upgrade.
         conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('devices_baseline_at',datetime('now'))", [])?;
@@ -1356,38 +1483,45 @@ impl Db {
         for row in rows {
             let (device_id, serial_number, model_name, pppoe_username, rx_power, last_inform, offline) = row?;
             if offline != 0 {
-                out.push(AlarmCandidate { device_id: device_id.clone(), kind: "offline".into(), serial_number: serial_number.clone(), model_name: model_name.clone(), pppoe_username: pppoe_username.clone(), rx_power, last_inform: last_inform.clone() });
+                out.push(AlarmCandidate { device_id: device_id.clone(), kind: "offline".into(), serial_number: serial_number.clone(), model_name: model_name.clone(), pppoe_username: pppoe_username.clone(), rx_power, last_inform: last_inform.clone(), olt_id: 0, olt_name: String::new() });
             }
             if rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) {
-                out.push(AlarmCandidate { device_id, kind: "rx_critical".into(), serial_number, model_name, pppoe_username, rx_power, last_inform });
+                out.push(AlarmCandidate { device_id, kind: "rx_critical".into(), serial_number, model_name, pppoe_username, rx_power, last_inform, olt_id: 0, olt_name: String::new() });
             }
         }
-        // Alarm SmartOLT gabung webhook yang sama: ONU offline / RX lemah,
-        // hanya bila polling aktif dan cache masih segar (<=1 jam) agar
-        // cache basi tidak mengalarmkan terus.
+        // Alarm SmartOLT per OLT gabung webhook yang sama: ONU offline /
+        // RX lemah (ambang milik OLT asal), hanya bila polling OLT itu
+        // aktif dan cache-nya segar (<=1 jam) agar cache basi tidak
+        // mengalarmkan terus. Kunci cooldown memuat olt_id supaya idx
+        // sama di OLT berbeda tidak saling menahan alarm.
         {
-            let setting = |key: &str| -> String {
-                conn.query_row("SELECT value FROM settings WHERE key=?1", params![key], |r| r.get::<_, String>(0)).unwrap_or_default()
+            let olts: Vec<OltRecord> = {
+                let mut stmt = conn.prepare(&format!("SELECT {OLT_COLUMNS} FROM olts ORDER BY id")).unwrap();
+                let rows = stmt.query_map([], map_olt_row).unwrap();
+                rows.filter_map(|r| r.ok()).collect()
             };
-            let enabled = setting("olt_enabled") == "true";
-            let fresh = is_recent_rfc3339(&setting("olt_last_success_at"), 3600);
-            if enabled && fresh {
+            for olt in olts.iter().filter(|o| o.polling_enabled && is_recent_rfc3339(&o.last_success_at, 3600)) {
                 let onus: Vec<OltOnuRecord> = {
-                    let mut stmt = conn.prepare("SELECT idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen FROM olt_onus ORDER BY pon_port,idx").unwrap();
-                    let rows = stmt.query_map([], |r| Ok(OltOnuRecord{idx:r.get(0)?,name:r.get(1)?,mac:r.get(2)?,pon_port:r.get(3)?,status:r.get(4)?,rx_power:r.get(5)?,tx_power:r.get(6)?,distance_m:r.get(7)?,last_seen:r.get(8)?})).unwrap();
+                    let mut stmt = conn.prepare(
+                        "SELECT olt_id,idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen
+                         FROM olt_onus WHERE olt_id=?1 ORDER BY pon_port,idx").unwrap();
+                    let rows = stmt.query_map(params![olt.id], |r| Ok(OltOnuRecord{
+                        olt_id:r.get(0)?,olt_name:olt.name.clone(),idx:r.get(1)?,name:r.get(2)?,mac:r.get(3)?,
+                        pon_port:r.get(4)?,status:r.get(5)?,rx_power:r.get(6)?,tx_power:r.get(7)?,
+                        distance_m:r.get(8)?,last_seen:r.get(9)?})).unwrap();
                     rows.filter_map(|r| r.ok()).collect()
                 };
-                {
-                    for o in onus {
-                        let base = AlarmCandidate { device_id: format!("olt:{}", o.idx), kind: String::new(),
-                            serial_number: o.mac.clone(), model_name: format!("SmartOLT PON {}", o.pon_port),
-                            pppoe_username: o.name.clone(), rx_power: o.rx_power, last_inform: o.last_seen.clone() };
-                        if o.status != "online" {
-                            out.push(AlarmCandidate { kind: "olt_offline".into(), ..base.clone() });
-                        }
-                        if o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) {
-                            out.push(AlarmCandidate { kind: "olt_rx_weak".into(), ..base });
-                        }
+                for o in onus {
+                    let base = AlarmCandidate { device_id: format!("olt:{}:{}", olt.id, o.idx), kind: String::new(),
+                        serial_number: o.mac.clone(),
+                        model_name: format!("SmartOLT {} PON {}", olt.name, o.pon_port),
+                        pppoe_username: o.name.clone(), rx_power: o.rx_power, last_inform: o.last_seen.clone(),
+                        olt_id: olt.id, olt_name: olt.name.clone() };
+                    if o.status != "online" {
+                        out.push(AlarmCandidate { kind: "olt_offline".into(), ..base.clone() });
+                    }
+                    if o.rx_power.map(|rx| rx <= olt.rx_weak_threshold).unwrap_or(false) {
+                        out.push(AlarmCandidate { kind: "olt_rx_weak".into(), ..base });
                     }
                 }
             }
@@ -1785,16 +1919,66 @@ impl Db {
         let rows=stmt.query_map(params![device_id,limit as i64],|r|Ok(StatusHistoryRecord{status:r.get(0)?,started_at:r.get(1)?,ended_at:r.get(2)?,uptime_seconds:r.get(3)?}))?;
         let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
     }
-    pub fn replace_olt_onus(&self, onus:&[OltOnuRecord])->Result<()>{
-        let mut conn=self.conn(); let tx=conn.transaction()?; tx.execute("DELETE FROM olt_onus",[])?;
-        {let mut stmt=tx.prepare("INSERT INTO olt_onus(idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
-        for o in onus{stmt.execute(params![o.idx,o.name,o.mac,o.pon_port,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;}}
+    pub fn list_olts(&self)->Result<Vec<OltRecord>>{
+        let conn=self.conn();
+        let mut stmt=conn.prepare(&format!("SELECT {OLT_COLUMNS} FROM olts ORDER BY id"))?;
+        let rows=stmt.query_map([],map_olt_row)?;
+        let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
+    }
+    pub fn get_olt(&self, id:i64)->Result<Option<OltRecord>>{
+        let conn=self.conn();
+        Ok(conn.query_row(&format!("SELECT {OLT_COLUMNS} FROM olts WHERE id=?1"),params![id],map_olt_row).ok())
+    }
+    pub fn create_olt(&self, input:&OltInput)->Result<OltRecord>{
+        let conn=self.conn(); let now=now_rfc3339();
+        conn.execute("INSERT INTO olts(name,host,port,community,profile,polling_enabled,poll_secs,rx_weak_threshold,created_at,updated_at)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
+            params![input.name,input.host,input.port,input.community.clone().unwrap_or_default(),input.profile,
+                input.polling_enabled as i64,input.poll_secs,input.rx_weak_threshold,now])?;
+        let id=conn.last_insert_rowid();
+        drop(conn);
+        self.get_olt(id)?.ok_or_else(|| anyhow::anyhow!("OLT baru tidak terbaca"))
+    }
+    /// Community kosong/None = pertahankan yang tersimpan (form tersamar).
+    pub fn update_olt(&self, id:i64, input:&OltInput)->Result<Option<OltRecord>>{
+        let conn=self.conn();
+        let changed=conn.execute("UPDATE olts SET name=?2,host=?3,port=?4,
+            community=CASE WHEN ?5='' THEN community ELSE ?5 END,
+            profile=?6,polling_enabled=?7,poll_secs=?8,rx_weak_threshold=?9,updated_at=?10 WHERE id=?1",
+            params![id,input.name,input.host,input.port,input.community.clone().unwrap_or_default(),input.profile,
+                input.polling_enabled as i64,input.poll_secs,input.rx_weak_threshold,now_rfc3339()])?;
+        drop(conn);
+        if changed==0 { Ok(None) } else { self.get_olt(id) }
+    }
+    /// Hapus OLT beserta cache ONU + histori miliknya saja.
+    pub fn delete_olt(&self, id:i64)->Result<bool>{
+        let mut conn=self.conn(); let tx=conn.transaction()?;
+        tx.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![id])?;
+        tx.execute("DELETE FROM olt_history WHERE olt_id=?1",params![id])?;
+        let changed=tx.execute("DELETE FROM olts WHERE id=?1",params![id])?;
+        tx.commit()?; Ok(changed>0)
+    }
+    pub fn set_olt_poll_result(&self, id:i64, success:bool, error:&str)->Result<()>{
+        let conn=self.conn(); let now=now_rfc3339();
+        if success {
+            conn.execute("UPDATE olts SET last_poll_at=?2,last_success_at=?2,last_error='',updated_at=?2 WHERE id=?1",params![id,now])?;
+        } else {
+            conn.execute("UPDATE olts SET last_poll_at=?2,last_error=?3,updated_at=?2 WHERE id=?1",params![id,now,error])?;
+        }
+        Ok(())
+    }
+    /// Ganti cache ONU satu OLT saja; OLT lain tidak disentuh.
+    pub fn replace_olt_onus(&self, olt_id:i64, onus:&[OltOnuRecord])->Result<()>{
+        let mut conn=self.conn(); let tx=conn.transaction()?;
+        tx.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![olt_id])?;
+        {let mut stmt=tx.prepare("INSERT INTO olt_onus(olt_id,idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
+        for o in onus{stmt.execute(params![olt_id,o.idx,o.name,o.mac,o.pon_port,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;}}
         // Histori RX/TX OLT per ONU: sampel bila status berubah, RX/TX
         // berubah >=0,5 dB, atau sampel terakhir lebih dari 5 menit.
         for o in onus {
             let last: Option<(String,Option<f64>,Option<f64>,String)> = tx.query_row(
-                "SELECT status,rx_power,tx_power,created_at FROM olt_history WHERE idx=?1 ORDER BY id DESC LIMIT 1",
-                params![o.idx], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).ok();
+                "SELECT status,rx_power,tx_power,created_at FROM olt_history WHERE olt_id=?1 AND idx=?2 ORDER BY id DESC LIMIT 1",
+                params![olt_id,o.idx], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).ok();
             let changed = match &last {
                 None => true,
                 Some((st,rx,txp,at)) => st != &o.status
@@ -1805,17 +1989,17 @@ impl Db {
                     || !is_recent_rfc3339(at, 300),
             };
             if changed {
-                tx.execute("INSERT INTO olt_history(idx,status,rx_power,tx_power,distance_m,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-                    params![o.idx,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;
+                tx.execute("INSERT INTO olt_history(olt_id,idx,status,rx_power,tx_power,distance_m,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![olt_id,o.idx,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;
             }
         }
         tx.execute("DELETE FROM olt_history WHERE julianday(created_at) < julianday('now','-30 days')",[])?;
         tx.commit()?; Ok(())
     }
-    pub fn olt_history(&self, idx:&str, limit:Option<u32>)->Result<Vec<OltHistoryRecord>>{
+    pub fn olt_history(&self, olt_id:i64, idx:&str, limit:Option<u32>)->Result<Vec<OltHistoryRecord>>{
         let conn=self.conn(); let limit=limit.unwrap_or(100).clamp(1,500);
-        let mut stmt=conn.prepare("SELECT idx,status,rx_power,tx_power,distance_m,created_at FROM olt_history WHERE idx=?1 ORDER BY id DESC LIMIT ?2")?;
-        let rows=stmt.query_map(params![idx,limit as i64],|r|Ok(OltHistoryRecord{idx:r.get(0)?,status:r.get(1)?,rx_power:r.get(2)?,tx_power:r.get(3)?,distance_m:r.get(4)?,created_at:r.get(5)?}))?;
+        let mut stmt=conn.prepare("SELECT olt_id,idx,status,rx_power,tx_power,distance_m,created_at FROM olt_history WHERE olt_id=?1 AND idx=?2 ORDER BY id DESC LIMIT ?3")?;
+        let rows=stmt.query_map(params![olt_id,idx,limit as i64],|r|Ok(OltHistoryRecord{olt_id:r.get(0)?,idx:r.get(1)?,status:r.get(2)?,rx_power:r.get(3)?,tx_power:r.get(4)?,distance_m:r.get(5)?,created_at:r.get(6)?}))?;
         let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
     }
     /// Cocokkan ONU OLT ke modem ACS via MAC/serial/nama ternormalisasi.
@@ -1837,15 +2021,21 @@ impl Db {
         }
         Ok(None)
     }
-    pub fn list_olt_onus(&self)->Result<Vec<OltOnuRecord>>{
-        let conn=self.conn(); let mut stmt=conn.prepare("SELECT idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen FROM olt_onus ORDER BY pon_port,idx")?;
-        let rows=stmt.query_map([],|r|Ok(OltOnuRecord{idx:r.get(0)?,name:r.get(1)?,mac:r.get(2)?,pon_port:r.get(3)?,status:r.get(4)?,rx_power:r.get(5)?,tx_power:r.get(6)?,distance_m:r.get(7)?,last_seen:r.get(8)?}))?;
+    /// Cache ONU gabungan semua OLT, atau satu OLT bila olt_id diisi.
+    /// Nama OLT asal ikut terbawa agar UI/detail/export bisa menyebutnya.
+    pub fn list_olt_onus(&self, olt_id:Option<i64>)->Result<Vec<OltOnuRecord>>{
+        let conn=self.conn();
+        let mut stmt=conn.prepare(
+            "SELECT o.olt_id,COALESCE(t.name,''),o.idx,o.name,o.mac,o.pon_port,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen
+             FROM olt_onus o LEFT JOIN olts t ON t.id=o.olt_id
+             WHERE (?1 IS NULL OR o.olt_id=?1) ORDER BY t.name,o.pon_port,o.idx")?;
+        let rows=stmt.query_map(params![olt_id],|r|Ok(OltOnuRecord{olt_id:r.get(0)?,olt_name:r.get(1)?,idx:r.get(2)?,name:r.get(3)?,mac:r.get(4)?,pon_port:r.get(5)?,status:r.get(6)?,rx_power:r.get(7)?,tx_power:r.get(8)?,distance_m:r.get(9)?,last_seen:r.get(10)?}))?;
         let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
     }
     pub fn olt_for_device(&self, mac:&str, serial:&str)->Result<Option<OltOnuRecord>>{
         let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
         let (m,s)=(norm(mac),norm(serial));
-        Ok(self.list_olt_onus()?.into_iter().find(|o|{let om=norm(&o.mac); (!m.is_empty()&&om==m)||(!s.is_empty()&&(om==s||norm(&o.name)==s))}))
+        Ok(self.list_olt_onus(None)?.into_iter().find(|o|{let om=norm(&o.mac); (!m.is_empty()&&om==m)||(!s.is_empty()&&(om==s||norm(&o.name)==s))}))
     }
     pub fn device_odp(&self, device_id:&str)->Result<DeviceOdp>{
         let conn=self.conn();
@@ -2220,12 +2410,17 @@ mod tests {
         assert_eq!(db.record_status_snapshot().unwrap(), 0);
         assert_eq!(db.status_history("dev-0118", Some(10)).unwrap()[0].status, "online");
 
-        db.replace_olt_onus(&[OltOnuRecord {
+        let olt_id = db.list_olts().unwrap()[0].id;
+        db.replace_olt_onus(olt_id, &[OltOnuRecord {
+            olt_id, olt_name: String::new(),
             idx: "16777472".into(), name: "ONU-1".into(), mac: "AA:BB:CC:DD:EE:FF".into(),
             pon_port: 1, status: "online".into(), rx_power: Some(-23.15), tx_power: Some(2.12),
             distance_m: Some(1234), last_seen: now_rfc3339(),
         }]).unwrap();
-        assert_eq!(db.olt_for_device("aa-bb-cc-dd-ee-ff", "").unwrap().unwrap().distance_m, Some(1234));
+        let found = db.olt_for_device("aa-bb-cc-dd-ee-ff", "").unwrap().unwrap();
+        assert_eq!(found.distance_m, Some(1234));
+        assert_eq!(found.olt_id, olt_id);
+        assert_eq!(found.olt_name, "OLT Utama");
         db.save_device_odp("dev-0118", "ODP-1", Some(80)).unwrap();
         assert_eq!(db.device_odp("dev-0118").unwrap().odp_distance_m, Some(80));
         let report = db.scheduled_report_csv(30).unwrap().unwrap();
@@ -2250,31 +2445,122 @@ mod tests {
         db.save_settings(&m).unwrap();
         assert_eq!(db.system_health().unwrap().new_devices_24h, 0);
 
+        let olt_id = db.list_olts().unwrap()[0].id;
         let onu = |status: &str, rx: f64| OltOnuRecord {
+            olt_id, olt_name: String::new(),
             idx: "16777472".into(), name: "ONU-LEMAH".into(), mac: "11:22:33:44:55:66".into(),
             pon_port: 1, status: status.into(), rx_power: Some(rx), tx_power: Some(2.0),
             distance_m: Some(900), last_seen: now_rfc3339(),
         };
-        db.replace_olt_onus(&[onu("online", -20.0)]).unwrap();
-        db.replace_olt_onus(&[onu("online", -20.2)]).unwrap();
-        assert_eq!(db.olt_history("16777472", Some(10)).unwrap().len(), 1);
-        db.replace_olt_onus(&[onu("offline", -29.0)]).unwrap();
-        let hist = db.olt_history("16777472", Some(10)).unwrap();
+        db.replace_olt_onus(olt_id, &[onu("online", -20.0)]).unwrap();
+        db.replace_olt_onus(olt_id, &[onu("online", -20.2)]).unwrap();
+        assert_eq!(db.olt_history(olt_id, "16777472", Some(10)).unwrap().len(), 1);
+        db.replace_olt_onus(olt_id, &[onu("offline", -29.0)]).unwrap();
+        let hist = db.olt_history(olt_id, "16777472", Some(10)).unwrap();
         assert_eq!(hist.len(), 2);
         assert_eq!(hist[0].status, "offline");
         let matched = db.olt_device_match(&onu("offline", -29.0)).unwrap().unwrap();
         assert_eq!(matched["id"], "dev-0119");
 
-        // Alarm OLT hanya bila polling aktif + cache segar.
+        // Alarm OLT hanya bila polling OLT itu aktif + cache segar.
         assert!(db.alarm_candidates().unwrap().iter().all(|c| !c.kind.starts_with("olt_")));
-        let mut m = HashMap::new();
-        m.insert("olt_enabled".to_string(), "true".into());
-        m.insert("olt_last_success_at".to_string(), now_rfc3339());
-        db.save_settings(&m).unwrap();
-        let kinds: Vec<String> = db.alarm_candidates().unwrap().iter()
-            .filter(|c| c.kind.starts_with("olt_")).map(|c| c.kind.clone()).collect();
+        let olt = db.get_olt(olt_id).unwrap().unwrap();
+        db.update_olt(olt_id, &OltInput { name: olt.name.clone(), host: olt.host.clone(), port: olt.port,
+            community: None, profile: olt.profile.clone(), polling_enabled: true,
+            poll_secs: olt.poll_secs, rx_weak_threshold: olt.rx_weak_threshold }).unwrap();
+        db.set_olt_poll_result(olt_id, true, "").unwrap();
+        let cands: Vec<_> = db.alarm_candidates().unwrap().into_iter()
+            .filter(|c| c.kind.starts_with("olt_")).collect();
+        let kinds: Vec<String> = cands.iter().map(|c| c.kind.clone()).collect();
         assert!(kinds.contains(&"olt_offline".to_string()));
         assert!(kinds.contains(&"olt_rx_weak".to_string()));
+        assert!(cands.iter().all(|c| c.olt_id == olt_id && c.olt_name == "OLT Utama"
+            && c.device_id == format!("olt:{olt_id}:16777472")));
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn multi_olt_migrasi_lama_crud_dan_isolasi() {
+        // DB bentuk lama 0.1.x: setting olt_* + cache/histori tanpa olt_id.
+        let path = std::env::temp_dir().join(format!("rust-acs-multiolt-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 INSERT INTO settings(key,value) VALUES
+                   ('olt_enabled','true'),('olt_host','10.243.48.8'),('olt_port','161'),
+                   ('olt_community','komunitas-rahasia'),('olt_poll_secs','240'),
+                   ('olt_last_poll_at','2026-12-19T00:00:00Z'),('olt_last_error','timeout lama'),
+                   ('rx_alarm_threshold','-26.5');
+                 CREATE TABLE olt_onus (idx TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+                   mac TEXT NOT NULL DEFAULT '', pon_port INTEGER NOT NULL DEFAULT 0,
+                   status TEXT NOT NULL DEFAULT 'offline', rx_power REAL, tx_power REAL,
+                   distance_m INTEGER, last_seen TEXT NOT NULL DEFAULT '');
+                 INSERT INTO olt_onus VALUES('16777472','ONU-LAMA','AA:BB:CC:DD:EE:01',1,'online',-23.0,2.0,700,'2026-12-19T00:00:00Z');
+                 CREATE TABLE olt_history (id INTEGER PRIMARY KEY AUTOINCREMENT, idx TEXT NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'offline', rx_power REAL, tx_power REAL,
+                   distance_m INTEGER, created_at TEXT NOT NULL DEFAULT '');
+                 INSERT INTO olt_history(idx,status,rx_power,tx_power,distance_m,created_at)
+                   VALUES('16777472','online',-23.0,2.0,700,'2026-12-19T00:00:00Z');").unwrap();
+        }
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let olts = db.list_olts().unwrap();
+        assert_eq!(olts.len(), 1, "setting lama harus jadi OLT pertama");
+        let first = &olts[0];
+        assert_eq!(first.host, "10.243.48.8");
+        assert_eq!(first.port, 161);
+        assert_eq!(first.community, "komunitas-rahasia", "community tidak boleh hilang");
+        assert!(first.polling_enabled);
+        assert_eq!(first.poll_secs, 240);
+        assert_eq!(first.rx_weak_threshold, -26.5);
+        assert_eq!(first.last_error, "timeout lama");
+        assert_eq!(first.profile, "HSGQ_E04ID_50224");
+        // Community tidak pernah ikut serialisasi.
+        assert!(!serde_json::to_string(first).unwrap().contains("komunitas-rahasia"));
+        let onus = db.list_olt_onus(None).unwrap();
+        assert_eq!(onus.len(), 1);
+        assert_eq!(onus[0].olt_id, first.id);
+        assert_eq!(onus[0].olt_name, "OLT Utama");
+        assert_eq!(db.olt_history(first.id, "16777472", Some(10)).unwrap().len(), 1);
+        drop(db);
+        // Idempoten: buka ulang tidak menggandakan OLT.
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(db.list_olts().unwrap().len(), 1);
+
+        // CRUD OLT kedua + idx ONU sama di dua OLT + isolasi replace/hapus.
+        let second = db.create_olt(&OltInput { name: "OLT Cabang".into(), host: "10.0.0.9".into(), port: 1161,
+            community: Some("rahasia-dua".into()), profile: "generic".into(), polling_enabled: false,
+            poll_secs: 600, rx_weak_threshold: -25.0 }).unwrap();
+        let onu = |olt_id: i64, name: &str, status: &str| OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: "16777472".into(), name: name.into(),
+            mac: "AA:BB:CC:DD:EE:02".into(), pon_port: 2, status: status.into(),
+            rx_power: Some(-29.0), tx_power: Some(2.0), distance_m: Some(800), last_seen: now_rfc3339() };
+        db.replace_olt_onus(second.id, &[onu(second.id, "ONU-CABANG", "offline")]).unwrap();
+        assert_eq!(db.list_olt_onus(None).unwrap().len(), 2, "idx sama di OLT berbeda harus coexist");
+        assert_eq!(db.list_olt_onus(Some(second.id)).unwrap()[0].olt_name, "OLT Cabang");
+        // Update community kosong = pertahankan.
+        let upd = db.update_olt(second.id, &OltInput { name: "OLT Cabang 2".into(), host: "10.0.0.9".into(), port: 1161,
+            community: Some(String::new()), profile: "generic".into(), polling_enabled: false,
+            poll_secs: 600, rx_weak_threshold: -25.0 }).unwrap().unwrap();
+        assert_eq!(upd.community, "rahasia-dua");
+        // Alarm: OLT kedua polling nonaktif -> tidak alarm walau offline+lemah;
+        // OLT pertama sukses segar tetapi ONU-nya online -23 (ambang -26.5) -> bersih.
+        db.set_olt_poll_result(first.id, true, "").unwrap();
+        db.set_olt_poll_result(second.id, true, "").unwrap();
+        assert!(db.alarm_candidates().unwrap().iter().all(|c| !c.kind.starts_with("olt_")));
+        // Hapus OLT kedua hanya menghapus cache/historinya.
+        assert!(db.delete_olt(second.id).unwrap());
+        assert_eq!(db.list_olt_onus(None).unwrap().len(), 1);
+        assert!(db.olt_history(second.id, "16777472", Some(10)).unwrap().is_empty());
+        assert_eq!(db.list_olts().unwrap().len(), 1);
+        // Hapus OLT terakhir lalu restart: tidak bangkit dari setting lama.
+        assert!(db.delete_olt(first.id).unwrap());
+        drop(db);
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        assert!(db.list_olts().unwrap().is_empty(), "OLT terhapus tidak boleh bangkit lagi");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
 }

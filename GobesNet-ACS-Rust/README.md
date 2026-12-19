@@ -374,6 +374,25 @@ Dibangun dengan ⚡ <b>Rust + Tokio + Axum + SQLite</b> &nbsp;·&nbsp; UI <b>Van
 
 *Created by Cyber004*
 
+## 0.2.0
+
+- **Multi-OLT SmartOLT**: banyak OLT sekaligus, tiap OLT punya
+  nama/host/port/community tersamar (tidak pernah tampil di API/log),
+  profil `HSGQ_E04ID_50224`/`generic`, polling aktif/nonaktif, interval,
+  dan ambang RX lemah sendiri. Menu SmartOLT berisi kartu per OLT
+  (total/online/offline/lemah + ringkasan per PON + cache/error jujur),
+  Tambah/Edit/Hapus (konfirmasi, cache+histori OLT itu ikut terhapus),
+  Tes koneksi + Refresh per OLT, Refresh semua, dan filter OLT pada
+  daftar ONU gabungan. Detail ONU dan export CSV menyebut OLT asal
+  (kolom `olt_id,olt`). Polling berkala berjalan per OLT menurut
+  interval masing-masing; alarm webhook per OLT dengan ambangnya.
+- Migrasi otomatis: setting SmartOLT lama (`olt_*`, host bawaan
+  10.243.48.8) menjadi OLT pertama tanpa hilang, cache ONU + histori
+  lama diberi `olt_id`. API: CRUD `/api/olts` (admin mengubah, teknisi
+  polling/tes + lihat, viewer lihat), `/api/olts/{id}/poll|test`,
+  `/api/olts/poll-all`, `/api/olt?olt_id=` gabungan/terfilter,
+  `/api/olt/{idx}?olt_id=` detail. Semua CRUD/poll teraudit.
+
 ## 0.1.18
 
 - Role panel admin/teknisi/viewer dengan manajemen user di Pengaturan,

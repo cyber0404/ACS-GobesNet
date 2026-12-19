@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.1.19';
-import { icon } from '../../core/icons.js?v=0.1.19';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.1.19';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.1.19';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.1.19';
-import { renderBrandingSection } from './sections/branding.js?v=0.1.19';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.1.19';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.1.19';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.1.19';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.1.19';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.1.19';
-import { esc } from '../../core/utils.js?v=0.1.19';
+import { api } from '../../core/api.js?v=0.2.0';
+import { icon } from '../../core/icons.js?v=0.2.0';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.2.0';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.0';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.0';
+import { renderBrandingSection } from './sections/branding.js?v=0.2.0';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.0';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.0';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.0';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.0';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.0';
+import { esc } from '../../core/utils.js?v=0.2.0';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Operasional'), t('Refresh, interval & redaman')],
@@ -98,21 +98,12 @@ export async function renderSettings(view) {
             ${renderOpticalThresholdsSection(settings)}
             ${renderHealthAlarmSection(settings, health)}
             <section class="panel settings-span-12"><div class="panel-head"><div>
-              <h2>SmartOLT HSGQ-E04ID</h2>
-              <p>Profil HSGQ_E04ID_50224 · EPON 4 PON · nonaktif bawaan. Community tersamar; bila sudah tersimpan, kosong berarti dipertahankan.
-              Dari STB ACS mungkin perlu izin sumber ACS di MikroTik UDP 161 ke OLT.</p></div>
-              <span class="tag ${settings.olt_enabled === 'true' ? 'tag-on' : 'tag-warn'}">${settings.olt_enabled === 'true' ? 'Polling aktif' : 'Polling nonaktif'}</span></div>
-              <div class="panel-body"><div class="form-grid">
-                <div class="field"><label for="s_olt_enabled">Polling berkala SmartOLT</label>
-                  <select id="s_olt_enabled"><option value="false" ${settings.olt_enabled !== 'true' ? 'selected' : ''}>Nonaktif</option><option value="true" ${settings.olt_enabled === 'true' ? 'selected' : ''}>Aktif</option></select></div>
-                <div class="field"><label for="s_olt_host">Host OLT</label><input id="s_olt_host" class="mono" value="${esc(settings.olt_host || '10.243.48.8')}"></div>
-                <div class="field"><label for="s_olt_port">Port SNMP UDP</label><input id="s_olt_port" class="mono" type="number" min="1" max="65535" value="${esc(settings.olt_port || '161')}"></div>
-                <div class="field"><label for="s_olt_community">Community SNMP</label><input id="s_olt_community" class="mono" type="password" autocomplete="new-password" placeholder="${settings.olt_community_set === 'true' ? '•••••••• tersimpan, kosong = pertahankan' : 'Belum diisi'}" value=""></div>
-                <div class="field"><label for="s_olt_poll_secs">Interval polling (detik)</label><input id="s_olt_poll_secs" class="mono" type="number" min="60" max="86400" value="${esc(settings.olt_poll_secs || '300')}"></div>
-                <div class="field"><label>Polling terakhir</label><input class="mono" disabled value="${esc(settings.olt_last_poll_at ? formatDateTime(settings.olt_last_poll_at) : 'belum pernah')}"></div>
-              </div>
-              ${settings.olt_last_error ? `<p class="text-danger">${esc(settings.olt_last_error)}</p>` : ''}
-              <div class="settings-actions"><button type="button" class="btn btn-sm" data-action="save-settings">Simpan SmartOLT</button></div>
+              <h2>SmartOLT (multi-OLT)</h2>
+              <p>Pengelolaan OLT kini di menu SmartOLT: tambah/edit/hapus banyak OLT,
+              tiap OLT punya host/port/community tersamar/profil/polling/interval/ambang RX sendiri.
+              Pengaturan SmartOLT lama otomatis menjadi OLT pertama, tidak ada yang hilang.</p></div></div>
+              <div class="panel-body">
+              <div class="settings-actions"><button type="button" class="btn btn-sm" data-action="go" data-page="olt">Buka menu SmartOLT</button></div>
               </div></section>
           `)}
           ${renderTabPanel('identitas', activeTab, renderBrandingSection(settings))}

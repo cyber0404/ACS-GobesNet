@@ -1,19 +1,112 @@
-import { $, api, toast } from '../core/api.js?v=0.1.19';
-import { refresh } from '../core/actions.js?v=0.1.19';
-import { formatDateTime, t } from '../core/i18n.js?v=0.1.19';
-import { esc } from '../core/utils.js?v=0.1.19';
+import { $, api, toast } from '../core/api.js?v=0.2.0';
+import { refresh } from '../core/actions.js?v=0.2.0';
+import { formatDateTime, t } from '../core/i18n.js?v=0.2.0';
+import { esc } from '../core/utils.js?v=0.2.0';
 
-async function poll(path) {
+function setResult(text, isError = false) {
   const box = $('#oltRes');
-  if (box) box.textContent = t('Polling OLT…');
-  const r = await api(path, { method: 'POST' });
+  if (box) {
+    box.textContent = text;
+    box.className = 'result-text' + (isError ? ' text-danger' : '');
+  }
+}
+
+async function pollOne(id, name, kind) {
+  setResult(t('Polling {name}…', { name }));
+  const r = await api(`/api/olts/${encodeURIComponent(id)}/${kind}`, { method: 'POST' });
   if (r.ok) {
-    toast(t('SmartOLT: {count} ONU terbaca', { count: r.count }));
+    toast(t('SmartOLT {name}: {count} ONU terbaca', { name: r.olt_name || name, count: r.count }));
     await refresh();
   } else {
-    if (box) { box.textContent = r.error || t('Polling OLT gagal'); box.className = 'result-text text-danger'; }
-    toast(r.error || t('Polling OLT gagal'), 'error');
+    const msg = r.error || t('Polling OLT gagal');
+    setResult(`${name}: ${msg}`, true);
+    toast(msg, 'error');
+    await refresh();
+    setResult(`${name}: ${msg}`, true);
   }
+}
+
+async function pollAll() {
+  setResult(t('Polling semua OLT…'));
+  const r = await api('/api/olts/poll-all', { method: 'POST' });
+  const results = r.results || [];
+  const failed = results.filter((x) => !x.ok);
+  await refresh();
+  if (r.ok) {
+    toast(t('Semua OLT: {count} ONU terbaca', { count: r.count }));
+    setResult(t('Semua OLT: {count} ONU terbaca', { count: r.count }));
+  } else {
+    const detail = failed.length
+      ? failed.map((x) => `${x.olt_name}: ${x.error}`).join(' · ')
+      : (r.error || t('Polling OLT gagal'));
+    const okPart = results.some((x) => x.ok)
+      ? `${t('{count} ONU terbaca dari OLT yang berhasil', { count: r.count || 0 })}. `
+      : '';
+    setResult(okPart + detail, true);
+    toast(r.error || t('Sebagian OLT gagal polling'), 'error');
+  }
+}
+
+function openForm(values) {
+  const panel = $('#oltFormPanel');
+  if (!panel) return;
+  const set = (sel, v) => { const n = $(sel); if (n) n.value = v; };
+  set('#oltFormId', values.id || '');
+  set('#oltFormName', values.name || '');
+  set('#oltFormHost', values.host || '');
+  set('#oltFormPort', values.port || '161');
+  set('#oltFormCommunity', '');
+  const community = $('#oltFormCommunity');
+  if (community) {
+    community.placeholder = values.communitySet
+      ? t('•••••••• tersimpan, kosong = pertahankan')
+      : t('Belum diisi');
+  }
+  set('#oltFormProfile', values.profile || 'HSGQ_E04ID_50224');
+  set('#oltFormPolling', values.polling || 'false');
+  set('#oltFormPollSecs', values.pollSecs || '300');
+  set('#oltFormThreshold', values.threshold || '-27');
+  const title = $('#oltFormTitle');
+  if (title) title.textContent = values.id ? t('Edit OLT {name}', { name: values.name }) : t('Tambah OLT');
+  const res = $('#oltFormRes');
+  if (res) res.textContent = '';
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('#oltFormName')?.focus();
+}
+
+async function saveOlt() {
+  const val = (sel) => ($(sel)?.value || '').trim();
+  const id = val('#oltFormId');
+  const body = {
+    name: val('#oltFormName'),
+    host: val('#oltFormHost'),
+    port: Number(val('#oltFormPort') || '161'),
+    community: $('#oltFormCommunity')?.value || '',
+    profile: val('#oltFormProfile') || 'HSGQ_E04ID_50224',
+    polling_enabled: val('#oltFormPolling') === 'true',
+    poll_secs: Number(val('#oltFormPollSecs') || '300'),
+    rx_weak_threshold: Number(val('#oltFormThreshold') || '-27'),
+  };
+  const r = id
+    ? await api(`/api/olts/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })
+    : await api('/api/olts', { method: 'POST', body: JSON.stringify(body) });
+  if (r.ok) {
+    toast(id ? t('OLT {name} tersimpan', { name: body.name }) : t('OLT {name} ditambahkan', { name: body.name }));
+    await refresh();
+  } else {
+    const res = $('#oltFormRes');
+    if (res) { res.textContent = r.error || t('Gagal menyimpan OLT'); res.className = 'result-text text-danger'; }
+    toast(r.error || t('Gagal menyimpan OLT'), 'error');
+  }
+}
+
+async function deleteOlt(el) {
+  const { id, name } = el.dataset;
+  if (!confirm(t('Hapus OLT "{name}"? Cache ONU dan histori OLT ini ikut terhapus. OLT lain tidak disentuh.', { name }))) return;
+  const r = await api(`/api/olts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  toast(r.ok ? t('OLT {name} dihapus', { name }) : (r.error || t('Gagal menghapus OLT')), r.ok ? 'info' : 'error');
+  if (r.ok) await refresh();
 }
 
 function sparkline(history, key, label) {
@@ -26,21 +119,22 @@ function sparkline(history, key, label) {
   return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-label="${esc(label)}" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${label} ${values.length} ${t('titik')} · ${min.toFixed(1)} s/d ${max.toFixed(1)} dBm</span></span>`;
 }
 
-async function detail(idx) {
+async function detail(idx, oltId) {
   const panel = $('#oltDetail'); const body = $('#oltDetailBody');
   if (!panel || !body) return;
   panel.hidden = false;
   body.innerHTML = `<p class="muted">${t('Memuat detail ONU…')}</p>`;
   panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  const r = await api(`/api/olt/${encodeURIComponent(idx)}`);
+  const r = await api(`/api/olt/${encodeURIComponent(idx)}?olt_id=${encodeURIComponent(oltId)}`);
   if (!r.ok) { body.innerHTML = `<p class="text-danger">${esc(r.error || t('Detail ONU gagal dimuat'))}</p>`; return; }
-  const o = r.onu; const dev = r.device;
+  const o = r.onu; const dev = r.device; const olt = r.olt || {};
   body.innerHTML = `
     <div class="row-wrap"><h2>${esc(o.name || 'ONU')}</h2>
       <span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>
       ${r.weak ? `<span class="tag tag-off">${t('RX lemah')} (≤ ${esc(r.weak_threshold)} dBm)</span>` : ''}
       <button type="button" class="btn btn-ghost btn-sm" data-action="olt-detail-close">${t('Tutup')}</button></div>
     <div class="health-grid mb-12">
+      <span>OLT <strong>${esc(olt.name || o.olt_name || '-')}</strong>${olt.host ? ` <span class="mono">${esc(olt.host)}:${esc(olt.port)}</span>` : ''}</span>
       <span>SN / MAC <strong class="mono">${esc(o.mac || '-')}</strong></span>
       <span>PON <strong>${o.pon_port || '-'}</strong></span>
       <span>RX <strong>${o.rx_power == null ? 'N/A' : Number(o.rx_power).toFixed(2) + ' dBm'}</strong></span>
@@ -65,12 +159,25 @@ async function detail(idx) {
 }
 
 export const oltActions = {
-  'olt-poll': () => poll('/api/olt/poll'),
-  'olt-test': () => poll('/api/olt/test'),
-  'olt-detail': (el) => detail(el.dataset.idx),
+  'olt-poll-all': () => pollAll(),
+  'olt-poll': () => pollAll(),
+  'olt-test': () => pollAll(),
+  'olt-poll-one': (el) => pollOne(el.dataset.id, el.dataset.name, 'poll'),
+  'olt-test-one': (el) => pollOne(el.dataset.id, el.dataset.name, 'test'),
+  'olt-add': () => openForm({}),
+  'olt-edit': (el) => openForm({
+    id: el.dataset.id, name: el.dataset.name, host: el.dataset.host, port: el.dataset.port,
+    profile: el.dataset.profile, polling: el.dataset.polling, pollSecs: el.dataset.pollSecs,
+    threshold: el.dataset.threshold, communitySet: el.dataset.communitySet === 'true',
+  }),
+  'olt-form-cancel': () => { const p = $('#oltFormPanel'); if (p) p.hidden = true; },
+  'olt-save': () => saveOlt(),
+  'olt-delete': (el) => deleteOlt(el),
+  'olt-detail': (el) => detail(el.dataset.idx, el.dataset.oltId),
   'olt-detail-close': () => { const p = $('#oltDetail'); if (p) p.hidden = true; },
   'olt-filter': () => {
     const q = ($('#oltSearch')?.value || '').trim().toLowerCase();
+    const oltId = $('#oltFilterOlt')?.value || '';
     const port = $('#oltPort')?.value || '';
     const status = $('#oltStatus')?.value || '';
     const sort = $('#oltSort')?.value || 'rx_asc';
@@ -88,6 +195,7 @@ export const oltActions = {
     let shown = 0;
     rows.forEach((row) => {
       const ok = (!q || row.dataset.search.includes(q))
+        && (!oltId || row.dataset.oltId === oltId)
         && (!port || row.dataset.port === port)
         && (!status || (status === 'weak' ? row.dataset.weak === '1' : row.dataset.status === status));
       row.hidden = !ok;
@@ -98,7 +206,7 @@ export const oltActions = {
     if (count) count.textContent = `${shown} ONU`;
     const exp = $('#oltExport');
     if (exp) {
-      const params = new URLSearchParams({ q, port, status, sort });
+      const params = new URLSearchParams({ q, port, status, sort, olt_id: oltId });
       exp.href = `/api/olt/export.csv?${params}`;
     }
   },

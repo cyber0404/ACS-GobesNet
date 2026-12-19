@@ -1,30 +1,30 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.1.19';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.1.19';
-import { checkAuth, login } from './core/auth.js?v=0.1.19';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.1.19';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.1.19';
-import { pageTitles, state } from './core/state.js?v=0.1.19';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.1.19';
-import { esc } from './core/utils.js?v=0.1.19';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.1.19';
+import { $, setPageLoading, toast } from './core/api.js?v=0.2.0';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.0';
+import { checkAuth, login } from './core/auth.js?v=0.2.0';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.2.0';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.0';
+import { pageTitles, state } from './core/state.js?v=0.2.0';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.0';
+import { esc } from './core/utils.js?v=0.2.0';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.0';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.1.19';
-import { renderDevices } from './pages/devices.js?v=0.1.19';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.1.19';
-import { renderAcs } from './pages/acs.js?v=0.1.19';
-import { renderFaults } from './pages/faults.js?v=0.1.19';
-import { renderOlt } from './pages/olt.js?v=0.1.19';
-import { renderSettings } from './pages/settings/index.js?v=0.1.19';
-import { renderImport } from './pages/import.js?v=0.1.19';
-import { renderProfiles } from './pages/profiles.js?v=0.1.19';
+import { renderDashboard } from './pages/dashboard.js?v=0.2.0';
+import { renderDevices } from './pages/devices.js?v=0.2.0';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.2.0';
+import { renderAcs } from './pages/acs.js?v=0.2.0';
+import { renderFaults } from './pages/faults.js?v=0.2.0';
+import { renderOlt } from './pages/olt.js?v=0.2.0';
+import { renderSettings } from './pages/settings/index.js?v=0.2.0';
+import { renderImport } from './pages/import.js?v=0.2.0';
+import { renderProfiles } from './pages/profiles.js?v=0.2.0';
 
-import { acsActions } from './actions/acs.js?v=0.1.19';
-import { appActions } from './actions/app.js?v=0.1.19';
-import { deviceActions } from './actions/devices.js?v=0.1.19';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.1.19';
-import { faultsActions, importActions } from './actions/misc.js?v=0.1.19';
-import { settingsActions } from './actions/settings.js?v=0.1.19';
-import { oltActions } from './actions/olt.js?v=0.1.19';
+import { acsActions } from './actions/acs.js?v=0.2.0';
+import { appActions } from './actions/app.js?v=0.2.0';
+import { deviceActions } from './actions/devices.js?v=0.2.0';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.2.0';
+import { faultsActions, importActions } from './actions/misc.js?v=0.2.0';
+import { settingsActions } from './actions/settings.js?v=0.2.0';
+import { oltActions } from './actions/olt.js?v=0.2.0';
 
 const PAGES = {
   dashboard: renderDashboard,

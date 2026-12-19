@@ -1,13 +1,13 @@
-import { $, api, toast } from '../core/api.js?v=0.1.19';
-import { checkAuth } from '../core/auth.js?v=0.1.19';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.1.19';
-import { refresh } from '../core/actions.js?v=0.1.19';
-import { t } from '../core/i18n.js?v=0.1.19';
+import { $, api, toast } from '../core/api.js?v=0.2.0';
+import { checkAuth } from '../core/auth.js?v=0.2.0';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.2.0';
+import { refresh } from '../core/actions.js?v=0.2.0';
+import { t } from '../core/i18n.js?v=0.2.0';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.1.19';
+} from '../core/vendor-ui.js?v=0.2.0';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -154,11 +154,6 @@ export async function saveSettings() {
     refresh_jitter_secs: fieldValue('#s_refresh_jitter', '120'),
     report_auto_enabled: fieldValue('#s_report_auto', 'false'),
     report_retention_days: fieldValue('#s_report_retention', '30'),
-    olt_enabled: fieldValue('#s_olt_enabled', 'false'),
-    olt_host: fieldValue('#s_olt_host', '10.243.48.8').trim(),
-    olt_port: fieldValue('#s_olt_port', '161'),
-    olt_community: fieldValue('#s_olt_community', ''),
-    olt_poll_secs: fieldValue('#s_olt_poll_secs', '300'),
   };
 
   const result = await api('/api/settings', {

@@ -886,7 +886,11 @@
 .settings-audit-table table { min-width: 980px; }
 .settings-audit-table td:last-child { min-width: 260px; white-space: normal; overflow-wrap: anywhere; }
 .olt-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-gutter: stable; }
-.olt-table-wrap table { min-width: 1080px; }
+.olt-table-wrap table { min-width: 1180px; }
+/* Kartu multi-OLT: grid responsif, satu kolom di HP sempit. */
+.olt-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; }
+.olt-card { min-width: 0; }
+.olt-card .panel-head h2 { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .settings-data-actions .btn { flex: 1 1 100%; }
   .settings-audit-table table { min-width: 640px; }

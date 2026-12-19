@@ -1,5 +1,5 @@
 use crate::cwmp;
-use crate::db::{Db, DeviceListQuery};
+use crate::db::{Db, DeviceListQuery, OltInput, OltOnuRecord, OltRecord};
 use crate::integrations::importer;
 use crate::vendor::{VendorEngine, VendorProfile};
 use axum::{
@@ -178,6 +178,11 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/alarm-webhook/test", post(test_alarm_webhook))
         .route("/api/users", get(list_users).post(save_user))
         .route("/api/users/{username}", delete(delete_user))
+        .route("/api/olts", get(list_olts).post(create_olt))
+        .route("/api/olts/poll-all", post(poll_all_olts_now))
+        .route("/api/olts/{id}", put(update_olt).delete(delete_olt))
+        .route("/api/olts/{id}/poll", post(poll_one_olt))
+        .route("/api/olts/{id}/test", post(test_one_olt))
         .route("/api/olt", get(get_olt))
         .route("/api/olt/export.csv", get(export_olt_csv))
         .route("/api/olt/{idx}", get(get_olt_onu))
@@ -269,8 +274,10 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     if *method == axum::http::Method::GET { return !admin_only_get; }
     if role != "teknisi" { return false; }
     // Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot,
-    // catatan/ODP, polling OLT manual. Sisanya admin.
-    path == "/api/olt/poll" || path == "/api/olt/test"
+    // catatan/ODP, polling/tes OLT manual (per OLT + semua). CRUD OLT dan
+    // sisanya admin.
+    path == "/api/olt/poll" || path == "/api/olt/test" || path == "/api/olts/poll-all"
+        || (path.starts_with("/api/olts/") && (path.ends_with("/poll") || path.ends_with("/test")))
         || (path.starts_with("/api/devices/")
             && ["/summon", "/refresh", "/full-scan", "/ping", "/reboot", "/wifi", "/note", "/odp"]
                 .iter().any(|suffix| path.ends_with(suffix)))
@@ -747,105 +754,357 @@ async fn delete_user(State(st): State<ApiState>, Path(username): Path<String>) -
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
-async fn get_olt(State(st): State<ApiState>) -> impl IntoResponse {
+// ---------- Multi-OLT (0.2.0) ----------
+// Community tidak pernah keluar lewat API: olt_json memetakan manual dan
+// hanya menyertakan community_set. Audit CRUD/poll juga tanpa community.
+
+#[derive(Deserialize, Default)]
+struct OltListQuery { olt_id: Option<String> }
+
+fn parse_olt_id(raw: &Option<String>) -> Result<Option<i64>, String> {
+    match raw.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v) => v.parse::<i64>().ok().filter(|id| *id > 0)
+            .map(Some).ok_or_else(|| "olt_id tidak valid".to_string()),
+    }
+}
+
+fn pon_summary(olt: &OltRecord, onus: &[OltOnuRecord]) -> Vec<serde_json::Value> {
+    let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= olt.rx_weak_threshold).unwrap_or(false);
+    (1..=4).map(|port| {
+        let items: Vec<_> = onus.iter().filter(|o| o.pon_port == port).collect();
+        let rxs: Vec<f64> = items.iter().filter_map(|o| o.rx_power).collect();
+        let dists: Vec<i64> = items.iter().filter_map(|o| o.distance_m).collect();
+        let weakest = items.iter().filter(|o| o.rx_power.is_some())
+            .min_by(|a, b| a.rx_power.unwrap().partial_cmp(&b.rx_power.unwrap()).unwrap());
+        let farthest = items.iter().filter(|o| o.distance_m.is_some()).max_by_key(|o| o.distance_m.unwrap());
+        serde_json::json!({ "olt_id": olt.id, "olt_name": olt.name, "port": port, "total": items.len(),
+            "online": items.iter().filter(|o| o.status == "online").count(),
+            "offline": items.iter().filter(|o| o.status != "online").count(),
+            "weak": items.iter().filter(|o| is_weak(o)).count(),
+            "avg_rx": if rxs.is_empty() { None } else { Some((rxs.iter().sum::<f64>() / rxs.len() as f64 * 100.0).round() / 100.0) },
+            "avg_distance_m": if dists.is_empty() { None } else { Some(dists.iter().sum::<i64>() / dists.len() as i64) },
+            "weakest_name": weakest.map(|o| o.name.clone()), "weakest_rx": weakest.and_then(|o| o.rx_power),
+            "farthest_name": farthest.map(|o| o.name.clone()), "farthest_distance_m": farthest.and_then(|o| o.distance_m) })
+    }).collect()
+}
+
+/// Representasi publik satu OLT + ringkasan ONU/PON miliknya.
+fn olt_json(olt: &OltRecord, onus: &[OltOnuRecord]) -> serde_json::Value {
+    let mine: Vec<OltOnuRecord> = onus.iter().filter(|o| o.olt_id == olt.id).cloned().collect();
+    let cache_age_secs = crate::db::rfc3339_age_secs(&olt.last_success_at);
+    serde_json::json!({
+        "id": olt.id, "name": olt.name, "host": olt.host, "port": olt.port,
+        "community_set": olt.community_set(), "profile": olt.profile,
+        "polling_enabled": olt.polling_enabled, "poll_secs": olt.poll_secs,
+        "rx_weak_threshold": olt.rx_weak_threshold,
+        "last_poll_at": olt.last_poll_at, "last_success_at": olt.last_success_at,
+        "last_error": olt.last_error, "created_at": olt.created_at, "updated_at": olt.updated_at,
+        "cache_age_secs": cache_age_secs,
+        "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
+        "total": mine.len(),
+        "online": mine.iter().filter(|o| o.status == "online").count(),
+        "offline": mine.iter().filter(|o| o.status != "online").count(),
+        "weak": mine.iter().filter(|o| o.rx_power.map(|rx| rx <= olt.rx_weak_threshold).unwrap_or(false)).count(),
+        "pon": pon_summary(olt, &mine),
+    })
+}
+
+async fn list_olts(State(st): State<ApiState>) -> impl IntoResponse {
     let db = st.db.clone();
     match run_blocking(move || {
-        let s = db.get_all_settings().unwrap_or_default();
-        let onus = db.list_olt_onus()?;
-        let thresholds = db.get_rx_thresholds().unwrap_or_default();
-        let is_weak = |o: &crate::db::OltOnuRecord| o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false);
-        let weak = onus.iter().filter(|o| is_weak(o)).count();
-        let mut pon = Vec::new();
-        for port in 1..=4 {
-            let items: Vec<_> = onus.iter().filter(|o| o.pon_port == port).collect();
-            let rxs: Vec<f64> = items.iter().filter_map(|o| o.rx_power).collect();
-            let dists: Vec<i64> = items.iter().filter_map(|o| o.distance_m).collect();
-            let weakest = items.iter().filter(|o| o.rx_power.is_some())
-                .min_by(|a, b| a.rx_power.unwrap().partial_cmp(&b.rx_power.unwrap()).unwrap());
-            let farthest = items.iter().filter(|o| o.distance_m.is_some()).max_by_key(|o| o.distance_m.unwrap());
-            pon.push(serde_json::json!({ "port": port, "total": items.len(),
-                "online": items.iter().filter(|o| o.status == "online").count(),
-                "offline": items.iter().filter(|o| o.status != "online").count(),
-                "weak": items.iter().filter(|o| is_weak(o)).count(),
-                "avg_rx": if rxs.is_empty() { None } else { Some((rxs.iter().sum::<f64>() / rxs.len() as f64 * 100.0).round() / 100.0) },
-                "avg_distance_m": if dists.is_empty() { None } else { Some(dists.iter().sum::<i64>() / dists.len() as i64) },
-                "weakest_name": weakest.map(|o| o.name.clone()), "weakest_rx": weakest.and_then(|o| o.rx_power),
-                "farthest_name": farthest.map(|o| o.name.clone()), "farthest_distance_m": farthest.and_then(|o| o.distance_m) }));
+        let olts = db.list_olts()?;
+        let onus = db.list_olt_onus(None)?;
+        Ok::<_, anyhow::Error>(serde_json::json!({ "ok": true,
+            "items": olts.iter().map(|o| olt_json(o, &onus)).collect::<Vec<_>>() }))
+    }).await {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+fn default_olt_port() -> i64 { 161 }
+fn default_olt_profile() -> String { "HSGQ_E04ID_50224".into() }
+fn default_olt_poll_secs() -> i64 { 300 }
+fn default_olt_rx_threshold() -> f64 { -27.0 }
+
+#[derive(Deserialize)]
+struct OltReq {
+    name: String,
+    host: String,
+    #[serde(default = "default_olt_port")] port: i64,
+    #[serde(default)] community: Option<String>,
+    #[serde(default = "default_olt_profile")] profile: String,
+    #[serde(default)] polling_enabled: bool,
+    #[serde(default = "default_olt_poll_secs")] poll_secs: i64,
+    #[serde(default = "default_olt_rx_threshold")] rx_weak_threshold: f64,
+}
+
+fn validate_olt_req(req: &OltReq) -> Result<OltInput, String> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err("Nama OLT wajib diisi (maks 80 karakter)".into());
+    }
+    let host = req.host.trim().to_string();
+    if host.is_empty() || host.len() > 255
+        || host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/' || c == '\\') {
+        return Err("Host OLT tidak valid (IP/hostname tanpa spasi)".into());
+    }
+    if !(1..=65535).contains(&req.port) {
+        return Err("Port SNMP harus 1-65535".into());
+    }
+    let community = req.community.clone().unwrap_or_default();
+    if community.len() > 128 || community.chars().any(|c| c.is_control()) {
+        return Err("Community SNMP tidak valid (maks 128 karakter)".into());
+    }
+    if !matches!(req.profile.as_str(), "HSGQ_E04ID_50224" | "generic") {
+        return Err("Profil OLT harus HSGQ_E04ID_50224 atau generic".into());
+    }
+    if !(60..=86400).contains(&req.poll_secs) {
+        return Err("Interval polling harus 60-86400 detik".into());
+    }
+    if !req.rx_weak_threshold.is_finite() || !(-45.0..=0.0).contains(&req.rx_weak_threshold) {
+        return Err("Ambang RX lemah harus antara -45 dan 0 dBm".into());
+    }
+    Ok(OltInput { name, host, port: req.port,
+        community: if community.is_empty() { None } else { Some(community) },
+        profile: req.profile.clone(), polling_enabled: req.polling_enabled,
+        poll_secs: req.poll_secs, rx_weak_threshold: req.rx_weak_threshold })
+}
+
+fn olt_audit_detail(olt: &OltRecord) -> String {
+    format!("{}:{} profil {} polling {} interval {} dtk ambang RX {} dBm",
+        olt.host, olt.port, olt.profile,
+        if olt.polling_enabled { "aktif" } else { "nonaktif" },
+        olt.poll_secs, olt.rx_weak_threshold)
+}
+
+async fn create_olt(State(st): State<ApiState>, Json(req): Json<OltReq>) -> impl IntoResponse {
+    let input = match validate_olt_req(&req) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    match st.db.create_olt(&input) {
+        Ok(olt) => {
+            audit(&st, "olt_create", &format!("{}:{}", olt.id, olt.name), &olt_audit_detail(&olt));
+            (StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "olt": olt_json(&olt, &[]) })))
         }
-        // Item diperkaya flag lemah + modem ACS cocok + ODP.
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn update_olt(State(st): State<ApiState>, Path(id): Path<i64>, Json(req): Json<OltReq>) -> impl IntoResponse {
+    let input = match validate_olt_req(&req) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    match st.db.update_olt(id, &input) {
+        Ok(Some(olt)) => {
+            audit(&st, "olt_update", &format!("{}:{}", olt.id, olt.name), &olt_audit_detail(&olt));
+            let onus = st.db.list_olt_onus(Some(id)).unwrap_or_default();
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "olt": olt_json(&olt, &onus) })))
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn delete_olt(State(st): State<ApiState>, Path(id): Path<i64>) -> impl IntoResponse {
+    let existing = st.db.get_olt(id).ok().flatten();
+    match st.db.delete_olt(id) {
+        Ok(true) => {
+            let name = existing.map(|o| o.name).unwrap_or_default();
+            audit(&st, "olt_delete", &format!("{id}:{name}"), "OLT beserta cache ONU dan histori dihapus");
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn poll_olt_audited(st: &ApiState, olt_id: i64, action: &str) -> (StatusCode, Json<serde_json::Value>) {
+    let Some(olt) = st.db.get_olt(olt_id).ok().flatten() else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" })));
+    };
+    let db = st.db.clone();
+    match tokio::task::spawn_blocking(move || crate::olt::poll_olt(&db, olt_id)).await {
+        Ok(Ok(count)) => {
+            audit(st, action, &format!("{}:{}", olt.id, olt.name), &format!("{count} ONU terbaca"));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "count": count, "olt_id": olt.id, "olt_name": olt.name })))
+        }
+        Ok(Err(e)) => {
+            audit(st, action, &format!("{}:{}", olt.id, olt.name), &format!("Gagal: {e}"));
+            (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e, "olt_id": olt.id, "olt_name": olt.name })))
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": "Polling OLT gagal dijalankan" }))),
+    }
+}
+
+async fn poll_one_olt(State(st): State<ApiState>, Path(id): Path<i64>) -> impl IntoResponse {
+    poll_olt_audited(&st, id, "olt_poll").await
+}
+async fn test_one_olt(State(st): State<ApiState>, Path(id): Path<i64>) -> impl IntoResponse {
+    poll_olt_audited(&st, id, "olt_test").await
+}
+
+/// Refresh semua OLT berurutan; hasil per OLT selalu dikembalikan (HTTP 200)
+/// agar kegagalan satu OLT tidak menyembunyikan keberhasilan OLT lain.
+async fn poll_all_olts_now(State(st): State<ApiState>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match tokio::task::spawn_blocking(move || crate::olt::poll_all_olts(&db)).await {
+        Ok(results) => {
+            let mut total = 0usize;
+            let mut items = Vec::new();
+            for (olt, result) in &results {
+                match result {
+                    Ok(count) => {
+                        total += count;
+                        audit(&st, "olt_poll", &format!("{}:{}", olt.id, olt.name), &format!("{count} ONU terbaca (refresh semua)"));
+                        items.push(serde_json::json!({ "olt_id": olt.id, "olt_name": olt.name, "ok": true, "count": count }));
+                    }
+                    Err(e) => {
+                        audit(&st, "olt_poll", &format!("{}:{}", olt.id, olt.name), &format!("Gagal (refresh semua): {e}"));
+                        items.push(serde_json::json!({ "olt_id": olt.id, "olt_name": olt.name, "ok": false, "error": e }));
+                    }
+                }
+            }
+            let all_ok = !results.is_empty() && results.iter().all(|(_, r)| r.is_ok());
+            audit(&st, "olt_poll_all", "", &format!("{} OLT, {total} ONU terbaca", results.len()));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": all_ok, "count": total, "results": items,
+                "error": if results.is_empty() { "Belum ada OLT. Tambah OLT dulu di menu SmartOLT.".to_string() }
+                         else if all_ok { String::new() }
+                         else { "Sebagian OLT gagal polling, lihat hasil per OLT.".to_string() } })))
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": "Polling OLT gagal dijalankan" }))),
+    }
+}
+
+/// Route lama /api/olt/poll + /api/olt/test kini refresh semua OLT.
+async fn poll_olt_now(State(st): State<ApiState>) -> impl IntoResponse {
+    poll_all_olts_now(State(st)).await
+}
+
+/// Gabungan semua OLT; ?olt_id= membatasi ringkasan + daftar ONU ke satu OLT.
+async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> impl IntoResponse {
+    let filter = match parse_olt_id(&q.olt_id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    let db = st.db.clone();
+    match run_blocking(move || -> anyhow::Result<Option<serde_json::Value>> {
+        let all_olts = db.list_olts()?;
+        let olts: Vec<OltRecord> = match filter {
+            Some(id) => {
+                let found: Vec<_> = all_olts.into_iter().filter(|o| o.id == id).collect();
+                if found.is_empty() { return Ok(None); }
+                found
+            }
+            None => all_olts,
+        };
+        let onus = db.list_olt_onus(filter)?;
+        let threshold_of = |olt_id: i64| olts.iter().find(|o| o.id == olt_id)
+            .map(|o| o.rx_weak_threshold).unwrap_or(-27.0);
+        let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
         let mut items_json = Vec::new();
         for o in &onus {
             let matched = db.olt_device_match(o).ok().flatten();
             items_json.push(serde_json::json!({
+                "olt_id": o.olt_id, "olt_name": o.olt_name,
                 "idx": o.idx, "name": o.name, "mac": o.mac, "pon_port": o.pon_port,
                 "status": o.status, "rx_power": o.rx_power, "tx_power": o.tx_power,
                 "distance_m": o.distance_m, "last_seen": o.last_seen, "weak": is_weak(o),
+                "weak_threshold": threshold_of(o.olt_id),
                 "device_id": matched.as_ref().and_then(|m| m.get("id").cloned()).unwrap_or(serde_json::Value::Null),
                 "pppoe_username": matched.as_ref().and_then(|m| m.get("pppoe_username").cloned()).unwrap_or(serde_json::Value::Null),
                 "odp_name": matched.as_ref().and_then(|m| m.get("odp_name").cloned()).unwrap_or(serde_json::Value::Null),
                 "odp_distance_m": matched.as_ref().and_then(|m| m.get("odp_distance_m").cloned()).unwrap_or(serde_json::Value::Null),
             }));
         }
-        let last_success = s.get("olt_last_success_at").cloned().unwrap_or_default();
+        let first = olts.first();
+        let last_success = olts.iter().map(|o| o.last_success_at.clone()).max().unwrap_or_default();
         let cache_age_secs = crate::db::rfc3339_age_secs(&last_success);
-        Ok::<_, anyhow::Error>(serde_json::json!({
-            "ok": true, "profile": "HSGQ_E04ID_50224", "model": "HSGQ-E04ID EPON 4 PON",
-            "enabled": s.get("olt_enabled").map(|v| v == "true").unwrap_or(false),
-            "host": s.get("olt_host").cloned().unwrap_or_default(),
-            "port": s.get("olt_port").cloned().unwrap_or_else(|| "161".into()),
-            "community_set": s.get("olt_community").map(|v| !v.is_empty()).unwrap_or(false),
-            "poll_secs": s.get("olt_poll_secs").cloned().unwrap_or_else(|| "300".into()),
-            "last_poll_at": s.get("olt_last_poll_at").cloned().unwrap_or_default(),
-            "last_error": s.get("olt_last_error").cloned().unwrap_or_default(),
+        Ok(Some(serde_json::json!({
+            "ok": true,
+            "olts": olts.iter().map(|o| olt_json(o, &onus)).collect::<Vec<_>>(),
+            // Medan lama dipertahankan (dari OLT pertama/terfilter) agar
+            // klien lama tidak pecah; UI baru memakai "olts".
+            "profile": first.map(|o| o.profile.clone()).unwrap_or_else(|| "HSGQ_E04ID_50224".into()),
+            "model": "HSGQ-E04ID EPON 4 PON",
+            "enabled": olts.iter().any(|o| o.polling_enabled),
+            "host": first.map(|o| o.host.clone()).unwrap_or_default(),
+            "port": first.map(|o| o.port.to_string()).unwrap_or_else(|| "161".into()),
+            "community_set": first.map(|o| o.community_set()).unwrap_or(false),
+            "poll_secs": first.map(|o| o.poll_secs.to_string()).unwrap_or_else(|| "300".into()),
+            "last_poll_at": olts.iter().map(|o| o.last_poll_at.clone()).max().unwrap_or_default(),
+            "last_error": first.map(|o| o.last_error.clone()).unwrap_or_default(),
             "last_success_at": last_success,
             "cache_age_secs": cache_age_secs,
             "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
-            "weak_threshold": thresholds.alarm,
+            "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-27.0),
             "total": onus.len(), "online": onus.iter().filter(|o| o.status == "online").count(),
-            "offline": onus.iter().filter(|o| o.status != "online").count(), "weak": weak,
-            "pon": pon, "items": items_json,
-        }))
+            "offline": onus.iter().filter(|o| o.status != "online").count(),
+            "weak": onus.iter().filter(|o| is_weak(o)).count(),
+            "pon": olts.iter().flat_map(|o| pon_summary(o, &onus.iter().filter(|x| x.olt_id == o.id).cloned().collect::<Vec<_>>())).collect::<Vec<_>>(),
+            "items": items_json,
+        })))
     }).await {
-        Ok(v) => (StatusCode::OK, Json(v)),
+        Ok(Some(v)) => (StatusCode::OK, Json(v)),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
     }
 }
-async fn poll_olt_now(State(st): State<ApiState>) -> impl IntoResponse {
+
+/// Detail ONU: /api/olt/{idx}?olt_id= (idx sama boleh ada di OLT berbeda;
+/// tanpa olt_id hanya dijawab bila idx unik di semua OLT).
+async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(q): Query<OltListQuery>) -> impl IntoResponse {
+    let filter = match parse_olt_id(&q.olt_id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
     let db = st.db.clone();
-    match tokio::task::spawn_blocking(move || crate::olt::poll_olt(&db)).await {
-        Ok(Ok(count)) => { audit(&st, "olt_poll", "", &format!("{count} ONU terbaca")); (StatusCode::OK, Json(serde_json::json!({ "ok": true, "count": count }))) }
-        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e }))),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": "Polling OLT gagal dijalankan" }))),
-    }
-}
-async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>) -> impl IntoResponse {
-    let db = st.db.clone();
-    match run_blocking(move || -> anyhow::Result<Option<serde_json::Value>> {
-        let Some(onu) = db.list_olt_onus()?.into_iter().find(|o| o.idx == idx) else { return Ok(None) };
-        let thresholds = db.get_rx_thresholds().unwrap_or_default();
+    match run_blocking(move || -> anyhow::Result<Result<serde_json::Value, (u16, String)>> {
+        let matches: Vec<OltOnuRecord> = db.list_olt_onus(filter)?.into_iter().filter(|o| o.idx == idx).collect();
+        let onu = match matches.len() {
+            0 => return Ok(Err((404, "ONU tidak ditemukan di cache SmartOLT".into()))),
+            1 => matches.into_iter().next().unwrap(),
+            _ => return Ok(Err((400, "Idx ONU ada di beberapa OLT, sebutkan ?olt_id=".into()))),
+        };
+        let olt = db.get_olt(onu.olt_id).ok().flatten();
+        let threshold = olt.as_ref().map(|o| o.rx_weak_threshold).unwrap_or(-27.0);
         let matched = db.olt_device_match(&onu).ok().flatten();
-        let history = db.olt_history(&onu.idx, Some(100)).unwrap_or_default();
-        Ok(Some(serde_json::json!({ "ok": true, "onu": onu,
-            "weak": onu.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false),
-            "weak_threshold": thresholds.alarm, "device": matched, "history": history })))
+        let history = db.olt_history(onu.olt_id, &onu.idx, Some(100)).unwrap_or_default();
+        Ok(Ok(serde_json::json!({ "ok": true, "onu": onu,
+            "olt": olt.as_ref().map(|o| serde_json::json!({ "id": o.id, "name": o.name,
+                "host": o.host, "port": o.port, "profile": o.profile })),
+            "weak": onu.rx_power.map(|rx| rx <= threshold).unwrap_or(false),
+            "weak_threshold": threshold, "device": matched, "history": history })))
     }).await {
-        Ok(Some(v)) => (StatusCode::OK, Json(v)),
-        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "ONU tidak ditemukan di cache SmartOLT" }))),
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)),
+        Ok(Err((code, msg))) => (StatusCode::from_u16(code).unwrap(), Json(serde_json::json!({ "ok": false, "error": msg }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
     }
 }
 
 #[derive(Deserialize, Default)]
-struct OltExportQuery { q: Option<String>, port: Option<String>, status: Option<String>, sort: Option<String> }
+struct OltExportQuery { q: Option<String>, port: Option<String>, status: Option<String>, sort: Option<String>, olt_id: Option<String> }
 async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQuery>) -> impl IntoResponse {
+    let filter = match parse_olt_id(&q.olt_id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    };
     let db = st.db.clone();
-    let result = run_blocking(move || -> anyhow::Result<String> {
-        let thresholds = db.get_rx_thresholds().unwrap_or_default();
-        let mut onus = db.list_olt_onus()?;
+    let result = run_blocking(move || -> anyhow::Result<Option<String>> {
+        let olts = db.list_olts()?;
+        if let Some(id) = filter {
+            if !olts.iter().any(|o| o.id == id) { return Ok(None); }
+        }
+        let threshold_of = |olt_id: i64| olts.iter().find(|o| o.id == olt_id)
+            .map(|o| o.rx_weak_threshold).unwrap_or(-27.0);
+        let mut onus = db.list_olt_onus(filter)?;
         let needle = q.q.unwrap_or_default().trim().to_lowercase();
         onus.retain(|o| {
-            let weak = o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false);
-            (needle.is_empty() || format!("{} {} pon{} {}", o.name, o.mac, o.pon_port, o.status).to_lowercase().contains(&needle))
+            let weak = o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
+            (needle.is_empty() || format!("{} {} {} pon{} {}", o.olt_name, o.name, o.mac, o.pon_port, o.status).to_lowercase().contains(&needle))
                 && q.port.as_deref().map(|p| p.is_empty() || o.pon_port.to_string() == p).unwrap_or(true)
                 && match q.status.as_deref() {
                     Some("weak") => weak,
@@ -854,12 +1113,12 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
                 }
         });
         sort_onus(&mut onus, q.sort.as_deref().unwrap_or("rx_asc"));
-        let mut out = String::from("nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat\r\n");
+        let mut out = String::from("olt_id,olt,nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat\r\n");
         for o in &onus {
             let matched = db.olt_device_match(o).ok().flatten();
             let get = |k: &str| matched.as_ref().and_then(|m| m.get(k)).and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
-            let row = [o.name.clone(), o.mac.clone(), o.pon_port.to_string(), o.status.clone(),
-                if o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) { "ya".into() } else { "tidak".into() },
+            let row = [o.olt_id.to_string(), o.olt_name.clone(), o.name.clone(), o.mac.clone(), o.pon_port.to_string(), o.status.clone(),
+                if o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false) { "ya".into() } else { "tidak".into() },
                 o.rx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
                 o.tx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
                 o.distance_m.map(|v| v.to_string()).unwrap_or_default(),
@@ -867,16 +1126,17 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
             out.push_str(&row.iter().map(|v| csv_cell(v)).collect::<Vec<_>>().join(","));
             out.push_str("\r\n");
         }
-        Ok(out)
+        Ok(Some(out))
     }).await;
     match result {
-        Ok(csv) => {
-            audit(&st, "export_olt_csv", "", "");
+        Ok(Some(csv)) => {
+            audit(&st, "export_olt_csv", &filter.map(|id| id.to_string()).unwrap_or_default(), "");
             let mut h = HeaderMap::new();
             h.insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
             h.insert(header::CONTENT_DISPOSITION, "attachment; filename=\"gobesnet-smartolt-onu.csv\"".parse().unwrap());
             (StatusCode::OK, h, csv).into_response()
         }
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "OLT tidak ditemukan" }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
@@ -2173,7 +2433,7 @@ async fn save_settings(
         "bulk_wan_user_enabled","bulk_wan_user_auto","bulk_wan_user_target","bulk_wan_user_user","bulk_wan_user_pass",
         "bulk_acs_url_enabled","bulk_acs_url_auto","bulk_acs_url_target","bulk_acs_url","bulk_acs_user","bulk_acs_pass",
         "alarm_webhook_enabled","alarm_webhook_url","alarm_webhook_secret","alarm_webhook_cooldown_secs","backup_auto_enabled","backup_retention_days",
-        "refresh_jitter_secs","report_auto_enabled","report_retention_days","olt_enabled","olt_host","olt_port","olt_community","olt_poll_secs",
+        "refresh_jitter_secs","report_auto_enabled","report_retention_days",
     ];
     items.retain(|k, _| ALLOWED.contains(&k.as_str()));
     let merged = |key: &str| items.get(key).cloned().or_else(|| existing.get(key).cloned()).unwrap_or_default();
@@ -2207,16 +2467,10 @@ async fn save_settings(
         let n = v.trim().parse::<i64>().unwrap_or(14).clamp(1, 90);
         *v = n.to_string();
     }
-    for (key, lo, hi, fallback) in [("refresh_jitter_secs", 0, 900, 120), ("report_retention_days", 1, 365, 30),
-        ("olt_port", 1, 65535, 161), ("olt_poll_secs", 60, 86400, 300)] {
+    for (key, lo, hi, fallback) in [("refresh_jitter_secs", 0, 900, 120), ("report_retention_days", 1, 365, 30)] {
         if let Some(v) = items.get_mut(key) {
             let n = v.trim().parse::<i64>().unwrap_or(fallback).clamp(lo, hi);
             *v = n.to_string();
-        }
-    }
-    if let Some(host) = items.get("olt_host") {
-        if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Host OLT tidak valid" })));
         }
     }
     if let Some(v) = items.get_mut("alarm_webhook_cooldown_secs") {
@@ -3212,6 +3466,19 @@ mod role_tests {
         assert!(!role_allowed("teknisi", &Method::GET, "/api/settings"));
         assert!(role_allowed("viewer", &Method::GET, "/api/devices"));
         assert!(role_allowed("viewer", &Method::GET, "/api/olt"));
+        assert!(role_allowed("viewer", &Method::GET, "/api/olts"));
+        assert!(!role_allowed("viewer", &Method::POST, "/api/olts"));
+        assert!(!role_allowed("viewer", &Method::POST, "/api/olts/1/poll"));
+        assert!(!role_allowed("viewer", &Method::GET, "/api/olt/export.csv"));
+        assert!(role_allowed("teknisi", &Method::GET, "/api/olts"));
+        assert!(role_allowed("teknisi", &Method::POST, "/api/olts/1/poll"));
+        assert!(role_allowed("teknisi", &Method::POST, "/api/olts/1/test"));
+        assert!(role_allowed("teknisi", &Method::POST, "/api/olts/poll-all"));
+        assert!(!role_allowed("teknisi", &Method::POST, "/api/olts"));
+        assert!(!role_allowed("teknisi", &Method::PUT, "/api/olts/1"));
+        assert!(!role_allowed("teknisi", &Method::DELETE, "/api/olts/1"));
+        assert!(role_allowed("admin", &Method::POST, "/api/olts"));
+        assert!(role_allowed("admin", &Method::DELETE, "/api/olts/1"));
         assert!(!role_allowed("viewer", &Method::POST, "/api/devices/x/reboot"));
         assert!(!role_allowed("viewer", &Method::GET, "/api/backup.db"));
     }
