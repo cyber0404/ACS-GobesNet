@@ -2145,14 +2145,16 @@ html,body{overflow-x:clip}
 .global-suggest-item{box-sizing:border-box;min-width:0;line-height:1.35}
 .global-suggest-item strong,.global-suggest-item small{display:block;width:100%;min-width:0;overflow-wrap:anywhere}
 .panel-users-table{table-layout:fixed;width:100%}
-.panel-users-table th{white-space:nowrap;word-break:normal;overflow-wrap:normal}
-.panel-users-table td{word-break:normal;overflow-wrap:anywhere}
-.panel-users-table th:nth-child(1){width:13%}.panel-users-table th:nth-child(2){width:15%}
-.panel-users-table th:nth-child(3){width:13%}.panel-users-table th:nth-child(4){width:11%}
-.panel-users-table th:nth-child(5){width:13%}.panel-users-table th:nth-child(6){width:17%}
-.panel-users-table th:nth-child(7){width:18%}
+.settings-page .panel .panel-users-table th{white-space:nowrap;word-break:normal;overflow-wrap:normal;font-size:11px;padding:8px 6px}
+.settings-page .panel .panel-users-table td{padding:8px 6px;word-break:normal;overflow-wrap:break-word}
+.settings-page .panel .panel-users-table td.mono{overflow-wrap:anywhere}
+.settings-page .panel .panel-users-table td:last-child .tag{white-space:normal;width:auto;max-width:100%;border-radius:10px;line-height:1.35}
+.panel-users-table th:nth-child(1){width:12.5%}.panel-users-table th:nth-child(2){width:13.5%}
+.panel-users-table th:nth-child(3){width:11.5%}.panel-users-table th:nth-child(4){width:13%}
+.panel-users-table th:nth-child(5){width:12%}.panel-users-table th:nth-child(6){width:16.5%}
+.panel-users-table th:nth-child(7){width:21%}
 @media(max-width:1100px){
-  .panel-users-table th,.panel-users-table td{padding:7px 6px;font-size:12px}
+  .settings-page .panel .panel-users-table td{font-size:12px}
   .panel-users-table .row-wrap{gap:4px}
   .panel-users-table .btn-sm{padding:6px 8px}
 }
