@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.2.9';
-import { icon } from '../../core/icons.js?v=0.2.9';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.2.9';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.9';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.9';
-import { renderBrandingSection } from './sections/branding.js?v=0.2.9';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.9';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.9';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.9';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.9';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.9';
-import { esc } from '../../core/utils.js?v=0.2.9';
+import { api } from '../../core/api.js?v=0.3.0';
+import { icon } from '../../core/icons.js?v=0.3.0';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.0';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.0';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.0';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.0';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.0';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.0';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.0';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.0';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.0';
+import { esc } from '../../core/utils.js?v=0.3.0';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -161,7 +161,7 @@ export async function renderSettings(view) {
                   <div class="field"><label for="u_role">${t('Hak akses')}</label><select id="u_role"><option value="teknisi">${t('Teknisi')}</option><option value="viewer">${t('Hanya lihat')}</option><option value="admin">${t('Admin')}</option></select><p class="field-hint">${t('Admin: semua pengaturan termasuk pengguna. Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot, catatan/ODP, polling OLT. Hanya lihat: hanya melihat, tidak mengubah apa pun.')}</p></div>
                 </div>
                 <div class="settings-actions mb-12"><button type="button" class="btn btn-sm" data-action="save-panel-user">${t('Simpan pengguna')}</button></div>
-                <div class="table-wrap"><table class="fit-table"><thead><tr><th>${t('Username')}</th><th>${t('Nama orang')}</th><th>${t('Jabatan')}</th><th>${t('Status')}</th><th>${t('Hak akses')}</th><th>${t('Diperbarui')}</th><th>${t('Aksi')}</th></tr></thead><tbody>
+                <div class="table-wrap panel-users-wrap"><table class="fit-table panel-users-table"><thead><tr><th>${t('Username')}</th><th>${t('Nama orang')}</th><th>${t('Jabatan')}</th><th>${t('Status')}</th><th>${t('Hak akses')}</th><th>${t('Diperbarui')}</th><th>${t('Aksi')}</th></tr></thead><tbody>
                   ${mainRow}${extraRows}
                 </tbody></table></div>
                 ${extraUsers.length ? '' : `<p class="muted">${t('Belum ada pengguna tambahan. Isi form di atas lalu klik Simpan pengguna untuk menambah.')}</p>`}

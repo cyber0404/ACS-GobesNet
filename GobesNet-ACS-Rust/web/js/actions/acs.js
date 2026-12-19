@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.2.9';
-import { state } from '../core/state.js?v=0.2.9';
-import { refresh } from '../core/actions.js?v=0.2.9';
-import { t } from '../core/i18n.js?v=0.2.9';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.0';
+import { state } from '../core/state.js?v=0.3.0';
+import { refresh } from '../core/actions.js?v=0.3.0';
+import { t } from '../core/i18n.js?v=0.3.0';
 
 let searchTimer;
 

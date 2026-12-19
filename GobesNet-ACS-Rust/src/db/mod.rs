@@ -744,7 +744,7 @@ impl Db {
         conn.execute_batch(INIT_SQL)?;
         let has_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('audit_log') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
         if !has_role { conn.execute("ALTER TABLE audit_log ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'", [])?; }
-        // Nama orang + jabatan pengguna panel (0.2.9): kolom terpisah dari
+        // Nama orang + jabatan pengguna panel (0.3.0): kolom terpisah dari
         // username login. DB lama cukup ditambah kolom ber-default kosong,
         // baris pengguna lama tidak berubah/hilang.
         for (column, ddl) in [
