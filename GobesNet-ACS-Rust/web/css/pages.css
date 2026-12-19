@@ -883,7 +883,10 @@
 .settings-data-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .settings-data-actions .btn { white-space: normal; text-align: center; }
 .settings-audit-table { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.settings-audit-table table { min-width: 720px; }
+.settings-audit-table table { min-width: 980px; }
+.settings-audit-table td:last-child { min-width: 260px; white-space: normal; overflow-wrap: anywhere; }
+.olt-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-gutter: stable; }
+.olt-table-wrap table { min-width: 1080px; }
 @media (max-width: 640px) {
   .settings-data-actions .btn { flex: 1 1 100%; }
   .settings-audit-table table { min-width: 640px; }

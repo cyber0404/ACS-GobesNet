@@ -79,6 +79,11 @@ pub fn now_rfc3339() -> String {
         .unwrap_or_default()
 }
 
+pub fn rfc3339_age_secs(ts: &str) -> Option<i64> {
+    OffsetDateTime::parse(ts, &Rfc3339).ok()
+        .map(|dt| (OffsetDateTime::now_utc() - dt).whole_seconds().max(0))
+}
+
 pub fn is_recent_rfc3339(ts: &str, max_age_seconds: i64) -> bool {
     OffsetDateTime::parse(ts, &Rfc3339)
         .ok()
@@ -507,6 +512,8 @@ pub struct PanelUser { pub username: String, pub role: String, #[serde(skip_seri
 pub struct StatusHistoryRecord { pub status: String, pub started_at: String, pub ended_at: String, pub uptime_seconds: i64 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OltOnuRecord { pub idx: String, pub name: String, pub mac: String, pub pon_port: i64, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub last_seen: String }
+#[derive(Debug, Clone, Serialize)]
+pub struct OltHistoryRecord { pub idx: String, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub created_at: String }
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct DeviceOdp { pub odp_name: String, pub odp_distance_m: Option<i64> }
 
@@ -535,6 +542,9 @@ impl Db {
         conn.execute_batch(INIT_SQL)?;
         let has_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('audit_log') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
         if !has_role { conn.execute("ALTER TABLE audit_log ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'", [])?; }
+        // Baseline modem baru: fleet lama hasil migrasi/import massal tidak
+        // dihitung sebagai modem baru 24 jam sesudah upgrade.
+        conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('devices_baseline_at',datetime('now'))", [])?;
         let max = std::env::var("DB_POOL_SIZE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -1313,7 +1323,7 @@ impl Db {
         let stats = self.stats()?;
         let conn = self.conn();
         let (running_tasks, failed_tasks, last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h): (i64, i64, String, i64, i64, i64) = conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM tasks WHERE status='running'), (SELECT COUNT(*) FROM tasks WHERE status='failed'), COALESCE((SELECT MAX(last_inform) FROM devices WHERE last_inform != ''), ''),              (SELECT COUNT(*) FROM (SELECT lower(serial_number) sn FROM devices WHERE trim(serial_number) != '' GROUP BY sn HAVING COUNT(*) > 1)),              (SELECT COUNT(*) FROM devices WHERE julianday(created_at) >= julianday('now','-1 day')),              (SELECT COUNT(*) FROM (SELECT device_id, MIN(rx_power) mn, MAX(rx_power) mx FROM rx_history WHERE julianday(created_at) >= julianday('now','-1 day') GROUP BY device_id HAVING mx - mn >= 2.0 AND (SELECT rx_power FROM rx_history h2 WHERE h2.device_id = rx_history.device_id ORDER BY h2.id DESC LIMIT 1) <= mn + 0.5))",
+            "SELECT (SELECT COUNT(*) FROM tasks WHERE status='running'), (SELECT COUNT(*) FROM tasks WHERE status='failed'), COALESCE((SELECT MAX(last_inform) FROM devices WHERE last_inform != ''), ''),              (SELECT COUNT(*) FROM (SELECT lower(serial_number) sn FROM devices WHERE trim(serial_number) != '' GROUP BY sn HAVING COUNT(*) > 1)),              (SELECT COUNT(*) FROM devices WHERE julianday(created_at) >= julianday('now','-1 day') AND julianday(created_at) >= julianday(COALESCE((SELECT value FROM settings WHERE key='devices_baseline_at'),''))),              (SELECT COUNT(*) FROM (SELECT device_id, MIN(rx_power) mn, MAX(rx_power) mx FROM rx_history WHERE julianday(created_at) >= julianday('now','-1 day') GROUP BY device_id HAVING mx - mn >= 2.0 AND (SELECT rx_power FROM rx_history h2 WHERE h2.device_id = rx_history.device_id ORDER BY h2.id DESC LIMIT 1) <= mn + 0.5))",
             [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
         let mut firmware_inventory = Vec::new();
         {
@@ -1350,6 +1360,36 @@ impl Db {
             }
             if rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) {
                 out.push(AlarmCandidate { device_id, kind: "rx_critical".into(), serial_number, model_name, pppoe_username, rx_power, last_inform });
+            }
+        }
+        // Alarm SmartOLT gabung webhook yang sama: ONU offline / RX lemah,
+        // hanya bila polling aktif dan cache masih segar (<=1 jam) agar
+        // cache basi tidak mengalarmkan terus.
+        {
+            let setting = |key: &str| -> String {
+                conn.query_row("SELECT value FROM settings WHERE key=?1", params![key], |r| r.get::<_, String>(0)).unwrap_or_default()
+            };
+            let enabled = setting("olt_enabled") == "true";
+            let fresh = is_recent_rfc3339(&setting("olt_last_success_at"), 3600);
+            if enabled && fresh {
+                let onus: Vec<OltOnuRecord> = {
+                    let mut stmt = conn.prepare("SELECT idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen FROM olt_onus ORDER BY pon_port,idx").unwrap();
+                    let rows = stmt.query_map([], |r| Ok(OltOnuRecord{idx:r.get(0)?,name:r.get(1)?,mac:r.get(2)?,pon_port:r.get(3)?,status:r.get(4)?,rx_power:r.get(5)?,tx_power:r.get(6)?,distance_m:r.get(7)?,last_seen:r.get(8)?})).unwrap();
+                    rows.filter_map(|r| r.ok()).collect()
+                };
+                {
+                    for o in onus {
+                        let base = AlarmCandidate { device_id: format!("olt:{}", o.idx), kind: String::new(),
+                            serial_number: o.mac.clone(), model_name: format!("SmartOLT PON {}", o.pon_port),
+                            pppoe_username: o.name.clone(), rx_power: o.rx_power, last_inform: o.last_seen.clone() };
+                        if o.status != "online" {
+                            out.push(AlarmCandidate { kind: "olt_offline".into(), ..base.clone() });
+                        }
+                        if o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) {
+                            out.push(AlarmCandidate { kind: "olt_rx_weak".into(), ..base });
+                        }
+                    }
+                }
             }
         }
         // Pulih = state dibersihkan, alarm berikutnya tidak tertahan cooldown lama.
@@ -1749,7 +1789,53 @@ impl Db {
         let mut conn=self.conn(); let tx=conn.transaction()?; tx.execute("DELETE FROM olt_onus",[])?;
         {let mut stmt=tx.prepare("INSERT INTO olt_onus(idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
         for o in onus{stmt.execute(params![o.idx,o.name,o.mac,o.pon_port,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;}}
+        // Histori RX/TX OLT per ONU: sampel bila status berubah, RX/TX
+        // berubah >=0,5 dB, atau sampel terakhir lebih dari 5 menit.
+        for o in onus {
+            let last: Option<(String,Option<f64>,Option<f64>,String)> = tx.query_row(
+                "SELECT status,rx_power,tx_power,created_at FROM olt_history WHERE idx=?1 ORDER BY id DESC LIMIT 1",
+                params![o.idx], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).ok();
+            let changed = match &last {
+                None => true,
+                Some((st,rx,txp,at)) => st != &o.status
+                    || (rx.is_some() != o.rx_power.is_some())
+                    || (txp.is_some() != o.tx_power.is_some())
+                    || rx.zip(o.rx_power).map(|(a,b)| (a-b).abs() >= 0.5).unwrap_or(false)
+                    || txp.zip(o.tx_power).map(|(a,b)| (a-b).abs() >= 0.5).unwrap_or(false)
+                    || !is_recent_rfc3339(at, 300),
+            };
+            if changed {
+                tx.execute("INSERT INTO olt_history(idx,status,rx_power,tx_power,distance_m,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![o.idx,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;
+            }
+        }
+        tx.execute("DELETE FROM olt_history WHERE julianday(created_at) < julianday('now','-30 days')",[])?;
         tx.commit()?; Ok(())
+    }
+    pub fn olt_history(&self, idx:&str, limit:Option<u32>)->Result<Vec<OltHistoryRecord>>{
+        let conn=self.conn(); let limit=limit.unwrap_or(100).clamp(1,500);
+        let mut stmt=conn.prepare("SELECT idx,status,rx_power,tx_power,distance_m,created_at FROM olt_history WHERE idx=?1 ORDER BY id DESC LIMIT ?2")?;
+        let rows=stmt.query_map(params![idx,limit as i64],|r|Ok(OltHistoryRecord{idx:r.get(0)?,status:r.get(1)?,rx_power:r.get(2)?,tx_power:r.get(3)?,distance_m:r.get(4)?,created_at:r.get(5)?}))?;
+        let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
+    }
+    /// Cocokkan ONU OLT ke modem ACS via MAC/serial/nama ternormalisasi.
+    pub fn olt_device_match(&self, onu:&OltOnuRecord)->Result<Option<serde_json::Value>>{
+        let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+        let (om,on)=(norm(&onu.mac),norm(&onu.name));
+        let conn=self.conn();
+        let mut stmt=conn.prepare("SELECT id,wan_mac,serial_number,pppoe_username,model_name,last_inform FROM devices")?;
+        let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))?;
+        for row in rows {
+            let (id,wan_mac,serial,pppoe,model,last)=row?;
+            let (m,sn)=(norm(&wan_mac),norm(&serial));
+            if (!om.is_empty() && (om==m || om==sn)) || (!on.is_empty() && on==sn) {
+                let odp=self.device_odp(&id).unwrap_or_default();
+                return Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,
+                    "model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),
+                    "odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m})));
+            }
+        }
+        Ok(None)
     }
     pub fn list_olt_onus(&self)->Result<Vec<OltOnuRecord>>{
         let conn=self.conn(); let mut stmt=conn.prepare("SELECT idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen FROM olt_onus ORDER BY pon_port,idx")?;
@@ -2146,6 +2232,49 @@ mod tests {
         assert!(std::fs::read_to_string(&report).unwrap().contains("total_perangkat"));
         assert!(db.scheduled_report_csv(30).unwrap().is_none());
         let _ = std::fs::remove_file(report);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn olt_history_alarm_and_new_device_baseline() {
+        let path = std::env::temp_dir().join(format!("rust-acs-0119-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        // Fleet migrasi: baseline sesudah device dibuat tidak dihitung baru.
+        let mut dev = sample_device("dev-0119");
+        dev.wan_mac = "11:22:33:44:55:66".into();
+        dev.last_inform = now_rfc3339();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        assert_eq!(db.system_health().unwrap().new_devices_24h, 1);
+        let mut m = HashMap::new();
+        m.insert("devices_baseline_at".to_string(), "2999-01-01 00:00:00".into());
+        db.save_settings(&m).unwrap();
+        assert_eq!(db.system_health().unwrap().new_devices_24h, 0);
+
+        let onu = |status: &str, rx: f64| OltOnuRecord {
+            idx: "16777472".into(), name: "ONU-LEMAH".into(), mac: "11:22:33:44:55:66".into(),
+            pon_port: 1, status: status.into(), rx_power: Some(rx), tx_power: Some(2.0),
+            distance_m: Some(900), last_seen: now_rfc3339(),
+        };
+        db.replace_olt_onus(&[onu("online", -20.0)]).unwrap();
+        db.replace_olt_onus(&[onu("online", -20.2)]).unwrap();
+        assert_eq!(db.olt_history("16777472", Some(10)).unwrap().len(), 1);
+        db.replace_olt_onus(&[onu("offline", -29.0)]).unwrap();
+        let hist = db.olt_history("16777472", Some(10)).unwrap();
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].status, "offline");
+        let matched = db.olt_device_match(&onu("offline", -29.0)).unwrap().unwrap();
+        assert_eq!(matched["id"], "dev-0119");
+
+        // Alarm OLT hanya bila polling aktif + cache segar.
+        assert!(db.alarm_candidates().unwrap().iter().all(|c| !c.kind.starts_with("olt_")));
+        let mut m = HashMap::new();
+        m.insert("olt_enabled".to_string(), "true".into());
+        m.insert("olt_last_success_at".to_string(), now_rfc3339());
+        db.save_settings(&m).unwrap();
+        let kinds: Vec<String> = db.alarm_candidates().unwrap().iter()
+            .filter(|c| c.kind.starts_with("olt_")).map(|c| c.kind.clone()).collect();
+        assert!(kinds.contains(&"olt_offline".to_string()));
+        assert!(kinds.contains(&"olt_rx_weak".to_string()));
         let _ = std::fs::remove_file(path);
     }
 }

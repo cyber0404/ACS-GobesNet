@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.1.18';
-import { state } from '../core/state.js?v=0.1.18';
-import { refresh } from '../core/actions.js?v=0.1.18';
-import { t } from '../core/i18n.js?v=0.1.18';
-import { esc } from '../core/utils.js?v=0.1.18';
+import { $, api, toast } from '../core/api.js?v=0.1.19';
+import { state } from '../core/state.js?v=0.1.19';
+import { refresh } from '../core/actions.js?v=0.1.19';
+import { t } from '../core/i18n.js?v=0.1.19';
+import { esc } from '../core/utils.js?v=0.1.19';
 
 let faultTimer;
 export const faultsActions = {

@@ -179,6 +179,8 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/users", get(list_users).post(save_user))
         .route("/api/users/{username}", delete(delete_user))
         .route("/api/olt", get(get_olt))
+        .route("/api/olt/export.csv", get(export_olt_csv))
+        .route("/api/olt/{idx}", get(get_olt_onu))
         .route("/api/olt/poll", post(poll_olt_now))
         .route("/api/olt/test", post(poll_olt_now))
         .route("/api/devices/bulk-preview", post(bulk_preview))
@@ -263,7 +265,7 @@ fn audit_actor_role(st: &ApiState, actor: &str, role: &str, action: &str, target
 fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     if role == "admin" { return true; }
     let admin_only_get = path == "/api/settings" || path == "/api/audit-log" || path == "/api/backup.db"
-        || path == "/api/devices/export.csv" || path == "/api/report.csv" || path == "/api/users";
+        || path == "/api/devices/export.csv" || path == "/api/olt/export.csv" || path == "/api/report.csv" || path == "/api/users";
     if *method == axum::http::Method::GET { return !admin_only_get; }
     if role != "teknisi" { return false; }
     // Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot,
@@ -751,15 +753,41 @@ async fn get_olt(State(st): State<ApiState>) -> impl IntoResponse {
         let s = db.get_all_settings().unwrap_or_default();
         let onus = db.list_olt_onus()?;
         let thresholds = db.get_rx_thresholds().unwrap_or_default();
-        let weak = onus.iter().filter(|o| o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false)).count();
+        let is_weak = |o: &crate::db::OltOnuRecord| o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false);
+        let weak = onus.iter().filter(|o| is_weak(o)).count();
         let mut pon = Vec::new();
         for port in 1..=4 {
             let items: Vec<_> = onus.iter().filter(|o| o.pon_port == port).collect();
+            let rxs: Vec<f64> = items.iter().filter_map(|o| o.rx_power).collect();
+            let dists: Vec<i64> = items.iter().filter_map(|o| o.distance_m).collect();
+            let weakest = items.iter().filter(|o| o.rx_power.is_some())
+                .min_by(|a, b| a.rx_power.unwrap().partial_cmp(&b.rx_power.unwrap()).unwrap());
+            let farthest = items.iter().filter(|o| o.distance_m.is_some()).max_by_key(|o| o.distance_m.unwrap());
             pon.push(serde_json::json!({ "port": port, "total": items.len(),
                 "online": items.iter().filter(|o| o.status == "online").count(),
                 "offline": items.iter().filter(|o| o.status != "online").count(),
-                "weak": items.iter().filter(|o| o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false)).count() }));
+                "weak": items.iter().filter(|o| is_weak(o)).count(),
+                "avg_rx": if rxs.is_empty() { None } else { Some((rxs.iter().sum::<f64>() / rxs.len() as f64 * 100.0).round() / 100.0) },
+                "avg_distance_m": if dists.is_empty() { None } else { Some(dists.iter().sum::<i64>() / dists.len() as i64) },
+                "weakest_name": weakest.map(|o| o.name.clone()), "weakest_rx": weakest.and_then(|o| o.rx_power),
+                "farthest_name": farthest.map(|o| o.name.clone()), "farthest_distance_m": farthest.and_then(|o| o.distance_m) }));
         }
+        // Item diperkaya flag lemah + modem ACS cocok + ODP.
+        let mut items_json = Vec::new();
+        for o in &onus {
+            let matched = db.olt_device_match(o).ok().flatten();
+            items_json.push(serde_json::json!({
+                "idx": o.idx, "name": o.name, "mac": o.mac, "pon_port": o.pon_port,
+                "status": o.status, "rx_power": o.rx_power, "tx_power": o.tx_power,
+                "distance_m": o.distance_m, "last_seen": o.last_seen, "weak": is_weak(o),
+                "device_id": matched.as_ref().and_then(|m| m.get("id").cloned()).unwrap_or(serde_json::Value::Null),
+                "pppoe_username": matched.as_ref().and_then(|m| m.get("pppoe_username").cloned()).unwrap_or(serde_json::Value::Null),
+                "odp_name": matched.as_ref().and_then(|m| m.get("odp_name").cloned()).unwrap_or(serde_json::Value::Null),
+                "odp_distance_m": matched.as_ref().and_then(|m| m.get("odp_distance_m").cloned()).unwrap_or(serde_json::Value::Null),
+            }));
+        }
+        let last_success = s.get("olt_last_success_at").cloned().unwrap_or_default();
+        let cache_age_secs = crate::db::rfc3339_age_secs(&last_success);
         Ok::<_, anyhow::Error>(serde_json::json!({
             "ok": true, "profile": "HSGQ_E04ID_50224", "model": "HSGQ-E04ID EPON 4 PON",
             "enabled": s.get("olt_enabled").map(|v| v == "true").unwrap_or(false),
@@ -769,9 +797,13 @@ async fn get_olt(State(st): State<ApiState>) -> impl IntoResponse {
             "poll_secs": s.get("olt_poll_secs").cloned().unwrap_or_else(|| "300".into()),
             "last_poll_at": s.get("olt_last_poll_at").cloned().unwrap_or_default(),
             "last_error": s.get("olt_last_error").cloned().unwrap_or_default(),
+            "last_success_at": last_success,
+            "cache_age_secs": cache_age_secs,
+            "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
+            "weak_threshold": thresholds.alarm,
             "total": onus.len(), "online": onus.iter().filter(|o| o.status == "online").count(),
             "offline": onus.iter().filter(|o| o.status != "online").count(), "weak": weak,
-            "pon": pon, "items": onus,
+            "pon": pon, "items": items_json,
         }))
     }).await {
         Ok(v) => (StatusCode::OK, Json(v)),
@@ -786,6 +818,86 @@ async fn poll_olt_now(State(st): State<ApiState>) -> impl IntoResponse {
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": "Polling OLT gagal dijalankan" }))),
     }
 }
+async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>) -> impl IntoResponse {
+    let db = st.db.clone();
+    match run_blocking(move || -> anyhow::Result<Option<serde_json::Value>> {
+        let Some(onu) = db.list_olt_onus()?.into_iter().find(|o| o.idx == idx) else { return Ok(None) };
+        let thresholds = db.get_rx_thresholds().unwrap_or_default();
+        let matched = db.olt_device_match(&onu).ok().flatten();
+        let history = db.olt_history(&onu.idx, Some(100)).unwrap_or_default();
+        Ok(Some(serde_json::json!({ "ok": true, "onu": onu,
+            "weak": onu.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false),
+            "weak_threshold": thresholds.alarm, "device": matched, "history": history })))
+    }).await {
+        Ok(Some(v)) => (StatusCode::OK, Json(v)),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "ONU tidak ditemukan di cache SmartOLT" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct OltExportQuery { q: Option<String>, port: Option<String>, status: Option<String>, sort: Option<String> }
+async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQuery>) -> impl IntoResponse {
+    let db = st.db.clone();
+    let result = run_blocking(move || -> anyhow::Result<String> {
+        let thresholds = db.get_rx_thresholds().unwrap_or_default();
+        let mut onus = db.list_olt_onus()?;
+        let needle = q.q.unwrap_or_default().trim().to_lowercase();
+        onus.retain(|o| {
+            let weak = o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false);
+            (needle.is_empty() || format!("{} {} pon{} {}", o.name, o.mac, o.pon_port, o.status).to_lowercase().contains(&needle))
+                && q.port.as_deref().map(|p| p.is_empty() || o.pon_port.to_string() == p).unwrap_or(true)
+                && match q.status.as_deref() {
+                    Some("weak") => weak,
+                    Some(s) if !s.is_empty() => o.status == s,
+                    _ => true,
+                }
+        });
+        sort_onus(&mut onus, q.sort.as_deref().unwrap_or("rx_asc"));
+        let mut out = String::from("nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat\r\n");
+        for o in &onus {
+            let matched = db.olt_device_match(o).ok().flatten();
+            let get = |k: &str| matched.as_ref().and_then(|m| m.get(k)).and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
+            let row = [o.name.clone(), o.mac.clone(), o.pon_port.to_string(), o.status.clone(),
+                if o.rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) { "ya".into() } else { "tidak".into() },
+                o.rx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                o.tx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                o.distance_m.map(|v| v.to_string()).unwrap_or_default(),
+                get("id"), get("pppoe_username"), get("odp_name"), get("odp_distance_m"), o.last_seen.clone()];
+            out.push_str(&row.iter().map(|v| csv_cell(v)).collect::<Vec<_>>().join(","));
+            out.push_str("\r\n");
+        }
+        Ok(out)
+    }).await;
+    match result {
+        Ok(csv) => {
+            audit(&st, "export_olt_csv", "", "");
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
+            h.insert(header::CONTENT_DISPOSITION, "attachment; filename=\"gobesnet-smartolt-onu.csv\"".parse().unwrap());
+            (StatusCode::OK, h, csv).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+fn sort_onus(onus: &mut [crate::db::OltOnuRecord], sort: &str) {
+    // Nilai kosong selalu di belakang agar yang terlemah/terjauh tampil dulu.
+    let opt_asc = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    };
+    match sort {
+        "tx_asc" => onus.sort_by(|a, b| opt_asc(a.tx_power, b.tx_power)),
+        "distance_desc" => onus.sort_by(|a, b| opt_asc(b.distance_m.map(|v| v as f64), a.distance_m.map(|v| v as f64))),
+        "name" => onus.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        "pon" => onus.sort_by(|a, b| a.pon_port.cmp(&b.pon_port).then(opt_asc(a.rx_power, b.rx_power))),
+        _ => onus.sort_by(|a, b| opt_asc(a.rx_power, b.rx_power)),
+    }
+}
+
 #[derive(Deserialize)]
 struct OdpReq { #[serde(default)] odp_name: String, #[serde(default)] odp_distance_m: Option<i64> }
 async fn save_device_odp(State(st): State<ApiState>, Path(id): Path<String>, Json(req): Json<OdpReq>) -> impl IntoResponse {

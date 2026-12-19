@@ -232,6 +232,16 @@ CREATE TABLE IF NOT EXISTS olt_onus (
 );
 CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac);
 CREATE INDEX IF NOT EXISTS idx_olt_onus_port ON olt_onus(pon_port);
+CREATE TABLE IF NOT EXISTS olt_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    idx TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offline',
+    rx_power REAL,
+    tx_power REAL,
+    distance_m INTEGER,
+    created_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_olt_history_idx ON olt_history(idx, id DESC);
 CREATE TABLE IF NOT EXISTS device_odp (
     device_id TEXT PRIMARY KEY,
     odp_name TEXT NOT NULL DEFAULT '',

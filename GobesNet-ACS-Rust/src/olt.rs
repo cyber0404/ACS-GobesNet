@@ -280,6 +280,9 @@ pub fn poll_olt(db: &Db) -> Result<usize, String> {
     })();
     let mut update = HashMap::new();
     update.insert("olt_last_poll_at".to_string(), now_rfc3339());
+    if result.is_ok() {
+        update.insert("olt_last_success_at".to_string(), now_rfc3339());
+    }
     update.insert(
         "olt_last_error".to_string(),
         result.as_ref().err().cloned().unwrap_or_default(),
