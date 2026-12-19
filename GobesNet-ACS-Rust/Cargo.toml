@@ -1,6 +1,6 @@
 [package]
 name = "rust-acs"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2021"
 description = "Rust-ACS / Core TR-069 CWMP ACS Server in Pure Rust with ONT Vendor Profiles and GenieACS-Compatible NBI API"
 authors = ["Cyber004"]
@@ -27,6 +27,9 @@ anyhow = "1"
 base64 = "0.22"
 regex = "1"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+# Briefing Harian WhatsApp teknisi (klien WA tidak resmi). Fitur ramping:
+# tanpa voip/passkey/plugins/signal agar binary STB tetap kecil.
+whatsapp-rust = { version = "0.9", default-features = false, features = ["sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring"] }
 
 [profile.release]
 opt-level = "s"

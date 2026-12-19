@@ -204,6 +204,8 @@ CREATE TABLE IF NOT EXISTS device_notes (
 
 CREATE TABLE IF NOT EXISTS panel_users (
     username TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL CHECK(role IN ('admin','teknisi','viewer')),
     password_hash TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,

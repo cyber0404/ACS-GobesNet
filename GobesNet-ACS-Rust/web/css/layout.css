@@ -479,3 +479,10 @@ body.auth-locked .app-shell {
   .nav-item{min-height:48px;font-size:14px}
   .mobile-nav-btn{width:44px;height:44px}
 }
+
+/* Bottom nav HP kini 6 menu (Briefing ditambah); kolom sama lebar dan
+   menu admin yang disembunyikan tidak meninggalkan kolom kosong. */
+@media(max-width:760px){
+  .bottom-nav{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:1fr}
+  .bottom-nav-item{font-size:10.5px;padding:8px 1px;overflow-wrap:anywhere}
+}

@@ -1,9 +1,9 @@
-import { en as commonEn } from './locales/common.js?v=0.2.8';
-import { en as pagesEn } from './locales/pages.js?v=0.2.8';
-import { en as deviceEn } from './locales/device.js?v=0.2.8';
-import { en as settingsEn } from './locales/settings.js?v=0.2.8';
-import { en as actionsEn } from './locales/actions.js?v=0.2.8';
-import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.2.8';
+import { en as commonEn } from './locales/common.js?v=0.2.9';
+import { en as pagesEn } from './locales/pages.js?v=0.2.9';
+import { en as deviceEn } from './locales/device.js?v=0.2.9';
+import { en as settingsEn } from './locales/settings.js?v=0.2.9';
+import { en as actionsEn } from './locales/actions.js?v=0.2.9';
+import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.2.9';
 
 export const SUPPORTED_LANGUAGES = ['id', 'en'];
 export const LANGUAGE_STORAGE_KEY = 'rust_acs_lang';
@@ -111,10 +111,28 @@ export function localeCode() {
   return currentLanguage === 'en' ? 'en-US' : 'id-ID';
 }
 
+// Timestamp backend ada dua bentuk:
+// 1. RFC3339 berzona, mis. "2026-12-19T08:24:47.123Z" / "+07:00" — pakai apa adanya.
+// 2. Tanpa zona dari SQLite datetime('now'), mis. "2026-12-19 08:24:47" — itu UTC.
+//    new Date() mentah memparsing bentuk 2 sebagai waktu lokal browser,
+//    sehingga tampil selisih 7 jam dari WIB. Bentuk 2 wajib ditandai UTC dulu.
+export function parseServerDate(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'number') {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  const text = String(value).trim();
+  const naive = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/.exec(text);
+  const normalized = naive ? `${naive[1]}T${naive[2]}Z` : text;
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 export function formatDateTime(value) {
   if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
+  const date = parseServerDate(value);
+  if (!date) return String(value);
   // Selalu WIB (Asia/Jakarta), bukan timezone browser/audit yang bisa UTC.
   return date.toLocaleString(localeCode(), {
     timeZone: 'Asia/Jakarta',

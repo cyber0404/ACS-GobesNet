@@ -652,4 +652,10 @@ export const en = {
   "WiFi (WLAN)": "WiFi (WLAN)",
   "{count} merek modem terdeteksi": "{count} modem brands detected",
   "{count} perangkat terhubung": "{count} connected devices",
+  "Mencari…": "Searching…",
+  "Form preset hotspot terisi. Periksa, lalu klik Terapkan & Summon untuk mengirim ke modem.": "Hotspot preset form filled. Check it, then click Apply & Summon to send to the modem.",
+  "Form WAN terisi dari template. Periksa, lalu klik Kirim Add WAN & Summon untuk mengirim ke modem.": "WAN form filled from template. Check it, then click Send Add WAN & Summon to send to the modem.",
+  "Form terisi keamanan dan password SSID 1. Belum terkirim; klik Terapkan & Summon untuk mengirim.": "Form filled with SSID 1 security and password. Not sent yet; click Apply & Summon to send.",
+  "Form slot {slot} terisi dari SSID 1. Belum terkirim; klik Terapkan & Summon untuk mengirim.": "Slot {slot} form filled from SSID 1. Not sent yet; click Apply & Summon to send.",
+  "Ringkasan gabungan semua OLT per jalur (PON):": "Combined summary of all OLTs per PON:",
 };

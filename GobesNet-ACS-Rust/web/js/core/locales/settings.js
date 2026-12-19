@@ -1,4 +1,36 @@
 export const en = {
+  // Panel users: username/password are for login; name/title are identity.
+  'Username (untuk login)': 'Username (for login)',
+  'Nama orang': 'Person name',
+  'Jabatan': 'Job title',
+  'Hak akses': 'Access level',
+  'Hanya lihat': 'View only',
+  'Admin utama — tidak bisa dihapus': 'Main admin — cannot be deleted',
+  'Username dan password dipakai untuk login. Nama orang dan jabatan hanya keterangan siapa pemilik akun, tidak dipakai login. Admin utama dari Identitas selalu paling atas dan tidak bisa dihapus.':
+    'Username and password are used to log in. Person name and job title only describe who owns the account; they are not used to log in. The main admin from Identity is always at the top and cannot be deleted.',
+  '3-32 karakter: huruf, angka, titik, garis bawah, strip.': '3-32 characters: letters, numbers, dot, underscore, dash.',
+  'Pengguna baru minimal 8 karakter. Saat edit, kosongkan bila password tidak diganti.':
+    'New users need at least 8 characters. When editing, leave empty to keep the current password.',
+  'Nama asli pemilik akun, bukan untuk login.': 'The account owner’s real name, not used to log in.',
+  'Tulis bebas, contoh: Owner, NOC, Teknisi Lapangan.': 'Free text, e.g. Owner, NOC, Field Technician.',
+  'Nonaktif = akun tidak bisa login, data tetap tersimpan.': 'Inactive = the account cannot log in; its data is kept.',
+  'Admin: semua pengaturan termasuk pengguna. Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot, catatan/ODP, polling OLT. Hanya lihat: hanya melihat, tidak mengubah apa pun.':
+    'Admin: all settings including users. Technician: view details, change WiFi password, summon/refresh, reboot, notes/ODP, OLT polling. View only: can only look, cannot change anything.',
+  'Simpan pengguna': 'Save user',
+  'Belum ada pengguna tambahan. Isi form di atas lalu klik Simpan pengguna untuk menambah.':
+    'No additional users yet. Fill in the form above and click Save user to add one.',
+  'Pengguna tersimpan': 'User saved',
+  'Gagal menyimpan pengguna': 'Failed to save user',
+  'Gagal menyimpan pengguna: {error}': 'Failed to save user: {error}',
+  'Mengedit {username}. Password dikosongkan = password lama dipertahankan.':
+    'Editing {username}. Empty password = keep the current password.',
+  'username {username} ({name}{title})': 'username {username} ({name}{title})',
+  'username {username}': 'username {username}',
+  'Hapus pengguna {who}? Akun ini langsung tidak bisa login lagi.':
+    'Delete user {who}? This account will immediately be unable to log in.',
+  'Pengguna {who} dihapus': 'User {who} deleted',
+  'Gagal menghapus pengguna {who}': 'Failed to delete user {who}',
+  'Gagal menghapus pengguna {who}: {error}': 'Failed to delete user {who}: {error}',
   // Settings modules
   'Operasional': 'Operations',
   'Refresh, interval & redaman': 'Refresh, intervals & optical power',

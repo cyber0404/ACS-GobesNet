@@ -287,6 +287,10 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+  flex: none;
+  width: max-content;
+  max-width: none;
   padding: 2px 8px;
   font-family: var(--font-mono);
   font-size: 11px;

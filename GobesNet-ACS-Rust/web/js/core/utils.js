@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.2.8';
+import { parseServerDate, t } from './i18n.js?v=0.2.9';
 
 export function esc(value) {
   return String(value ?? '')
@@ -10,9 +10,11 @@ export function esc(value) {
 }
 
 export function isOnline(timestamp) {
-  if (!timestamp) return false;
-  const diff = Date.now() - new Date(timestamp).getTime();
-  return diff < 10 * 60 * 1000;
+  const date = parseServerDate(timestamp);
+  if (!date) return false;
+  const diff = Date.now() - date.getTime();
+  // Sama seperti jendela online backend: 10 menit ke belakang, 1 menit toleransi jam maju.
+  return diff < 10 * 60 * 1000 && diff > -60 * 1000;
 }
 
 export function formatUptime(seconds) {

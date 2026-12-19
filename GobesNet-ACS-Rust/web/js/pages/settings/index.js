@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.2.8';
-import { icon } from '../../core/icons.js?v=0.2.8';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.2.8';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.8';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.8';
-import { renderBrandingSection } from './sections/branding.js?v=0.2.8';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.8';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.8';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.8';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.8';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.8';
-import { esc } from '../../core/utils.js?v=0.2.8';
+import { api } from '../../core/api.js?v=0.2.9';
+import { icon } from '../../core/icons.js?v=0.2.9';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.2.9';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.2.9';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.2.9';
+import { renderBrandingSection } from './sections/branding.js?v=0.2.9';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.2.9';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.2.9';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.2.9';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.2.9';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.2.9';
+import { esc } from '../../core/utils.js?v=0.2.9';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -125,25 +125,48 @@ export async function renderSettings(view) {
               ${(audit.items || []).length ? `<div class="table-wrap settings-audit-table"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>${t('Aktor')}</th><th>${t('Peran')}</th><th>${t('Aksi')}</th><th>${t('Target')}</th><th>${t('Detail')}</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(formatDateTime(a.created_at))}</td><td>${esc(a.actor || 'admin')}</td><td>${esc(a.role || 'admin')}</td><td>${esc(a.action)}</td><td class="mono">${esc(a.target || '-')}</td><td>${esc(a.detail || '-')}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted">${t('Belum ada log audit.')}</p>`}
             </section>
           `)}
-          ${renderTabPanel('user', activeTab, `
+          ${renderTabPanel('user', activeTab, (() => {
+            const mainAdmin = users.main_admin || 'admin';
+            const roleLabel = (role) => ({ admin: t('Admin'), teknisi: t('Teknisi'), viewer: t('Hanya lihat') }[role] || role || '-');
+            // Baris lama bernama sama dengan admin utama adalah admin utama
+            // itu sendiri (tertutup Identitas): jangan tampilkan dobel dan
+            // jangan beri tombol hapus/edit pengguna tambahan.
+            const extraUsers = (users.items || []).filter((u) => String(u.username || '').toLowerCase() !== String(mainAdmin).toLowerCase());
+            const mainRow = `<tr>
+              <td class="mono"><strong>${esc(mainAdmin)}</strong></td>
+              <td>-</td><td>-</td>
+              <td><span class="tag tag-on">${t('Aktif')}</span></td>
+              <td>${t('Admin')}</td><td class="mono">-</td>
+              <td><span class="tag tag-warn">${t('Admin utama — tidak bisa dihapus')}</span></td></tr>`;
+            const extraRows = extraUsers.map((u) => `<tr>
+              <td class="mono">${esc(u.username)}</td>
+              <td>${esc(u.display_name || '-')}</td>
+              <td>${esc(u.title || '-')}</td>
+              <td><span class="tag ${u.enabled ? 'tag-on' : 'tag-off'}">${u.enabled ? t('Aktif') : t('Nonaktif')}</span></td>
+              <td>${esc(roleLabel(u.role))}</td>
+              <td class="mono">${esc(formatDateTime(u.updated_at))}</td>
+              <td><div class="row-wrap"><button type="button" class="btn btn-ghost btn-sm" data-action="edit-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}" data-role="${esc(u.role)}" data-enabled="${u.enabled}">${t('Edit')}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="delete-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}">${t('Hapus')}</button></div></td></tr>`).join('');
+            return `
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('Pengguna & peran panel')}</h2>
-              <p>${t('Admin utama')} <strong>${esc(users.main_admin || 'admin')}</strong> ${t('dari Identitas tetap penuh. Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot, catatan/ODP, polling OLT. Viewer: hanya lihat. Password pengguna tambahan tersimpan hash aman dan tidak ditampilkan.')}</p></div></div>
+              <p>${t('Username dan password dipakai untuk login. Nama orang dan jabatan hanya keterangan siapa pemilik akun, tidak dipakai login. Admin utama dari Identitas selalu paling atas dan tidak bisa dihapus.')}</p></div></div>
               <div class="panel-body">
                 <div class="form-grid mb-12">
-                  <div class="field"><label for="u_username">${t('Nama pengguna')}</label><input id="u_username" class="mono" autocomplete="off"></div>
-                  <div class="field"><label for="u_role">${t('Peran')}</label><select id="u_role"><option value="teknisi">${t('Teknisi')}</option><option value="viewer">${t('Hanya lihat (viewer)')}</option><option value="admin">${t('Admin')}</option></select></div>
-                  <div class="field"><label for="u_password">${t('Password (baru minimal 8, kosong = pertahankan)')}</label><input id="u_password" type="password" autocomplete="new-password"></div>
-                  <div class="field"><label for="u_enabled">${t('Status')}</label><select id="u_enabled"><option value="true">${t('Aktif')}</option><option value="false">${t('Nonaktif')}</option></select></div>
+                  <div class="field"><label for="u_username">${t('Username (untuk login)')}</label><input id="u_username" class="mono" autocomplete="off" placeholder="budi"><p class="field-hint">${t('3-32 karakter: huruf, angka, titik, garis bawah, strip.')}</p></div>
+                  <div class="field"><label for="u_password">${t('Password')}</label><input id="u_password" type="password" autocomplete="new-password"><p class="field-hint">${t('Pengguna baru minimal 8 karakter. Saat edit, kosongkan bila password tidak diganti.')}</p></div>
+                  <div class="field"><label for="u_display_name">${t('Nama orang')}</label><input id="u_display_name" autocomplete="off" placeholder="Budi Santoso"><p class="field-hint">${t('Nama asli pemilik akun, bukan untuk login.')}</p></div>
+                  <div class="field"><label for="u_title">${t('Jabatan')}</label><input id="u_title" autocomplete="off" placeholder="Owner / NOC / Teknisi"><p class="field-hint">${t('Tulis bebas, contoh: Owner, NOC, Teknisi Lapangan.')}</p></div>
+                  <div class="field"><label for="u_enabled">${t('Status')}</label><select id="u_enabled"><option value="true">${t('Aktif')}</option><option value="false">${t('Nonaktif')}</option></select><p class="field-hint">${t('Nonaktif = akun tidak bisa login, data tetap tersimpan.')}</p></div>
+                  <div class="field"><label for="u_role">${t('Hak akses')}</label><select id="u_role"><option value="teknisi">${t('Teknisi')}</option><option value="viewer">${t('Hanya lihat')}</option><option value="admin">${t('Admin')}</option></select><p class="field-hint">${t('Admin: semua pengaturan termasuk pengguna. Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot, catatan/ODP, polling OLT. Hanya lihat: hanya melihat, tidak mengubah apa pun.')}</p></div>
                 </div>
                 <div class="settings-actions mb-12"><button type="button" class="btn btn-sm" data-action="save-panel-user">${t('Simpan pengguna')}</button></div>
-                ${(users.items || []).length ? `<div class="table-wrap"><table class="fit-table"><thead><tr><th>${t('Nama pengguna')}</th><th>${t('Peran')}</th><th>${t('Status')}</th><th>${t('Diperbarui')}</th><th>${t('Aksi')}</th></tr></thead><tbody>
-                  ${users.items.map((u) => `<tr><td class="mono">${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.enabled ? t('Aktif') : t('Nonaktif')}</td><td class="mono">${esc(formatDateTime(u.updated_at))}</td>
-                  <td><div class="row-wrap"><button type="button" class="btn btn-ghost btn-sm" data-action="edit-panel-user" data-username="${esc(u.username)}" data-role="${esc(u.role)}" data-enabled="${u.enabled}">${t('Edit')}</button>
-                  <button type="button" class="btn btn-ghost btn-sm" data-action="delete-panel-user" data-username="${esc(u.username)}">${t('Hapus')}</button></div></td></tr>`).join('')}
-                </tbody></table></div>` : `<p class="muted">${t('Belum ada pengguna tambahan.')}</p>`}
-              </div></section>
-          `)}
+                <div class="table-wrap"><table class="fit-table"><thead><tr><th>${t('Username')}</th><th>${t('Nama orang')}</th><th>${t('Jabatan')}</th><th>${t('Status')}</th><th>${t('Hak akses')}</th><th>${t('Diperbarui')}</th><th>${t('Aksi')}</th></tr></thead><tbody>
+                  ${mainRow}${extraRows}
+                </tbody></table></div>
+                ${extraUsers.length ? '' : `<p class="muted">${t('Belum ada pengguna tambahan. Isi form di atas lalu klik Simpan pengguna untuk menambah.')}</p>`}
+              </div></section>`;
+          })())}
         </div>
       </div>
     </div>`;

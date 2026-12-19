@@ -28,6 +28,7 @@ pub struct ApiState {
     pub vendor: VendorEngine,
     pub auth_tokens: Arc<Mutex<HashMap<String, SessionInfo>>>,
     pub login_limits: Arc<Mutex<HashMap<String, LoginAttempt>>>,
+    pub briefing_wa: Arc<crate::briefing::WaManager>,
 }
 
 #[derive(Clone)]
@@ -176,7 +177,10 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/system-health", get(system_health))
         .route("/api/report.csv", get(daily_report_csv))
         .route("/api/alarm-webhook/test", post(test_alarm_webhook))
-        .route("/api/users", get(list_users).post(save_user))
+        // DELETE /api/users?username=... adalah jalur utama UI: username
+        // lama berkarakter khusus (spasi, @, /, #, %) tidak bergantung pada
+        // pencocokan segmen path. Jalur path lama tetap dipertahankan.
+        .route("/api/users", get(list_users).post(save_user).delete(delete_user_query))
         .route("/api/users/{username}", delete(delete_user))
         .route("/api/olts", get(list_olts).post(create_olt))
         .route("/api/olts/poll-all", post(poll_all_olts_now))
@@ -243,6 +247,13 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/tasks/{id}/retry", post(retry_task))
         .route("/api/faults", get(list_faults).delete(clear_faults))
         .route("/api/settings", get(get_settings).post(save_settings))
+        .route("/api/briefing", get(get_briefing))
+        .route("/api/briefing/settings", put(save_briefing_settings))
+        .route("/api/briefing/technicians", post(add_briefing_technician))
+        .route("/api/briefing/technicians/{id}", delete(delete_briefing_technician))
+        .route("/api/briefing/wa/connect", post(briefing_wa_connect))
+        .route("/api/briefing/wa/disconnect", post(briefing_wa_disconnect))
+        .route("/api/briefing/test", post(briefing_test))
         .route("/api/import/genieacs", post(import_genieacs))
         .route("/api/import/genieacs/preview", post(import_genieacs_preview))
         .route("/", get(serve_admin_index))
@@ -277,7 +288,8 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
         || path == "/api/devices/export.csv" || path == "/api/olt/export.csv" || path == "/api/report.csv" || path == "/api/users"
         || path.starts_with("/api/acs/") || path == "/api/profiles" || path == "/api/system-health"
         || path == "/api/faults" || path == "/api/tasks"
-        || path == "/api/devices/deleted";
+        || path == "/api/devices/deleted"
+        || path == "/api/briefing" || path.starts_with("/api/briefing/");
     if *method == axum::http::Method::GET { return !admin_only_get; }
     if role != "teknisi" { return false; }
     // Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot,
@@ -343,6 +355,199 @@ async fn test_alarm_webhook(State(st): State<ApiState>) -> impl IntoResponse {
     match send_alarm_webhook(&st.db, payload).await {
         Ok(()) => { audit(&st, "alarm_webhook_test", "", "Tes webhook berhasil"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Briefing Harian WhatsApp teknisi (admin saja; lihat role_allowed).
+// ---------------------------------------------------------------------------
+
+fn briefing_json(st: &ApiState) -> Result<serde_json::Value, String> {
+    let (enabled, times) = crate::briefing::briefing_settings(&st.db);
+    let technicians = st.db.briefing_technicians().map_err(|e| e.to_string())?;
+    let history = st.db.briefing_history(50).map_err(|e| e.to_string())?;
+    let snapshot = st.db.briefing_snapshot().map_err(|e| e.to_string())?;
+    let preview = crate::briefing::compose_message(&snapshot, &crate::briefing::wib_now());
+    let (wa_status, qr_svg) = st.briefing_wa.snapshot();
+    Ok(serde_json::json!({
+        "ok": true,
+        "enabled": enabled,
+        "times": times,
+        "time": times.first().cloned().unwrap_or_else(|| "07:00".into()),
+        "technicians": technicians,
+        "wa_status": wa_status,
+        "qr_svg": qr_svg,
+        "preview": preview,
+        "history": history,
+    }))
+}
+
+async fn get_briefing(State(st): State<ApiState>) -> impl IntoResponse {
+    let st2 = st.clone();
+    match run_blocking(move || briefing_json(&st2).map_err(anyhow::Error::msg)).await {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct BriefingSettingsReq {
+    enabled: bool,
+    #[serde(default)]
+    times: Option<Vec<String>>,
+    /// Bentuk lama satu jam, tetap diterima.
+    #[serde(default)]
+    time: Option<String>,
+}
+
+async fn save_briefing_settings(
+    State(st): State<ApiState>,
+    Json(req): Json<BriefingSettingsReq>,
+) -> impl IntoResponse {
+    let raw_times = req.times.or_else(|| req.time.map(|t| vec![t])).unwrap_or_default();
+    let times = match crate::briefing::normalize_times(&raw_times) {
+        Ok(t) => t,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    let mut items = HashMap::new();
+    items.insert("briefing_enabled".to_string(), if req.enabled { "true".into() } else { "false".into() });
+    items.insert("briefing_times".to_string(), times.join(","));
+    items.insert("briefing_time".to_string(), times.first().cloned().unwrap_or_default());
+    if let Err(e) = st.db.save_settings(&items) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() })));
+    }
+    audit(&st, "briefing_settings", "", &format!(
+        "Briefing {} jam {}", if req.enabled { "aktif" } else { "nonaktif" }, times.join(", ")));
+    // Briefing diaktifkan = bot boleh mulai (agar QR/sesi siap sebelum jam kirim).
+    if req.enabled {
+        let wa = st.briefing_wa.clone();
+        tokio::spawn(async move {
+            if let Err(e) = wa.connect().await {
+                tracing::warn!("Briefing WhatsApp gagal dimulai: {e}");
+            }
+        });
+    }
+    match briefing_json(&st) {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct BriefingTechnicianReq {
+    name: String,
+    /// Jabatan bebas, mis. "Teknisi Lapangan" / "Admin" / "Owner".
+    #[serde(default)]
+    role: String,
+    phone: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+async fn add_briefing_technician(
+    State(st): State<ApiState>,
+    Json(req): Json<BriefingTechnicianReq>,
+) -> impl IntoResponse {
+    let name: String = req.name.trim().chars().take(80).collect();
+    if name.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Nama teknisi wajib diisi" })));
+    }
+    let phone = match crate::briefing::normalize_phone(&req.phone) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    let role: String = req.role.trim().chars().take(60).collect();
+    match st.db.add_briefing_technician(&name, &role, &phone, req.enabled) {
+        Ok(Some(tech)) => {
+            audit(&st, "briefing_technician_add", &phone, &format!("Penerima briefing {name} ({role}) ditambah"));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "technician": tech })))
+        }
+        Ok(None) => (StatusCode::CONFLICT, Json(serde_json::json!({
+            "ok": false, "error": "Nomor ini sudah terdaftar sebagai teknisi briefing"
+        }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn delete_briefing_technician(
+    State(st): State<ApiState>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    match st.db.delete_briefing_technician(id) {
+        Ok(true) => {
+            audit(&st, "briefing_technician_delete", &id.to_string(), "Teknisi briefing dihapus");
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Teknisi tidak ditemukan" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn briefing_wa_connect(State(st): State<ApiState>) -> impl IntoResponse {
+    match st.briefing_wa.connect().await {
+        Ok(()) => {
+            audit(&st, "briefing_wa_connect", "", "Hubungkan WhatsApp briefing");
+            let (wa_status, qr_svg) = st.briefing_wa.snapshot();
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "wa_status": wa_status, "qr_svg": qr_svg })))
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn briefing_wa_disconnect(State(st): State<ApiState>) -> impl IntoResponse {
+    match st.briefing_wa.disconnect().await {
+        Ok(()) => {
+            audit(&st, "briefing_wa_disconnect", "", "Putuskan WhatsApp briefing, sesi dihapus");
+            let (wa_status, qr_svg) = st.briefing_wa.snapshot();
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "wa_status": wa_status, "qr_svg": qr_svg })))
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct BriefingTestReq { phone: String }
+
+async fn briefing_test(
+    State(st): State<ApiState>,
+    Json(req): Json<BriefingTestReq>,
+) -> impl IntoResponse {
+    let phone = match crate::briefing::normalize_phone(&req.phone) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    let name = st.db.briefing_technicians().unwrap_or_default()
+        .into_iter().find(|t| t.phone == phone).map(|t| t.name).unwrap_or_default();
+    let now = crate::briefing::wib_now();
+    let log_id = match st.db.claim_briefing_log(&now.date, &now.hhmm, &phone, &name, "test") {
+        Ok(Some(id)) => id,
+        _ => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": "Gagal mencatat riwayat tes" }))),
+    };
+    if !st.briefing_wa.is_connected() {
+        let _ = st.db.finish_briefing_log(log_id, "gagal", "WhatsApp belum terhubung");
+        return (StatusCode::CONFLICT, Json(serde_json::json!({
+            "ok": false,
+            "error": "WhatsApp belum terhubung. Hubungkan dulu lalu scan QR di HP."
+        })));
+    }
+    let preview = match st.db.briefing_snapshot() {
+        Ok(data) => crate::briefing::compose_message(&data, &now),
+        Err(e) => {
+            let _ = st.db.finish_briefing_log(log_id, "gagal", &e.to_string());
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() })));
+        }
+    };
+    match st.briefing_wa.send_text(&phone, &preview).await {
+        Ok(()) => {
+            let _ = st.db.finish_briefing_log(log_id, "terkirim", "");
+            audit(&st, "briefing_test", &phone, "Tes briefing terkirim");
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "preview": preview })))
+        }
+        Err(e) => {
+            let _ = st.db.finish_briefing_log(log_id, "gagal", &e);
+            audit(&st, "briefing_test", &phone, &format!("Tes briefing gagal: {e}"));
+            (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "ok": false, "error": e })))
+        }
     }
 }
 
@@ -734,67 +939,130 @@ async fn save_device_note(State(st): State<ApiState>, Path(id): Path<String>, Js
 }
 
 #[derive(Deserialize)]
-struct UserReq { username: String, role: String, #[serde(default)] password: String, #[serde(default = "default_true")] enabled: bool }
+struct UserReq {
+    username: String,
+    #[serde(default)] display_name: String,
+    #[serde(default)] title: String,
+    role: String,
+    #[serde(default)] password: String,
+    #[serde(default = "default_true")] enabled: bool,
+}
+#[derive(Deserialize)]
+struct DeleteUserQuery { #[serde(default)] username: String }
+
+fn main_admin_name(st: &ApiState) -> Result<String, String> {
+    let settings = st.db.get_all_settings().map_err(|e| e.to_string())?;
+    Ok(settings.get("admin_user").map(|v| v.trim()).filter(|v| !v.is_empty()).unwrap_or("admin").to_string())
+}
+fn role_label(role: &str) -> &str {
+    match role { "admin" => "Admin", "teknisi" => "Teknisi", "viewer" => "Hanya lihat", _ => role }
+}
 async fn list_users(State(st): State<ApiState>) -> impl IntoResponse {
-    let settings = match st.db.get_all_settings() {
+    let main_admin = match main_admin_name(&st) {
         Ok(v) => v,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
     };
-    let main_admin = settings.get("admin_user").cloned().unwrap_or_else(|| "admin".into());
     match st.db.list_panel_users() {
         Ok(users) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "main_admin": main_admin,
-            "items": users.iter().map(|u| serde_json::json!({"username":u.username,"role":u.role,"enabled":u.enabled,"created_at":u.created_at,"updated_at":u.updated_at})).collect::<Vec<_>>() }))),
+            "items": users.iter().map(|u| serde_json::json!({"username":u.username,"display_name":u.display_name,"title":u.title,"role":u.role,"enabled":u.enabled,"created_at":u.created_at,"updated_at":u.updated_at})).collect::<Vec<_>>() }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
 async fn save_user(State(st): State<ApiState>, Json(req): Json<UserReq>) -> impl IntoResponse {
     let username = req.username.trim().to_string();
-    let settings = match st.db.get_all_settings() {
+    let display_name = req.display_name.trim().to_string();
+    let title = req.title.trim().to_string();
+    let main_admin = match main_admin_name(&st) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    if username.eq_ignore_ascii_case(&main_admin) {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Username itu dipakai admin utama (Pengaturan Identitas); admin utama tidak diedit dari daftar pengguna tambahan" })));
+    }
+    if !matches!(req.role.as_str(), "admin" | "teknisi" | "viewer") {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Hak akses harus Admin, Teknisi, atau Hanya lihat" })));
+    }
+    for (label, value) in [("Nama orang", &display_name), ("Jabatan", &title)] {
+        if value.chars().count() > 64 || value.chars().any(|c| c.is_control()) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("{label} maksimal 64 karakter") })));
+        }
+    }
+    let existing = match st.db.panel_user(&username) {
         Ok(v) => v,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
-    let main_admin = settings.get("admin_user").map(|v| v.as_str()).unwrap_or("admin");
-    if username.len() < 3 || username.len() > 32 || !username.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.'|'_'|'-')) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username 3-32 karakter: huruf, angka, titik, garis bawah, strip" })));
+    // Username baru dibatasi rapi; username lama yang sudah ada (mis.
+    // berkarakter khusus dari versi lama) tetap boleh diedit nama/jabatan/
+    // hak aksesnya, tidak dikunci oleh aturan username baru.
+    if existing.is_none()
+        && (username.len() < 3 || username.len() > 32 || !username.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.'|'_'|'-'))) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username (untuk login) 3-32 karakter: huruf, angka, titik, garis bawah, strip" })));
     }
-    if username.eq_ignore_ascii_case(main_admin) {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Username itu dipakai admin utama (Pengaturan Identitas)" })));
-    }
-    if !matches!(req.role.as_str(), "admin" | "teknisi" | "viewer") {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Role harus admin/teknisi/viewer" })));
-    }
-    let exists = match st.db.panel_user(&username) {
-        Ok(v) => v.is_some(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
-    };
-    if !exists && req.password.len() < 8 {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password user baru minimal 8 karakter" })));
+    if existing.is_none() && req.password.len() < 8 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password pengguna baru minimal 8 karakter" })));
     }
     if !req.password.is_empty() && req.password.len() < 8 {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Password minimal 8 karakter" })));
     }
-    match st.db.upsert_panel_user(&username, &req.role, if req.password.is_empty() { None } else { Some(&req.password) }, req.enabled) {
-        Ok(false) => (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "User tidak ditemukan; isi password untuk membuat user baru" }))),
+    match st.db.upsert_panel_user(&username, &display_name, &title, &req.role, if req.password.is_empty() { None } else { Some(&req.password) }, req.enabled) {
+        Ok(false) => (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Pengguna tidak ditemukan; isi password untuk membuat pengguna baru" }))),
         Ok(true) => {
             // Sesi user ini dicabut agar role/password baru berlaku seketika.
             st.auth_tokens.lock().unwrap().retain(|_, info| !info.username.eq_ignore_ascii_case(&username));
-            audit(&st, "save_user", &username, &format!("Role {} {}", req.role, if req.enabled { "aktif" } else { "nonaktif" }));
+            audit(&st, "save_user", &username, &format!(
+                "Nama orang: {} · Jabatan: {} · Hak akses: {} · Status: {}",
+                if display_name.is_empty() { "-" } else { &display_name },
+                if title.is_empty() { "-" } else { &title },
+                role_label(&req.role),
+                if req.enabled { "Aktif" } else { "Nonaktif" }));
             (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
 async fn delete_user(State(st): State<ApiState>, Path(username): Path<String>) -> impl IntoResponse {
-    let (actor, _) = current_actor();
-    if actor.eq_ignore_ascii_case(&username) {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Tidak bisa menghapus user sendiri" })));
+    delete_user_inner(&st, &username)
+}
+async fn delete_user_query(State(st): State<ApiState>, Query(q): Query<DeleteUserQuery>) -> impl IntoResponse {
+    delete_user_inner(&st, &q.username)
+}
+fn delete_user_inner(st: &ApiState, raw_username: &str) -> (StatusCode, Json<serde_json::Value>) {
+    let username = raw_username.trim();
+    if username.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Username pengguna yang akan dihapus kosong" })));
     }
-    match st.db.delete_panel_user(&username) {
-        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "User tidak ditemukan" }))),
+    let main_admin = match main_admin_name(st) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
+    };
+    // Admin utama (dari Pengaturan Identitas) tidak pernah bisa dihapus,
+    // termasuk bila ada baris lama panel_users bernama sama yang tertutup
+    // admin utama: baris itu tampil sebagai baris admin utama terlindungi.
+    if username.eq_ignore_ascii_case(&main_admin) {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Admin utama tidak bisa dihapus" })));
+    }
+    let (actor, _) = current_actor();
+    if actor.eq_ignore_ascii_case(username) {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Tidak bisa menghapus pengguna sendiri yang sedang login" })));
+    }
+    let existing = match st.db.panel_user(username) {
+        Ok(Some(u)) => u,
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": format!("Pengguna {username} tidak ditemukan (mungkin sudah terhapus)") }))),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
+    match st.db.delete_panel_user(&existing.username) {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": format!("Pengguna {} tidak ditemukan (mungkin sudah terhapus)", existing.username) }))),
         Ok(_) => {
-            st.auth_tokens.lock().unwrap().retain(|_, info| !info.username.eq_ignore_ascii_case(&username));
-            audit(&st, "delete_user", &username, "");
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+            // Sesi pengguna terhapus langsung dicabut: token lama tidak
+            // bisa dipakai lagi dan login berikutnya pasti gagal.
+            st.auth_tokens.lock().unwrap().retain(|_, info| !info.username.eq_ignore_ascii_case(&existing.username));
+            audit(st, "delete_user", &existing.username, &format!(
+                "Nama orang: {} · Jabatan: {} · Hak akses: {} · Status: {}",
+                if existing.display_name.is_empty() { "-" } else { &existing.display_name },
+                if existing.title.is_empty() { "-" } else { &existing.title },
+                role_label(&existing.role),
+                if existing.enabled { "Aktif" } else { "Nonaktif" }));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "username": existing.username })))
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }

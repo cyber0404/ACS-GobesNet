@@ -555,7 +555,14 @@ fn fill_wlan_ssids(conn: &Connection, devices: &mut [DeviceRecord]) -> Result<()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PanelUser { pub username: String, pub role: String, #[serde(skip_serializing)] pub password_hash: String, pub enabled: bool, pub created_at: String, pub updated_at: String }
+pub struct PanelUser {
+    pub username: String,
+    #[serde(default)] pub display_name: String,
+    #[serde(default)] pub title: String,
+    pub role: String,
+    #[serde(skip_serializing)] pub password_hash: String,
+    pub enabled: bool, pub created_at: String, pub updated_at: String,
+}
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusHistoryRecord { pub status: String, pub started_at: String, pub ended_at: String, pub uptime_seconds: i64 }
 /// Satu OLT fisik (multi-OLT 0.2.0). Community tidak pernah diserialisasi
@@ -582,6 +589,27 @@ pub struct OltInput {
 pub struct OltOnuRecord { #[serde(default)] pub olt_id: i64, #[serde(default)] pub olt_name: String, pub idx: String, pub name: String, pub mac: String, pub pon_port: i64, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub last_seen: String }
 #[derive(Debug, Clone, Serialize)]
 pub struct OltHistoryRecord { pub olt_id: i64, pub idx: String, pub status: String, pub rx_power: Option<f64>, pub tx_power: Option<f64>, pub distance_m: Option<i64>, pub created_at: String }
+
+/// Teknisi penerima Briefing Harian WhatsApp. Nomor tersimpan ternormalisasi
+/// bentuk internasional tanpa '+' (628...), unik antar teknisi.
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefingTechnician { pub id: i64, pub name: String, pub role: String, pub phone: String, pub enabled: bool }
+/// Satu baris riwayat kirim briefing. kind: harian|test,
+/// status: mengirim|terkirim|gagal. slot = jam kirim "HH:MM" WIB.
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefingLogRecord { pub id: i64, pub sent_at: String, pub phone: String, pub name: String, pub status: String, pub detail: String, pub kind: String }
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefingOnuSummary { pub total: i64, pub online: i64, pub offline: i64, pub rx_weak: i64 }
+/// Ringkasan data nyata untuk isi pesan briefing (daftar maks 10 baris).
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefingSnapshot {
+    pub total_devices: i64, pub online_devices: i64,
+    pub offline_names: Vec<String>,
+    pub rx_weak_count: i64, pub rx_critical_count: i64,
+    pub rx_list: Vec<(String, f64)>,
+    pub onu: Option<BriefingOnuSummary>,
+    pub total_faults: i64, pub pending_tasks: i64, pub running_tasks: i64,
+}
 fn map_olt_row(r: &rusqlite::Row) -> rusqlite::Result<OltRecord> {
     Ok(OltRecord { id: r.get(0)?, name: r.get(1)?, host: r.get(2)?, port: r.get(3)?,
         community: r.get(4)?, profile: r.get(5)?, polling_enabled: r.get::<_, i64>(6)? != 0,
@@ -716,7 +744,48 @@ impl Db {
         conn.execute_batch(INIT_SQL)?;
         let has_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('audit_log') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
         if !has_role { conn.execute("ALTER TABLE audit_log ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'", [])?; }
+        // Nama orang + jabatan pengguna panel (0.2.9): kolom terpisah dari
+        // username login. DB lama cukup ditambah kolom ber-default kosong,
+        // baris pengguna lama tidak berubah/hilang.
+        for (column, ddl) in [
+            ("display_name", "ALTER TABLE panel_users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"),
+            ("title", "ALTER TABLE panel_users ADD COLUMN title TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let has_column: bool = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('panel_users') WHERE name=?1",
+                params![column], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
+            if !has_column { conn.execute(ddl, [])?; }
+        }
         conn.execute_batch("CREATE TABLE IF NOT EXISTS deleted_devices (id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS onu_device_map (olt_id INTEGER NOT NULL, idx TEXT NOT NULL, device_id TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (olt_id, idx));")?;
+        // Briefing Harian WhatsApp teknisi. Indeks unik parsial adalah
+        // pengaman anti dobel: satu nomor hanya boleh menerima satu
+        // briefing harian per tanggal + jam (slot), walau proses restart.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS briefing_technicians (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL UNIQUE,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT ''
+             );
+             CREATE TABLE IF NOT EXISTS briefing_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL DEFAULT '',
+                slot TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'harian',
+                status TEXT NOT NULL DEFAULT 'mengirim',
+                detail TEXT NOT NULL DEFAULT '',
+                sent_at TEXT NOT NULL DEFAULT ''
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_briefing_log_harian_unik
+                ON briefing_log(date, slot, phone) WHERE kind = 'harian';
+             CREATE INDEX IF NOT EXISTS idx_briefing_log_id ON briefing_log(id DESC);",
+        )?;
+        let has_briefing_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('briefing_technicians') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
+        if !has_briefing_role { conn.execute("ALTER TABLE briefing_technicians ADD COLUMN role TEXT NOT NULL DEFAULT ''", [])?; }
         migrate_multi_olt(&conn)?;
         // Baseline modem baru: fleet lama hasil migrasi/import massal tidak
         // dihitung sebagai modem baru 24 jam sesudah upgrade.
@@ -1976,34 +2045,39 @@ impl Db {
     }
 
     pub fn list_panel_users(&self) -> Result<Vec<PanelUser>> {
-        let conn=self.conn(); let mut stmt=conn.prepare("SELECT username,role,password_hash,enabled,created_at,updated_at FROM panel_users ORDER BY username")?;
-        let rows=stmt.query_map([],|r|Ok(PanelUser{username:r.get(0)?,role:r.get(1)?,password_hash:r.get(2)?,enabled:r.get::<_,i64>(3)?!=0,created_at:r.get(4)?,updated_at:r.get(5)?}))?;
+        let conn=self.conn();
+        let mut stmt=conn.prepare("SELECT username,display_name,title,role,password_hash,enabled,created_at,updated_at FROM panel_users ORDER BY lower(username)")?;
+        let rows=stmt.query_map([],|r|Ok(PanelUser{username:r.get(0)?,display_name:r.get(1)?,title:r.get(2)?,role:r.get(3)?,password_hash:r.get(4)?,enabled:r.get::<_,i64>(5)?!=0,created_at:r.get(6)?,updated_at:r.get(7)?}))?;
         let mut out=Vec::new(); for r in rows{out.push(r?);} Ok(out)
     }
     pub fn panel_user(&self, username:&str)->Result<Option<PanelUser>>{
         let conn=self.conn();
-        match conn.query_row("SELECT username,role,password_hash,enabled,created_at,updated_at FROM panel_users WHERE lower(username)=lower(?1)",params![username],|r|Ok(PanelUser{username:r.get(0)?,role:r.get(1)?,password_hash:r.get(2)?,enabled:r.get::<_,i64>(3)?!=0,created_at:r.get(4)?,updated_at:r.get(5)?})) {
+        match conn.query_row("SELECT username,display_name,title,role,password_hash,enabled,created_at,updated_at FROM panel_users WHERE lower(username)=lower(?1)",params![username],|r|Ok(PanelUser{username:r.get(0)?,display_name:r.get(1)?,title:r.get(2)?,role:r.get(3)?,password_hash:r.get(4)?,enabled:r.get::<_,i64>(5)?!=0,created_at:r.get(6)?,updated_at:r.get(7)?})) {
             Ok(u) => Ok(Some(u)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
-    pub fn upsert_panel_user(&self, username:&str, role:&str, password:Option<&str>, enabled:bool)->Result<bool>{
+    pub fn upsert_panel_user(&self, username:&str, display_name:&str, title:&str, role:&str, password:Option<&str>, enabled:bool)->Result<bool>{
         // Username unik tanpa peduli huruf besar/kecil: pakai ejaan baris
         // lama agar "Budi" lalu "budi" tidak membuat dua akun.
         let canonical = self.panel_user(username)?.map(|u| u.username);
         let conn=self.conn(); let now=now_rfc3339();
         if let Some(pw)=password.filter(|v|!v.is_empty()){
             let name = canonical.as_deref().unwrap_or(username);
-            conn.execute("INSERT INTO panel_users(username,role,password_hash,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(username) DO UPDATE SET role=excluded.role,password_hash=excluded.password_hash,enabled=excluded.enabled,updated_at=excluded.updated_at",
-            params![name,role,hash_panel_password(pw),enabled as i64,now])?;
+            conn.execute("INSERT INTO panel_users(username,display_name,title,role,password_hash,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(username) DO UPDATE SET display_name=excluded.display_name,title=excluded.title,role=excluded.role,password_hash=excluded.password_hash,enabled=excluded.enabled,updated_at=excluded.updated_at",
+            params![name,display_name,title,role,hash_panel_password(pw),enabled as i64,now])?;
             Ok(true)
         } else {
+            // Password kosong saat edit = pertahankan hash lama, kolom lain
+            // (nama orang, jabatan, hak akses, status) tetap diperbarui.
             let Some(name) = canonical else { return Ok(false) };
-            Ok(conn.execute("UPDATE panel_users SET role=?2,enabled=?3,updated_at=?4 WHERE username=?1",params![name,role,enabled as i64,now])? > 0)
+            Ok(conn.execute("UPDATE panel_users SET display_name=?2,title=?3,role=?4,enabled=?5,updated_at=?6 WHERE username=?1",params![name,display_name,title,role,enabled as i64,now])? > 0)
         }
     }
     pub fn delete_panel_user(&self, username:&str)->Result<usize>{
+        // lower() di kedua sisi: username lama beda huruf besar/kecil tetap
+        // terhapus, dan karakter khusus aman karena parameter terikat.
         let conn=self.conn(); Ok(conn.execute("DELETE FROM panel_users WHERE lower(username)=lower(?1)",params![username])?)
     }
     pub fn record_status_snapshot(&self)->Result<usize>{
@@ -2243,6 +2317,150 @@ impl Db {
         Ok(Some(dest.to_string_lossy().to_string()))
     }
 
+
+    pub fn briefing_technicians(&self) -> Result<Vec<BriefingTechnician>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, phone, enabled FROM briefing_technicians ORDER BY name ASC, id ASC")?;
+        let rows = stmt.query_map([], |r| Ok(BriefingTechnician {
+            id: r.get(0)?, name: r.get(1)?, role: r.get(2)?, phone: r.get(3)?,
+            enabled: r.get::<_, i64>(4)? != 0,
+        }))?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
+    }
+
+    /// Tambah teknisi; None bila nomor sudah terdaftar (anti dobel).
+    pub fn add_briefing_technician(&self, name: &str, role: &str, phone: &str, enabled: bool) -> Result<Option<BriefingTechnician>> {
+        let conn = self.conn();
+        let changed = conn.execute(
+            "INSERT OR IGNORE INTO briefing_technicians(name, role, phone, enabled, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![name, role, phone, enabled as i64, now_rfc3339()],
+        )?;
+        if changed == 0 { return Ok(None); }
+        Ok(Some(BriefingTechnician {
+            id: conn.last_insert_rowid(), name: name.to_string(), role: role.to_string(),
+            phone: phone.to_string(), enabled,
+        }))
+    }
+
+    pub fn delete_briefing_technician(&self, id: i64) -> Result<bool> {
+        let conn = self.conn();
+        Ok(conn.execute("DELETE FROM briefing_technicians WHERE id = ?1", params![id])? > 0)
+    }
+
+    /// Klaim satu kiriman sebelum benar-benar dikirim. Untuk kind harian
+    /// indeks unik (date, slot, phone) membuat klaim kedua selalu None,
+    /// termasuk sesudah restart. Mengembalikan id baris log.
+    pub fn claim_briefing_log(&self, date: &str, slot: &str, phone: &str, name: &str, kind: &str) -> Result<Option<i64>> {
+        let conn = self.conn();
+        let changed = conn.execute(
+            "INSERT OR IGNORE INTO briefing_log(date, slot, phone, name, kind, status, detail, sent_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, 'mengirim', '', ?6)",
+            params![date, slot, phone, name, kind, now_rfc3339()],
+        )?;
+        if changed == 0 { return Ok(None); }
+        Ok(Some(conn.last_insert_rowid()))
+    }
+
+    pub fn finish_briefing_log(&self, id: i64, status: &str, detail: &str) -> Result<()> {
+        let conn = self.conn();
+        let detail: String = detail.chars().take(300).collect();
+        conn.execute(
+            "UPDATE briefing_log SET status = ?2, detail = ?3, sent_at = ?4 WHERE id = ?1",
+            params![id, status, detail, now_rfc3339()],
+        )?;
+        // Riwayat dibatasi agar tabel tidak tumbuh tanpa batas.
+        conn.execute(
+            "DELETE FROM briefing_log WHERE id NOT IN (SELECT id FROM briefing_log ORDER BY id DESC LIMIT 1000)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn briefing_history(&self, limit: i64) -> Result<Vec<BriefingLogRecord>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, sent_at, phone, name, status, detail, kind FROM briefing_log ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![limit.clamp(1, 200)], |r| Ok(BriefingLogRecord {
+            id: r.get(0)?, sent_at: r.get(1)?, phone: r.get(2)?, name: r.get(3)?,
+            status: r.get(4)?, detail: r.get(5)?, kind: r.get(6)?,
+        }))?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
+    }
+
+    /// Data nyata isi briefing: modem ACS (online memakai jendela yang sama
+    /// dengan Dashboard), RX lemah/kritis menurut ambang pengaturan, cache
+    /// ONU SmartOLT bila ada, fault, dan antrean perintah.
+    pub fn briefing_snapshot(&self) -> Result<BriefingSnapshot> {
+        let conn = self.conn();
+        let thresholds = rx_thresholds_from_conn(&conn)?;
+        let (total_devices, online_devices): (i64, i64) = conn.query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN {ONLINE_WINDOW_SQL} THEN 1 ELSE 0 END), 0) FROM devices"
+            ),
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // Label modem: nama PPPoE bila ada, selain itu serial, selain itu id.
+        let label_sql = "CASE WHEN trim(pppoe_username) != '' THEN pppoe_username \
+                         WHEN trim(serial_number) != '' THEN serial_number ELSE id END";
+        let mut offline_names = Vec::new();
+        {
+            let sql = format!(
+                "SELECT {label_sql} FROM devices WHERE NOT ({ONLINE_WINDOW_SQL}) \
+                 ORDER BY last_inform ASC, id ASC LIMIT 10");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for row in rows { offline_names.push(row?); }
+        }
+        let (rx_weak_count, rx_critical_count): (i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN rx_power <= ?1 AND rx_power > ?2 THEN 1 ELSE 0 END), 0), \
+                    COALESCE(SUM(CASE WHEN rx_power <= ?2 THEN 1 ELSE 0 END), 0) FROM devices",
+            params![thresholds.good, thresholds.alarm],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut rx_list = Vec::new();
+        {
+            let sql = format!(
+                "SELECT {label_sql}, rx_power FROM devices \
+                 WHERE rx_power IS NOT NULL AND rx_power <= ?1 \
+                 ORDER BY rx_power ASC, id ASC LIMIT 10");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![thresholds.good], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+            })?;
+            for row in rows { rx_list.push(row?); }
+        }
+        // Cache SmartOLT: hanya ditampilkan bila pernah ada hasil polling.
+        // RX lemah memakai ambang milik OLT asal ONU.
+        let onu_row: (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*), \
+                    COALESCE(SUM(CASE WHEN o.status = 'online' THEN 1 ELSE 0 END), 0), \
+                    COALESCE(SUM(CASE WHEN o.rx_power IS NOT NULL AND o.rx_power <= t.rx_weak_threshold THEN 1 ELSE 0 END), 0) \
+             FROM olt_onus o LEFT JOIN olts t ON t.id = o.olt_id",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let onu = if onu_row.0 > 0 {
+            Some(BriefingOnuSummary {
+                total: onu_row.0, online: onu_row.1,
+                offline: (onu_row.0 - onu_row.1).max(0), rx_weak: onu_row.2,
+            })
+        } else { None };
+        let (total_faults, pending_tasks, running_tasks): (i64, i64, i64) = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM faults), \
+                    (SELECT COUNT(*) FROM tasks WHERE status = 'pending'), \
+                    (SELECT COUNT(*) FROM tasks WHERE status = 'running')",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(BriefingSnapshot {
+            total_devices, online_devices, offline_names,
+            rx_weak_count, rx_critical_count, rx_list, onu,
+            total_faults, pending_tasks, running_tasks,
+        })
+    }
 
     pub fn stats(&self) -> Result<DashboardStats> {
         let conn = self.conn();
@@ -2551,9 +2769,11 @@ mod tests {
     fn panel_users_status_history_olt_and_report() {
         let path = std::env::temp_dir().join(format!("rust-acs-0118-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
         let db = Db::open(path.to_str().unwrap()).unwrap();
-        db.upsert_panel_user("teknisi1", "teknisi", Some("rahasia123"), true).unwrap();
+        db.upsert_panel_user("teknisi1", "Budi Teknisi", "Teknisi Lapangan", "teknisi", Some("rahasia123"), true).unwrap();
         let user = db.panel_user("TEKNISI1").unwrap().unwrap();
         assert_eq!(user.role, "teknisi");
+        assert_eq!(user.display_name, "Budi Teknisi");
+        assert_eq!(user.title, "Teknisi Lapangan");
         assert!(user.password_hash.starts_with("s256$"));
         assert!(verify_panel_password("rahasia123", &user.password_hash));
         assert!(!verify_panel_password("salah", &user.password_hash));
@@ -2725,14 +2945,57 @@ mod tests {
 
 
     #[test]
+    fn panel_user_migrasi_db_lama_tambah_nama_jabatan() {
+        // DB versi lama: panel_users belum punya display_name/title.
+        let path = std::env::temp_dir().join(format!("rust-acs-user-migrasi-{}.db", uuid::Uuid::new_v4()));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE panel_users (
+                    username TEXT PRIMARY KEY,
+                    role TEXT NOT NULL CHECK(role IN ('admin','teknisi','viewer')),
+                    password_hash TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '');
+                 INSERT INTO panel_users(username,role,password_hash,enabled,created_at,updated_at)
+                 VALUES('lama@contoh','teknisi','hash-lama',1,'2026-01-01','2026-01-02');",
+            ).unwrap();
+        }
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let user = db.panel_user("LAMA@CONTOH").unwrap().unwrap();
+        assert_eq!(user.username, "lama@contoh");
+        assert_eq!(user.display_name, "");
+        assert_eq!(user.title, "");
+        assert_eq!(user.password_hash, "hash-lama");
+        // Buka ulang (migrasi idempoten) lalu hapus username berkarakter khusus.
+        drop(db);
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(db.list_panel_users().unwrap().len(), 1);
+        assert_eq!(db.delete_panel_user("Lama@Contoh").unwrap(), 1);
+        assert!(db.list_panel_users().unwrap().is_empty());
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
     fn panel_user_case_insensitive_dan_enqueue_hantu_gagal() {
         let path = std::env::temp_dir().join(format!("rust-acs-test-{}.db", uuid::Uuid::new_v4()));
         let db = Db::open(path.to_str().unwrap()).unwrap();
-        assert!(db.upsert_panel_user("Budi", "teknisi", Some("rahasia123"), true).unwrap());
-        assert!(db.upsert_panel_user("budi", "viewer", Some("rahasia456"), true).unwrap());
+        assert!(db.upsert_panel_user("Budi", "Budi Santoso", "NOC", "teknisi", Some("rahasia123"), true).unwrap());
+        assert!(db.upsert_panel_user("budi", "Budi Santoso", "Owner", "viewer", Some("rahasia456"), true).unwrap());
         assert_eq!(db.list_panel_users().unwrap().len(), 1);
         assert_eq!(db.panel_user("BUDI").unwrap().unwrap().role, "viewer");
-        assert!(!db.upsert_panel_user("tidak-ada", "viewer", None, true).unwrap());
+        assert!(!db.upsert_panel_user("tidak-ada", "", "", "viewer", None, true).unwrap());
+        let hash_before = db.panel_user("budi").unwrap().unwrap().password_hash;
+        assert!(db.upsert_panel_user("BUDI", "Budi S.", "Teknisi", "teknisi", None, false).unwrap());
+        let edited = db.panel_user("budi").unwrap().unwrap();
+        assert_eq!(edited.display_name, "Budi S.");
+        assert_eq!(edited.title, "Teknisi");
+        assert!(!edited.enabled);
+        assert_eq!(edited.password_hash, hash_before, "password kosong harus mempertahankan hash lama");
         assert_eq!(db.delete_panel_user("BUDI").unwrap(), 1);
         assert!(db.enqueue_task("hantu", "reboot", &serde_json::json!({})).is_err());
         assert_eq!(db.delete_task("tidak-ada").unwrap(), 0);

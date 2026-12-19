@@ -1,4 +1,5 @@
 mod api;
+mod briefing;
 mod cwmp;
 mod db;
 mod integrations;
@@ -74,11 +75,27 @@ async fn main() -> anyhow::Result<()> {
         .route("/{*path}", any(cwmp::cwmp_handler))
         .with_state(cwmp_state);
 
+    // Sesi WhatsApp briefing di samping DB ACS (bukan di repo); bisa
+    // diarahkan ulang lewat WA_BRIEFING_DB_PATH.
+    let wa_session_path = std::env::var("WA_BRIEFING_DB_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            let db = std::path::Path::new(&db_path);
+            match db.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => {
+                    parent.join("whatsapp-briefing.db")
+                }
+                _ => std::path::PathBuf::from("whatsapp-briefing.db"),
+            }
+        });
+    let briefing_wa = briefing::WaManager::new(wa_session_path);
+
     let api_state = api::ApiState {
         db: database.clone(),
         vendor: vendor_engine.clone(),
         auth_tokens: Arc::new(Mutex::new(std::collections::HashMap::new())),
         login_limits: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        briefing_wa: briefing_wa.clone(),
     };
     let admin_app = api::admin_router(api_state);
     let nbi_app = nbi::nbi_router(nbi::NbiState {
@@ -184,6 +201,10 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+
+    // Penjadwal Briefing Harian WhatsApp teknisi: bot hanya dimulai bila
+    // briefing diaktifkan (atau admin menekan hubungkan di panel).
+    tokio::spawn(briefing::run_scheduler(database.clone(), briefing_wa.clone()));
 
     info!("⚡ Gobes Net ACS (Pure Rust) v{} started!", env!("CARGO_PKG_VERSION"));
     info!("   ├─ CWMP / TR-069 Server : http://0.0.0.0:{}", cwmp_port);

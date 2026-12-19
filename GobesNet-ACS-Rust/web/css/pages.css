@@ -2116,3 +2116,21 @@ html,body{overflow-x:clip}
   .page-help{font-size:13.5px;padding:10px 12px}
   .page-header h1{font-size:20px}
 }
+
+/* Briefing Harian: langkah simpel, QR WA, pratinjau pesan. */
+.briefing-steps{margin:6px 0 0 20px;display:flex;flex-direction:column;gap:2px}
+.briefing-wa-status{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.briefing-wa-status p{flex:1 1 240px;min-width:0;font-size:13.5px;line-height:1.55;overflow-wrap:anywhere}
+.briefing-qr{width:min(280px,100%);margin:14px 0;padding:14px;background:#fff;border:1px solid var(--border);border-radius:var(--radius-lg)}
+.briefing-qr svg{display:block;width:100%;height:auto}
+.briefing-actions{margin-top:14px}
+.briefing-warn{margin-top:14px;font-size:12px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+.briefing-enabled{margin-top:14px;min-height:44px;font-size:14px}
+.briefing-enabled input{width:20px;height:20px}
+.briefing-preview{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text);background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;max-width:100%}
+.briefing-row-action{text-align:right;white-space:nowrap}
+.briefing-page input[type="time"]{min-height:44px;font-size:15px}
+@media(max-width:760px){
+  .briefing-qr{margin-left:auto;margin-right:auto}
+  .briefing-actions .btn{flex:1 1 auto}
+}

@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.2.8';
-import { state } from '../core/state.js?v=0.2.8';
-import { refresh } from '../core/actions.js?v=0.2.8';
-import { t } from '../core/i18n.js?v=0.2.8';
-import { getSecret } from '../pages/device/context.js?v=0.2.8';
-import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.2.8';
+import { $, api, toast } from '../core/api.js?v=0.2.9';
+import { state } from '../core/state.js?v=0.2.9';
+import { refresh } from '../core/actions.js?v=0.2.9';
+import { t } from '../core/i18n.js?v=0.2.9';
+import { getSecret } from '../pages/device/context.js?v=0.2.9';
+import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.2.9';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -62,7 +62,7 @@ async function refreshDevice(id) {
 // Form WiFi/hotspot dipakai bersama untuk Edit slot dan preset hotspot.
 // Password asli tidak pernah ditulis ke DOM: kolom kosong + placeholder
 // ••••••, flag keepExisting/inheritSsid1 menentukan arti kosong saat kirim.
-function openQuickWlanForm({ title, slot, enabled, ssid, sec, keepExisting, inheritSsid1, passHint }) {
+function openQuickWlanForm({ title, slot, enabled, ssid, sec, keepExisting, inheritSsid1, passHint, hotspotHints }) {
   const panel = $('#quickWlanBox');
   if (!panel) return false;
   const setValue = (selector, value) => {
@@ -84,6 +84,12 @@ function openQuickWlanForm({ title, slot, enabled, ssid, sec, keepExisting, inhe
   }
   const hint = $('#qw_pass_hint');
   if (hint) hint.textContent = passHint || '';
+  // Hint usulan hotspot hanya untuk mode preset; mode Edit WLAN tampil
+  // hint netral agar tidak membingungkan.
+  const ssidHint = $('#qw_ssid_hint');
+  if (ssidHint) ssidHint.hidden = !hotspotHints;
+  const secHint = $('#qw_sec_hint');
+  if (secHint) secHint.hidden = !hotspotHints;
   panel.hidden = false;
   panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   $('#qw_ssid')?.focus();
@@ -248,7 +254,7 @@ export const deviceDetailActions = {
       setValue('#aw_dhcp', 'false');
     }
 
-    toast(t('Template add WAN diterapkan'));
+    toast(t('Form WAN terisi dari template. Periksa, lalu klik Kirim Add WAN & Summon untuk mengirim ke modem.'));
   },
 
   'submit-add-wan': async (el) => {
@@ -459,11 +465,12 @@ export const deviceDetailActions = {
       sec: $('#qw_sec')?.dataset.defaultSec || 'WPAand11i',
       keepExisting: false,
       inheritSsid1,
+      hotspotHints: true,
       passHint: inheritSsid1
         ? t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.')
         : t('Isi password hotspot 8-63 karakter.'),
     });
-    toast(t('Preset hotspot diterapkan'));
+    toast(t('Form preset hotspot terisi. Periksa, lalu klik Terapkan & Summon untuk mengirim ke modem.'));
   },
 
   'qw-take-ssid1': (el) => {
@@ -473,7 +480,7 @@ export const deviceDetailActions = {
     if (pass) { pass.value = ''; pass.dataset.inheritSsid1 = '1'; pass.dataset.keepExisting = '0'; pass.placeholder = '••••••'; }
     const hint = $('#qw_pass_hint');
     if (hint) hint.textContent = t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.');
-    toast(t('Keamanan dan password SSID 1 diambil'));
+    toast(t('Form terisi keamanan dan password SSID 1. Belum terkirim; klik Terapkan & Summon untuk mengirim.'));
   },
 
   'qw-forward-ssid1': (el) => {
@@ -493,7 +500,7 @@ export const deviceDetailActions = {
     if (hint) hint.textContent = t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.');
     const en = $('#qw_en');
     if (en) en.value = 'true';
-    toast(t('SSID 1 diteruskan ke slot {slot}', { slot: slotSel?.value || '-' }));
+    toast(t('Form slot {slot} terisi dari SSID 1. Belum terkirim; klik Terapkan & Summon untuk mengirim.', { slot: slotSel?.value || '-' }));
   },
 
   'submit-quick-wlan': async (el) => {

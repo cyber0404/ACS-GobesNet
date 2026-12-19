@@ -1,30 +1,32 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.2.8';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.8';
-import { checkAuth, login } from './core/auth.js?v=0.2.8';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.2.8';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.8';
-import { pageTitles, state } from './core/state.js?v=0.2.8';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.8';
-import { esc } from './core/utils.js?v=0.2.8';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.8';
+import { $, setPageLoading, toast } from './core/api.js?v=0.2.9';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.2.9';
+import { checkAuth, login } from './core/auth.js?v=0.2.9';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.2.9';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.2.9';
+import { pageTitles, state } from './core/state.js?v=0.2.9';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.2.9';
+import { esc } from './core/utils.js?v=0.2.9';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.2.9';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.2.8';
-import { renderDevices } from './pages/devices.js?v=0.2.8';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.2.8';
-import { renderAcs } from './pages/acs.js?v=0.2.8';
-import { renderFaults } from './pages/faults.js?v=0.2.8';
-import { renderOlt } from './pages/olt.js?v=0.2.8';
-import { renderSettings } from './pages/settings/index.js?v=0.2.8';
-import { renderImport } from './pages/import.js?v=0.2.8';
-import { renderProfiles } from './pages/profiles.js?v=0.2.8';
+import { renderDashboard } from './pages/dashboard.js?v=0.2.9';
+import { renderDevices } from './pages/devices.js?v=0.2.9';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.2.9';
+import { renderAcs } from './pages/acs.js?v=0.2.9';
+import { renderFaults } from './pages/faults.js?v=0.2.9';
+import { renderOlt } from './pages/olt.js?v=0.2.9';
+import { renderBriefing } from './pages/briefing.js?v=0.2.9';
+import { renderSettings } from './pages/settings/index.js?v=0.2.9';
+import { renderImport } from './pages/import.js?v=0.2.9';
+import { renderProfiles } from './pages/profiles.js?v=0.2.9';
 
-import { acsActions } from './actions/acs.js?v=0.2.8';
-import { appActions } from './actions/app.js?v=0.2.8';
-import { deviceActions } from './actions/devices.js?v=0.2.8';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.2.8';
-import { faultsActions, importActions } from './actions/misc.js?v=0.2.8';
-import { settingsActions } from './actions/settings.js?v=0.2.8';
-import { oltActions } from './actions/olt.js?v=0.2.8';
+import { acsActions } from './actions/acs.js?v=0.2.9';
+import { appActions } from './actions/app.js?v=0.2.9';
+import { deviceActions } from './actions/devices.js?v=0.2.9';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.2.9';
+import { faultsActions, importActions } from './actions/misc.js?v=0.2.9';
+import { settingsActions } from './actions/settings.js?v=0.2.9';
+import { oltActions } from './actions/olt.js?v=0.2.9';
+import { briefingActions } from './actions/briefing.js?v=0.2.9';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -33,6 +35,7 @@ const PAGES = {
   acs: renderAcs,
   faults: renderFaults,
   olt: renderOlt,
+  briefing: renderBriefing,
   settings: renderSettings,
   import: renderImport,
   profiles: renderProfiles,
@@ -142,8 +145,8 @@ function bindEvents() {
 
   document.addEventListener('click', async (event) => {
     if (!event.target.closest('.global-search-wrap')) {
-      const suggest = document.querySelector('#globalSearchSuggest');
-      if (suggest) { suggest.hidden = true; suggest.innerHTML = ''; }
+      if (window.__hideGlobalSuggest) window.__hideGlobalSuggest();
+      else { const suggest = document.querySelector('#globalSearchSuggest'); if (suggest) { suggest.hidden = true; suggest.innerHTML = ''; } }
     }
     // Sidebar overlay (layar sempit) wajib tertutup seketika saat menu
     // diklik, sebelum fetch halaman baru dimulai.
@@ -198,7 +201,7 @@ function bindEvents() {
   document.addEventListener('keydown', async (event) => {
     if (event.key === 'Escape') {
       const suggest = document.querySelector('#globalSearchSuggest');
-      if (suggest && !suggest.hidden) { suggest.hidden = true; suggest.innerHTML = ''; return; }
+      if (suggest && !suggest.hidden) { if (window.__hideGlobalSuggest) window.__hideGlobalSuggest(); else { suggest.hidden = true; suggest.innerHTML = ''; } return; }
     }
     if (event.key === 'Escape' && document.body.classList.contains('sidebar-open')) {
       document.body.classList.remove('sidebar-open');
@@ -289,6 +292,7 @@ async function initApp() {
     ...faultsActions,
     ...importActions,
     ...oltActions,
+    ...briefingActions,
   });
 
   bindEvents();

@@ -1,14 +1,14 @@
-import { esc } from '../../../core/utils.js?v=0.2.8';
-import { icon } from '../../../core/icons.js?v=0.2.8';
-import { t } from '../../../core/i18n.js?v=0.2.8';
+import { esc } from '../../../core/utils.js?v=0.2.9';
+import { icon } from '../../../core/icons.js?v=0.2.9';
+import { t } from '../../../core/i18n.js?v=0.2.9';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.2.8';
-import { registerSecret } from '../context.js?v=0.2.8';
+} from '../derive.js?v=0.2.9';
+import { registerSecret } from '../context.js?v=0.2.9';
 
 const PASS_LEAVES = [
   'PreSharedKey.1.KeyPassphrase',
@@ -178,14 +178,14 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
         <div class="field">
           <label for="qw_ssid">${t('Nama SSID')}</label>
           <input id="qw_ssid" value="${esc(suggestedHotspot)}" data-suggested-ssid="${esc(suggestedHotspot)}" placeholder="${t('mis. HOTSPOT-ONT')}">
-          <small class="muted">${ssid1Name
+          <small class="muted" id="qw_ssid_hint">${ssid1Name
             ? t('Usulan nama hotspot dari SSID 1 ({ssid}). Boleh diganti.', { ssid: ssid1Name })
             : t('Usulan nama hotspot. Boleh diganti.')}</small>
         </div>
         <div class="field">
           <label for="qw_sec">${t('Keamanan (BeaconType)')}</label>
           <select id="qw_sec" data-default-sec="${defaultSec}">${secOptions}</select>
-          <small class="muted">${ssid1Secured
+          <small class="muted" id="qw_sec_hint">${ssid1Secured
             ? t('Default mengikuti keamanan SSID 1 ({sec}).', { sec: ssid1Sec })
             : t('SSID 1 terbuka/belum terbaca, jadi default WPA/WPA2-PSK agar hotspot tidak terbuka tanpa sengaja.')}</small>
         </div>

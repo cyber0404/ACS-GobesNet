@@ -1,5 +1,5 @@
-import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.2.8';
-import { state } from './state.js?v=0.2.8';
+import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.2.9';
+import { state } from './state.js?v=0.2.9';
 
 export async function checkAuth() {
   const result = await api('/api/auth/me');
@@ -8,7 +8,7 @@ export async function checkAuth() {
 
   state.user = result.user || '';
   state.role = result.role || (result.auth_enabled ? '' : 'admin');
-  document.querySelectorAll('#nav [data-page="settings"], #nav [data-page="import"], #nav [data-page="acs"]')
+  document.querySelectorAll('#nav [data-page="settings"], #nav [data-page="import"], #nav [data-page="acs"], #nav [data-page="briefing"], .bottom-nav [data-page="briefing"]')
     .forEach((el) => { el.hidden = state.role !== 'admin'; });
   if (logoutButton) {
     logoutButton.hidden = !(result.auth_enabled && result.authenticated);

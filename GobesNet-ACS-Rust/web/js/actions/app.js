@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.2.8';
-import { logout } from '../core/auth.js?v=0.2.8';
-import { state } from '../core/state.js?v=0.2.8';
+import { $, api, toast } from '../core/api.js?v=0.2.9';
+import { logout } from '../core/auth.js?v=0.2.9';
+import { state } from '../core/state.js?v=0.2.9';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.2.8';
-import { refresh } from '../core/actions.js?v=0.2.8';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.2.8';
-import { esc } from '../core/utils.js?v=0.2.8';
+} from '../core/status.js?v=0.2.9';
+import { refresh } from '../core/actions.js?v=0.2.9';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.2.9';
+import { esc } from '../core/utils.js?v=0.2.9';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -18,8 +18,10 @@ function setSidebar(open) {
 
 let suggestTimer;
 let suggestSeq = 0;
+let oltSuggestCache = { at: 0, items: [] };
 
 function hideSuggest() {
+  clearTimeout(suggestTimer);
   suggestSeq += 1; // batalkan saran yang masih dalam perjalanan
   const box = $('#globalSearchSuggest');
   if (box) { box.hidden = true; box.innerHTML = ''; }
@@ -56,6 +58,8 @@ async function pickSuggestion(el) {
   state.tab = 'summary';
   await refresh({ skeleton: true });
 }
+
+window.__hideGlobalSuggest = hideSuggest;
 
 export const appActions = {
   go: async (el) => {
@@ -115,13 +119,37 @@ export const appActions = {
     clearTimeout(suggestTimer);
     if (!q) { hideSuggest(); return; }
     const seq = ++suggestSeq;
-    suggestTimer = setTimeout(async () => {
-      const [devResp, oltResp] = await Promise.all([
-        api(`/api/devices?page=1&limit=6&q=${encodeURIComponent(q)}`).catch(() => null),
-        api('/api/olt').catch(() => null),
-      ]);
+    // Umpan balik seketika: pengguna tahu pencarian berjalan, bukan diam.
+    const box0 = $('#globalSearchSuggest');
+    if (box0) {
+      box0.innerHTML = `<span class="global-suggest-empty">${t('Mencari…')}</span>`;
+      box0.hidden = false;
+      el.setAttribute('aria-expanded', 'true');
+    }
+    const renderSuggest = (modemItems, onuItems, done) => {
       if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
+      const box = $('#globalSearchSuggest');
+      if (!box) return;
+      const items = [...modemItems, ...onuItems];
+      if (!items.length) {
+        box.innerHTML = `<span class="global-suggest-empty">${done
+          ? t('Tidak ada saran untuk "{q}". Enter untuk mencari di daftar perangkat.', { q: esc(q) })
+          : t('Mencari…')}</span>`;
+      } else {
+        box.innerHTML = items.join('')
+          + `<span class="global-suggest-hint">${done ? t('Klik saran, atau ↑↓ pilih lalu Enter buka, Esc tutup.') : t('Mencari…')}</span>`;
+        const first = box.querySelector('.global-suggest-item');
+        first?.classList.add('active');
+        first?.setAttribute('aria-selected', 'true');
+      }
+      box.hidden = false;
+      $('#globalSearch')?.setAttribute('aria-expanded', 'true');
+    };
+    suggestTimer = setTimeout(async () => {
       const needle = q.toLowerCase();
+      // Hasil modem tampil begitu siap, tidak ditahan data OLT penuh.
+      const devResp = await api(`/api/devices?page=1&limit=6&q=${encodeURIComponent(q)}`).catch(() => null);
+      if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
       const modemItems = (devResp?.items || []).slice(0, 6).map((d) => {
         const ssids = (d.wlan_ssids && d.wlan_ssids.length ? d.wlan_ssids : [d.wlan_ssid]).filter(Boolean);
         const label = d.pppoe_username || d.serial_number || d.id;
@@ -130,28 +158,24 @@ export const appActions = {
           <small>${t('Modem')} · ${esc(d.model_name || d.product_class || '-')} · ${esc(d.serial_number || '-')}${ssids.length ? ` · SSID ${esc(ssids.join(' • '))}` : ''}</small>
         </button>`;
       });
-      const onuItems = (oltResp?.items || [])
+      renderSuggest(modemItems, [], false);
+      // ONU menyusul; cache 30 detik agar ketikan berurutan tidak
+      // mengambil /api/olt penuh berulang-ulang.
+      let oltItems = oltSuggestCache.items;
+      if (Date.now() - oltSuggestCache.at > 30000) {
+        const oltResp = await api('/api/olt').catch(() => null);
+        if (oltResp?.items) { oltItems = oltResp.items; oltSuggestCache = { at: Date.now(), items: oltItems }; }
+      }
+      if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
+      const onuItems = oltItems
         .filter((o) => `${o.name || ''} ${o.mac || ''} ${o.pppoe_username || ''} ${o.serial_number || ''}`.toLowerCase().includes(needle))
         .slice(0, 4)
         .map((o) => `<button type="button" class="global-suggest-item" role="option" aria-selected="false" data-action="global-search-pick" data-kind="onu" data-q="${esc(o.mac || o.name || q)}" data-label="${esc(o.name || o.mac || q)}">
           <strong>${esc(o.name || o.mac || '-')}</strong>
           <small>ONU SmartOLT · ${esc(o.mac || '-')} · PON ${esc(o.pon_port ?? '-')}</small>
         </button>`);
-      const items = [...modemItems, ...onuItems];
-      const box = $('#globalSearchSuggest');
-      if (!box) return;
-      if (!items.length) {
-        box.innerHTML = `<span class="global-suggest-empty">${t('Tidak ada saran untuk "{q}". Enter untuk mencari di daftar perangkat.', { q: esc(q) })}</span>`;
-      } else {
-        box.innerHTML = items.join('')
-          + `<span class="global-suggest-hint">${t('Klik saran, atau ↑↓ pilih lalu Enter buka, Esc tutup.')}</span>`;
-        const first = box.querySelector('.global-suggest-item');
-        first?.classList.add('active');
-        first?.setAttribute('aria-selected', 'true');
-      }
-      box.hidden = false;
-      $('#globalSearch')?.setAttribute('aria-expanded', 'true');
-    }, 250);
+      renderSuggest(modemItems, onuItems, true);
+    }, 200);
   },
 
   'global-search-pick': async (el) => { await pickSuggestion(el); },

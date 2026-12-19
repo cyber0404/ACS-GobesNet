@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.2.8';
+import { t } from './i18n.js?v=0.2.9';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -71,6 +71,7 @@ export const pageTitles = {
   acs: t('Aturan otomatis (ACS)'),
   faults: t('Gangguan'),
   olt: t('SmartOLT (OLT & sinyal modem)'),
+  briefing: t('Briefing Harian'),
   settings: t('Pengaturan'),
   import: t('Pindah data GenieACS'),
   profiles: t('Profil merek modem'),

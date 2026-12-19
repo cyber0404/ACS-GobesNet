@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.2.8';
-import { checkAuth } from '../core/auth.js?v=0.2.8';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.2.8';
-import { refresh } from '../core/actions.js?v=0.2.8';
-import { t } from '../core/i18n.js?v=0.2.8';
-import { esc } from '../core/utils.js?v=0.2.8';
+import { $, api, toast } from '../core/api.js?v=0.2.9';
+import { checkAuth } from '../core/auth.js?v=0.2.9';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.2.9';
+import { refresh } from '../core/actions.js?v=0.2.9';
+import { t } from '../core/i18n.js?v=0.2.9';
+import { esc } from '../core/utils.js?v=0.2.9';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.2.8';
+} from '../core/vendor-ui.js?v=0.2.9';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -268,24 +268,52 @@ export const settingsActions = {
   },
 
   'save-panel-user': async () => {
-    const r = await api('/api/users', { method: 'POST', body: JSON.stringify({
-      username: fieldValue('#u_username', '').trim(), role: fieldValue('#u_role', 'viewer'),
-      password: fieldValue('#u_password', ''), enabled: fieldValue('#u_enabled', 'true') === 'true',
-    }) });
-    toast(r.ok ? t('User panel tersimpan') : (r.error || t('Gagal menyimpan user')), r.ok ? 'info' : 'error');
-    if (r.ok) await refresh();
+    try {
+      const r = await api('/api/users', { method: 'POST', body: JSON.stringify({
+        username: fieldValue('#u_username', '').trim(),
+        display_name: fieldValue('#u_display_name', '').trim(),
+        title: fieldValue('#u_title', '').trim(),
+        role: fieldValue('#u_role', 'viewer'),
+        password: fieldValue('#u_password', ''),
+        enabled: fieldValue('#u_enabled', 'true') === 'true',
+      }) });
+      toast(r.ok ? t('Pengguna tersimpan') : (r.error || t('Gagal menyimpan pengguna')), r.ok ? 'info' : 'error');
+      if (r.ok) await refresh();
+    } catch (error) {
+      toast(t('Gagal menyimpan pengguna: {error}', { error: error?.message || error }), 'error');
+    }
   },
   'edit-panel-user': (el) => {
     const set = (sel, v) => { const n = $(sel); if (n) n.value = v; };
-    set('#u_username', el.dataset.username || ''); set('#u_role', el.dataset.role || 'viewer');
-    set('#u_enabled', el.dataset.enabled || 'true'); set('#u_password', '');
-    $('#u_password')?.focus();
+    set('#u_username', el.dataset.username || '');
+    set('#u_display_name', el.dataset.displayName || '');
+    set('#u_title', el.dataset.title || '');
+    set('#u_role', el.dataset.role || 'viewer');
+    set('#u_enabled', el.dataset.enabled || 'true');
+    set('#u_password', '');
+    toast(t('Mengedit {username}. Password dikosongkan = password lama dipertahankan.', { username: el.dataset.username || '' }));
+    $('#u_display_name')?.focus();
+    $('#u_display_name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   },
   'delete-panel-user': async (el) => {
-    if (!confirm(t('Hapus user {username}?', { username: el.dataset.username }))) return;
-    const r = await api('/api/users/' + encodeURIComponent(el.dataset.username), { method: 'DELETE' });
-    toast(r.ok ? t('User dihapus') : (r.error || t('Gagal menghapus user')), r.ok ? 'info' : 'error');
-    if (r.ok) await refresh();
+    const username = el.dataset.username || '';
+    const displayName = el.dataset.displayName || '';
+    const title = el.dataset.title || '';
+    const who = displayName
+      ? t('username {username} ({name}{title})', { username, name: displayName, title: title ? `, ${title}` : '' })
+      : t('username {username}', { username });
+    if (!confirm(t('Hapus pengguna {who}? Akun ini langsung tidak bisa login lagi.', { who }))) return;
+    try {
+      // Query parameter, bukan segmen path: username lama berkarakter
+      // khusus (spasi, @, /, #, %) tetap terkirim utuh ke backend.
+      const r = await api('/api/users?username=' + encodeURIComponent(username), { method: 'DELETE' });
+      toast(r.ok
+        ? t('Pengguna {who} dihapus', { who })
+        : (r.error || t('Gagal menghapus pengguna {who}', { who })), r.ok ? 'info' : 'error');
+      if (r.ok) await refresh();
+    } catch (error) {
+      toast(t('Gagal menghapus pengguna {who}: {error}', { who, error: error?.message || error }), 'error');
+    }
   },
 
   'test-alarm-webhook': async () => {
