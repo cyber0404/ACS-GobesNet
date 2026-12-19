@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.1';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.1';
-import { state } from '../core/state.js?v=0.3.1';
-import { esc } from '../core/utils.js?v=0.3.1';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.2';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.2';
+import { state } from '../core/state.js?v=0.3.2';
+import { esc } from '../core/utils.js?v=0.3.2';
 
-// Pusat Kendali + Mode TV NOC (frontend 0.3.1).
+// Pusat Kendali + Mode TV NOC (frontend 0.3.2).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
 // parser ini sengaja toleran: banyak alias nama field diterima, field
 // kosong/tidak ada tampil sebagai "belum ada data", bukan error dan
@@ -213,6 +213,11 @@ function normalize(raw, available = true) {
     audit,
     history,
     isolatedStatus: firstObj(root, ['isolated_status', 'isolatedStatus', 'status_isolir']),
+    thresholds: (() => {
+      const th = firstObj(summary, ['rx_thresholds']);
+      const good = num(th.good); const alarm = num(th.alarm);
+      return { good: good === null ? -24 : good, alarm: alarm === null ? -27 : alarm };
+    })(),
     security: normalizeSecurity(securityRaw),
     backup: normalizeBackup(backupRaw),
     signal: normalizeSignal(signalRaw),
@@ -407,6 +412,20 @@ function truncatedNote(shown, total) {
     : '';
 }
 
+// Daftar panjang: tampil sebagian dulu, tombol "Lihat semua" membuka
+// sisanya. Pilihan dipertahankan saat auto-poll memuat ulang.
+const expandedLists = { priorities: false, mapping: false };
+
+function expandButton(key, total, shown) {
+  if (total <= shown) return '';
+  const open = expandedLists[key];
+  return `<div class="pusat-actions"><button type="button" class="btn btn-ghost btn-sm"
+    data-expand-list="${key}" aria-expanded="${open}">${esc(open
+      ? t('Tampilkan lebih sedikit')
+      : t('Lihat semua {total}', { total: fmtNum(total) }))}</button></div>
+    ${open ? '' : truncatedNote(shown, total)}`;
+}
+
 function summaryCounts(d) {
   const s = d.summary;
   let online = countOf(s, ['online', 'online_devices', 'modem_online', 'total_online']);
@@ -424,37 +443,52 @@ function summaryCounts(d) {
   const isolated = !isolatedKnown ? null
     : countOf(s, ['isolated_count', 'total_isolir', 'isolated', 'isolir'])
       ?? (d.available ? d.isolated.length : null);
-  // Daftar prioritas/saran dibatasi server; total aslinya di ringkasan.
-  const priorities = countOf(s, ['priorities_total', 'priorities'])
-    ?? (d.available ? d.priorities.length : null);
-  const mapping = countOf(s, ['mapping_suggestions_total', 'mapping_suggestions'])
-    ?? (d.available ? d.mapping.length : null);
+  // Satu sumber: angka ringkasan = panjang daftar yang benar-benar
+  // dikirim server, supaya tidak beda dengan isi daftarnya.
+  const priorities = d.available ? d.priorities.length
+    : countOf(s, ['priorities_total', 'priorities']);
+  const mapping = d.available ? d.mapping.length
+    : countOf(s, ['mapping_suggestions_total', 'mapping_suggestions']);
   return { online, offline, total, weak, isolated, priorities, mapping };
 }
 
 function summaryCards(d) {
   const { online, offline, total, weak, isolated, priorities, mapping } = summaryCounts(d);
+  const critical = countOf(d.summary, ['rx_critical']);
+  const unmatched = countOf(d.summary, ['onu_unmatched']);
   const cards = [
     [t('Modem online'), online, total !== null ? t('dari {total} modem', { total: fmtNum(total) }) : t('sedang terhubung')],
     [t('Modem offline'), offline, t('tidak melapor ke ACS')],
-    [t('Sinyal lemah'), weak, t('perlu cek kabel / ODP')],
-    // Nol yang benar-benar kosong tampil 0; "-" hanya bila data belum ada.
+    [t('Sinyal lemah'), weak,
+      t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm: {n}', {
+        good: fmtNum(d.thresholds.good), alarm: fmtNum(d.thresholds.alarm),
+        n: critical === null ? '-' : fmtNum(critical),
+      })],
+    // Nol yang benar-benar kosong tampil 0; belum diketahui tampil kata-katanya.
     [t('Perlu tindakan'), priorities, t('lihat daftar prioritas')],
-    [t('Terisolir'), isolated, t('lihat sumber isolir di bawah')],
-    [t('Saran cocokkan'), mapping, t('ONU belum cocok ke modem')],
+    [t('Terisolir'), isolated === null ? t('Belum diketahui') : isolated,
+      isolated === null
+        ? t('data isolir ada di Billing, belum terhubung ke ACS')
+        : t('lihat sumber isolir di bawah')],
+    [t('Saran cocokkan'), mapping,
+      unmatched !== null
+        ? t('dari {n} ONU yang belum cocok ke modem', { n: fmtNum(unmatched) })
+        : t('ONU belum cocok ke modem')],
   ];
   return `<section class="pusat-summary" aria-label="${esc(t('Ringkasan'))}">
     ${cards.map(([label, value, note]) => `<div class="pusat-stat">
-      <span>${esc(label)}</span><strong>${value === null ? '-' : esc(fmtNum(value))}</strong><small>${esc(note)}</small>
+      <span>${esc(label)}</span><strong class="${typeof value === 'string' ? 'pusat-stat-text' : ''}">${value === null ? '-' : esc(typeof value === 'string' ? value : fmtNum(value))}</strong><small>${esc(note)}</small>
     </div>`).join('')}
   </section>`;
 }
 
-function prioritiesHtml(d, limit = 10, { actions = true } = {}) {
+function prioritiesHtml(d, limit = 10, { actions = true, expandable = false } = {}) {
   if (!d.priorities.length) return emptyNote(t('Belum ada prioritas. Kalau ada modem bermasalah, daftarnya muncul di sini.'));
   const shown = Math.min(limit, d.priorities.length);
-  return `<ol class="pusat-list">${d.priorities.slice(0, limit).map((row) => {
-    if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
+  const rows = expandable ? d.priorities : d.priorities.slice(0, limit);
+  return `<ol class="pusat-list" ${expandable ? 'data-expandable="priorities"' : ''}>${rows.map((row, idx) => {
+    const hiddenAttr = expandable && idx >= limit && !expandedLists.priorities ? ' hidden' : '';
+    if (!isObj(row)) return `<li${hiddenAttr}><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
     const title = pickText(row, ['title', 'judul', 'name', 'nama', 'label', 'pppoe_username', 'device_name']) || t('Perlu dicek');
     const detail = pickText(row, ['detail', 'description', 'keterangan', 'message', 'reason', 'alasan', 'note']);
     const pon = pickText(row, ['pon', 'pon_port']);
@@ -465,14 +499,16 @@ function prioritiesHtml(d, limit = 10, { actions = true } = {}) {
       pon ? `PON ${pon}` : null,
       rx !== undefined && num(rx) !== null ? `RX ${fmtRx(rx)}` : null,
     ].filter((part) => part && part !== title).join(' · ');
-    return `<li>
+    return `<li${hiddenAttr}>
       <div class="pusat-row-main"><strong>${esc(title)}</strong>
         ${detail && detail !== title ? `<small>${esc(detail)}</small>` : ''}
         ${meta ? `<small class="pusat-meta">${esc(meta)}</small>` : ''}
       </div>
       <div class="pusat-row-side">${levelChip(pick(row, ['level', 'priority', 'prioritas', 'severity', 'status']))}${actions ? deviceButton(row) : ''}</div>
     </li>`;
-  }).join('')}</ol>${truncatedNote(shown, d.priorities.length)}`;
+  }).join('')}</ol>${expandable
+    ? expandButton('priorities', d.priorities.length, shown)
+    : truncatedNote(shown, d.priorities.length)}`;
 }
 
 function odpStats(row) {
@@ -589,14 +625,43 @@ function signalValue(row) {
 }
 
 function signalChartHtml(points, days) {
-  const rows = (points || []).slice(-days);
-  const values = rows.map(signalValue);
-  // Hari tanpa data lemah tetap kosong (null), bukan 0 karangan.
-  const weakValues = rows.map((row) => num(pick(row, ['weak', 'weak_count', 'sinyal_lemah', 'critical'])));
+  const rows = (points || []).filter(isObj);
+  const dateOf = (row) => {
+    const m = String(pick(row, ['date', 'tanggal', 'day', 'at']) || '').match(/\d{4}-\d{2}-\d{2}/);
+    return m ? m[0] : '';
+  };
+  const byDate = new Map();
+  rows.forEach((row) => { const d = dateOf(row); if (d) byDate.set(d, row); });
+  if (!byDate.size) {
+    return emptyNote(t('Grafik sinyal belum ada datanya. Data harian akan muncul setelah server mencatat riwayat sinyal.'));
+  }
+  // Sumbu X = tanggal kalender nyata (WIB) sebanyak rentang yang dipilih,
+  // berakhir hari ini. Hari tanpa catatan kosong/jeda, garis tidak
+  // direntangkan seolah datanya ada.
+  const todayWib = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+  const lastData = [...byDate.keys()].sort().pop();
+  const endKey = lastData > todayWib ? lastData : todayWib;
+  const end = new Date(`${endKey}T00:00:00Z`);
+  const slots = [];
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = new Date(end.getTime() - i * 86400000);
+    const key = d.toISOString().slice(0, 10);
+    slots.push({ key, row: byDate.get(key) || null });
+  }
+  const dataDays = slots.filter((slot) => slot.row).length;
+  if (!dataDays) {
+    return emptyNote(t('Belum ada data sinyal pada {days} hari terakhir. Data terakhir tanggal {date}.',
+      { days, date: shortDate(lastData) }));
+  }
+  const values = slots.map((slot) => (slot.row ? signalValue(slot.row) : null));
+  const weakValues = slots.map((slot) => (slot.row
+    ? num(pick(slot.row, ['weak', 'weak_count', 'sinyal_lemah', 'critical'])) : null));
   const hasRx = values.some((v) => v !== null);
   const hasWeak = weakValues.some((v) => v !== null);
   const series = hasRx ? values : weakValues;
-  if (!rows.length || series.every((v) => v === null)) {
+  if (series.every((v) => v === null)) {
     return emptyNote(t('Grafik sinyal belum ada datanya. Data harian akan muncul setelah server mencatat riwayat sinyal.'));
   }
   const W = 640; const H = 230; const padL = 52; const padR = 14; const padT = 16; const padB = 34;
@@ -605,7 +670,7 @@ function signalChartHtml(points, days) {
   if (min === max) { min -= 1; max += 1; }
   const span = max - min;
   min -= span * 0.12; max += span * 0.12;
-  const x = (i) => padL + (rows.length === 1 ? (W - padL - padR) / 2 : (i / (rows.length - 1)) * (W - padL - padR));
+  const x = (i) => padL + (slots.length === 1 ? (W - padL - padR) / 2 : (i / (slots.length - 1)) * (W - padL - padR));
   const y = (v) => padT + (1 - (v - min) / (max - min)) * (H - padT - padB);
   // Garis putus di hari kosong, tidak menyambung seolah data ada.
   const segments = [];
@@ -620,23 +685,22 @@ function signalChartHtml(points, days) {
   });
   if (segment.length > 1) segments.push(segment);
   const weakMax = Math.max(1, ...weakValues.filter((v) => v !== null));
-  const barW = Math.max(3, Math.min(18, (W - padL - padR) / Math.max(1, rows.length) * 0.55));
+  const barW = Math.max(3, Math.min(18, (W - padL - padR) / Math.max(1, slots.length) * 0.55));
   const bars = hasRx && hasWeak ? weakValues.map((v, i) => {
     if (v === null) return '';
     const h = (v / weakMax) * (H - padT - padB) * 0.45;
-    return `<rect class="pusat-chart-bar" x="${(x(i) - barW / 2).toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(pick(rows[i], ['date', 'tanggal', 'day', 'at'])))} · ${v} ${esc(t('sinyal lemah'))}</title></rect>`;
+    return `<rect class="pusat-chart-bar" x="${(x(i) - barW / 2).toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${v} ${esc(t('sinyal lemah'))}</title></rect>`;
   }).join('') : '';
-  const dots = series.map((v, i) => (v === null ? '' : `<circle class="pusat-chart-dot" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"><title>${esc(shortDate(pick(rows[i], ['date', 'tanggal', 'day', 'at'])))} · ${hasRx ? esc(fmtRx(v)) : `${v} ${esc(t('sinyal lemah'))}`}</title></circle>`)).join('');
+  const dots = series.map((v, i) => (v === null ? '' : `<circle class="pusat-chart-dot" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${hasRx ? esc(fmtRx(v)) : `${v} ${esc(t('sinyal lemah'))}`}</title></circle>`)).join('');
   const fmtAxis = (v) => (hasRx ? fmtNum(v, 1) : fmtNum(v));
-  const firstDate = shortDate(pick(rows[0], ['date', 'tanggal', 'day', 'at']));
-  const lastDate = shortDate(pick(rows[rows.length - 1], ['date', 'tanggal', 'day', 'at']));
   const latest = [...series].reverse().find((v) => v !== null);
   const latestText = hasRx
     ? t('Terakhir: rata-rata RX {value}.', { value: fmtRx(latest) })
     : t('Terakhir: {n} modem sinyal lemah.', { n: fmtNum(latest) });
-  const daysText = rows.length < days
-    ? ` ${t('Baru ada {n} hari data.', { n: rows.length })}`
+  const daysText = dataDays < days
+    ? ` ${t('Baru ada data {n} hari dari {days} hari; hari kosong berarti belum ada catatan.', { n: dataDays, days })}`
     : '';
+  const mid = slots[Math.floor((slots.length - 1) / 2)];
   return `<div class="pusat-chart" role="img" aria-label="${esc(t('Grafik sinyal {days} hari', { days }))}">
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       <line class="pusat-chart-axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}"></line>
@@ -646,8 +710,9 @@ function signalChartHtml(points, days) {
       ${bars}
       ${segments.map((pts) => `<polyline class="pusat-chart-line" points="${pts.join(' ')}"></polyline>`).join('')}
       ${dots}
-      <text class="pusat-chart-label" x="${padL}" y="${H - 10}">${esc(firstDate)}</text>
-      <text class="pusat-chart-label" x="${W - padR}" y="${H - 10}" text-anchor="end">${esc(lastDate)}</text>
+      <text class="pusat-chart-label" x="${padL}" y="${H - 10}">${esc(shortDate(slots[0].key))}</text>
+      <text class="pusat-chart-label" x="${(W / 2).toFixed(0)}" y="${H - 10}" text-anchor="middle">${esc(shortDate(mid.key))}</text>
+      <text class="pusat-chart-label" x="${W - padR}" y="${H - 10}" text-anchor="end">${esc(shortDate(slots[slots.length - 1].key))}</text>
     </svg></div>
     <p class="pusat-note">${esc(latestText)}${esc(daysText)} ${hasRx
       ? esc(t('Garis: rata-rata sinyal masuk (RX) dalam dBm, makin dekat ke 0 makin bagus. Batang kuning: jumlah modem sinyal lemah.'))
@@ -678,30 +743,32 @@ function ponHtml(d, limit = Infinity) {
     const free = freeRaw === null ? null : Math.max(0, freeRaw);
     const ponLabel = !port ? 'PON -' : /^pon\b/i.test(port) ? port : `PON ${port}`;
     const label = `${olt ? `${olt} · ` : ''}${ponLabel}`;
+    const statusText = pct === null ? '' : pct >= 100 ? t('Penuh') : pct >= 90 ? t('Hampir penuh') : '';
     return `<div class="pusat-bar-row">
-      <div class="pusat-bar-head"><strong>${esc(label)}</strong>
-        <span>${used === null ? '-' : esc(fmtNum(used))}${capacity !== null ? ` / ${esc(fmtNum(capacity))}` : ''} modem${free !== null ? ` · ${esc(t('sisa {n}', { n: fmtNum(free) }))}` : ''}${pct !== null ? ` · ${esc(fmtNum(pct))}%` : ''}</span></div>
+      <div class="pusat-bar-head"><strong>${esc(label)}${statusText ? ` <span class="tag ${pct >= 100 ? 'tag-off' : 'tag-warn'}">${esc(statusText)}</span>` : ''}</strong>
+        <span>${used === null ? '-' : esc(fmtNum(used))}${capacity !== null ? ` / ${esc(fmtNum(capacity))}` : ''} ONU${free !== null ? ` · ${esc(t('sisa {n}', { n: fmtNum(free) }))}` : ''}${pct !== null ? ` · ${esc(fmtNum(pct))}%` : ''}</span></div>
       <div class="pusat-bar-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct === null ? 0 : Math.round(pct)}">
-        <div class="pusat-bar-fill ${pct !== null && pct >= 90 ? 'is-danger' : pct !== null && pct >= 75 ? 'is-warn' : ''}" style="width:${pct === null ? 0 : pct.toFixed(1)}%"></div>
+        <div class="pusat-bar-fill ${pct !== null && pct >= 100 ? 'is-danger' : pct !== null && pct >= 90 ? 'is-warn' : ''}" style="width:${pct === null ? 0 : pct.toFixed(1)}%"></div>
       </div>
     </div>`;
   }).join('')}</div>
   ${truncatedNote(rows.length, d.pon.length)}
   ${(() => { const note = pickText(rows.find((row) => pickText(row, ['capacity_note', 'catatan_kapasitas'])) || {}, ['capacity_note', 'catatan_kapasitas']); return note ? `<p class="pusat-note">${esc(note)}</p>` : ''; })()}
-  <p class="pusat-note">${esc(t('PON yang hampir penuh sebaiknya tidak ditambah pelanggan baru sebelum disiapkan jalur lain.'))}</p>`;
+  <p class="pusat-note">${esc(t('Angka ini jumlah ONU di OLT, bukan jumlah modem di ACS. Penuh = 100%, hampir penuh = 90% atau lebih. PON penuh/hampir penuh sebaiknya tidak ditambah pelanggan baru sebelum disiapkan jalur lain.'))}</p>`;
 }
 
 function mappingHtml(d) {
   if (!d.mapping.length) return emptyNote(t('Belum ada saran. ONU yang belum cocok dengan modem ACS akan disarankan di sini.'));
-  return `<ol class="pusat-list">${d.mapping.slice(0, 12).map((row) => {
-    if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
+  return `<ol class="pusat-list" data-expandable="mapping">${d.mapping.map((row, idx) => {
+    const hiddenAttr = idx >= 12 && !expandedLists.mapping ? ' hidden' : '';
+    if (!isObj(row)) return `<li${hiddenAttr}><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
     const onu = pickText(row, ['onu_name', 'onu', 'name', 'nama', 'mac', 'serial_number', 'sn']) || t('ONU belum cocok');
     const target = pickText(row, ['suggested_pppoe', 'pppoe_username', 'pppoe', 'device_name', 'suggested_name', 'modem', 'target']);
     const confidenceRaw = num(pick(row, ['confidence', 'score', 'keyakinan', 'similarity', 'match_percent']));
     // Samakan dulu ke persen 0-100: 0,85 dan 85 sama-sama 85%.
     const confidence = confidenceRaw === null ? null
       : Math.max(0, Math.min(100, confidenceRaw < 1 ? confidenceRaw * 100 : confidenceRaw));
-    const confText = confidence === null ? '' : `${Math.round(confidence)}%`;
+    const confText = confidence === null ? '' : `${fmtNum(confidence, 1)}%`;
     const reason = pickText(row, ['reason', 'alasan', 'detail', 'keterangan', 'note']);
     const pon = pickText(row, ['pon', 'pon_port']);
     const meta = [
@@ -709,7 +776,7 @@ function mappingHtml(d) {
       pon ? `PON ${pon}` : null,
       pickText(row, ['odp_name', 'odp']),
     ].filter((part) => part && part !== onu && part !== target).join(' · ');
-    return `<li>
+    return `<li${hiddenAttr}>
       <div class="pusat-row-main">
         <strong>${esc(onu)}${target ? ` → ${esc(target)}` : ''}</strong>
         ${reason ? `<small>${esc(reason)}</small>` : ''}
@@ -721,8 +788,8 @@ function mappingHtml(d) {
       </div>
     </li>`;
   }).join('')}</ol>
-  ${truncatedNote(Math.min(12, d.mapping.length), d.mapping.length)}
-  <p class="pusat-note">${esc(t('Ini hanya saran. Periksa dulu nama/MAC-nya, lalu cocokkan manual di menu SmartOLT.'))}</p>
+  ${expandButton('mapping', d.mapping.length, Math.min(12, d.mapping.length))}
+  <p class="pusat-note">${esc(t('Ini hanya saran dari kemiripan nama. Periksa dulu nama/MAC-nya, lalu cocokkan manual di menu SmartOLT.'))}</p>
   <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="olt">${esc(t('Buka SmartOLT'))}</button>`;
 }
 
@@ -734,14 +801,14 @@ function firmwareHtml(d) {
     const version = pickText(row, ['firmware', 'version', 'versi', 'software_version', 'current_version']);
     const latest = pickText(row, ['latest', 'latest_version', 'versi_terbaru', 'newest']);
     const count = countOf(row, ['count', 'jumlah', 'total']);
-    const detail = [
+    const versionLine = [
       version && version !== name ? `${t('versi')} ${version}` : null,
       latest && latest !== version ? `${t('terbaru')} ${latest}` : null,
       pickText(row, ['pppoe_username', 'pppoe']),
-      pickText(row, ['detail', 'keterangan', 'note']),
     ].filter((part) => part && part !== name).join(' · ');
+    const detail = pickText(row, ['detail', 'keterangan', 'note']);
     return `<li>
-      <div class="pusat-row-main"><strong>${esc(name)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</div>
+      <div class="pusat-row-main"><strong>${esc(name)}</strong>${versionLine ? `<small>${esc(versionLine)}</small>` : ''}${detail && detail !== name ? `<small>${esc(detail)}</small>` : ''}</div>
       <div class="pusat-row-side">
         ${count !== null ? `<span class="tag tag-warn">${esc(t('{n} modem', { n: fmtNum(count) }))}</span>` : ''}
         ${deviceButton(row)}
@@ -765,8 +832,7 @@ function securityHtml(d) {
 function isolatedHtml(d) {
   if (!d.isolated.length) {
     if (d.isolatedStatus?.known === false) {
-      return emptyNote(pickText(d.isolatedStatus, ['note', 'catatan'])
-        || t('ACS belum punya data isolir dari Billing. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
+      return emptyNote(t('Belum diketahui — data isolir ada di Billing, belum terhubung ke ACS. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
     }
     return emptyNote(t('Tidak ada pelanggan terisolir pada data terakhir.'));
   }
@@ -790,14 +856,16 @@ function isolatedHtml(d) {
 function backupHtml(d) {
   const b = d.backup;
   if (!b) {
-    return `${emptyNote(t('Status cadangan data belum ada. Unduh cadangan berkala dari Pengaturan agar data aman.'))}
+    return `${emptyNote(t('Status cadangan data belum ada. Restore terakhir: belum pernah / belum ada catatan. Unduh cadangan berkala dari Pengaturan agar data aman.'))}
       ${state.role === 'admin' ? `<div class="pusat-actions"><a class="btn btn-ghost btn-sm" href="/api/backup.db" download>${esc(t('Unduh cadangan data'))}</a>
       <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="settings">${esc(t('Buka Pengaturan'))}</button></div>` : ''}`;
   }
   const statusOnly = pickText(b, ['status', 'state', 'kondisi']);
   if (!pick(b, ['last_backup_at', 'last_at', 'last', 'terakhir', 'created_at', 'at', 'backup_at', 'filename', 'file'])
-      && !(b._list || []).length && statusOnly) {
-    return emptyNote(statusOnly);
+      && !(b._list || []).length && statusOnly
+      && !pickText(b, ['restore_status', 'status_restore', 'restore'])
+      && !pick(b, ['last_restore_at', 'restore_at', 'restored_at', 'restore_terakhir'])) {
+    return `${emptyNote(statusOnly)}<dl class="pusat-facts"><div><dt>${esc(t('Restore terakhir'))}</dt><dd>${esc(t('Belum pernah / belum ada catatan'))}</dd></div></dl>`;
   }
   const last = pick(b, ['last_backup_at', 'last_at', 'last', 'terakhir', 'created_at', 'at', 'backup_at']);
   const size = pick(b, ['size_bytes', 'size', 'ukuran', 'bytes', 'file_size']);
@@ -816,7 +884,7 @@ function backupHtml(d) {
     [t('Ukuran'), size !== undefined ? fmtBytes(size) : '-'],
     [t('Nama berkas'), file || '-'],
     [t('Status'), status || '-'],
-    [t('Restore terakhir'), restoreAt ? fmtWhen(restoreAt) : (restoreStatus || t('belum pernah / belum ada data'))],
+    [t('Restore terakhir'), restoreAt ? fmtWhen(restoreAt) : (restoreStatus || t('Belum pernah / belum ada catatan'))],
     [t('Cadangan berikutnya'), next ? fmtWhen(next) : '-'],
     ...(b.auto_enabled !== undefined
       ? [[t('Cadangan otomatis'), truthy(b.auto_enabled) ? t('Aktif') : t('Nonaktif')]] : []),
@@ -887,16 +955,24 @@ function historyRowVisible(kind, filter) {
     || (filter === 'offline' && kind === 'online');
 }
 
+function historyEmptyText(filter) {
+  if (filter === 'reboot') return t('Belum ada catatan reboot. Reboot modem dari panel akan tercatat di sini.');
+  if (filter === 'wifi') return t('Belum ada catatan ganti WiFi. Ganti nama/kata sandi WiFi dari panel akan tercatat di sini.');
+  if (filter === 'offline') return t('Belum ada catatan offline/online.');
+  return t('Tidak ada riwayat untuk saringan ini.');
+}
+
 function historyHtml(d) {
   if (!d.history.length) {
     return emptyNote(t('Riwayat modem belum ada. Kejadian offline, reboot, dan ganti WiFi akan tampil di sini.'));
   }
+  const countKind = (key) => d.history.filter((row) => historyRowVisible(isObj(row) ? historyKind(row) : 'lainnya', key)).length;
   const filters = [
     ['semua', t('Semua')],
     ['offline', t('Offline / online')],
     ['reboot', t('Reboot')],
     ['wifi', t('Ganti WiFi')],
-  ];
+  ].map(([key, label]) => [key, `${label} (${countKind(key)})`]);
   const rows = d.history.slice(0, 30);
   const anyVisible = rows.some((row) => historyRowVisible(isObj(row) ? historyKind(row) : 'lainnya', historyFilter));
   return `<div class="pusat-filter" role="group" aria-label="${esc(t('Saring riwayat modem'))}">
@@ -907,14 +983,39 @@ function historyHtml(d) {
       const kind = isObj(row) ? historyKind(row) : 'lainnya';
       return historyRowVisible(kind, historyFilter) ? html : html.replace('<li', '<li hidden');
     }).join('')}</ol>
-    <p class="pusat-empty" data-history-empty ${anyVisible ? 'hidden' : ''}>${esc(t('Tidak ada riwayat untuk saringan ini.'))}</p>
+    <p class="pusat-empty" data-history-empty ${anyVisible ? 'hidden' : ''}>${esc(historyEmptyText(historyFilter))}</p>
     ${truncatedNote(rows.length, d.history.length)}`;
 }
 
+let auditSearch = '';
+
 function auditHtml(d) {
   if (!d.audit.length) return emptyNote(t('Catatan audit belum ada. Perubahan penting di panel akan tercatat di sini.'));
-  return `<ol class="pusat-list">${d.audit.slice(0, 15).map((row) => eventRowHtml(row)).join('')}</ol>
-    ${truncatedNote(Math.min(15, d.audit.length), d.audit.length)}`;
+  const q = auditSearch.trim().toLowerCase();
+  const rows = d.audit.map((row, idx) => {
+    const html = eventRowHtml(row);
+    const haystack = isObj(row)
+      ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
+        .filter(Boolean).join(' ').toLowerCase()
+      : text(row).toLowerCase();
+    const visible = q ? haystack.includes(q) : idx < 15;
+    return visible ? html : html.replace('<li', '<li hidden');
+  }).join('');
+  const anyVisible = d.audit.some((row, idx) => {
+    if (!q) return idx < 15;
+    const haystack = isObj(row)
+      ? [row.title, row.action, row.name, row.actor, row.role, row.target, row.detail]
+        .filter(Boolean).join(' ').toLowerCase()
+      : text(row).toLowerCase();
+    return haystack.includes(q);
+  });
+  return `<div class="pusat-filter">
+      <input type="search" class="input-search" data-audit-search value="${esc(auditSearch)}"
+        placeholder="${esc(t('Cari audit: nama, aksi, modem…'))}" aria-label="${esc(t('Cari audit'))}">
+    </div>
+    <ol class="pusat-list" data-audit-list>${rows}</ol>
+    <p class="pusat-empty" data-audit-empty ${anyVisible ? 'hidden' : ''}>${esc(t('Tidak ada catatan audit yang cocok dengan pencarian.'))}</p>
+    ${q ? '' : truncatedNote(Math.min(15, d.audit.length), d.audit.length)}`;
 }
 
 // ---------- Halaman Pusat Kendali ----------
@@ -949,13 +1050,13 @@ export async function renderPusat(view) {
     ${d.generatedAt ? `<p class="pusat-updated">${esc(t('Data terakhir'))}: ${esc(fmtWhen(d.generatedAt))}</p>` : ''}
     ${summaryCards(d)}
     <div class="pusat-grid">
-      ${panel(t('Prioritas hari ini'), t('Yang paling perlu ditangani dulu.'), prioritiesHtml(d), 'pusat-span-2')}
+      ${panel(t('Prioritas hari ini'), t('Yang paling perlu ditangani dulu.'), prioritiesHtml(d, 10, { expandable: true }), 'pusat-span-2')}
       ${panel(t('Peta ODP'), t('ODP adalah kotak pembagi kabel ke pelanggan.'), odpMapHtml(d), 'pusat-span-2')}
       ${panel(t('Grafik sinyal'), t('Rata-rata sinyal modem dan jumlah sinyal lemah per hari.'),
         `<div class="pusat-filter" role="group" aria-label="${esc(t('Rentang grafik sinyal'))}">
            ${[7, 30].map((days) => `<button type="button" class="btn btn-ghost btn-sm ${range === days ? 'is-active' : ''}" data-signal-range="${days}" aria-pressed="${range === days}">${days} ${esc(t('hari'))}</button>`).join('')}
          </div><div data-signal-chart>${signalChartHtml(d.signal[range], range)}</div>`, 'pusat-span-2')}
-      ${panel(t('Kapasitas PON'), t('PON adalah jalur/port di OLT. Bar penuh berarti jalur hampir habis.'), ponHtml(d))}
+      ${panel(t('Kapasitas PON'), t('PON adalah jalur/port di OLT; angkanya jumlah ONU. Bar penuh berarti jalur habis.'), ponHtml(d))}
       ${panel(t('Saran cocokkan ONU'), t('ONU dari OLT yang belum cocok dengan modem di ACS.'), mappingHtml(d))}
       ${panel(t('Firmware lama'), t('Modem yang versi perangkat lunaknya sudah lama.'), firmwareHtml(d))}
       ${panel(t('Keamanan'), t('Hasil cek keamanan panel dan modem.'), securityHtml(d))}
@@ -1000,9 +1101,42 @@ export async function renderPusat(view) {
         if (show) visible += 1;
       });
       const empty = view.querySelector('[data-history-empty]');
-      if (empty) empty.hidden = visible > 0;
+      if (empty) { empty.hidden = visible > 0; empty.textContent = historyEmptyText(key); }
     });
   });
+
+  view.querySelectorAll('[data-expand-list]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const key = button.dataset.expandList;
+      expandedLists[key] = !expandedLists[key];
+      const limit = key === 'mapping' ? 12 : 10;
+      view.querySelectorAll(`[data-expandable="${key}"] > li`).forEach((row, idx) => {
+        row.hidden = !expandedLists[key] && idx >= limit;
+      });
+      button.textContent = expandedLists[key]
+        ? t('Tampilkan lebih sedikit')
+        : t('Lihat semua {total}', { total: fmtNum(view.querySelectorAll(`[data-expandable="${key}"] > li`).length) });
+      button.setAttribute('aria-expanded', String(expandedLists[key]));
+      const note = button.closest('.pusat-actions')?.nextElementSibling;
+      if (note?.classList.contains('pusat-note')) note.hidden = expandedLists[key];
+    });
+  });
+
+  const auditInput = view.querySelector('[data-audit-search]');
+  if (auditInput) {
+    auditInput.addEventListener('input', () => {
+      auditSearch = auditInput.value;
+      const q = auditSearch.trim().toLowerCase();
+      let visible = 0;
+      view.querySelectorAll('[data-audit-list] > li').forEach((row, idx) => {
+        const show = q ? row.textContent.toLowerCase().includes(q) : idx < 15;
+        row.hidden = !show;
+        if (show) visible += 1;
+      });
+      const empty = view.querySelector('[data-audit-empty]');
+      if (empty) empty.hidden = visible > 0;
+    });
+  }
 }
 
 // ---------- Mode TV NOC ----------
@@ -1035,7 +1169,7 @@ export async function renderTv(view) {
     <header class="tv-head">
       <div>
         <h1>Gobes Net · NOC</h1>
-        <p data-tv-clock>${esc(tvClockText())}</p>
+        <p><span data-tv-clock>${esc(tvClockText())}</span> · v${esc(APP_VERSION)}</p>
       </div>
       <div class="tv-actions">
         <span class="tv-updated">${d.generatedAt
@@ -1048,13 +1182,15 @@ export async function renderTv(view) {
     ${unavailable ? `<p class="pusat-banner" role="alert">${esc(t('Data belum tersedia dari server. Halaman ini mencoba lagi otomatis.'))}</p>` : ''}
     <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
       ${[
-        [t('Online'), online, 'ok'],
-        [t('Offline'), offline, offline ? 'danger' : 'ok'],
-        [t('Sinyal lemah'), weak, weak ? 'warn' : 'ok'],
-        [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok'],
-        [t('Terisolir'), isolatedCount, 'info'],
-      ].map(([label, value, kind]) => `<div class="tv-stat is-${kind}">
-        <span>${esc(label)}</span><strong>${value === null ? '-' : esc(fmtNum(value))}</strong>
+        [t('Online'), online, 'ok', ''],
+        [t('Offline'), offline, offline ? 'danger' : 'ok', ''],
+        [t('Sinyal lemah'), weak, weak ? 'warn' : 'ok',
+          t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm', { good: fmtNum(d.thresholds.good), alarm: fmtNum(d.thresholds.alarm) })],
+        [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
+        [t('Terisolir'), isolatedCount, 'info',
+          isolatedCount === null ? t('Belum diketahui — data isolir ada di Billing, belum terhubung ke ACS') : ''],
+      ].map(([label, value, kind, note]) => `<div class="tv-stat is-${kind}">
+        <span>${esc(label)}</span><strong>${value === null ? esc(t('Belum diketahui')) : esc(fmtNum(value))}</strong>${note ? `<small>${esc(note)}</small>` : ''}
       </div>`).join('')}
     </section>
     <div class="tv-grid">
@@ -1074,7 +1210,9 @@ export async function renderTv(view) {
               <small>${st.online}/${st.total} online${st.offline ? ` · ${st.offline} offline` : ''}${st.weak ? ` · ${st.weak} ${esc(t('sinyal lemah'))}` : ''}</small></div>
               <span class="tag ${st.offline ? 'tag-off' : 'tag-warn'}">${st.offline ? esc(t('Offline')) : esc(t('Lemah'))}</span>
             </li>`).join('')}</ol>`
-          : emptyNote(t('Semua ODP aman pada data terakhir.'))}</div>
+          : emptyNote(d.odp.length
+              ? t('Semua ODP aman pada data terakhir.')
+              : t('Data ODP belum ada. Isi nama ODP di detail modem, nanti ODP bermasalah tampil di sini.'))}</div>
       </section>
       <section class="panel tv-panel">
         <div class="panel-head"><div><h2>${esc(t('Sinyal 7 hari'))}</h2></div></div>

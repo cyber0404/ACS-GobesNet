@@ -2163,3 +2163,6 @@ html,body{overflow-x:clip}
   .panel-users-wrap{overflow-x:auto}
   .panel-users-table{min-width:680px}
 }
+
+/* 0.3.2: tautan daftar tugas di kartu antrean Dasbor */
+.overview-link{padding:0;border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;text-decoration:underline}

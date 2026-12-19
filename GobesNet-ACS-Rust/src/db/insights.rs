@@ -1,4 +1,4 @@
-//! GET /api/insights — data Pusat Kendali + Mode TV NOC (0.3.1).
+//! GET /api/insights — data Pusat Kendali + Mode TV NOC (0.3.2).
 //!
 //! Semua angka berasal dari database nyata: devices, device_odp,
 //! olt_onus/olts, onu_device_map, rx_history, device_status_history,
@@ -143,7 +143,10 @@ fn name_similarity(onu_name: &str, pppoe: &str) -> f64 {
     let strip_digits = |s: &str| s.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
     let (sa, sb) = (strip_digits(&a), strip_digits(&b));
     if sa.len() >= 5 && sa == sb {
-        score = score.max(0.92);
+        // Skor tetap bergantung panjang angka akhir yang berbeda, bukan
+        // angka seragam untuk semua pasangan.
+        let ratio = a.len().min(b.len()) as f64 / a.len().max(b.len()) as f64;
+        score = score.max(0.84 + ratio * 0.13);
     }
     // Nama pendek (mis. "agus" di dalam "agus123") terlalu umum untuk
     // dijadikan saran; kandungan hanya dihitung bila sisi pendek cukup khas.
@@ -163,7 +166,9 @@ fn name_similarity(onu_name: &str, pppoe: &str) -> f64 {
         let inter = ta.intersection(&tb).count() as f64;
         let union = ta.union(&tb).count() as f64;
         if union > 0.0 {
-            score = score.max(inter / union);
+            // Gabung dengan kemiripan ejaan agar skornya nyata/desimal,
+            // bukan 100% seragam hanya karena kata-katanya sama.
+            score = score.max((inter / union) * 0.75 + score * 0.25);
         }
     }
     score.clamp(0.0, 1.0)
@@ -213,6 +218,7 @@ fn audit_title(action: &str) -> String {
         "login_failed" => "Login gagal",
         "login_locked" => "Login dikunci sementara",
         "reboot" => "Reboot modem",
+        "wifi_change" => "Ganti WiFi modem",
         "factory_reset" => "Factory reset modem",
         "push_firmware" => "Kirim firmware ke modem",
         "delete_device" => "Hapus modem",
@@ -531,7 +537,16 @@ impl Db {
 
         // Saran cocokkan: nama ONU mirip nama PPPoE modem yang belum
         // terpakai ONU lain. Hanya saran, tidak mengubah mapping.
-        let mut suggestions: Vec<(f64, Value)> = Vec::new();
+        // Satu modem hanya disarankan ke satu ONU (pasangan skor
+        // tertinggi menang), supaya jumlah saran = jumlah baris daftar
+        // dan tidak ada modem yang disarankan dobel.
+        struct Candidate<'a> {
+            score: f64,
+            onu: &'a OnuRow,
+            device: &'a DevRow,
+            tied: bool,
+        }
+        let mut candidates: Vec<Candidate> = Vec::new();
         for onu in &unmatched_onus {
             if onu.name.trim().is_empty() {
                 continue;
@@ -543,36 +558,49 @@ impl Db {
                 .filter(|(score, _)| *score >= 0.6)
                 .collect();
             scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            let Some((score, best)) = scored.first().copied() else { continue };
-            let tied = scored.get(1).map(|(s, _)| (*s - score).abs() < 0.02).unwrap_or(false);
-            let confidence = ((score * 100.0).round() as i64).clamp(1, 95);
+            for (i, (score, device)) in scored.iter().take(3).enumerate() {
+                let tied = i == 0
+                    && scored.get(1).map(|(s2, _)| (*s2 - score).abs() < 0.02).unwrap_or(false);
+                candidates.push(Candidate { score: *score, onu, device, tied });
+            }
+        }
+        candidates.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        let mut used_onu: HashSet<(i64, String)> = HashSet::new();
+        let mut used_device: HashSet<String> = HashSet::new();
+        let mut mapping_suggestions: Vec<Value> = Vec::new();
+        for cand in candidates {
+            let onu_key = (cand.onu.olt_id, cand.onu.idx.clone());
+            if used_onu.contains(&onu_key) || used_device.contains(&cand.device.id) {
+                continue;
+            }
+            used_onu.insert(onu_key);
+            used_device.insert(cand.device.id.clone());
+            // Skor desimal nyata dari kemiripan nama (1 angka di
+            // belakang koma), tidak dibulatkan/dibatasi seragam.
+            let confidence = ((cand.score * 1000.0).round() / 10.0).clamp(1.0, 99.9);
             let mut reason = "Nama ONU mirip nama PPPoE modem ini".to_string();
-            if tied {
+            if cand.tied {
                 reason.push_str("; ada modem lain yang sama miripnya, periksa baik-baik");
             }
-            suggestions.push((
-                score,
-                json!({
-                    "onu_name": onu.name,
-                    "mac": onu.mac,
-                    "olt_id": onu.olt_id,
-                    "olt_name": onu.olt_name,
-                    "idx": onu.idx,
-                    "pon_port": onu.pon_port,
-                    "onu_status": onu.status,
-                    "rx_power": onu.rx.map(round2),
-                    "device_id": best.id,
-                    "suggested_pppoe": best.pppoe,
-                    "odp_name": best.odp_name.trim(),
-                    "confidence": confidence,
-                    "reason": reason,
-                }),
-            ));
+            mapping_suggestions.push(json!({
+                "onu_name": cand.onu.name,
+                "mac": cand.onu.mac,
+                "olt_id": cand.onu.olt_id,
+                "olt_name": cand.onu.olt_name,
+                "idx": cand.onu.idx,
+                "pon_port": cand.onu.pon_port,
+                "onu_status": cand.onu.status,
+                "rx_power": cand.onu.rx.map(round2),
+                "device_id": cand.device.id,
+                "suggested_pppoe": cand.device.pppoe,
+                "odp_name": cand.device.odp_name.trim(),
+                "confidence": confidence,
+                "reason": reason,
+            }));
         }
-        suggestions.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        let suggestions_total = suggestions.len() as i64;
-        let mapping_suggestions: Vec<Value> =
-            suggestions.into_iter().take(20).map(|(_, v)| v).collect();
+        // Semua saran dikirim; ringkasan memakai angka yang sama persis
+        // dengan panjang daftar ini (satu sumber).
+        let suggestions_total = mapping_suggestions.len() as i64;
 
         // Kapasitas PON per OLT+port dari cache ONU nyata.
         let mut pon_groups: HashMap<(i64, i64), Vec<&OnuRow>> = HashMap::new();
@@ -615,6 +643,9 @@ impl Db {
                     "capacity": PON_CAPACITY_EPON,
                     "free": (PON_CAPACITY_EPON - used).max(0),
                     "percent": ((used as f64 / PON_CAPACITY_EPON as f64) * 100.0).round().min(100.0),
+                    "status": if used >= PON_CAPACITY_EPON { "penuh" }
+                              else if used * 100 >= PON_CAPACITY_EPON * 90 { "hampir_penuh" }
+                              else { "cukup" },
                     "capacity_note": "Patokan EPON 1:64; kapasitas nyata tergantung splitter dan lisensi OLT",
                 })
             })
@@ -671,7 +702,7 @@ impl Db {
                         "firmware": version,
                         "latest": latest,
                         "count": count,
-                        "detail": format!("{count} dari {model_total} modem model ini memakai versi lebih lama dari versi terbaru yang ada di jaringan ini"),
+                        "detail": format!("{count} dari {model_total} modem model ini versinya lebih lama dari yang terbaru di jaringan ini."),
                     }));
                 }
             }
@@ -820,7 +851,7 @@ impl Db {
                 "next_backup_at": next_at,
                 "last_download_at": if last_download.is_empty() { Value::Null } else { json!(last_download) },
                 "last_restore_at": Value::Null,
-                "restore_status": "Belum ada catatan restore database di ACS; restore manual di server tidak tercatat",
+                "restore_status": "Belum pernah — belum ada catatan restore di ACS (restore manual di server tidak tercatat)",
                 "download_url": "/api/backup.db",
                 "items": backup_files.iter().take(5).map(|(name, size, modified)| json!({
                     "filename": name,
@@ -962,11 +993,26 @@ impl Db {
                             || common_weak.contains(&p.to_lowercase().as_str()))
                 })
                 .count();
+            // Label "Aman" hanya bila cakupan bacaan cukup besar;
+            // terbaca sedikit = belum diketahui untuk modem lain.
+            let wifi_coverage_ok = total > 0 && (wifi_readable as i64) * 2 >= total;
             push(
                 "weak_wifi_password",
                 "Kata sandi WiFi lemah",
-                if wifi_weak > 0 { "warn" } else { "ok" },
-                format!("{wifi_weak} dari {wifi_readable} modem yang kata sandi WiFi-nya terbaca ACS memakai kata sandi lemah/umum"),
+                if wifi_weak > 0 {
+                    "warn"
+                } else if wifi_coverage_ok {
+                    "ok"
+                } else {
+                    "info"
+                },
+                if wifi_weak > 0 {
+                    format!("{wifi_weak} dari {wifi_readable} modem yang kata sandi WiFi-nya terbaca ACS (dari {total} modem) memakai kata sandi lemah/umum")
+                } else if wifi_coverage_ok {
+                    format!("Tidak ada kata sandi lemah di {wifi_readable} dari {total} modem yang terbaca ACS")
+                } else {
+                    format!("Belum diketahui untuk semua modem: baru {wifi_readable} dari {total} modem yang kata sandi WiFi-nya terbaca ACS, dan di yang terbaca tidak ada yang lemah")
+                },
             );
             let (backup_state, backup_detail) = match backup_age_secs {
                 Some(age) if age <= 2 * 86400 => (
@@ -1096,8 +1142,8 @@ impl Db {
                     "kind": "rx_weak",
                     "level": "sedang",
                     "title": format!("Sinyal {} lemah", d.label()),
-                    "detail": format!("RX {:.2} dBm; pantau dan jadwalkan cek kabel/ODP",
-                        d.rx.unwrap_or(0.0)).replace('.', ","),
+                    "detail": format!("RX {:.2} dBm (lemah bila <= {:.0} dBm, kritis bila <= {:.0} dBm); pantau dan jadwalkan cek kabel/ODP",
+                        d.rx.unwrap_or(0.0), thresholds.good, thresholds.alarm).replace('.', ","),
                     "device_id": d.id,
                     "pppoe_username": d.pppoe,
                     "odp_name": d.odp_name.trim(),
@@ -1105,21 +1151,28 @@ impl Db {
                 }),
             ));
         }
-        // PON hampir penuh.
+        // PON penuh / hampir penuh: penuh = 100%, hampir penuh >= 90%.
+        // Di bawah itu (mis. 51/64 = 80%) tidak masuk prioritas.
         for pon in &pon_capacity {
             let percent = pon["percent"].as_f64().unwrap_or(0.0);
-            if percent >= 75.0 {
+            if percent >= 90.0 {
+                let full = percent >= 100.0;
                 priorities.push((
-                    if percent >= 90.0 { 82 } else { 60 },
+                    if full { 82 } else { 60 },
                     json!({
                         "kind": "pon_capacity",
-                        "level": if percent >= 90.0 { "kritis" } else { "sedang" },
-                        "title": format!("{} PON {} hampir penuh ({}/{})",
+                        "level": if full { "kritis" } else { "sedang" },
+                        "title": format!("{} PON {} {} ({}/{} ONU)",
                             pon["olt_name"].as_str().unwrap_or("OLT"),
                             pon["port"].as_i64().unwrap_or(0),
+                            if full { "penuh" } else { "hampir penuh" },
                             pon["used"].as_i64().unwrap_or(0),
                             PON_CAPACITY_EPON),
-                        "detail": "Sebaiknya tidak ditambah pelanggan baru di PON ini sebelum disiapkan jalur lain (patokan EPON 1:64)",
+                        "detail": if full {
+                            "Sudah tidak ada sisa jalur ONU di PON ini (patokan EPON 1:64); pelanggan baru harus lewat PON/jalur lain"
+                        } else {
+                            "Sisa jalur ONU tinggal sedikit (patokan EPON 1:64); siapkan jalur lain sebelum menambah pelanggan baru"
+                        },
                         "pon_port": pon["port"],
                     }),
                 ));
@@ -1231,9 +1284,10 @@ impl Db {
             }
         }
         priorities.sort_by(|a, b| b.0.cmp(&a.0));
+        // Semua prioritas dikirim; angka ringkasan = panjang daftar.
         let priorities_total = priorities.len() as i64;
         let priorities_list: Vec<Value> =
-            priorities.into_iter().take(20).map(|(_, v)| v).collect();
+            priorities.into_iter().map(|(_, v)| v).collect();
 
         // ---- Riwayat modem: offline/online, reboot, ganti WiFi ----
         let mut history: Vec<(String, Value)> = Vec::new();
@@ -1409,6 +1463,55 @@ impl Db {
                 ));
             }
         }
+        {
+            // Cadangan catatan: reboot/ganti WiFi dari audit panel,
+            // bila antrean task-nya sudah terhapus. Baris yang sama
+            // dengan task (modem+jenis sama dalam 5 menit) tidak dobel.
+            let mut stmt = conn.prepare(
+                "SELECT action, target, actor, created_at FROM audit_log                  WHERE action IN ('reboot','wifi_change')                  ORDER BY id DESC LIMIT 60",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (action, target, actor, created_at) = row?;
+                let kind = if action == "reboot" { "reboot" } else { "wifi" };
+                let dup = history.iter().any(|(at, v)| {
+                    v["kind"].as_str() == Some(kind)
+                        && v["device_id"].as_str() == Some(target.as_str())
+                        && parse_ts(at)
+                            .zip(parse_ts(&created_at))
+                            .map(|(a, b)| (a - b).whole_seconds().abs() <= 300)
+                            .unwrap_or(false)
+                });
+                if dup {
+                    continue;
+                }
+                let dev = dev_by_id.get(target.as_str());
+                let label = dev.map(|d| d.label()).unwrap_or_else(|| target.clone());
+                history.push((
+                    created_at.clone(),
+                    json!({
+                        "kind": kind,
+                        "title": if kind == "reboot" {
+                            format!("Reboot {label}")
+                        } else {
+                            format!("Ganti WiFi {label}")
+                        },
+                        "detail": format!("Dilakukan dari panel oleh {actor}"),
+                        "device_id": target,
+                        "pppoe_username": dev.map(|d| d.pppoe.clone()).unwrap_or_default(),
+                        "odp_name": dev.map(|d| d.odp_name.trim().to_string()).unwrap_or_default(),
+                        "at": created_at,
+                    }),
+                ));
+            }
+        }
         history.sort_by(|a, b| b.0.cmp(&a.0));
         // Pastikan contoh terakhir tiap jenis tetap tampil walau
         // perpindahan status sedang ramai.
@@ -1435,7 +1538,7 @@ impl Db {
         } else {
             let mut stmt = conn.prepare(
                 "SELECT actor, role, action, target, detail, created_at \
-                 FROM audit_log ORDER BY id DESC LIMIT 15",
+                 FROM audit_log ORDER BY id DESC LIMIT 100",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -1555,6 +1658,7 @@ impl Db {
                 "pending_tasks": pending_tasks,
                 "last_inform": last_inform,
                 "olt_last_success_at": olt_last_success,
+                "weak_definition": format!("Sinyal lemah: RX <= {:.0} dBm; kritis: RX <= {:.0} dBm", thresholds.good, thresholds.alarm),
                 "rx_thresholds": {
                     "optimal": thresholds.optimal,
                     "good": thresholds.good,
@@ -1760,7 +1864,12 @@ mod tests {
         assert_eq!(sugg.len(), 1);
         assert_eq!(sugg[0]["onu_name"], "SitiAminaha");
         assert_eq!(sugg[0]["suggested_pppoe"], "siti.aminah");
-        assert!(sugg[0]["confidence"].as_i64().unwrap() >= 80);
+        assert!(sugg[0]["confidence"].as_f64().unwrap() >= 80.0);
+        assert_eq!(admin["summary"]["mapping_suggestions"], sugg.len() as i64);
+        assert_eq!(
+            admin["summary"]["priorities"],
+            admin["priorities"].as_array().unwrap().len() as i64
+        );
         // Prioritas memuat offline + RX kritis.
         let kinds: Vec<&str> = admin["priorities"]
             .as_array()
@@ -1794,7 +1903,7 @@ mod tests {
         assert!(sec.iter().any(|r| r["key"] == "failed_logins"));
         // Cadangan admin: berkas nyata terbaca, restore jujur belum ada.
         assert!(admin["backup"]["filename"].as_str().unwrap().contains("gobesnet-acs-"));
-        assert!(admin["backup"]["restore_status"].as_str().unwrap().contains("Belum ada catatan"));
+        assert!(admin["backup"]["restore_status"].as_str().unwrap().contains("Belum pernah"));
         // Audit admin terbaca.
         assert!(admin["audit"].as_array().unwrap().iter().any(|r| r["action"] == "login_failed"));
         // Riwayat: offline, reboot, wifi.
@@ -1846,6 +1955,73 @@ mod tests {
         assert!(v["odp"].as_array().unwrap().is_empty());
         assert!(v["pon_capacity"].as_array().unwrap().is_empty());
         assert!(v["signal_trend"]["days30"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pon_penuh_saran_unik_dan_cakupan_wifi_jujur() {
+        let (db, path) = temp_db("pon");
+        // 3 modem, hanya 1 kata sandi WiFi terbaca -> belum boleh "Aman".
+        for (id, pppoe) in [("d1", "budi.santoso"), ("d2", "siti.aminah"), ("d3", "joko.prasetyo")] {
+            let mut d = sample_device(id);
+            d.pppoe_username = pppoe.into();
+            if id != "d1" { d.wlan_password = String::new(); }
+            db.upsert_device_inform(&d, &HashMap::new()).unwrap();
+        }
+        let olt_id = db.list_olts().unwrap()[0].id;
+        let mut onus = Vec::new();
+        // PON 1 penuh 64 ONU; dua nama mirip modem yang sama tidak boleh
+        // menghasilkan dua saran ke modem yang sama.
+        for i in 1..=64 {
+            let name = match i {
+                1 => "BudiSantosa".to_string(),
+                2 => "BudiSantosi".to_string(),
+                3 => "SitiAminaha".to_string(),
+                _ => format!("ONU-{i}"),
+            };
+            onus.push(OltOnuRecord {
+                olt_id, olt_name: String::new(), idx: i.to_string(), name,
+                mac: format!("AA:BB:CC:DD:{:02X}:{:02X}", i / 256, i % 256),
+                pon_port: 1, status: "online".into(), rx_power: Some(-22.0),
+                tx_power: Some(2.0), distance_m: Some(100), last_seen: now_rfc3339(),
+            });
+        }
+        // PON 2: 51/64 (80%) tidak boleh masuk prioritas hampir penuh.
+        for i in 1..=51 {
+            onus.push(OltOnuRecord {
+                olt_id, olt_name: String::new(), idx: format!("2-{i}"),
+                name: format!("ONU2-{i}"),
+                mac: format!("AA:BB:CC:EE:{:02X}:{:02X}", i / 256, i % 256),
+                pon_port: 2, status: "online".into(), rx_power: Some(-22.0),
+                tx_power: Some(2.0), distance_m: Some(100), last_seen: now_rfc3339(),
+            });
+        }
+        db.replace_olt_onus(olt_id, &onus).unwrap();
+        let v = db.insights("admin", None).unwrap();
+        let pon = v["pon_capacity"].as_array().unwrap();
+        assert_eq!(pon.iter().find(|x| x["port"] == 1).unwrap()["status"], "penuh");
+        assert_eq!(pon.iter().find(|x| x["port"] == 2).unwrap()["status"], "cukup");
+        let titles: Vec<&str> = v["priorities"].as_array().unwrap().iter()
+            .filter_map(|x| x["title"].as_str()).collect();
+        assert!(titles.iter().any(|t| t.contains("PON 1 penuh (64/64 ONU)")), "{titles:?}");
+        assert!(!titles.iter().any(|t| t.contains("PON 2")), "{titles:?}");
+        // Saran: modem tidak dobel, skor desimal tidak seragam.
+        let sugg = v["mapping_suggestions"].as_array().unwrap();
+        let mut targets: Vec<&str> = sugg.iter().filter_map(|x| x["suggested_pppoe"].as_str()).collect();
+        let total = targets.len();
+        targets.sort(); targets.dedup();
+        assert_eq!(targets.len(), total, "saran ke modem yang sama dobel");
+        assert_eq!(v["summary"]["mapping_suggestions"], total as i64);
+        let scores: Vec<f64> = sugg.iter().filter_map(|x| x["confidence"].as_f64()).collect();
+        assert!(scores.iter().all(|c| *c < 100.0));
+        if scores.len() > 1 {
+            assert!(scores.iter().any(|c| (c - scores[0]).abs() > 0.01), "skor seragam: {scores:?}");
+        }
+        // Keamanan WiFi: cakupan 1/3 -> info, bukan ok/Aman.
+        let wifi = v["security"].as_array().unwrap().iter()
+            .find(|x| x["key"] == "weak_wifi_password").unwrap().clone();
+        assert!(wifi.get("ok").is_none(), "{wifi}");
+        assert!(wifi["detail"].as_str().unwrap().contains("1 dari 3"), "{wifi}");
         let _ = std::fs::remove_file(&path);
     }
 }

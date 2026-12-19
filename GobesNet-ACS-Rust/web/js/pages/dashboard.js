@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.1';
-import { icon } from '../core/icons.js?v=0.3.1';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.1';
-import { AUTO_POLL_OPTIONS, state } from '../core/state.js?v=0.3.1';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.1';
+import { api } from '../core/api.js?v=0.3.2';
+import { icon } from '../core/icons.js?v=0.3.2';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.2';
+import { state } from '../core/state.js?v=0.3.2';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.2';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -34,28 +34,14 @@ export async function renderDashboard(view) {
           <p>${t('Lihat cepat: berapa modem online, sinyal mana yang lemah, dan perintah yang masih antre.')}</p>
         </div>
         <div class="page-header-actions">
-          <div class="refresh-control">
-            <select
-              id="dashRefreshSelect"
-              class="input-compact"
-              data-change="set-auto-poll-interval"
-              aria-label="${t('Interval muat ulang otomatis')}"
-              title="${t('Interval muat ulang otomatis dashboard')}">
-              ${AUTO_POLL_OPTIONS.map((option) => {
-                const selected = state.autoPollOn ? option.ms === state.autoPollMs : option.ms === 0;
-                const label = option.ms === 0 ? t('Manual') : t('Auto {label}', { label: option.label });
-                return `<option value="${option.ms}" ${selected ? 'selected' : ''}>${label}</option>`;
-              }).join('')}
-            </select>
-            <button
-              type="button"
-              class="icon-button"
-              data-action="reload-page"
-              title="${t('Muat ulang sekarang')}"
-              aria-label="${t('Muat ulang sekarang')}">
-              ${icon('refresh', 'icon-sm')}
-            </button>
-          </div>
+          <button
+            type="button"
+            class="icon-button"
+            data-action="reload-page"
+            title="${t('Muat ulang sekarang')}"
+            aria-label="${t('Muat ulang sekarang')}">
+            ${icon('refresh', 'icon-sm')}
+          </button>
           ${state.role === 'admin' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="import">
             ${icon('upload', 'icon-sm')} ${t('Impor data')}
           </button>` : ''}
@@ -78,14 +64,14 @@ export async function renderDashboard(view) {
           <span class="overview-note">${t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices || 0) })}</span>
         </div>
         <div class="overview-cell">
-          <span class="overview-label">${t('Sinyal sangat lemah')}</span>
-          <strong class="overview-value text-danger">${esc(stats.high_rx_devices || 0)}</strong>
-          <span class="overview-note">${t('Sinyal masuk (RX) &le; {value} dBm', { value: esc(thr(thresholds.alarm)) })}</span>
+          <span class="overview-label">${t('Sinyal lemah')}</span>
+          <strong class="overview-value ${(stats.rx_warning || 0) + (stats.rx_critical || 0) ? 'text-danger' : ''}">${esc((stats.rx_warning || 0) + (stats.rx_critical || 0))}</strong>
+          <span class="overview-note">${t('RX &le; {good} dBm; kritis &le; {alarm} dBm: {n} modem', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)), n: esc(stats.rx_critical || 0) })}</span>
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Antrean tugas (menunggu + berjalan)')}</span>
           <strong class="overview-value">${esc((health.pending_tasks ?? stats.pending_tasks ?? 0) + (health.running_tasks || 0))}</strong>
-          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(health.pending_tasks ?? stats.pending_tasks ?? 0), running: esc(health.running_tasks || 0), failed: esc(health.failed_tasks || 0) })}</span>
+          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(health.pending_tasks ?? stats.pending_tasks ?? 0), running: esc(health.running_tasks || 0), failed: esc(health.failed_tasks || 0) })}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
         </div>
       </section>
 
@@ -178,12 +164,12 @@ export async function renderDashboard(view) {
           <div class="panel-head">
             <div>
               <h2>${t('Perangkat perlu perhatian')}</h2>
-              <p>${t('Sinyal masuk (RX) sangat lemah (&le; {value} dBm), perlu dicek kabel/ODP-nya', { value: esc(thr(thresholds.alarm)) })}</p>
+              <p>${t('Sinyal lemah: RX &le; {good} dBm (kritis &le; {alarm} dBm), perlu dicek kabel/ODP-nya', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)) })}</p>
             </div>
-            <span class="tag tag-off">${t('{count} perangkat', { count: esc(stats.high_rx_devices || 0) })}</span>
+            <span class="tag tag-off">${t('{count} perangkat', { count: esc((stats.rx_warning || 0) + (stats.rx_critical || 0)) })}</span>
           </div>
           ${criticalDevices.length === 0
-            ? `<div class="panel-body"><p class="empty-state good">${t('Bagus, tidak ada modem yang sinyalnya sangat lemah.')}</p></div>`
+            ? `<div class="panel-body"><p class="empty-state good">${t('Bagus, tidak ada modem yang sinyalnya lemah (RX &le; {good} dBm).', { good: esc(thr(thresholds.good)) })}</p></div>`
             : `<div class="table-wrap">
                 <table class="fit-table">
                   <thead>

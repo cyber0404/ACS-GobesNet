@@ -1,7 +1,7 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.3.1';
-import { icon } from '../../../core/icons.js?v=0.3.1';
-import { state } from '../../../core/state.js?v=0.3.1';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.1';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.3.2';
+import { icon } from '../../../core/icons.js?v=0.3.2';
+import { state } from '../../../core/state.js?v=0.3.2';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.2';
 import {
   bandBreakdownHtml,
   formatDbm,
@@ -9,7 +9,7 @@ import {
   rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.1';
+} from '../derive.js?v=0.3.2';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -124,8 +124,9 @@ export function renderSummaryTab({
     ${infoRow(t('Versi perangkat lunak'), `<span class="mono">${esc(device.software_version || '-')}</span>`)}
     ${infoRow(t('WAN MAC'), `<span class="mono">${esc(device.wan_mac || '-')}</span>`)}
     ${infoRow(t('TR-069 IP'), `<span class="mono">${esc(device.ip_address || '-')}</span>`)}
-    ${infoRow(t('Waktu aktif'), esc(formatUptime(device.uptime_seconds)))}
-    ${infoRow(t('Inform terakhir'), `<span class="mono">${esc(formatDateTime(device.last_inform))}</span>`)}`;
+    ${infoRow(t('Lama menyala modem (uptime)'), esc(formatUptime(device.uptime_seconds)))}
+    ${infoRow(t('Inform terakhir ke ACS'), `<span class="mono">${esc(formatDateTime(device.last_inform))}</span>`)}
+    <p class="muted">${t('Lama menyala dihitung modem sejak terakhir reboot. Inform terakhir adalah kapan modem terakhir melapor ke ACS; keduanya bisa berbeda.')}</p>`;
 
   const connectionBody = `
     ${infoRow(t('Username PPPoE'), esc(device.pppoe_username || '-'))}
@@ -199,10 +200,11 @@ export function renderSummaryTab({
         <div class="field"><label for="odpDistance">${t('Jarak modem ke ODP (meter)')}</label><input id="odpDistance" type="number" min="0" max="100000" value="${odp.odp_distance_m == null ? '' : esc(odp.odp_distance_m)}"></div>
       </div>
       <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-odp" data-id="${esc(device.id)}">${t('Simpan ODP')}</button></div>
-      <span class="section-label">${t('Riwayat offline / waktu aktif')}</span>
+      <span class="section-label">${t('Riwayat online/offline di ACS')}</span>
+      <p class="muted">${t('Online sejak = kapan ACS mulai mencatat modem melapor (WIB). Lama menyala = uptime modem sejak reboot terakhir. Bila modem reboot, periode online dimulai ulang.')}</p>
       ${statusHistory.length ? statusHistory.slice(0, 10).map((h) => infoRow(
-        h.status === 'online' ? 'Online' : 'Offline',
-        `<span class="mono">${esc(formatDateTime(h.started_at))} s/d ${h.ended_at ? esc(formatDateTime(h.ended_at)) : t('sekarang')} · uptime ${esc(formatUptime(h.uptime_seconds))}</span>`)).join('')
+        h.status === 'online' ? t('Online di ACS sejak') : t('Offline di ACS sejak'),
+        `<span class="mono">${esc(formatDateTime(h.started_at))} s/d ${h.ended_at ? esc(formatDateTime(h.ended_at)) : t('sekarang')} · ${t('lama menyala modem')} ${esc(formatUptime(h.uptime_seconds))}</span>`)).join('')
         : `<p class="muted">${t('Riwayat mulai tercatat sesudah versi ini berjalan.')}</p>`}
     </div></section>
     <section class="detail-section"><div class="detail-section-body">

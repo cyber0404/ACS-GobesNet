@@ -1,5 +1,5 @@
-import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.3.1';
-import { state } from './state.js?v=0.3.1';
+import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.3.2';
+import { state } from './state.js?v=0.3.2';
 
 export async function checkAuth() {
   const result = await api('/api/auth/me');
@@ -7,7 +7,19 @@ export async function checkAuth() {
   const shouldShowLogin = result.auth_enabled && !result.authenticated;
 
   state.user = result.user || '';
+  state.userName = result.display_name || '';
+  state.userTitle = result.title || '';
   state.role = result.role || (result.auth_enabled ? '' : 'admin');
+  const userChip = $('#currentUser');
+  if (userChip) {
+    const roleLabel = { admin: 'Admin', teknisi: 'Teknisi', viewer: 'Viewer' }[state.role] || state.role;
+    const name = state.userName || state.user;
+    const detail = [state.userName && state.user ? state.user : '', state.userTitle, roleLabel]
+      .filter(Boolean).join(' · ');
+    userChip.textContent = name ? (detail ? `${name} (${detail})` : name) : '';
+    userChip.title = userChip.textContent;
+    userChip.hidden = !name || shouldShowLogin;
+  }
   document.querySelectorAll('#nav [data-page="settings"], #nav [data-page="import"], #nav [data-page="acs"], #nav [data-page="briefing"], .bottom-nav [data-page="briefing"]')
     .forEach((el) => { el.hidden = state.role !== 'admin'; });
   if (logoutButton) {

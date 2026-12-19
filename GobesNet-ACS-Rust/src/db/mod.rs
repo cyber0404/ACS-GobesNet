@@ -2089,10 +2089,16 @@ impl Db {
         let mut changed=0usize;
         for (id,last,uptime) in devices {
             let status=if is_recent_rfc3339(&last,600){"online"}else{"offline"};
-            let current:Option<(i64,String)>=tx.query_row("SELECT id,status FROM device_status_history WHERE device_id=?1 AND ended_at='' ORDER BY id DESC LIMIT 1",params![id],|r|Ok((r.get(0)?,r.get(1)?))).ok();
+            let current:Option<(i64,String,i64)>=tx.query_row("SELECT id,status,uptime_seconds FROM device_status_history WHERE device_id=?1 AND ended_at='' ORDER BY id DESC LIMIT 1",params![id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).ok();
+            // Lama menyala (uptime) turun jauh saat tetap online = modem
+            // reboot tanpa sempat terdeteksi offline. Periode online
+            // dimulai ulang agar "online sejak" tidak lebih lama dari
+            // lama menyala modemnya.
+            let rebooted = status=="online" && uptime>0
+                && matches!(&current, Some((_,cur,prev)) if cur=="online" && *prev>uptime+120);
             match current {
-                Some((_,cur)) if cur==status=>{ tx.execute("UPDATE device_status_history SET uptime_seconds=?2 WHERE device_id=?1 AND ended_at=''",params![id,uptime])?; }
-                Some((hid,_))=>{ tx.execute("UPDATE device_status_history SET ended_at=?2 WHERE id=?1",params![hid,now])?;
+                Some((_,cur,_)) if cur==status && !rebooted=>{ tx.execute("UPDATE device_status_history SET uptime_seconds=?2 WHERE device_id=?1 AND ended_at=''",params![id,uptime])?; }
+                Some((hid,_,_))=>{ tx.execute("UPDATE device_status_history SET ended_at=?2 WHERE id=?1",params![hid,now])?;
                     tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,now,uptime])?; changed+=1; }
                 None=>{ tx.execute("INSERT INTO device_status_history(device_id,status,started_at,uptime_seconds) VALUES(?1,?2,?3,?4)",params![id,status,now,uptime])?; changed+=1; }
             }
@@ -2493,6 +2499,8 @@ impl Db {
 
         let vendors = vendor_distribution(&conn)?;
 
+        // Daftar perhatian memakai definisi yang sama dengan Pusat/TV:
+        // sinyal lemah = RX <= ambang baik (termasuk yang kritis).
         let mut critical_devices = Vec::new();
         {
             let sql = format!(
@@ -2500,7 +2508,7 @@ impl Db {
                  WHERE rx_power IS NOT NULL AND rx_power <= ?1 ORDER BY rx_power ASC, id ASC LIMIT 8"
             );
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params![thresholds.alarm], map_device_row)?;
+            let rows = stmt.query_map(params![thresholds.good], map_device_row)?;
             for row in rows {
                 critical_devices.push(row?);
             }

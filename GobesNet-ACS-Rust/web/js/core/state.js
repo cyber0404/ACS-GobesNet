@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.3.1';
+import { t } from './i18n.js?v=0.3.2';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -45,6 +45,8 @@ export const state = {
   faultPage: 1,
   pusatRange: 7,
   user: '',
+  userName: '',
+  userTitle: '',
   role: 'admin',
   faultSearch: '',
   faultLimit: 25,

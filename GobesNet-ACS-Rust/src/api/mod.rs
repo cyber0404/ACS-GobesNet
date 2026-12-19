@@ -2576,7 +2576,14 @@ async fn set_device_params(
             })
         })
         .collect();
+    let wifi_changed = items.iter().any(|item| {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        name.contains("WLANConfiguration") || name.contains("WiFi.SSID")
+    });
     let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": items })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
+    if wifi_changed {
+        audit(&st, "wifi_change", &id, &tid);
+    }
 
     let summon_msg = if req.summon.unwrap_or(true) {
         cwmp::summon_device(
@@ -2689,6 +2696,8 @@ async fn quick_update_wifi(
         );
     }
     let tid = match st.db.enqueue_task(&id, "set_params", &serde_json::json!({ "params": updates })) { Ok(t) => t, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": format!("Gagal membuat task: {e}") }))) };
+    // Catatan riwayat ganti WiFi (tanpa nilai SSID/kata sandi).
+    audit(&st, "wifi_change", &id, &tid);
     let summon_msg = cwmp::summon_device(
         &dev.connection_request_url,
         &dev.connection_request_user,
@@ -3752,13 +3761,21 @@ async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoRes
     };
     let enabled = s.get("auth_enabled").map(|v| v != "false").unwrap_or(true);
     if !enabled {
-        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin", "role": "admin" })).into_response();
+        return Json(serde_json::json!({ "authenticated": true, "auth_enabled": false, "user": "admin", "display_name": "", "title": "", "role": "admin" })).into_response();
     }
     let info = session_info(&st, &headers);
+    // Nama orang + jabatan dari panel_users (admin utama tidak ada di
+    // tabel itu, jadi kosong dan frontend memakai username).
+    let (display_name, title) = info.as_ref()
+        .and_then(|i| st.db.panel_user(&i.username).ok().flatten())
+        .map(|u| (u.display_name, u.title))
+        .unwrap_or_default();
     Json(serde_json::json!({
         "authenticated": info.is_some(),
         "auth_enabled": true,
         "user": info.as_ref().map(|i| i.username.clone()).unwrap_or_default(),
+        "display_name": display_name,
+        "title": title,
         "role": info.as_ref().map(|i| i.role.clone()).unwrap_or_default()
     })).into_response()
 }
