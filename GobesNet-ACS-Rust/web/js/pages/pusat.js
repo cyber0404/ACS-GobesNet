@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.12';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.12';
-import { state } from '../core/state.js?v=0.3.12';
-import { esc } from '../core/utils.js?v=0.3.12';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.13';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.13';
+import { state } from '../core/state.js?v=0.3.13';
+import { esc } from '../core/utils.js?v=0.3.13';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -21,14 +21,32 @@ function pick(obj, keys) {
 
 // Teks tampilan hanya dari string/angka. Objek/array dari server tidak
 // boleh bocor ke UI sebagai "[object Object]".
+// Literal template/placeholder yang bocor dari server atau terjemahan
+// (mis. "${peak.peak_days}" atau "{total}") tidak boleh tampil mentah
+// ke pengguna: buang polanya, rapikan spasi ganda yang tertinggal.
+function cleanDisplayText(value) {
+  const raw = String(value);
+  if (!raw.includes('${') && !/\{[a-zA-Z_][\w.]*\}/.test(raw)) return raw;
+  return raw
+    .replace(/\$\{[^}]*\}/g, '')
+    .replace(/\{[a-zA-Z_][\w.]*\}/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([,.;:!?%)])/g, '$1')
+    .replace(/([(])\s+/g, '$1')
+    .trim();
+}
+
 function text(value) {
   // Boolean mentah tidak pernah tampil ke UI sebagai true/false.
   if (typeof value === 'boolean') return value ? t('Aktif') : t('Nonaktif');
   if (typeof value === 'string' && /^(true|false)$/i.test(value.trim())) {
     return value.trim().toLowerCase() === 'true' ? t('Aktif') : t('Nonaktif');
   }
-  return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  return typeof value === 'string' || typeof value === 'number'
+    ? cleanDisplayText(value) : '';
 }
+
+const escClean = (value) => esc(cleanDisplayText(value ?? ''));
 
 function pickText(obj, keys) {
   if (!isObj(obj)) return '';
@@ -138,7 +156,7 @@ function fmtWhen(value) {
   if (!value || (typeof value !== 'string' && typeof value !== 'number')) return '-';
   // Epoch detik (10 digit) jangan dibaca sebagai milidetik tahun 1970.
   const normalized = typeof value === 'number' && value > 0 && value < 1e11 ? value * 1000 : value;
-  return formatDateTime(normalized) || text(value) || '-';
+  return cleanDisplayText(formatDateTime(normalized) || text(value) || '-');
 }
 
 function shortDate(value) {
@@ -152,7 +170,7 @@ function shortDate(value) {
       return d.toLocaleDateString(localeCode(), { timeZone: 'Asia/Jakarta', day: '2-digit', month: '2-digit' });
     }
   }
-  return raw.slice(0, 10);
+  return cleanDisplayText(raw.slice(0, 10));
 }
 
 function truthy(value) {
@@ -382,12 +400,12 @@ function historyLabel(kind) {
 // ---------- Potongan tampilan ----------
 
 function emptyNote(text) {
-  return `<p class="pusat-empty">${esc(text)}</p>`;
+  return `<p class="pusat-empty">${escClean(text)}</p>`;
 }
 
 function panel(title, hint, body, extraClass = '', headExtra = '') {
   return `<section class="panel pusat-panel ${extraClass}">
-    <div class="panel-head"><div><h2>${esc(title)}</h2>${hint ? `<p>${esc(hint)}</p>` : ''}</div>${headExtra}</div>
+    <div class="panel-head"><div><h2>${escClean(title)}</h2>${hint ? `<p>${escClean(hint)}</p>` : ''}</div>${headExtra}</div>
     <div class="panel-body">${body}</div>
   </section>`;
 }
@@ -485,6 +503,119 @@ function queueNote(q) {
   });
 }
 
+// Nama isolir terdeteksi MikroTik per router. Backend saat ini
+// mengirim daftar nama + jumlah aktif/offline per jenis, belum status
+// per nama; parser juga menerima bentuk per-nama (objek berstatus atau
+// daftar aktif/offline terpisah) bila backend menambahkannya. Status
+// per nama hanya ditandai bila benar-benar diketahui: dari data
+// per-nama, atau bila semua/nol yang terdeteksi sedang aktif. Selain
+// itu null = belum diketahui, tidak ditebak dari urutan daftar.
+function isolirNameOf(entry) {
+  if (typeof entry === 'string' || typeof entry === 'number') return text(entry).trim();
+  if (!isObj(entry)) return '';
+  return pickText(entry, ['name', 'nama', 'username', 'user', 'pppoe_username', 'pppoe']);
+}
+
+function isolirStatusOf(entry) {
+  if (!isObj(entry)) return null;
+  const raw = pick(entry, ['active', 'online', 'is_active', 'is_online', 'aktif']);
+  if (raw !== undefined) return truthy(raw) ? 'aktif' : 'offline';
+  const status = pickText(entry, ['status', 'state', 'kondisi']).toLowerCase();
+  if (['aktif', 'active', 'online'].includes(status)) return 'aktif';
+  if (['offline', 'tidak aktif', 'inactive'].includes(status)) return 'offline';
+  return null;
+}
+
+function isolirEntries(d) {
+  const out = [];
+  const seen = new Map();
+  for (const r of d.mikrotik?.routers || []) {
+    if (!isObj(r) || r.enabled === false) continue;
+    const kinds = [
+      { kind: 'PPPoE', users: r.ppp_isolir_users, total: num(r.ppp_isolir),
+        active: num(r.ppp_isolir_active), fresh: r.ppp_fresh,
+        activeUsers: r.ppp_isolir_active_users ?? r.ppp_isolir_online_users,
+        offlineUsers: r.ppp_isolir_offline_users },
+      { kind: 'Voucher', users: r.hotspot_isolir_users, total: num(r.hotspot_isolir),
+        active: num(r.hotspot_isolir_active), fresh: r.hotspot_fresh,
+        activeUsers: r.hotspot_isolir_active_users ?? r.hotspot_isolir_online_users,
+        offlineUsers: r.hotspot_isolir_offline_users },
+    ];
+    for (const k of kinds) {
+      const names = (Array.isArray(k.users) ? k.users : [])
+        .map((entry) => ({ name: isolirNameOf(entry), status: isolirStatusOf(entry) }))
+        .filter((entry) => entry.name);
+      const nameSet = (list) => new Set((Array.isArray(list) ? list : [])
+        .map((entry) => isolirNameOf(entry).toLowerCase()).filter(Boolean));
+      const activeNames = nameSet(k.activeUsers);
+      const offlineNames = nameSet(k.offlineUsers);
+      // Daftar aktif kosong hanya berarti "tidak ada yang aktif" bila
+      // jumlah aktifnya memang 0; tanpa itu bisa berarti belum dikirim.
+      const activeListKnown = activeNames.size > 0 || k.active === 0;
+      const offlineListKnown = offlineNames.size > 0
+        || (k.total !== null && k.active !== null && k.total - k.active === 0);
+      for (const entry of names) {
+        let status = entry.status;
+        const key = entry.name.toLowerCase();
+        if (!status && activeNames.has(key)) status = 'aktif';
+        if (!status && offlineNames.has(key)) status = 'offline';
+        if (!status && activeListKnown && Array.isArray(k.activeUsers)) status = 'offline';
+        if (!status && offlineListKnown && Array.isArray(k.offlineUsers)) status = 'aktif';
+        if (!status && k.total !== null && k.active !== null && k.total > 0) {
+          if (k.active === 0) status = 'offline';
+          else if (k.active >= k.total) status = 'aktif';
+        }
+        const dedupeKey = `${text(r.name)}|${k.kind}|${key}`;
+        const row = { name: entry.name, kind: k.kind, router: text(r.name) || 'MikroTik',
+          status, fresh: k.fresh !== false };
+        if (seen.has(dedupeKey)) {
+          const prev = out[seen.get(dedupeKey)];
+          if (!prev.status && status) prev.status = status;
+        } else {
+          seen.set(dedupeKey, out.length);
+          out.push(row);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// Total isolir gabungan HANYA dari totals backend: backend mengosongkan
+// (null) total jenis yang datanya belum segar/tidak lengkap, jadi
+// menjumlah router sendiri di frontend akan menampilkan angka sebagian
+// atau basi seolah pasti. Jumlah aktif diturunkan hanya bila total
+// jenis itu diketahui backend DAN tiap MikroTik aktif mengirim jumlah
+// aktifnya; selain itu aktif/offline gabungan belum diketahui.
+function mikrotikIsolirTotals(d) {
+  const totals = isObj(d.mikrotik?.totals) ? d.mikrotik.totals : {};
+  const routers = (d.mikrotik?.routers || []).filter((r) => isObj(r) && r.enabled !== false);
+  const perKind = [
+    { total: num(totals.ppp_isolir), activeKey: 'ppp_isolir_active' },
+    { total: num(totals.hotspot_isolir), activeKey: 'hotspot_isolir_active' },
+  ].map(({ total, activeKey }) => {
+    let active = null;
+    if (total !== null && routers.length
+        && routers.every((r) => num(r[activeKey]) !== null)) {
+      const sum = routers.reduce((acc, r) => acc + num(r[activeKey]), 0);
+      if (sum >= 0 && sum <= total) active = sum;
+    }
+    return { total, active };
+  });
+  const [ppp, hotspot] = perKind;
+  const total = ppp.total !== null && hotspot.total !== null
+    ? ppp.total + hotspot.total : null;
+  const active = total !== null && ppp.active !== null && hotspot.active !== null
+    ? ppp.active + hotspot.active : null;
+  return {
+    total,
+    active,
+    offline: active !== null ? total - active : null,
+    partial: total === null && (ppp.total !== null || hotspot.total !== null)
+      ? { ppp: ppp.total, hotspot: hotspot.total } : null,
+  };
+}
+
 function summaryCounts(d) {
   const s = d.summary;
   let online = countOf(s, ['online', 'online_devices', 'modem_online', 'total_online']);
@@ -499,10 +630,11 @@ function summaryCounts(d) {
   // Backend menyatakan isolir belum diketahui (data ada di Billing):
   // tampil "-", bukan 0 yang berarti tidak ada yang terisolir.
   const isolatedKnown = d.isolatedStatus?.known !== false;
-  const mtRouters = d.mikrotik?.routers || [];
-  const mtIsolirVals = mtRouters.flatMap(r=>[r.ppp_isolir,r.hotspot_isolir]).filter(v=>v!=null);
-  const mtIsolir = mtIsolirVals.length ? mtIsolirVals.reduce((a,b)=>a+Number(b),0) : null;
-  const mtIsolirActive = mtRouters.flatMap(r=>[r.ppp_isolir_active,r.hotspot_isolir_active]).filter(v=>v!=null).reduce((a,b)=>a+Number(b),0);
+  const mtIsolirTotals = mikrotikIsolirTotals(d);
+  const mtIsolir = mtIsolirTotals.total;
+  const mtIsolirActive = mtIsolirTotals.active;
+  const mtIsolirOffline = mtIsolirTotals.offline;
+  const mtIsolirPartial = mtIsolirTotals.partial;
   const isolated = !isolatedKnown ? null
     : countOf(s, ['isolated_count', 'total_isolir', 'isolated', 'isolir'])
       ?? (d.available ? d.isolated.length : null);
@@ -513,11 +645,11 @@ function summaryCounts(d) {
   const mapping = d.available ? d.mapping.length
     : countOf(s, ['mapping_suggestions_total', 'mapping_suggestions']);
   const queue = queueCounts(d);
-  return { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, priorities, mapping, queue };
+  return { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue };
 }
 
 function summaryCards(d) {
-  const { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, priorities, mapping, queue } = summaryCounts(d);
+  const { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue } = summaryCounts(d);
   const critical = countOf(d.summary, ['rx_critical']);
   const unmatched = countOf(d.summary, ['onu_unmatched']);
   const cards = [
@@ -527,10 +659,20 @@ function summaryCards(d) {
 thresholdNote(d, critical === null ? '-' : fmtNum(critical))],
     // Nol yang benar-benar kosong tampil 0; belum diketahui tampil kata-katanya.
     [t('Perlu tindakan'), priorities, t('lihat daftar prioritas')],
-    [t('Terisolir'), isolated === null ? (mtIsolir===null?t('Belum diketahui'):`${mtIsolir} ${t('terdeteksi')}`) : isolated,
-      isolated === null
-        ? (mtIsolir===null ? t('status isolir Billing belum terhubung') : t('{n} terdeteksi profil/address-list MikroTik (belum terverifikasi Billing): {a} aktif, {o} offline', {n:mtIsolir,a:mtIsolirActive,o:Math.max(0,mtIsolir-mtIsolirActive)}))
-        : t('lihat sumber isolir di bawah')],
+    [t('Terisolir'), isolated !== null ? isolated
+      : mtIsolir !== null ? t('{n} terdeteksi', { n: fmtNum(mtIsolir) })
+      : mtIsolirPartial ? t('Sebagian terdeteksi') : t('Belum diketahui'),
+      isolated !== null ? t('lihat sumber isolir di bawah')
+        : mtIsolir !== null
+          ? (mtIsolirActive !== null
+            ? t('terdeteksi profil/address-list MikroTik (belum terverifikasi Billing): {a} aktif, {o} offline',
+              { a: fmtNum(mtIsolirActive), o: fmtNum(mtIsolirOffline) })
+            : t('terdeteksi profil/address-list MikroTik (belum terverifikasi Billing); aktif/offline belum diketahui'))
+          : mtIsolirPartial
+            ? t('PPPoE {ppp}, voucher {voucher} terdeteksi MikroTik (belum terverifikasi Billing); total gabungan belum diketahui karena ada data MikroTik yang belum segar/tidak lengkap',
+              { ppp: mtIsolirPartial.ppp === null ? t('belum diketahui') : fmtNum(mtIsolirPartial.ppp),
+                voucher: mtIsolirPartial.hotspot === null ? t('belum diketahui') : fmtNum(mtIsolirPartial.hotspot) })
+            : t('status isolir Billing belum terhubung; deteksi MikroTik belum diketahui')],
     [t('Antrean tugas'), queue.queue, queueNote(queue)],
     [t('Saran cocokkan'), mapping,
       unmatched !== null
@@ -539,7 +681,7 @@ thresholdNote(d, critical === null ? '-' : fmtNum(critical))],
   ];
   return `<section class="pusat-summary" aria-label="${esc(t('Ringkasan'))}">
     ${cards.map(([label, value, note]) => `<div class="pusat-stat">
-      <span>${esc(label)}</span><strong class="${typeof value === 'string' ? 'pusat-stat-text' : ''}">${value === null ? '-' : esc(typeof value === 'string' ? value : fmtNum(value))}</strong><small>${esc(note)}</small>
+      <span>${escClean(label)}</span><strong class="${typeof value === 'string' ? 'pusat-stat-text' : ''}">${value === null ? '-' : escClean(typeof value === 'string' ? value : fmtNum(value))}</strong><small>${escClean(note)}</small>
     </div>`).join('')}
   </section>`;
 }
@@ -914,24 +1056,51 @@ function securityHtml(d) {
   const icon = { ok: '✓', warn: '!', danger: '×', info: 'i' };
   return `<ol class="pusat-list pusat-checks">${d.security.map((row) => `<li>
     <span class="pusat-check-icon is-${esc(row.status)}" aria-hidden="true">${icon[row.status] || 'i'}</span>
-    <div class="pusat-row-main"><strong>${esc(row.label)}</strong>
-      ${row.detail ? `<small>${esc(row.detail)}</small>` : ''}</div>
+    <div class="pusat-row-main"><strong>${escClean(row.label)}</strong>
+      ${row.detail ? `<small>${escClean(row.detail)}</small>` : ''}</div>
     <span class="tag ${row.status === 'ok' ? 'tag-on' : row.status === 'danger' ? 'tag-off' : row.status === 'warn' ? 'tag-warn' : 'tag-info'}">${
       row.status === 'ok' ? esc(t('Aman')) : row.status === 'info' ? esc(t('Info')) : esc(t('Perlu cek'))}</span>
   </li>`).join('')}</ol>`;
 }
 
 function isolatedHtml(d) {
-  const mt = (d.mikrotik?.routers||[]).flatMap(r=>[...(r.ppp_isolir_users||[]).map(u=>({u,r,k:'PPPoE'})),...(r.hotspot_isolir_users||[]).map(u=>({u,r,k:'Voucher'}))]);
-  const mtHtml = mt.length ? `<p class="pusat-note">${esc(t('Terdeteksi di MikroTik (profil/address-list, belum terverifikasi Billing):'))}</p><ol class="pusat-list">${mt.slice(0,30).map(x=>`<li><div class="pusat-row-main"><strong>${esc(x.u)}</strong><small>${esc(x.k)} · ${esc(x.r.name||'MikroTik')}</small></div><span class="tag tag-warn">${esc(t('Terdeteksi'))}</span></li>`).join('')}</ol>` : '';
+  const entries = isolirEntries(d);
+  const { mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial } = summaryCounts(d);
+  const statusTag = (status) => status === 'aktif'
+    ? `<span class="tag tag-info">${esc(t('Aktif'))}</span>`
+    : status === 'offline'
+      ? `<span class="tag tag-off">${esc(t('Offline'))}</span>`
+      : `<span class="tag tag-warn">${esc(t('Aktif/offline belum diketahui'))}</span>`;
+  let mtHtml = '';
+  if (entries.length || mtIsolir !== null || mtIsolirPartial) {
+    const head = mtIsolir !== null
+      ? (mtIsolirActive !== null
+        ? t('{n} terdeteksi di MikroTik (profil/address-list, belum terverifikasi Billing): {a} aktif, {o} offline.',
+          { n: fmtNum(mtIsolir), a: fmtNum(mtIsolirActive), o: fmtNum(mtIsolirOffline) })
+        : t('{n} terdeteksi di MikroTik (profil/address-list, belum terverifikasi Billing); jumlah aktif/offline belum diketahui.',
+          { n: fmtNum(mtIsolir) }))
+      : t('Nama terdeteksi di MikroTik (profil/address-list, belum terverifikasi Billing), tetapi total gabungan belum diketahui karena ada data MikroTik yang belum segar/tidak lengkap.');
+    const shown = entries.slice(0, 30);
+    mtHtml = `<p class="pusat-note">${esc(head)}</p>`
+      + (shown.length
+        ? `<ol class="pusat-list">${shown.map((x) => `<li>
+            <div class="pusat-row-main"><strong>${esc(x.name)}</strong>
+            <small>${esc(x.kind)} · ${esc(x.router)} · ${esc(t('terdeteksi MikroTik, belum terverifikasi Billing'))}${x.fresh ? '' : ` · ${esc(t('data MikroTik belum segar'))}`}</small></div>
+            ${statusTag(x.status)}</li>`).join('')}</ol>`
+          + truncatedNote(shown.length, entries.length)
+          + (entries.some((x) => !x.status)
+            ? `<p class="pusat-note">${esc(t('Nama bertanda belum diketahui berarti server belum mengirim status aktif/offline per nama; bukan berarti offline.'))}</p>` : '')
+        : emptyNote(t('Jumlahnya terdeteksi, tetapi nama-namanya belum dikirim server.')));
+  }
   if (!d.isolated.length) {
-    if (mtHtml) return mtHtml + emptyNote(t('Status isolir resmi Billing belum terhubung ke ACS, jadi daftar deteksi ini bisa belum lengkap dan sebagian bisa masih aktif.'));
+    if (mtHtml) return mtHtml + emptyNote(t('Status isolir resmi Billing belum terhubung ke ACS, jadi daftar deteksi ini bisa belum lengkap.'));
     if (d.isolatedStatus?.known === false) {
-      return emptyNote(t('Belum diketahui — status isolir Billing belum terhubung; angka MikroTik di halaman MikroTik hanya deteksi profil/address-list router. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
+      return emptyNote(t('Belum diketahui — status isolir Billing belum terhubung dan deteksi MikroTik belum diketahui. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
     }
     return emptyNote(t('Tidak ada pelanggan terisolir pada data terakhir.'));
   }
-  return mtHtml + `<ol class="pusat-list">${d.isolated.slice(0, 15).map((row) => {
+  return mtHtml + `<p class="pusat-note">${esc(t('Ditandai manual lewat tag modem di ACS (bukan data Billing):'))}</p>`
+    + `<ol class="pusat-list">${d.isolated.slice(0, 15).map((row) => {
     if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
     const name = pickText(row, ['name', 'nama', 'pppoe_username', 'pppoe', 'username', 'device_name']) || t('Pelanggan');
     const source = pickText(row, ['source', 'sumber', 'origin', 'dari', 'via']) || t('sumber belum diketahui');
@@ -942,7 +1111,7 @@ function isolatedHtml(d) {
         <small>${esc(t('Sumber'))}: ${esc(source)}${since ? ` · ${esc(t('sejak'))} ${esc(fmtWhen(since))}` : ''}</small>
         ${reason ? `<small>${esc(reason)}</small>` : ''}
       </div>
-      <div class="pusat-row-side"><span class="tag tag-off">${esc(t('Isolir'))}</span>${deviceButton(row)}</div>
+      <div class="pusat-row-side"><span class="tag tag-off">${esc(t('Tag ACS'))}</span>${deviceButton(row)}</div>
     </li>`;
   }).join('')}</ol>
   ${truncatedNote(Math.min(15, d.isolated.length), d.isolated.length)}`;
@@ -1095,7 +1264,7 @@ function auditHtml(d) {
     const haystack = auditHaystack(row);
     // Haystack yang sama disimpan di baris agar pencarian live dan
     // render ulang (auto-poll) memberi hasil yang persis sama.
-    const html = eventRowHtml(row).replace('<li', `<li data-audit-search-text="${esc(haystack)}"`);
+    const html = eventRowHtml(row).replace('<li', `<li data-audit-search-text="${escClean(haystack)}"`);
     const visible = q ? haystack.includes(q) : idx < 15;
     return visible ? html : html.replace('<li', '<li hidden');
   }).join('');
@@ -1130,30 +1299,109 @@ function auditHtml(d) {
 }
 
 function fmtMbpsPusat(bps) {
-  if (bps == null || !Number.isFinite(Number(bps))) return t('belum diketahui');
+  if (bps == null || !Number.isFinite(Number(bps)) || Number(bps) < 0) return t('belum diketahui');
   const mbps = Number(bps) / 1e6;
   return mbps >= 10 ? `${mbps.toFixed(1)} Mbps` : mbps >= 1 ? `${mbps.toFixed(2)} Mbps` : `${(Number(bps) / 1e3).toFixed(0)} Kbps`;
 }
+// Rekonsiliasi populasi: ONU (OLT), modem (ACS), dan sesi PPPoE
+// (MikroTik) menghitung hal yang berbeda, jadi angkanya wajar beda.
+// Semua angka dari summary/totals backend apa adanya; yang belum
+// diketahui (null) ditulis belum diketahui, bukan 0 dan bukan
+// jumlah sebagian dari router yang masih segar.
+function reconciliationHtml(d) {
+  const { online: acsOnline, offline: acsOffline, total: acsTotal } = summaryCounts(d);
+  const onuTotal = countOf(d.summary, ['onu_total']);
+  const onuOnline = countOf(d.summary, ['onu_online']);
+  const onuOffline = countOf(d.summary, ['onu_offline'])
+    ?? (onuTotal !== null && onuOnline !== null ? Math.max(0, onuTotal - onuOnline) : null);
+  const unmatched = countOf(d.summary, ['onu_unmatched']);
+  const ambiguous = countOf(d.summary, ['onu_ambiguous']);
+  const totals = isObj(d.mikrotik?.totals) ? d.mikrotik.totals : {};
+  const pppActive = num(totals.ppp_active);
+  const pppTotal = num(totals.ppp_total);
+  const pppOffline = num(totals.ppp_offline)
+    ?? (pppTotal !== null && pppActive !== null ? Math.max(0, pppTotal - pppActive) : null);
+  const hasOnu = onuTotal !== null && onuTotal > 0;
+  if (!hasOnu && acsTotal === null && pppActive === null && pppTotal === null) {
+    return emptyNote(t('Data OLT, ACS, dan PPPoE belum ada, jadi belum bisa dibandingkan.'));
+  }
+  const matched = hasOnu && unmatched !== null
+    ? Math.max(0, onuTotal - unmatched) : null;
+  const rows = [
+    [t('ONU di OLT'), hasOnu
+      ? t('{online} online, {offline} offline, dari {total} ONU',
+        { online: fmtNum(onuOnline ?? 0), offline: fmtNum(onuOffline ?? 0), total: fmtNum(onuTotal) })
+      : t('belum ada data ONU dari OLT')],
+    [t('Modem di ACS'), acsTotal !== null
+      ? t('{online} online, {offline} offline, dari {total} modem',
+        { online: fmtNum(acsOnline ?? 0), offline: fmtNum(acsOffline ?? 0), total: fmtNum(acsTotal) })
+      : t('belum diketahui')],
+    [t('PPPoE di MikroTik'), pppActive !== null
+      ? (pppTotal !== null
+        ? t('{active} sesi aktif, {offline} tidak aktif, dari {total} akun PPPoE',
+          { active: fmtNum(pppActive), offline: fmtNum(pppOffline ?? 0), total: fmtNum(pppTotal) })
+        : t('{active} sesi PPPoE aktif; total akun belum diketahui', { active: fmtNum(pppActive) }))
+      : t('belum diketahui (data MikroTik belum segar/tidak lengkap)')],
+    [t('Kecocokan ONU ke modem'), matched !== null
+      ? t('{matched} dari {total} ONU sudah cocok ke modem ACS; {unmatched} belum cocok',
+        { matched: fmtNum(matched), total: fmtNum(onuTotal), unmatched: fmtNum(unmatched) })
+        + (ambiguous ? t(' (termasuk {n} yang ambigu, tidak ditebak)', { n: fmtNum(ambiguous) }) : '')
+      : t('belum diketahui')],
+  ];
+  const diffs = [];
+  if (hasOnu && acsTotal !== null && onuTotal !== acsTotal) {
+    diffs.push(t('Selisih ONU dan modem ACS {n}: wajar bila ada ONU yang belum cocok/belum melapor ke ACS, atau modem ACS yang tidak terhubung ke OLT ini.',
+      { n: fmtNum(Math.abs(onuTotal - acsTotal)) }));
+  }
+  if (pppActive !== null && acsOnline !== null && pppActive !== acsOnline) {
+    diffs.push(t('Selisih sesi PPPoE aktif dan modem ACS online {n}: modem bisa online di ACS tanpa sesi PPPoE, atau sesi PPPoE jalan tetapi modem belum melapor ke ACS.',
+      { n: fmtNum(Math.abs(pppActive - acsOnline)) }));
+  }
+  return `<dl class="pusat-facts">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+    <p class="pusat-note">${esc(t('Angka ini memang bisa beda karena menghitung hal berbeda: ONU adalah perangkat di jalur OLT, modem ACS adalah modem yang melapor ke ACS, dan PPPoE aktif adalah sesi login internet di MikroTik. Selisihnya bukan otomatis error; yang perlu ditindaklanjuti adalah ONU yang belum cocok dan modem yang offline.'))}</p>
+    ${diffs.map((line) => `<p class="pusat-note">${esc(line)}</p>`).join('')}`;
+}
+
 function mikrotikHtml(d, { tv = false } = {}) {
   const routers = d.mikrotik?.routers || [];
-  const totals = d.mikrotik?.totals || {};
+  const totals = isObj(d.mikrotik?.totals) ? d.mikrotik.totals : {};
   if (!routers.length) {
     return emptyNote(t('Belum ada MikroTik. Tambahkan di menu MikroTik untuk melihat trafik live, PPPoE, dan voucher di sini.'));
   }
-  return `<p class="pusat-note">${t('Total sekarang')}: <strong style="color:#f59e0b">↓ ${esc(fmtMbpsPusat(totals.rx_bps))}</strong>
+  const { mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial } = summaryCounts(d);
+  const pair = (active, total) => active == null
+    ? esc(t('belum diketahui'))
+    : `${esc(fmtNum(active))}${total == null ? '' : ` / ${esc(fmtNum(total))}`}`;
+  const isolirLine = mtIsolir !== null
+    ? ` · ${esc(t('isolir terdeteksi {n} (belum terverifikasi Billing)', { n: fmtNum(mtIsolir) }))}`
+      + (mtIsolirActive !== null
+        ? esc(t(': {a} aktif, {o} offline', { a: fmtNum(mtIsolirActive), o: fmtNum(mtIsolirOffline) })) : '')
+    : mtIsolirPartial
+      ? ` · ${esc(t('isolir terdeteksi sebagian (belum terverifikasi Billing); total gabungan belum diketahui'))}`
+      : ` · ${esc(t('isolir terdeteksi belum diketahui'))}`;
+  return `<p class="pusat-note">${esc(t('Total sekarang'))}: <strong style="color:#f59e0b">↓ ${esc(fmtMbpsPusat(totals.rx_bps))}</strong>
     · <strong style="color:#38bdf8">↑ ${esc(fmtMbpsPusat(totals.tx_bps))}</strong>
-    · PPPoE ${totals.ppp_active == null ? esc(t('belum diketahui')) : esc(fmtNum(totals.ppp_active))}
-    · ${t('voucher')} ${totals.hotspot_active == null ? esc(t('belum diketahui')) : esc(fmtNum(totals.hotspot_active))}</p>
-  <ol class="pusat-list">${routers.map((r) => `<li>
-    <div class="pusat-row-main"><strong>${esc(r.name)}</strong>
+    · PPPoE ${pair(totals.ppp_active, totals.ppp_total)}
+    · ${esc(t('voucher'))} ${pair(totals.hotspot_active, totals.hotspot_total)}${isolirLine}</p>
+  <ol class="pusat-list">${routers.map((r) => {
+    const stale = r.enabled && (r.ppp_fresh === false || r.hotspot_fresh === false);
+    const isolirParts = [
+      r.ppp_isolir == null ? null : t('isolir PPPoE terdeteksi {n}', { n: fmtNum(r.ppp_isolir) }),
+      r.hotspot_isolir == null ? null : t('isolir voucher terdeteksi {n}', { n: fmtNum(r.hotspot_isolir) }),
+    ].filter(Boolean).join(' · ');
+    return `<li>
+    <div class="pusat-row-main"><strong>${esc(text(r.name) || 'MikroTik')}</strong>
       <small>↓ ${esc(fmtMbpsPusat(r.rx_bps))} · ↑ ${esc(fmtMbpsPusat(r.tx_bps))}
-      · CPU ${r.cpu_load == null ? esc(t('belum diketahui')) : esc(r.cpu_load) + '%'}
-      · RAM ${r.ram_pct == null ? esc(t('belum diketahui')) : esc(r.ram_pct) + '%'}
+      · CPU ${r.cpu_load == null ? esc(t('belum diketahui')) : `${esc(text(r.cpu_load))}%`}
+      · RAM ${r.ram_pct == null ? esc(t('belum diketahui')) : `${esc(text(r.ram_pct))}%`}
       · PPPoE ${r.ppp_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.ppp_active))}
-      · ${t('voucher')} ${r.hotspot_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.hotspot_active))}
-      ${r.ping_ms != null ? `· ping ${esc(Number(r.ping_ms).toFixed(1))} ms` : ''}</small></div>
+      · ${esc(t('voucher'))} ${r.hotspot_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.hotspot_active))}
+      ${r.ping_ms != null && Number.isFinite(Number(r.ping_ms)) ? `· ping ${esc(Number(r.ping_ms).toFixed(1))} ms` : ''}
+      ${isolirParts ? `· ${esc(isolirParts)} (${esc(t('belum terverifikasi Billing'))})` : ''}
+      ${stale ? `· ${esc(t('data MikroTik belum segar, total gabungan bisa belum diketahui'))}` : ''}</small></div>
     <span class="tag ${!r.enabled ? 'tag-warn' : r.online ? 'tag-on' : 'tag-off'}">${!r.enabled ? esc(t('Nonaktif')) : r.online ? 'Online' : 'Offline'}</span>
-  </li>`).join('')}</ol>
+  </li>`;
+  }).join('')}</ol>
   ${tv ? '' : `<button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="mikrotik">${esc(t('Buka MikroTik'))}</button>`}`;
 }
 
@@ -1232,6 +1480,7 @@ export async function renderPusat(view) {
     <div class="pusat-grid">
       ${panel(t('Prioritas hari ini'), t('Yang paling perlu ditangani dulu.'), prioritiesHtml(d, 10, { expandable: true }), 'pusat-span-2')}
       ${panel(t('MikroTik'), t('Trafik live, PPPoE, dan voucher tiap router.'), mikrotikHtml(d), 'pusat-span-2')}
+      ${panel(t('Rekonsiliasi OLT, ACS & PPPoE'), t('Kenapa jumlah ONU, modem, dan sesi PPPoE bisa beda.'), reconciliationHtml(d), 'pusat-span-2')}
       ${panel(t('Peta ODP'), t('ODP adalah kotak pembagi kabel ke pelanggan.'), odpMapHtml(d), 'pusat-span-2')}
       ${panel(t('Grafik sinyal'), t('Rata-rata sinyal modem dan jumlah sinyal lemah per hari.'),
         `<div class="pusat-filter" role="group" aria-label="${esc(t('Rentang grafik sinyal'))}">
@@ -1364,7 +1613,7 @@ function tvSkeletonHtml() {
 }
 
 function paintTv(view, d, unavailable) {
-  const { online, offline, weak, isolated: isolatedCount, priorities: prioritiesCount, queue } = summaryCounts(d);
+  const { online, offline, weak, isolated: isolatedCount, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities: prioritiesCount, queue } = summaryCounts(d);
   const problemOdpAll = d.odp
     .map((row, i) => ({ row, i, st: odpStats(row) }))
     .filter(({ st }) => st.offline > 0 || st.weak > 0)
@@ -1395,10 +1644,22 @@ function paintTv(view, d, unavailable) {
 thresholdNote(d)],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
         [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
-        [t('Terisolir'), isolatedCount, 'info',
-          isolatedCount === null ? (d.mikrotik?.routers?.some(r=>r.ppp_isolir!=null||r.hotspot_isolir!=null) ? t('terdeteksi MikroTik, belum terverifikasi Billing') : t('Belum diketahui — status isolir Billing belum terhubung')) : ''],
+        [t('Terisolir'),
+          isolatedCount !== null ? isolatedCount
+            : mtIsolir !== null ? t('{n} terdeteksi', { n: fmtNum(mtIsolir) })
+            : mtIsolirPartial ? t('Sebagian terdeteksi') : null,
+          mtIsolir ? 'warn' : 'info',
+          isolatedCount !== null ? ''
+            : mtIsolir !== null
+              ? (mtIsolirActive !== null
+                ? t('terdeteksi MikroTik, belum terverifikasi Billing: {a} aktif, {o} offline',
+                  { a: fmtNum(mtIsolirActive), o: fmtNum(mtIsolirOffline) })
+                : t('terdeteksi MikroTik, belum terverifikasi Billing; aktif/offline belum diketahui'))
+              : mtIsolirPartial
+                ? t('terdeteksi sebagian di MikroTik, belum terverifikasi Billing; total gabungan belum diketahui')
+                : t('status isolir Billing belum terhubung; deteksi MikroTik belum diketahui')],
       ].map(([label, value, kind, note]) => `<div class="tv-stat is-${kind}">
-        <span>${esc(label)}</span><strong class="${value === null ? 'tv-stat-text' : ''}">${value === null ? esc(t('Belum diketahui')) : esc(fmtNum(value))}</strong>${note ? `<small>${esc(note)}</small>` : ''}
+        <span>${escClean(label)}</span><strong class="${value === null || typeof value === 'string' ? 'tv-stat-text' : ''}">${value === null ? esc(t('Belum diketahui')) : escClean(typeof value === 'string' ? value : fmtNum(value))}</strong>${note ? `<small>${escClean(note)}</small>` : ''}
       </div>`).join('')}
     </section>
     <div class="tv-grid">
@@ -1410,6 +1671,10 @@ thresholdNote(d)],
       <section class="panel tv-panel tv-span-2">
         <div class="panel-head"><div><h2>${esc(t('Trafik MikroTik'))}</h2></div></div>
         <div class="panel-body">${mikrotikHtml(d, { tv: true })}</div>
+      </section>
+      <section class="panel tv-panel tv-span-2">
+        <div class="panel-head"><div><h2>${esc(t('Rekonsiliasi OLT, ACS & PPPoE'))}</h2></div></div>
+        <div class="panel-body">${reconciliationHtml(d)}</div>
       </section>
       <section class="panel tv-panel">
         <div class="panel-head"><div><h2>${esc(t('Kapasitas PON'))}</h2></div></div>

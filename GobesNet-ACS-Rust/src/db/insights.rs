@@ -4,10 +4,18 @@
 //! olt_onus/olts, onu_device_map, rx_history, device_status_history,
 //! tasks, faults, audit_log, settings, panel_users, dan folder backups
 //! di samping database. Yang tidak diketahui ACS dinyatakan apa adanya:
-//! - Isolir: ACS tidak menerima data isolir dari Billing. Daftar hanya
-//!   berisi modem yang ditandai manual lewat tag isolir/suspend; bila
-//!   tidak ada tag itu, `summary.isolated` = null (bukan 0) dan
-//!   `isolated_status.known` = false.
+//! - Isolir: ACS tidak menerima data isolir resmi dari Billing. Angka
+//!   Pusat/TV memakai `totals` backend MikroTik (deteksi profil/
+//!   address-list, belum terverifikasi Billing), bukan jumlah parsial/
+//!   basi per router dari frontend. Total hanya diketahui bila PPPoE
+//!   dan voucher sama-sama lengkap+segar dan masuk akal; selain itu
+//!   `summary.isolated` = null (bukan 0, bukan jumlah sebagian) dan
+//!   `isolated_status.known` = false. Daftar isolir menggabungkan tag
+//!   manual ACS + pengguna terdeteksi MikroTik dengan dedup nama
+//!   (huruf besar/kecil dan akhiran @domain tidak menggandakan baris).
+//! - Populasi OLT/ACS/PPPoE dan sinyal lemah OLT vs ACS adalah
+//!   populasi/sumber/ambang berbeda; selisihnya dijelaskan di
+//!   `population`/`weak_reconciliation`, bukan dipaksa sama.
 //! - Koordinat ODP tidak tersimpan, jadi tidak ada lat/lng karangan;
 //!   frontend menggambar peta skema.
 //! - Kapasitas PON memakai patokan EPON 1:64 (profil OLT yang ada
@@ -81,6 +89,57 @@ fn norm_alnum(v: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
         .to_uppercase()
+}
+
+/// Kunci dedup pengguna isolir: bagian sebelum `@domain`, hanya
+/// alfanumerik, huruf kecil. "Joko@Gobes", "joko", dan "joko." adalah
+/// pengguna yang sama; nama berbeda tetap berbeda.
+fn isolir_user_key(v: &str) -> String {
+    let local = v.trim().split('@').next().unwrap_or("");
+    norm_alnum(local).to_lowercase()
+}
+
+fn opt_i64(v: &Value) -> Option<i64> {
+    v.as_i64()
+}
+
+/// Periksa kelompok total MikroTik (aktif, total akun, isolir).
+/// Hanya angka yang mustahil yang dibuang jadi belum diketahui
+/// (negatif, aktif melebihi total akun, isolir melebihi total akun);
+/// angka lain yang masuk akal tetap tampil. Mengembalikan
+/// (aktif, total, isolir, alasan-alasan mustahil).
+fn sanitize_totals_group(
+    label: &str,
+    mut active: Option<i64>,
+    mut total: Option<i64>,
+    mut isolir: Option<i64>,
+) -> (Option<i64>, Option<i64>, Option<i64>, Vec<String>) {
+    let mut issues = Vec::new();
+    for (name, value) in [
+        ("aktif", &mut active),
+        ("total akun", &mut total),
+        ("isolir terdeteksi", &mut isolir),
+    ] {
+        if let Some(v) = *value {
+            if v < 0 {
+                issues.push(format!("{label} {name} negatif ({v})"));
+                *value = None;
+            }
+        }
+    }
+    if let (Some(a), Some(t)) = (active, total) {
+        if a > t {
+            issues.push(format!("{label} aktif {a} melebihi total akun {t}"));
+            active = None;
+        }
+    }
+    if let (Some(i), Some(t)) = (isolir, total) {
+        if i > t {
+            issues.push(format!("{label} isolir terdeteksi {i} melebihi total akun {t}"));
+            isolir = None;
+        }
+    }
+    (active, total, isolir, issues)
 }
 
 fn round2(v: f64) -> f64 {
@@ -489,12 +548,16 @@ impl Db {
         // lalu MAC/serial persis (kuat), lalu nama ONU = PPPoE (lemah).
         // Ambigu (lebih dari satu pemenang) = belum cocok, tidak ditebak.
         let mut matched_device_ids: HashSet<String> = HashSet::new();
+        // Pasangan ONU-modem yang cocok, untuk rekonsiliasi sinyal
+        // lemah bacaan OLT vs laporan modem pada pelanggan yang sama.
+        let mut matched_pairs: Vec<(&OnuRow, String)> = Vec::new();
         let mut unmatched_onus: Vec<&OnuRow> = Vec::new();
         let mut ambiguous_onus = 0i64;
         for onu in &onus {
             if let Some(device_id) = manual_map.get(&(onu.olt_id, onu.idx.clone())) {
                 if dev_by_id.contains_key(device_id.as_str()) {
                     matched_device_ids.insert(device_id.clone());
+                    matched_pairs.push((onu, device_id.clone()));
                 } else {
                     unmatched_onus.push(onu);
                 }
@@ -520,6 +583,7 @@ impl Db {
             let winners = if !strong.is_empty() { &strong } else { &weak_match };
             if winners.len() == 1 {
                 matched_device_ids.insert(winners[0].id.clone());
+                matched_pairs.push((onu, winners[0].id.clone()));
             } else {
                 if winners.len() > 1 {
                     ambiguous_onus += 1;
@@ -756,34 +820,375 @@ impl Db {
             }));
         }
 
-        // ---- Isolir (jujur: sumber Billing tidak terhubung ke ACS) ----
-        let isolated: Vec<Value> = devices
-            .iter()
-            .filter_map(|d| {
-                let tag = d.tags.iter().find(|t| {
-                    let low = t.to_lowercase();
-                    low.contains("isolir") || low.contains("isolat") || low.contains("suspend")
-                })?;
-                Some(json!({
-                    "device_id": d.id,
-                    "name": d.label(),
-                    "pppoe_username": d.pppoe,
-                    "odp_name": d.odp_name.trim(),
-                    "source": format!("Tag modem di ACS: {tag}"),
-                    "since": Value::Null,
-                    "reason": "Ditandai manual lewat tag di ACS; ACS tidak menerima data isolir dari Billing",
-                }))
+        // ---- MikroTik: totals backend adalah satu-satunya sumber
+        // angka PPPoE/voucher/isolir untuk Pusat Kendali + Mode TV.
+        // Frontend tidak boleh menjumlah router sendiri: jumlah parsial
+        // (router basi/offline ikut atau terlewat) pernah membuat angka
+        // isolir/PPPoE beda antarhalaman. `totals` dari
+        // mikrotik_summary sudah null bila ada router aktif yang tidak
+        // segar/lengkap; di sini ditambah penjaga angka mustahil dan
+        // total isolir aktif/offline yang lengkap.
+        let (mut mikrotik_insight, mikrotik_priorities) = self.mikrotik_insights();
+        let mt_totals = mikrotik_insight["totals"].clone();
+        let mut totals_issues: Vec<String> = Vec::new();
+        let mut checked_group = |label: &str, prefix: &str| -> (Option<i64>, Option<i64>, Option<i64>) {
+            let (active, total, isolir, issues) = sanitize_totals_group(
+                label,
+                opt_i64(&mt_totals[format!("{prefix}_active")]),
+                opt_i64(&mt_totals[format!("{prefix}_total")]),
+                opt_i64(&mt_totals[format!("{prefix}_isolir")]),
+            );
+            // Angka mustahil ditampilkan belum diketahui, bukan angka
+            // yang tidak mungkin (mis. aktif > total akun).
+            totals_issues.extend(issues);
+            (active, total, isolir)
+        };
+        let (ppp_active_total, ppp_accounts_total, ppp_isolir_total) =
+            checked_group("PPPoE", "ppp");
+        let (hotspot_active_total, hotspot_accounts_total, hotspot_isolir_total) =
+            checked_group("Voucher", "hotspot");
+        let ppp_offline_total = match (ppp_accounts_total, ppp_active_total) {
+            (Some(t), Some(a)) => Some(t - a),
+            _ => None,
+        };
+        let hotspot_offline_total = match (hotspot_accounts_total, hotspot_active_total) {
+            (Some(t), Some(a)) => Some(t - a),
+            _ => None,
+        };
+        // Isolir aktif per jenis hanya bila total isolir jenis itu
+        // diketahui DAN semua router aktif melaporkan isolir_active.
+        // Satu router tanpa data = belum diketahui, bukan jumlah
+        // sebagian router lain. Jumlah yang melebihi total isolir
+        // adalah mustahil dan juga ditolak.
+        let mt_routers: Vec<Value> = mikrotik_insight["routers"]
+            .as_array().cloned().unwrap_or_default();
+        let enabled_routers: Vec<&Value> = mt_routers.iter()
+            .filter(|r| r["enabled"].as_bool().unwrap_or(false)).collect();
+        let mut isolir_active_group = |label: &str, key: &str, total: Option<i64>| -> Option<i64> {
+            let total = total?;
+            // Utamakan totals backend bila sudah menyediakannya.
+            let sum = match opt_i64(&mt_totals[key]) {
+                Some(v) => v,
+                None => {
+                    if enabled_routers.is_empty() {
+                        return None;
+                    }
+                    let mut sum = 0i64;
+                    for r in &enabled_routers {
+                        sum += opt_i64(&r[key])?;
+                    }
+                    sum
+                }
+            };
+            if sum < 0 || sum > total {
+                totals_issues.push(format!(
+                    "{label} isolir aktif {sum} tidak masuk akal terhadap isolir terdeteksi {total}"));
+                return None;
+            }
+            Some(sum)
+        };
+        let ppp_isolir_active = isolir_active_group("PPPoE", "ppp_isolir_active", ppp_isolir_total);
+        let hotspot_isolir_active =
+            isolir_active_group("Voucher", "hotspot_isolir_active", hotspot_isolir_total);
+        // Total isolir terdeteksi hanya bila kedua jenis lengkap.
+        // PPPoE dan voucher tetap dipisah di field masing-masing.
+        let isolated_detected = match (ppp_isolir_total, hotspot_isolir_total) {
+            (Some(p), Some(h)) => Some(p + h),
+            _ => None,
+        };
+        let isolated_active = match (ppp_isolir_active, hotspot_isolir_active) {
+            (Some(p), Some(h)) => Some(p + h),
+            _ => None,
+        };
+        let isolated_offline = match (isolated_detected, isolated_active) {
+            (Some(t), Some(a)) => Some(t - a),
+            _ => None,
+        };
+        // Tulis kembali totals yang sudah dijaga + dilengkapi, supaya
+        // Pusat/TV yang membaca mikrotik.totals mendapat angka yang
+        // sama persis dengan summary di bawah.
+        {
+            let totals = &mut mikrotik_insight["totals"];
+            if !totals.is_object() {
+                *totals = json!({});
+            }
+            totals["ppp_active"] = json!(ppp_active_total);
+            totals["ppp_total"] = json!(ppp_accounts_total);
+            totals["ppp_offline"] = json!(ppp_offline_total);
+            totals["ppp_isolir"] = json!(ppp_isolir_total);
+            totals["ppp_isolir_active"] = json!(ppp_isolir_active);
+            totals["ppp_isolir_offline"] = json!(match (ppp_isolir_total, ppp_isolir_active) {
+                (Some(t), Some(a)) => Some(t - a), _ => None });
+            totals["hotspot_active"] = json!(hotspot_active_total);
+            totals["hotspot_total"] = json!(hotspot_accounts_total);
+            totals["hotspot_offline"] = json!(hotspot_offline_total);
+            totals["hotspot_isolir"] = json!(hotspot_isolir_total);
+            totals["hotspot_isolir_active"] = json!(hotspot_isolir_active);
+            totals["hotspot_isolir_offline"] = json!(match (hotspot_isolir_total, hotspot_isolir_active) {
+                (Some(t), Some(a)) => Some(t - a), _ => None });
+            totals["isolir_detected"] = json!(isolated_detected);
+            totals["isolir_active"] = json!(isolated_active);
+            totals["isolir_offline"] = json!(isolated_offline);
+            totals["isolir_billing_verified"] = json!(false);
+            totals["isolir_source"] =
+                json!("Terdeteksi profil/address-list MikroTik, belum terverifikasi Billing");
+            totals["totals_issues"] = json!(totals_issues);
+        }
+
+        // ---- Isolir: daftar gabungan ter-dedup ----
+        // Baris yang sama dari tag manual, profil, address-list,
+        // beberapa router, atau akhiran @domain digabung jadi satu
+        // baris dengan semua sumbernya. PPPoE dan voucher dipisah:
+        // nama sama di kedua layanan adalah dua akun berbeda.
+        // Pengguna MikroTik hanya masuk daftar bila total jenisnya
+        // lengkap+segar; daftar basi/parsial tidak ditampilkan
+        // seolah data sekarang.
+        let mut isolated: Vec<Value> = Vec::new();
+        let mut isolated_index: HashMap<(String, String), usize> = HashMap::new();
+        let mut isolated_manual = 0i64;
+        // Modem ACS per kunci PPPoE; kunci ambigu (>1 modem) tidak
+        // ditebak pemiliknya.
+        let mut device_by_pppoe_key: HashMap<String, Option<&DevRow>> = HashMap::new();
+        for d in &devices {
+            let key = isolir_user_key(&d.pppoe);
+            if key.is_empty() {
+                continue;
+            }
+            match device_by_pppoe_key.get(&key) {
+                None => { device_by_pppoe_key.insert(key, Some(d)); }
+                Some(_) => { device_by_pppoe_key.insert(key, None); }
+            }
+        }
+        let merge_isolated = |isolated: &mut Vec<Value>,
+                                  index: &mut HashMap<(String, String), usize>,
+                                  kind: &str, username: &str, source: &str,
+                                  device: Option<&DevRow>| {
+            let key = (kind.to_string(), isolir_user_key(username));
+            if key.1.is_empty() {
+                return;
+            }
+            if let Some(&i) = index.get(&key) {
+                let row = &mut isolated[i];
+                if let Some(sources) = row["sources"].as_array_mut() {
+                    if !sources.iter().any(|v| v.as_str() == Some(source)) {
+                        sources.push(json!(source));
+                    }
+                }
+                row["source"] = json!(row["sources"].as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; "))
+                    .unwrap_or_default());
+                if row["device_id"].is_null() {
+                    if let Some(d) = device {
+                        row["device_id"] = json!(d.id);
+                        row["name"] = json!(d.label());
+                        row["pppoe_username"] = json!(d.pppoe);
+                        row["odp_name"] = json!(d.odp_name.trim());
+                        row["online"] = json!(d.online);
+                    }
+                }
+                return;
+            }
+            index.insert(key, isolated.len());
+            isolated.push(json!({
+                "device_id": device.map(|d| json!(d.id)).unwrap_or(Value::Null),
+                "name": device.map(|d| d.label()).unwrap_or_else(|| username.trim().to_string()),
+                "username": username.trim(),
+                "pppoe_username": if kind == "PPPoE" {
+                    device.map(|d| d.pppoe.clone()).unwrap_or_else(|| username.trim().to_string())
+                } else { String::new() },
+                "kind": kind,
+                "odp_name": device.map(|d| d.odp_name.trim().to_string()).unwrap_or_default(),
+                "online": device.map(|d| json!(d.online)).unwrap_or(Value::Null),
+                "source": source,
+                "sources": [source],
+                "since": Value::Null,
+                "billing_verified": false,
+                "reason": "Terdeteksi MikroTik/tag manual ACS, belum terverifikasi Billing; sebagian bisa masih aktif",
+            }));
+        };
+        for d in &devices {
+            let Some(tag) = d.tags.iter().find(|t| {
+                let low = t.to_lowercase();
+                low.contains("isolir") || low.contains("isolat") || low.contains("suspend")
+            }) else { continue };
+            isolated_manual += 1;
+            let username = if d.pppoe.trim().is_empty() { d.label() } else { d.pppoe.clone() };
+            merge_isolated(&mut isolated, &mut isolated_index, "PPPoE", &username,
+                &format!("Tag modem di ACS: {tag}"), Some(d));
+        }
+        for (kind, total_known, users_key) in [
+            ("PPPoE", ppp_isolir_total.is_some(), "ppp_isolir_users"),
+            ("Voucher", hotspot_isolir_total.is_some(), "hotspot_isolir_users"),
+        ] {
+            if !total_known {
+                continue;
+            }
+            for r in &enabled_routers {
+                let router_name = r["name"].as_str().unwrap_or("MikroTik");
+                let source = format!(
+                    "Terdeteksi MikroTik {router_name} (profil/address-list), belum terverifikasi Billing");
+                if let Some(users) = r[users_key].as_array() {
+                    for user in users.iter().filter_map(|v| v.as_str()) {
+                        let device = if kind == "PPPoE" {
+                            device_by_pppoe_key.get(&isolir_user_key(user)).copied().flatten()
+                        } else { None };
+                        merge_isolated(&mut isolated, &mut isolated_index,
+                            kind, user, &source, device);
+                    }
+                }
+            }
+        }
+        isolated.sort_by(|a, b| {
+            let rank = |v: &Value| if v["kind"].as_str() == Some("PPPoE") { 0 } else { 1 };
+            rank(a).cmp(&rank(b)).then_with(|| {
+                a["name"].as_str().unwrap_or("").to_lowercase()
+                    .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
             })
-            .collect();
-        let isolated_known = false; // tag manual/MikroTik parsial, Billing belum terhubung
+        });
+        let isolated_known = isolated_detected.is_some();
         let isolated_status = json!({
-            "known": isolated_known, "partial": true, "manual_count": isolated.len(),
-            "source": if isolated_known { json!("Tag modem di ACS (manual)") } else { Value::Null },
+            // known = total terdeteksi MikroTik lengkap diketahui.
+            // Bukan berarti terverifikasi Billing (lihat field di bawah).
+            "known": isolated_known,
+            "billing_verified": false,
+            "partial": true,
+            "detected_total": isolated_detected,
+            "detected_pppoe": ppp_isolir_total,
+            "detected_voucher": hotspot_isolir_total,
+            "detected_active": isolated_active,
+            "detected_offline": isolated_offline,
+            "manual_count": isolated_manual,
+            "list_count": isolated.len(),
+            "source": if isolated_known {
+                json!("Terdeteksi profil/address-list MikroTik, belum terverifikasi Billing")
+            } else { Value::Null },
             "note": if isolated_known {
-                "Daftar ini hanya modem bertanda tag isolir di ACS. Status isolir resmi ada di Billing dan belum terhubung ke ACS, jadi daftar bisa belum lengkap."
+                format!("{} terdeteksi profil/address-list MikroTik (PPPoE {}, voucher {}), belum terverifikasi Billing{}; status isolir resmi ada di Billing dan belum terhubung ke ACS, jadi daftar bisa belum lengkap dan sebagian bisa masih aktif. Daftar di bawah ter-dedup ({} baris{}), jadi jumlah baris bisa beda dari total terdeteksi.",
+                    isolated_detected.unwrap_or(0),
+                    ppp_isolir_total.unwrap_or(0),
+                    hotspot_isolir_total.unwrap_or(0),
+                    match (isolated_active, isolated_offline) {
+                        (Some(a), Some(o)) => format!(": {a} aktif, {o} offline"),
+                        _ => String::new(),
+                    },
+                    isolated.len(),
+                    if isolated_manual > 0 {
+                        format!(", termasuk {isolated_manual} tag manual ACS yang digabung bila nama sama")
+                    } else { String::new() })
             } else {
-                "ACS tidak punya data isolir: status isolir ada di Billing dan belum terhubung ke ACS. Daftar kosong bukan berarti tidak ada pelanggan terisolir."
+                "Total isolir terdeteksi belum diketahui lengkap: data MikroTik belum segar/lengkap atau tidak masuk akal, jadi angka sebagian/basi tidak dijumlahkan. Status isolir resmi ada di Billing dan belum terhubung ke ACS. Daftar kosong/belum lengkap bukan berarti tidak ada pelanggan terisolir.".to_string()
             },
+            "totals_issues": totals_issues,
+        });
+
+        // ---- Rekonsiliasi populasi + sinyal lemah ----
+        // OLT, ACS, dan PPPoE menghitung populasi berbeda, jadi
+        // selisihnya dijelaskan dengan angka nyata, bukan dipaksa
+        // sama: ONU OLT belum tentu modemnya melapor TR-069 ke ACS,
+        // sesi PPPoE bisa ada tanpa inform ACS (dan sebaliknya), dan
+        // akun PPPoE total mencakup yang tidak sedang sesi.
+        let matched_onus = matched_pairs.len() as i64;
+        let matched_devices = matched_device_ids.len() as i64;
+        let acs_without_onu = (total - matched_devices).max(0);
+        let mut population_notes: Vec<String> = Vec::new();
+        if onu_total > 0 || total > 0 {
+            population_notes.push(format!(
+                "OLT mencatat {onu_total} ONU, ACS mencatat {total} modem (selisih {}): populasi berbeda. {matched_onus} ONU cocok ke modem ACS, {} ONU belum cocok (modemnya bisa belum melapor TR-069 ke ACS atau belum dicocokkan), dan {acs_without_onu} modem ACS belum punya pasangan ONU. Jadi angka OLT dan ACS memang bisa beda dan bukan berarti ada pelanggan hilang.",
+                onu_total - total, unmatched_onus.len()));
+        }
+        match (ppp_active_total, ppp_accounts_total) {
+            (Some(active), Some(accounts)) => population_notes.push(format!(
+                "PPPoE aktif {active} dari {accounts} akun ({} akun tidak sedang sesi: offline, terisolir, atau cadangan — bukan hilang). PPPoE aktif bisa beda dari modem ACS online ({online}) karena modem bisa ber-sesi PPPoE tanpa melapor ke ACS, atau melapor ke ACS tanpa sesi PPPoE aktif.",
+                accounts - active)),
+            _ => population_notes.push(
+                "PPPoE aktif/total akun belum diketahui lengkap dari MikroTik (belum segar/lengkap atau tidak masuk akal), jadi tidak dibandingkan dengan modem ACS dan tidak ditampilkan sebagai nol.".to_string()),
+        }
+        // Lemah OLT vs ACS: sumber, ambang, populasi, waktu baca beda.
+        let mut olt_thresholds: Vec<f64> = onus.iter().map(|o| o.weak_threshold).collect();
+        olt_thresholds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        olt_thresholds.dedup();
+        let (mut weak_both, mut weak_acs_only, mut weak_olt_only,
+             mut weak_neither, mut weak_pairs_compared, mut weak_pairs_incomplete) =
+            (0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
+        for (onu, device_id) in &matched_pairs {
+            let dev = dev_by_id.get(device_id.as_str());
+            match (dev.and_then(|d| d.rx), onu.rx) {
+                (Some(acs_rx), Some(olt_rx)) => {
+                    weak_pairs_compared += 1;
+                    match (acs_rx <= thresholds.good, olt_rx <= onu.weak_threshold) {
+                        (true, true) => weak_both += 1,
+                        (true, false) => weak_acs_only += 1,
+                        (false, true) => weak_olt_only += 1,
+                        (false, false) => weak_neither += 1,
+                    }
+                }
+                _ => weak_pairs_incomplete += 1,
+            }
+        }
+        let fmt_dbm = |v: f64| format!("{v:.1}").replace('.', ",");
+        let weak_note = format!(
+            "Sinyal lemah ACS {weak} modem (laporan modem ke ACS, RX <= {} dBm, termasuk {rx_critical} kritis <= {} dBm) vs lemah OLT {onu_weak} ONU (bacaan OLT, ambang {} dBm): sumber, ambang, populasi, dan waktu bacanya berbeda, jadi angkanya memang bisa beda. {rx_unknown} modem ACS RX-nya belum terbaca dan tidak dihitung lemah. Pada {weak_pairs_compared} pasangan ONU-modem cocok yang RX-nya terbaca dua-duanya: {weak_both} lemah di keduanya, {weak_acs_only} hanya lemah laporan modem, {weak_olt_only} hanya lemah bacaan OLT.",
+            fmt_dbm(thresholds.good), fmt_dbm(thresholds.alarm),
+            if olt_thresholds.is_empty() { "belum diketahui".to_string() }
+            else { olt_thresholds.iter().map(|v| fmt_dbm(*v)).collect::<Vec<_>>().join("/") });
+        let weak_reconciliation = json!({
+            "acs_weak": weak,
+            "acs_warning": rx_warning,
+            "acs_critical": rx_critical,
+            "acs_rx_unknown": rx_unknown,
+            "acs_threshold_dbm": thresholds.good,
+            "acs_critical_threshold_dbm": thresholds.alarm,
+            "acs_source": "Laporan modem ke ACS (TR-069)",
+            "olt_weak": onu_weak,
+            "olt_thresholds_dbm": olt_thresholds,
+            "olt_source": "Bacaan RX ONU oleh OLT (SmartOLT)",
+            "matched_pairs_compared": weak_pairs_compared,
+            "matched_pairs_incomplete": weak_pairs_incomplete,
+            "weak_both": weak_both,
+            "weak_acs_only": weak_acs_only,
+            "weak_olt_only": weak_olt_only,
+            "weak_neither": weak_neither,
+            "note": weak_note,
+        });
+        population_notes.push(weak_note);
+        let population = json!({
+            "acs": {
+                "devices": total, "online": online, "offline": offline,
+                "weak": weak, "rx_unknown": rx_unknown,
+                "devices_without_matched_onu": acs_without_onu,
+            },
+            "olt": {
+                "onus": onu_total, "online": onu_online,
+                "offline": onu_total - onu_online, "weak": onu_weak,
+                "matched_onus": matched_onus,
+                "unmatched_onus": unmatched_onus.len(),
+                "ambiguous_onus": ambiguous_onus,
+                "matched_devices": matched_devices,
+            },
+            "pppoe": {
+                "active": ppp_active_total,
+                "accounts_total": ppp_accounts_total,
+                "accounts_offline": ppp_offline_total,
+                "isolir_detected": ppp_isolir_total,
+                "isolir_active": ppp_isolir_active,
+                "fresh": mt_totals["ppp_fresh"].as_bool().unwrap_or(false),
+            },
+            "voucher": {
+                "active": hotspot_active_total,
+                "accounts_total": hotspot_accounts_total,
+                "accounts_offline": hotspot_offline_total,
+                "isolir_detected": hotspot_isolir_total,
+                "isolir_active": hotspot_isolir_active,
+                "fresh": mt_totals["hotspot_fresh"].as_bool().unwrap_or(false),
+            },
+            "differences": {
+                "olt_onus_minus_acs_devices": onu_total - total,
+                "ppp_active_minus_acs_online":
+                    ppp_active_total.map(|a| a - online),
+                "acs_weak_minus_olt_weak": weak - onu_weak,
+            },
+            "totals_issues": totals_issues,
+            "notes": population_notes,
         });
 
         // ---- Hitungan fault/task ----
@@ -1320,9 +1725,21 @@ impl Db {
                 })));
             }
         }
-        // MikroTik offline/trafik turun/CPU/RAM/ping masuk prioritas.
-        let (mikrotik_insight, mikrotik_priorities) = self.mikrotik_insights();
+        // MikroTik offline/trafik turun/CPU/RAM/ping masuk prioritas
+        // (mikrotik_insight sudah diambil di blok totals di atas).
         priorities.extend(mikrotik_priorities);
+        if !totals_issues.is_empty() {
+            priorities.push((
+                66,
+                json!({
+                    "kind": "mikrotik_totals_implausible",
+                    "level": "sedang",
+                    "title": "Total PPPoE/voucher MikroTik tidak masuk akal, ditampilkan belum diketahui",
+                    "detail": format!("{}; periksa data akun/sesi di MikroTik, angka mustahil tidak ditampilkan di Pusat/TV",
+                        totals_issues.join("; ")),
+                }),
+            ));
+        }
         priorities.sort_by(|a, b| b.0.cmp(&a.0));
         // Semua prioritas dikirim; angka ringkasan = panjang daftar.
         let priorities_total = priorities.len() as i64;
@@ -1674,7 +2091,8 @@ impl Db {
             .cloned()
             .collect();
 
-        Ok(json!({
+        let isolated_list_count = isolated.len();
+        let mut out = json!({
             "ok": true,
             "generated_at": generated_at,
             "role": role,
@@ -1687,7 +2105,8 @@ impl Db {
                 "rx_critical": rx_critical,
                 "rx_unknown": rx_unknown,
                 "avg_rx": avg_rx,
-                "isolated": Value::Null, "isolated_manual": isolated.len(),
+                "isolated": isolated_detected,
+                "isolated_manual": isolated_manual,
                 "priorities": priorities_total,
                 "odp_total": odp_total,
                 "devices_without_odp": without_odp,
@@ -1730,6 +2149,8 @@ impl Db {
             },
             "isolated": isolated,
             "isolated_status": isolated_status,
+            "population": population,
+            "weak_reconciliation": weak_reconciliation,
             "security": security,
             "backup": backup,
             "audit": audit,
@@ -1740,7 +2161,28 @@ impl Db {
                 "days30": signal_days,
                 "note": "Garis rata-rata RX harian (WIB); batang jumlah modem yang sampel terakhir hari itu lemah menurut ambang sekarang; hari tanpa data kosong",
             },
-        }))
+        });
+        // Field isolir/PPPoE/voucher dari totals backend ditambahkan
+        // di luar makro json! besar (batas rekursi makro). Isolir
+        // Pusat/TV = terdeteksi MikroTik, belum terverifikasi Billing;
+        // null bila belum lengkap/segar/masuk akal.
+        for (key, value) in [
+            ("isolated_detected", isolated_detected),
+            ("isolated_pppoe", ppp_isolir_total),
+            ("isolated_voucher", hotspot_isolir_total),
+            ("isolated_active", isolated_active),
+            ("isolated_offline", isolated_offline),
+            ("ppp_active", ppp_active_total),
+            ("ppp_total", ppp_accounts_total),
+            ("ppp_offline", ppp_offline_total),
+            ("hotspot_active", hotspot_active_total),
+            ("hotspot_total", hotspot_accounts_total),
+            ("hotspot_offline", hotspot_offline_total),
+        ] {
+            out["summary"][key] = json!(value);
+        }
+        out["summary"]["isolated_list_count"] = json!(isolated_list_count);
+        Ok(out)
     }
 }
 
@@ -2121,4 +2563,180 @@ mod tests {
         assert!(wifi["detail"].as_str().unwrap().contains("1 dari 3"), "{wifi}");
         let _ = std::fs::remove_file(&path);
     }
+    fn seed_mikrotik(db: &Db, name: &str, host: &str, snap: PollSnapshot) -> i64 {
+        let input = MikrotikInput {
+            name: name.into(), host: host.into(), port: 8728,
+            username: "acs".into(), password: Some("rahasia-router".into()),
+            enabled: true, selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let created = db.create_mikrotik(&input).unwrap();
+        db.record_mikrotik_poll(created.id, &snap).unwrap();
+        created.id
+    }
+
+    #[test]
+    fn isolir_dari_totals_backend_dedup_dan_rekonsiliasi() {
+        let (db, path) = temp_db("isolir-totals");
+        // Budi: lemah laporan modem (-25 <= -24), ONU-nya sehat.
+        let mut budi = sample_device("dev-budi");
+        budi.pppoe_username = "budi".into();
+        budi.wan_mac = "AA:BB:CC:DD:EE:01".into();
+        budi.rx_power = Some(-25.0);
+        db.upsert_device_inform(&budi, &HashMap::new()).unwrap();
+        // Siti: modem sehat, ONU lemah bacaan OLT (-26 <= -24).
+        let mut siti = sample_device("dev-siti");
+        siti.pppoe_username = "siti".into();
+        siti.wan_mac = "AA:BB:CC:DD:EE:02".into();
+        siti.rx_power = Some(-20.0);
+        db.upsert_device_inform(&siti, &HashMap::new()).unwrap();
+        // Joko: tag manual isolir, juga terdeteksi MikroTik.
+        let mut joko = sample_device("dev-joko");
+        joko.pppoe_username = "joko".into();
+        joko.tags = vec!["isolir".into()];
+        db.upsert_device_inform(&joko, &HashMap::new()).unwrap();
+        let olt_id = db.list_olts().unwrap()[0].id;
+        let onu = |idx: &str, name: &str, mac: &str, rx: f64| OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: idx.into(), name: name.into(),
+            mac: mac.into(), pon_port: 1, status: "online".into(),
+            rx_power: Some(rx), tx_power: Some(2.0), distance_m: Some(100),
+            last_seen: now_rfc3339(),
+        };
+        db.replace_olt_onus(olt_id, &[
+            onu("1", "ONU-BUDI", "AA:BB:CC:DD:EE:01", -20.0),
+            onu("2", "ONU-SITI", "AA:BB:CC:DD:EE:02", -26.0),
+            onu("3", "ONU-ASING", "AA:BB:CC:DD:EE:99", -21.0),
+        ]).unwrap();
+        // Totals backend: PPPoE aktif 2/5 akun, isolir 2 (1 aktif);
+        // voucher aktif 3/10, isolir 1 (1 aktif). Daftar pengguna
+        // sengaja dobel varian huruf/@domain untuk dedup.
+        seed_mikrotik(&db, "PPPoE Utama", "192.168.4.1", PollSnapshot {
+            identity: "Gobes".into(), uptime: "2d".into(),
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(),
+                kind: "ether".into(), running: true, rx_bytes: 1_000_000,
+                tx_bytes: 500_000, ..Default::default() }],
+            ppp_active: Some(2), ppp_total: Some(5), ppp_isolir: Some(2),
+            ppp_isolir_users: vec!["JOKO@gobes".into(), "siti".into(), "joko".into()],
+            ppp_isolir_active: Some(1),
+            hotspot_active: Some(3), hotspot_total: Some(10), hotspot_isolir: Some(1),
+            hotspot_isolir_users: vec!["voucher1".into(), "VOUCHER1@wifi".into()],
+            hotspot_isolir_active: Some(1),
+            ..Default::default()
+        });
+        let v = db.insights("admin", None).unwrap();
+        // Angka Pusat/TV = totals backend, terpisah PPPoE/voucher.
+        assert_eq!(v["summary"]["isolated"], 3);
+        assert_eq!(v["summary"]["isolated_pppoe"], 2);
+        assert_eq!(v["summary"]["isolated_voucher"], 1);
+        assert_eq!(v["summary"]["isolated_active"], 2);
+        assert_eq!(v["summary"]["isolated_offline"], 1);
+        assert_eq!(v["summary"]["isolated_manual"], 1);
+        assert_eq!(v["summary"]["ppp_active"], 2);
+        assert_eq!(v["summary"]["ppp_total"], 5);
+        assert_eq!(v["summary"]["ppp_offline"], 3);
+        assert_eq!(v["mikrotik"]["totals"]["isolir_detected"], 3);
+        assert_eq!(v["mikrotik"]["totals"]["isolir_active"], 2);
+        assert_eq!(v["mikrotik"]["totals"]["isolir_offline"], 1);
+        assert_eq!(v["mikrotik"]["totals"]["isolir_billing_verified"], false);
+        assert_eq!(v["isolated_status"]["known"], true);
+        assert_eq!(v["isolated_status"]["billing_verified"], false);
+        assert!(v["isolated_status"]["note"].as_str().unwrap()
+            .contains("belum terverifikasi Billing"));
+        // Daftar ter-dedup: joko sekali (tag+MikroTik), siti, voucher1.
+        let list = v["isolated"].as_array().unwrap();
+        assert_eq!(list.len(), 3, "{list:?}");
+        assert_eq!(v["summary"]["isolated_list_count"], 3);
+        let joko_rows: Vec<&Value> = list.iter()
+            .filter(|r| r["name"] == "joko").collect();
+        assert_eq!(joko_rows.len(), 1);
+        assert_eq!(joko_rows[0]["device_id"], "dev-joko");
+        assert!(joko_rows[0]["source"].as_str().unwrap().contains("Tag"));
+        assert!(joko_rows[0]["source"].as_str().unwrap().contains("MikroTik"));
+        assert!(list.iter().any(|r| r["kind"] == "Voucher" && r["name"] == "voucher1"));
+        // Rekonsiliasi populasi: OLT 3 ONU vs ACS 3 modem, PPPoE 2/5.
+        let pop = &v["population"];
+        assert_eq!(pop["olt"]["onus"], 3);
+        assert_eq!(pop["acs"]["devices"], 3);
+        assert_eq!(pop["olt"]["matched_onus"], 2);
+        assert_eq!(pop["olt"]["unmatched_onus"], 1);
+        assert_eq!(pop["acs"]["devices_without_matched_onu"], 1);
+        assert_eq!(pop["pppoe"]["active"], 2);
+        assert_eq!(pop["pppoe"]["accounts_total"], 5);
+        assert_eq!(pop["pppoe"]["accounts_offline"], 3);
+        let notes = pop["notes"].to_string();
+        assert!(notes.contains("populasi berbeda"), "{notes}");
+        assert!(notes.contains("tidak sedang sesi"), "{notes}");
+        // Lemah ACS 1 (budi) vs OLT 1 (siti), pasangan cocok terpisah.
+        let weak = &v["weak_reconciliation"];
+        assert_eq!(weak["acs_weak"], 1);
+        assert_eq!(weak["olt_weak"], 1);
+        assert_eq!(weak["matched_pairs_compared"], 2);
+        assert_eq!(weak["weak_acs_only"], 1);
+        assert_eq!(weak["weak_olt_only"], 1);
+        assert_eq!(weak["weak_both"], 0);
+        assert!(weak["note"].as_str().unwrap().contains("memang bisa beda"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn total_pppoe_mustahil_tidak_ditampilkan() {
+        let (db, path) = temp_db("mustahil");
+        // Aktif 10 > total akun 5 dan isolir 7 > 5: mustahil.
+        seed_mikrotik(&db, "PPPoE Rusak", "192.168.4.1", PollSnapshot {
+            identity: "Gobes".into(), uptime: "2d".into(),
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(),
+                kind: "ether".into(), running: true, rx_bytes: 1_000_000,
+                tx_bytes: 500_000, ..Default::default() }],
+            ppp_active: Some(10), ppp_total: Some(5), ppp_isolir: Some(7),
+            ppp_isolir_users: (1..=7).map(|i| format!("isolir{i}")).collect(), ppp_isolir_active: Some(9),
+            hotspot_active: Some(0), hotspot_total: Some(10), hotspot_isolir: Some(0),
+            hotspot_isolir_users: vec![], hotspot_isolir_active: Some(0),
+            ..Default::default()
+        });
+        let v = db.insights("admin", None).unwrap();
+        assert!(v["summary"]["ppp_active"].is_null(), "{}", v["summary"]);
+        assert_eq!(v["summary"]["ppp_total"], 5, "total akun masuk akal tetap tampil");
+        assert!(v["summary"]["isolated"].is_null());
+        assert!(v["mikrotik"]["totals"]["ppp_active"].is_null());
+        assert!(v["mikrotik"]["totals"]["isolir_detected"].is_null());
+        assert_eq!(v["isolated_status"]["known"], false);
+        assert!(v["isolated"].as_array().unwrap().is_empty(),
+            "daftar dari total mustahil tidak ditampilkan");
+        assert!(v["population"]["totals_issues"].to_string().contains("melebihi"));
+        assert!(v["priorities"].as_array().unwrap().iter()
+            .any(|p| p["kind"] == "mikrotik_totals_implausible"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn isolir_parsial_basi_tidak_dijumlahkan() {
+        let (db, path) = temp_db("parsial");
+        let snap = |isolir: i64, user: &str| PollSnapshot {
+            identity: "Gobes".into(), uptime: "2d".into(),
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(),
+                kind: "ether".into(), running: true, rx_bytes: 1_000_000,
+                tx_bytes: 500_000, ..Default::default() }],
+            ppp_active: Some(2), ppp_total: Some(5), ppp_isolir: Some(isolir),
+            ppp_isolir_users: vec![user.into()], ppp_isolir_active: Some(0),
+            hotspot_active: Some(0), hotspot_total: Some(10), hotspot_isolir: Some(0),
+            hotspot_isolir_users: vec![], hotspot_isolir_active: Some(0),
+            ..Default::default()
+        };
+        seed_mikrotik(&db, "PPPoE Segar", "192.168.4.1", snap(1, "segar"));
+        let stale_id = seed_mikrotik(&db, "PPPoE Basi", "192.168.4.2", snap(1, "basi"));
+        // Router kedua basi: totals backend null, bukan jumlah router
+        // pertama saja dan bukan daftar basi.
+        {
+            let conn = db.conn();
+            conn.execute("UPDATE mikrotiks SET ppp_checked_at=ppp_checked_at-3600, ppp_isolir_checked_at=ppp_isolir_checked_at-3600 WHERE id=?1",
+                params![stale_id]).unwrap();
+        }
+        let v = db.insights("admin", None).unwrap();
+        assert!(v["summary"]["isolated"].is_null(), "{}", v["summary"]);
+        assert!(v["summary"]["isolated_pppoe"].is_null());
+        assert_eq!(v["isolated_status"]["known"], false);
+        assert!(v["isolated"].as_array().unwrap().is_empty(), "{}", v["isolated"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
 }

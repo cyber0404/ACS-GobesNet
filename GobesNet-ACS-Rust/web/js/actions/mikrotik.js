@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.12';
-import { refresh } from '../core/actions.js?v=0.3.12';
-import { t } from '../core/i18n.js?v=0.3.12';
-import { esc } from '../core/utils.js?v=0.3.12';
-import { state } from '../core/state.js?v=0.3.12';
-import { clearMtPendingDelete, fmtBytes, fmtMbps, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.12';
+import { $, api, toast } from '../core/api.js?v=0.3.13';
+import { refresh } from '../core/actions.js?v=0.3.13';
+import { t } from '../core/i18n.js?v=0.3.13';
+import { esc } from '../core/utils.js?v=0.3.13';
+import { state } from '../core/state.js?v=0.3.13';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.13';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -249,8 +249,22 @@ export const mikrotikActions = {
     document.querySelector('#mtLive')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
   'mt-range': async (el) => {
-    state.mtRange = Number(el.dataset.range) || 3600;
-    await refreshMtLive();
+    const prevRange = state.mtRange;
+    const nextRange = Number(el.dataset.range) || 3600;
+    state.mtRange = nextRange;
+    // aria-pressed berubah seketika saat diklik, tidak menunggu fetch
+    // selesai; refreshMtLive memasang aria-busy + pointer guard.
+    const markPressed = (range) => document.querySelectorAll('[data-action="mt-range"]')
+      .forEach((btn) => btn.setAttribute('aria-pressed', String(Number(btn.dataset.range) === range)));
+    markPressed(nextRange);
+    try {
+      await refreshMtLive();
+    } catch (error) {
+      // Gagal muat: kembalikan pilihan + aria ke rentang yang masih
+      // tampil, supaya tombol tidak mengaku rentang lain.
+      if (state.mtRange === nextRange) { state.mtRange = prevRange; markPressed(prevRange); }
+      throw error;
+    }
   },
   'mt-odp-location': async () => {
     const lat = formValue('mtOdpLat').trim();
@@ -279,8 +293,8 @@ export const mikrotikActions = {
     const rows = routers.map((r) => `<tr>
       <td>${esc(r.name)}</td><td>${esc(r.last_status)}</td>
       <td>${esc(fmtMbps(r.rx_bps))}</td><td>${esc(fmtMbps(r.tx_bps))}</td>
-      <td>${esc(fmtBytes(r.usage?.today?.rx_bytes))} / ${esc(fmtBytes(r.usage?.today?.tx_bytes))}</td>
-      <td>${esc(fmtBytes(r.usage?.month?.rx_bytes))} / ${esc(fmtBytes(r.usage?.month?.tx_bytes))}</td>
+      <td>${t('Download')} ${esc(fmtBytes(r.usage?.today?.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(r.usage?.today?.tx_bytes))} · Total ${esc(fmtTotalBytes(r.usage?.today?.rx_bytes, r.usage?.today?.tx_bytes))}</td>
+      <td>${t('Download')} ${esc(fmtBytes(r.usage?.month?.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(r.usage?.month?.tx_bytes))} · Total ${esc(fmtTotalBytes(r.usage?.month?.rx_bytes, r.usage?.month?.tx_bytes))}</td>
       <td>${r.ppp_active ?? t('belum diketahui')}</td><td>${r.hotspot_active ?? t('belum diketahui')}</td>
       <td>${r.cpu_load ?? '-'}%</td><td>${r.ram_pct ?? '-'}%</td></tr>`).join('');
     const w = window.open('', '_blank');
@@ -291,7 +305,7 @@ export const mikrotikActions = {
       <h1>${t('Laporan MikroTik Gobes Net')}</h1>
       <p class="muted">${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB · Gobes Net ACS · <em>Created by Cyber004</em></p>
       <table><thead><tr><th>MikroTik</th><th>Status</th><th>Download</th><th>Upload</th>
-      <th>${t('Hari ini ↓/↑')}</th><th>${t('Bulan ini ↓/↑')}</th><th>PPPoE</th><th>Voucher</th><th>CPU</th><th>RAM</th></tr></thead>
+      <th>${t('Pemakaian hari ini')}</th><th>${t('Pemakaian bulan ini')}</th><th>PPPoE</th><th>Voucher</th><th>CPU</th><th>RAM</th></tr></thead>
       <tbody>${rows || `<tr><td colspan="10">${t('Belum ada MikroTik')}</td></tr>`}</tbody></table>
       <script>window.print()<\/script>`);
     w.document.close();

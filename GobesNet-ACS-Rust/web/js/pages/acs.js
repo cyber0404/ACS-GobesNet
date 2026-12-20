@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.12';
-import { icon } from '../core/icons.js?v=0.3.12';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.12';
-import { renderPagination } from '../core/pagination.js?v=0.3.12';
-import { state } from '../core/state.js?v=0.3.12';
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.12';
+import { api } from '../core/api.js?v=0.3.13';
+import { icon } from '../core/icons.js?v=0.3.13';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
+import { renderPagination } from '../core/pagination.js?v=0.3.13';
+import { state } from '../core/state.js?v=0.3.13';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.13';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.

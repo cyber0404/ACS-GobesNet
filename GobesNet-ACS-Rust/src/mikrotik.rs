@@ -10,7 +10,7 @@ use crate::db::{
     now_ms, now_ts, wib_day, wib_hhmm, Db, InterfaceSnapshot, MikrotikRecord, PollSnapshot,
     UserSnapshot,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -225,12 +225,103 @@ fn truthy(row: &Row, key: &str) -> bool {
     matches!(row.get(key).map(|v| v.trim().to_lowercase()).as_deref(),
              Some("true") | Some("yes") | Some("1"))
 }
+/// Nama profil/list isolir dinilai per token, bukan substring:
+/// "flex-isolir"/"anon-isolir" tetap isolir, sedangkan negasi
+/// sebagai token ("tidak-isolir", "non isolir", "ex-isolir",
+/// "isolir-selesai", "unsuspended") bukan. Negasi sesudah kata
+/// isolir hanya kata penutup (selesai/batal/off/...), jadi
+/// "isolir-tidak-bayar" tetap isolir.
 fn isolir_like(v: &str) -> bool {
     let low = v.to_lowercase();
-    if ["non-isolir","non isolir","ex-isolir","isolir-selesai","unsuspend","batal"].iter().any(|x| low.contains(x)) { return false; }
-    low.contains("isolir") || low.contains("isolasi") || low.contains("isolat") || low.contains("suspend")
+    let tokens: Vec<&str> = low.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty()).collect();
+    let core = |t: &str| {
+        let t = t.strip_prefix("di").or_else(|| t.strip_prefix("ter")).unwrap_or(t);
+        t.starts_with("isolir") || t.starts_with("isolasi")
+            || t.starts_with("isolat") || t.starts_with("suspend")
+    };
+    const NEG_BEFORE: &[&str] = &[
+        "non", "no", "not", "tidak", "tak", "bukan", "tanpa", "anti",
+        "bebas", "ex", "batal", "selesai", "cabut", "never",
+    ];
+    const NEG_AFTER: &[&str] = &[
+        "selesai", "batal", "off", "nonaktif", "disabled", "disable",
+        "berakhir", "cabut", "dicabut", "lepas", "dilepas",
+    ];
+    // Negasi menempel satu token ("nonisolir", "unsuspended")
+    // otomatis bukan core karena tokennya tidak diawali kata isolir.
+    tokens.iter().enumerate().any(|(i, t)| {
+        if !core(t) { return false; }
+        let neg_before = i > 0 && NEG_BEFORE.contains(&tokens[i - 1]);
+        let neg_after = tokens.get(i + 1).is_some_and(|n| NEG_AFTER.contains(n));
+        !neg_before && !neg_after
+    })
 }
-fn norm_user(name:&str)->String{ crate::db::normalize_top_username(name) }
+/// Username ternormalisasi untuk pencocokan/dedup: huruf kecil,
+/// awalan pppoe-/hotspot-/queue- dibuang (normalize_top_username),
+/// dan realm "@domain" dibuang agar "budi@gobes" == "budi".
+fn norm_user(name: &str) -> String {
+    let n = crate::db::normalize_top_username(name);
+    n.split('@').next().unwrap_or("").trim().to_string()
+}
+/// Dedup daftar pengguna isolir memakai HashSet kunci ternormalisasi
+/// (sort+dedup_by lama hanya membandingkan tetangga dan tidak kenal
+/// @domain). Bentuk nama pertama dipertahankan untuk tampilan.
+fn dedup_users(users: &mut Vec<String>) {
+    let mut seen: HashSet<String> = HashSet::new();
+    users.retain(|u| {
+        let key = norm_user(u);
+        !key.is_empty() && seen.insert(key)
+    });
+    users.sort_by(|a, b| norm_user(a).cmp(&norm_user(b)).then_with(|| a.cmp(b)));
+}
+/// IP host tunggal ternormalisasi dari alamat address-list/queue/
+/// remote-address. Subnet (/24), range, nama pool/DNS, dan teks
+/// bebas bukan host: None. Tanpa prefix = host; /32 (IPv4) dan
+/// /128 (IPv6) juga host.
+fn host_ip(addr: &str) -> Option<String> {
+    let addr = addr.trim();
+    let (ip, prefix) = match addr.split_once('/') {
+        Some((ip, p)) => (ip.trim(), Some(p.trim().parse::<u32>().ok()?)),
+        None => (addr, None),
+    };
+    let parsed: std::net::IpAddr = ip.parse().ok()?;
+    let host_prefix = if parsed.is_ipv4() { 32 } else { 128 };
+    match prefix {
+        None => Some(parsed.to_string()),
+        Some(p) if p == host_prefix => Some(parsed.to_string()),
+        Some(_) => None,
+    }
+}
+/// Isi counter sesi yang belum terbaca dari sumber lain (interface
+/// dinamis/queue). Counter sesi yang sudah ada tidak ditambah/
+/// diganti: sumber lain menghitung trafik yang sama, menjumlahnya
+/// akan menggelembungkan. Nol persis dianggap belum terbaca bila
+/// sumber lain punya angka (field bytes kosong di sebagian ROS).
+fn fill_missing_counter(u: &mut UserSnapshot, rx: Option<i64>, tx: Option<i64>) {
+    let fill = |cur: &mut Option<i64>, src: Option<i64>| {
+        if let Some(s) = src {
+            if cur.is_none() || (*cur == Some(0) && s > 0) { *cur = Some(s); }
+        }
+    };
+    fill(&mut u.rx_bytes, rx);
+    fill(&mut u.tx_bytes, tx);
+}
+fn counter_missing(u: &UserSnapshot, rx: Option<i64>, tx: Option<i64>) -> bool {
+    (rx.is_some() && (u.rx_bytes.is_none() || u.rx_bytes == Some(0)))
+        || (tx.is_some() && (u.tx_bytes.is_none() || u.tx_bytes == Some(0)))
+}
+/// Gabungkan counter ke satu sesi kandidat yang counternya belum
+/// terbaca (sesi ganda username sama: interface/queue berikutnya
+/// mengisi sesi berikutnya). Semua kandidat sudah terisi = sumber
+/// duplikat trafik yang sama, abaikan.
+fn merge_counter(users: &mut [UserSnapshot], candidates: &[usize],
+                 rx: Option<i64>, tx: Option<i64>) {
+    if let Some(&idx) = candidates.iter()
+        .find(|&&i| counter_missing(&users[i], rx, tx)) {
+        fill_missing_counter(&mut users[idx], rx, tx);
+    }
+}
 
 /// Ambil snapshot satu router. Perintah wajib: identity/resource/interface.
 /// Sisanya opsional: gagal = belum diketahui (None), bukan error total.
@@ -292,16 +383,44 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
     }
     // PPPoE aktif + total secret + isolir (profil/list bernama isolir).
     // .proplist membatasi field: password secret tidak pernah ikut terbaca.
-    let mut ppp_secret_readable=false; let mut address_list_readable=false; let mut hotspot_user_readable=false;
-    let mut active_ppp: std::collections::HashMap<String,String> = Default::default();
-    let mut active_hotspot: std::collections::HashSet<String> = Default::default();
+    let mut ppp_secret_readable = false;
+    let mut address_list_readable = false;
+    let mut hotspot_user_readable = false;
+    // Sesi terbaca atau tidak menentukan isolir_active: gagal baca
+    // sesi = belum diketahui (None), bukan 0 yang aktif.
+    let mut ppp_active_readable = false;
+    let mut hotspot_active_readable = false;
+    // IP host -> nama sesi/secret; None = IP dipakai >1 nama
+    // (ambigu, tidak boleh ditebak jadi salah satu pengguna).
+    let mut active_ppp_by_ip: HashMap<String, Option<String>> = Default::default();
+    let mut secret_by_remote: HashMap<String, Option<String>> = Default::default();
+    let mut active_ppp_names: HashSet<String> = Default::default();
+    let mut active_hotspot: HashSet<String> = Default::default();
+    let map_ip_name = |map: &mut HashMap<String, Option<String>>, ip: String, name: &str| {
+        if name.trim().is_empty() { return; }
+        match map.get_mut(&ip) {
+            None => { map.insert(ip, Some(name.to_string())); }
+            Some(slot) => {
+                if slot.as_deref().is_some_and(|old| norm_user(old) != norm_user(name)) {
+                    *slot = None;
+                }
+            }
+        }
+    };
     if let Ok(rows) = client.command(&[
         "/ppp/active/print",
         "=.proplist=name,service,caller-id,address,uptime,bytes-in,bytes-out",
     ]) {
+        ppp_active_readable = true;
         snap.ppp_active = Some(rows.len() as i64);
         snap.ppp_checked_at_ms = now_ms();
-        for r in &rows { active_ppp.insert(r.get("address").cloned().unwrap_or_default(), r.get("name").cloned().unwrap_or_default()); }
+        for r in &rows {
+            let name = r.get("name").map(|s| s.as_str()).unwrap_or("");
+            active_ppp_names.insert(norm_user(name));
+            if let Some(ip) = r.get("address").and_then(|a| host_ip(a)) {
+                map_ip_name(&mut active_ppp_by_ip, ip, name);
+            }
+        }
         for r in &rows {
             snap.top_users.push(UserSnapshot {
                 kind: "pppoe".into(),
@@ -316,13 +435,24 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
         }
     }
     if let Ok(rows) = client.command(&[
-        "/ppp/secret/print", "=.proplist=name,profile,disabled,service",
+        "/ppp/secret/print", "=.proplist=name,profile,disabled,service,remote-address",
     ]) {
         let pppoe: Vec<&Row> = rows.iter()
             .filter(|r| matches!(r.get("service").map(|s| s.as_str()), Some("pppoe") | Some("any") | None))
             .collect();
         snap.ppp_total = Some(pppoe.len() as i64);
         ppp_secret_readable = true;
+        // remote-address IP tetap memetakan address-list host ke
+        // pemiliknya walau sesi sedang offline. Nama pool bukan IP
+        // (host_ip menolaknya) dan tidak ikut dipetakan.
+        for r in &pppoe {
+            if let (Some(ip), Some(name)) = (
+                r.get("remote-address").and_then(|a| host_ip(a)),
+                r.get("name"),
+            ) {
+                map_ip_name(&mut secret_by_remote, ip, name);
+            }
+        }
         snap.ppp_isolir_users = pppoe.iter()
             .filter(|r| !truthy(r,"disabled") && isolir_like(r.get("profile").map(|s| s.as_str()).unwrap_or("")))
             .filter_map(|r| r.get("name").cloned()).collect();
@@ -332,6 +462,7 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
         "/ip/hotspot/active/print",
         "=.proplist=user,address,mac-address,uptime,bytes-in,bytes-out",
     ]) {
+        hotspot_active_readable = true;
         snap.hotspot_active = Some(rows.len() as i64);
         snap.hotspot_checked_at_ms = now_ms();
         for r in &rows { active_hotspot.insert(norm_user(r.get("user").map(|s|s.as_str()).unwrap_or(""))); }
@@ -359,78 +490,126 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             .filter(|r| !truthy(r,"disabled") && isolir_like(r.get("profile").map(|s| s.as_str()).unwrap_or("")))
             .filter_map(|r| r.get("name").cloned()).collect();
     }
-    // Address-list isolir menambah hitungan PPPoE bila ada.
+    // Address-list isolir menambah hitungan PPPoE bila ada. Hanya
+    // entri host tunggal yang bisa dimiliki satu pengguna, dan
+    // pemiliknya harus terbukti dari sesi aktif atau remote-address
+    // secret: comment bebas dan IP itu sendiri bukan nama, subnet/
+    // range tidak dihitung sebagai satu pengguna.
     if let Ok(rows) = client.command(&[
-        "/ip/firewall/address-list/print", "=.proplist=list,address,disabled,comment",
+        "/ip/firewall/address-list/print", "=.proplist=list,address,disabled",
     ]) {
         address_list_readable = true;
         for r in rows.iter().filter(|r| isolir_like(r.get("list").map(|s| s.as_str()).unwrap_or("")) && !truthy(r,"disabled")) {
-            let addr = r.get("address").cloned().unwrap_or_default();
-            let ip = addr.split('/').next().unwrap_or("").to_string();
-            let name = active_ppp.get(&ip).cloned()
-                .or_else(|| r.get("comment").cloned().filter(|c| !c.trim().is_empty()))
-                .unwrap_or(ip);
-            if !name.is_empty() && !snap.ppp_isolir_users.iter().any(|u| norm_user(u)==norm_user(&name)) {
+            let Some(ip) = r.get("address").and_then(|a| host_ip(a)) else { continue };
+            let name = active_ppp_by_ip.get(&ip).cloned().flatten()
+                .or_else(|| secret_by_remote.get(&ip).cloned().flatten());
+            if let Some(name) = name {
                 snap.ppp_isolir_users.push(name);
             }
         }
     }
-    snap.ppp_isolir_users.sort(); snap.ppp_isolir_users.dedup_by(|a,b| norm_user(a)==norm_user(b));
-    snap.hotspot_isolir_users.sort(); snap.hotspot_isolir_users.dedup_by(|a,b| norm_user(a)==norm_user(b));
+    dedup_users(&mut snap.ppp_isolir_users);
+    dedup_users(&mut snap.hotspot_isolir_users);
     if ppp_secret_readable && address_list_readable {
         snap.ppp_isolir = Some(snap.ppp_isolir_users.len() as i64);
-        let active_names: std::collections::HashSet<String> = active_ppp.values().map(|n| norm_user(n)).collect();
-        snap.ppp_isolir_active = Some(snap.ppp_isolir_users.iter().filter(|u| active_names.contains(&norm_user(u))).count() as i64);
-    } else { snap.ppp_isolir=None; snap.ppp_isolir_active=None; }
+        // Total isolir terbaca dari secret+list, tetapi berapa yang
+        // sedang aktif hanya diketahui bila sesi PPPoE terbaca.
+        snap.ppp_isolir_active = ppp_active_readable.then(|| {
+            snap.ppp_isolir_users.iter()
+                .filter(|u| active_ppp_names.contains(&norm_user(u))).count() as i64
+        });
+    } else { snap.ppp_isolir = None; snap.ppp_isolir_active = None; }
     if hotspot_user_readable {
         snap.hotspot_isolir = Some(snap.hotspot_isolir_users.len() as i64);
-        snap.hotspot_isolir_active = Some(snap.hotspot_isolir_users.iter().filter(|u| active_hotspot.contains(&norm_user(u))).count() as i64);
-    } else { snap.hotspot_isolir=None; snap.hotspot_isolir_active=None; }
-    // Queue sederhana untuk top pengguna bila bytes terbaca.
+        snap.hotspot_isolir_active = hotspot_active_readable.then(|| {
+            snap.hotspot_isolir_users.iter()
+                .filter(|u| active_hotspot.contains(&norm_user(u))).count() as i64
+        });
+    } else { snap.hotspot_isolir = None; snap.hotspot_isolir_active = None; }
+    // Counter PPPoE: /ppp/active di sebagian RouterOS tidak membawa
+    // bytes-in/out. Sumber nyatanya interface dinamis
+    // <pppoe-user[@domain]>: rx-byte interface = upload pengguna
+    // (tx sesi), tx-byte = download pengguna (rx sesi). Gabungkan
+    // ke sesi aktif yang cocok namanya; interface tanpa sesi aktif
+    // tidak menciptakan pengguna top.
+    for iface in snap.interfaces.clone() {
+        let Some(user) = iface.name.trim()
+            .strip_prefix("<pppoe-").and_then(|n| n.strip_suffix('>'))
+        else { continue };
+        if iface.disabled { continue; }
+        let key = norm_user(user);
+        if key.is_empty() { continue; }
+        let candidates: Vec<usize> = snap.top_users.iter().enumerate()
+            .filter(|(_, u)| u.kind == "pppoe" && norm_user(&u.username) == key)
+            .map(|(i, _)| i).collect();
+        merge_counter(&mut snap.top_users, &candidates,
+                      Some(iface.tx_bytes), Some(iface.rx_bytes));
+    }
+    // Queue sederhana hanya sumber counter sesi aktif, bukan
+    // pengguna top tersendiri: queue yang tidak cocok sesi aktif
+    // mana pun dibuang (target statis/offline bukan sesi sekarang).
+    // Kecocokan lewat target IP host, nama queue, atau varian
+    // @domain keduanya; target interface <pppoe-user> juga nama.
     if let Ok(rows) = client.command(&[
         "/queue/simple/print", "=.proplist=name,target,bytes,parent,disabled",
     ]) {
         // Queue induk menjumlah anak-anaknya: bila anak terbaca,
         // induk dibuang agar trafik yang sama tidak terhitung dua
         // kali. Queue nonaktif tidak membawa trafik sekarang.
-        let parents: std::collections::HashSet<String> = rows.iter()
+        let parents: HashSet<String> = rows.iter()
             .filter_map(|r| r.get("parent").cloned())
             .map(|v| v.trim().to_lowercase())
             .filter(|v| !v.is_empty() && v != "none")
             .collect();
         for r in rows.iter().filter(|r| !truthy(r, "disabled")
             && !parents.contains(&r.get("name").cloned().unwrap_or_default().trim().to_lowercase())) {
-            if let Some(bytes) = r.get("bytes") {
-                let mut parts = bytes.split('/');
-                let up = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
-                let down = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
-                if up.is_some() || down.is_some() {
-                    snap.top_users.push(UserSnapshot {
-                        kind: "queue".into(),
-                        username: r.get("name").cloned().unwrap_or_default(),
-                        address: r.get("target").cloned().unwrap_or_default(),
-                        rx_bytes: down, tx_bytes: up,
-                        ..Default::default()
-                    });
-                }
-            }
+            let qname = r.get("name").cloned().unwrap_or_default();
+            if qname.trim().starts_with("@@") { continue; }
+            let Some(bytes) = r.get("bytes") else { continue };
+            let mut parts = bytes.split('/');
+            let up = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
+            let down = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
+            if up.is_none() && down.is_none() { continue; }
+            let target = r.get("target").cloned().unwrap_or_default();
+            let target_ips: HashSet<String> = target.split(',')
+                .filter_map(|t| host_ip(t)).collect();
+            let target_names: HashSet<String> = target.split(',')
+                .map(|t| norm_user(t.trim()))
+                .filter(|t| !t.is_empty()).collect();
+            let qkey = norm_user(&qname);
+            let by_ip: Vec<usize> = snap.top_users.iter().enumerate()
+                .filter(|(_, u)| host_ip(&u.address)
+                    .is_some_and(|ip| target_ips.contains(&ip)))
+                .map(|(i, _)| i).collect();
+            let by_name: Vec<usize> = snap.top_users.iter().enumerate()
+                .filter(|(_, u)| {
+                    let key = norm_user(&u.username);
+                    !key.is_empty() && (key == qkey || target_names.contains(&key))
+                })
+                .map(|(i, _)| i).collect();
+            // Target IP adalah tempat trafik queue benar-benar
+            // dihitung, jadi didahulukan dari label nama queue.
+            let candidates = if by_ip.is_empty() { by_name } else { by_ip };
+            if candidates.is_empty() { continue; }
+            // Queue bersama >1 username tidak bisa diatribusikan ke
+            // satu pengguna tanpa mengarang: buang.
+            let owners: HashSet<String> = candidates.iter()
+                .map(|&i| norm_user(&snap.top_users[i].username)).collect();
+            if owners.len() != 1 { continue; }
+            merge_counter(&mut snap.top_users, &candidates, down, up);
         }
     }
-    // Queue sering menduplikasi sesi PPPoE/voucher yang sama.
-    // Sesi ganda username yang sama DIJUMLAH (bukan dipilih yang
-    // terbesar bergantian, itu menggelembungkan delta harian);
-    // queue hanya dipakai bila tidak ada sesi username itu.
-    snap.top_users.retain(|u| !(u.kind=="queue" && (u.username.trim().starts_with("@@") || norm_user(&u.username).is_empty())));
-    for u in &mut snap.top_users { let n=norm_user(&u.username); if !n.is_empty() { u.username=n; } }
+    // Sesi ganda username yang sama (termasuk varian @domain)
+    // DIJUMLAH counternya, bukan dipilih yang terbesar bergantian
+    // (itu menggelembungkan delta harian).
+    for u in &mut snap.top_users { let n = norm_user(&u.username); if !n.is_empty() { u.username = n; } }
     {
-        let mut agg: std::collections::HashMap<String, UserSnapshot> = Default::default();
+        let mut agg: HashMap<String, UserSnapshot> = Default::default();
         for u in snap.top_users.drain(..) {
             let key = norm_user(&u.username);
             match agg.get_mut(&key) {
                 None => { agg.insert(key, u); }
-                Some(old) if old.kind=="queue" && u.kind!="queue" => { *old = u; }
-                Some(old) if old.kind!="queue" && u.kind!="queue" => {
-                    // Jumlahkan counter semua sesi username ini.
+                Some(old) => {
                     old.rx_bytes = match (old.rx_bytes, u.rx_bytes) {
                         (Some(a), Some(b)) => Some(a.saturating_add(b)),
                         (a, b) => a.or(b),
@@ -445,17 +624,11 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
                     let old_up = crate::db::parse_router_uptime_secs_pub(&old.uptime);
                     let new_up = crate::db::parse_router_uptime_secs_pub(&u.uptime);
                     if new_up.unwrap_or(0) > old_up.unwrap_or(0) { old.uptime = u.uptime; }
-                    if !u.address.is_empty() && !old.address.split(", ").any(|a| a==u.address) {
+                    if !u.address.is_empty() && !old.address.split(", ").any(|a| a == u.address) {
                         if !old.address.is_empty() { old.address.push_str(", "); }
                         old.address.push_str(&u.address);
                     }
                 }
-                Some(old) if old.kind=="queue" && u.kind=="queue" => {
-                    let total = u.rx_bytes.unwrap_or(0)+u.tx_bytes.unwrap_or(0);
-                    let old_total = old.rx_bytes.unwrap_or(0)+old.tx_bytes.unwrap_or(0);
-                    if total > old_total { *old = u; }
-                }
-                Some(_) => {} // queue duplikat sesi: buang
             }
         }
         snap.top_users = agg.into_values().collect();
@@ -742,6 +915,27 @@ mod tests {
         assert_eq!(parse_rtt_ms("12ms"), Some(12.0));
     }
 
+    fn fake_record(port: u16) -> MikrotikRecord {
+        MikrotikRecord {
+        id: 1, name: "Tes".into(), host: "127.0.0.1".into(), port: port as i64,
+        username: "acs".into(), password: "x".into(), enabled: true,
+        selected_interfaces: vec!["ether1".into()], location: String::new(),
+        latitude: None, longitude: None, capacity_mbps: 0.0,
+        ping_target: String::new(), backup_enabled: false, backup_time: "03:00".into(),
+        last_status: String::new(), last_seen_at: String::new(), last_poll_at: String::new(),
+        last_error: String::new(), identity: String::new(), board: String::new(),
+        version: String::new(), uptime: String::new(), cpu_load: None,
+        ram_used: None, ram_total: None, temperature: None,
+        interfaces: serde_json::json!([]), top_users: serde_json::json!([]),
+        ppp_active: None, ppp_total: None, ppp_isolir: None,
+        hotspot_active: None, hotspot_total: None, hotspot_isolir: None,
+        gateway: String::new(), ping_ms: None, ping_loss: None,
+        ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0,
+        rx_bps: 0.0, tx_bps: 0.0, data_since: String::new(),
+            created_at: String::new(), updated_at: String::new(),
+        }
+    }
+
     /// RouterOS API palsu lokal: login cara baru + perintah dasar,
     /// membuktikan klien membaca snapshot tanpa router asli.
     #[test]
@@ -786,23 +980,118 @@ mod tests {
                         vec!["!re".into(), "=name=ether1".into(), "=type=ether".into(),
                              "=running=true".into(), "=disabled=false".into(),
                              "=rx-byte=123456".into(), "=tx-byte=654321".into()],
+                        // Interface dinamis sesi pelanggan1@gobes:
+                        // rx-byte=upload 1111, tx-byte=download 9999.
+                        vec!["!re".into(), "=name=<pppoe-pelanggan1@gobes>".into(),
+                             "=type=pppoe-in".into(), "=running=true".into(),
+                             "=disabled=false".into(),
+                             "=rx-byte=1111".into(), "=tx-byte=9999".into()],
+                        // Interface dinamis tanpa sesi aktif: tidak
+                        // boleh menciptakan pengguna top.
+                        vec!["!re".into(), "=name=<pppoe-hantu>".into(),
+                             "=type=pppoe-in".into(), "=running=true".into(),
+                             "=disabled=false".into(),
+                             "=rx-byte=777".into(), "=tx-byte=888".into()],
                         vec!["!done".into()],
                     ],
                     "/ppp/active/print" => vec![
-                        vec!["!re".into(), "=name=pelanggan1".into(), "=address=10.0.0.2".into(),
-                             "=uptime=2d".into(), "=bytes-in=1000".into(), "=bytes-out=9000".into()],
-                        // Sesi ganda username sama: harus dijumlah.
+                        // Tanpa bytes-in/out (sebagian ROS): counter
+                        // datang dari interface dinamis di atas.
+                        vec!["!re".into(), "=name=pelanggan1@gobes".into(),
+                             "=address=10.0.0.2".into(), "=uptime=2d".into()],
+                        // Sesi ganda varian tanpa domain: dijumlah.
                         vec!["!re".into(), "=name=pelanggan1".into(), "=address=10.0.0.3".into(),
                              "=uptime=1h".into(), "=bytes-in=500".into(), "=bytes-out=1000".into()],
+                        // Budi/cici tanpa bytes: counter dari queue.
+                        vec!["!re".into(), "=name=budi".into(),
+                             "=address=10.0.0.9".into(), "=uptime=3h".into()],
+                        vec!["!re".into(), "=name=cici@gobes".into(),
+                             "=address=10.0.0.10".into(), "=uptime=4h".into()],
+                        // Dodi sudah punya bytes sesi sendiri.
+                        vec!["!re".into(), "=name=dodi".into(), "=address=10.0.0.11".into(),
+                             "=uptime=5h".into(), "=bytes-in=10".into(), "=bytes-out=20".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/ppp/secret/print" => vec![
+                        vec!["!re".into(), "=name=pelanggan1".into(), "=profile=isolir-10M".into(),
+                             "=disabled=false".into(), "=service=pppoe".into(),
+                             "=remote-address=10.0.0.2".into()],
+                        vec!["!re".into(), "=name=budi@gobes".into(), "=profile=non-isolir".into(),
+                             "=disabled=false".into(), "=service=pppoe".into(),
+                             "=remote-address=10.0.0.9".into()],
+                        // Negasi token + remote-address tetap: eka
+                        // bukan isolir profil, tetapi address-list
+                        // host .20 memetakannya lewat secret ini.
+                        vec!["!re".into(), "=name=eka".into(), "=profile=tidak-isolir".into(),
+                             "=disabled=false".into(), "=service=pppoe".into(),
+                             "=remote-address=10.0.0.20".into()],
+                        vec!["!re".into(), "=name=fajar".into(), "=profile=isolir-selesai".into(),
+                             "=disabled=false".into(), "=service=pppoe".into(),
+                             "=remote-address=10.0.0.21".into()],
+                        // Dedup @domain: gita hanya dihitung sekali.
+                        vec!["!re".into(), "=name=gita".into(), "=profile=isolir".into(),
+                             "=disabled=false".into(), "=service=pppoe".into(),
+                             "=remote-address=pool-pppoe".into()],
+                        vec!["!re".into(), "=name=GITA@gobes".into(), "=profile=isolir".into(),
+                             "=disabled=false".into(), "=service=pppoe".into(),
+                             "=remote-address=10.0.0.23".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/ip/hotspot/active/print" => vec![
+                        vec!["!re".into(), "=user=voucher1".into(), "=address=10.1.0.2".into(),
+                             "=uptime=1h".into(), "=bytes-in=30".into(), "=bytes-out=70".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/ip/hotspot/user/print" => vec![
+                        vec!["!re".into(), "=name=voucher1".into(), "=profile=suspend".into(),
+                             "=disabled=false".into()],
+                        vec!["!re".into(), "=name=VOUCHER1@gobes".into(), "=profile=suspend".into(),
+                             "=disabled=false".into()],
+                        vec!["!re".into(), "=name=voucher2".into(), "=profile=unsuspended".into(),
+                             "=disabled=false".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/ip/firewall/address-list/print" => vec![
+                        // Host .20 -> eka lewat remote-address secret;
+                        // comment bebas bukan nama.
+                        vec!["!re".into(), "=list=isolir".into(), "=address=10.0.0.20/32".into(),
+                             "=disabled=false".into(), "=comment=Nama Komentar Bebas".into()],
+                        // Subnet bukan satu pengguna: buang.
+                        vec!["!re".into(), "=list=isolir".into(), "=address=10.0.0.0/24".into(),
+                             "=disabled=false".into(), "=comment=pelanggan1".into()],
+                        // Host tak dikenal: IP/comment bukan nama, buang.
+                        vec!["!re".into(), "=list=isolir".into(), "=address=10.0.0.99".into(),
+                             "=disabled=false".into(), "=comment=hantu-komentar".into()],
+                        // List bernegasi bukan list isolir.
+                        vec!["!re".into(), "=list=non-isolir".into(), "=address=10.0.0.9".into(),
+                             "=disabled=false".into(), "=comment=budi".into()],
+                        // Host sesi aktif pelanggan1@gobes: dedup
+                        // dengan secret pelanggan1.
+                        vec!["!re".into(), "=list=isolir".into(), "=address=10.0.0.2".into(),
+                             "=disabled=false".into(), "=comment=bebas".into()],
                         vec!["!done".into()],
                     ],
                     "/queue/simple/print" => vec![
-                        // Induk menjumlah anak + queue nonaktif: buang.
+                        // Induk menjumlah anak: buang induknya.
                         vec!["!re".into(), "=name=induk".into(), "=target=10.0.0.0/24".into(),
                              "=bytes=999/999".into(), "=parent=none".into(), "=disabled=false".into()],
-                        vec!["!re".into(), "=name=budi".into(), "=target=10.0.0.9".into(),
-                             "=bytes=100/200".into(), "=parent=induk".into(), "=disabled=false".into()],
-                        vec!["!re".into(), "=name=mati".into(), "=target=10.0.0.10".into(),
+                        // Cocok target IP host budi walau nama queue
+                        // lain: bytes up/down 200/300 mengisi sesi budi.
+                        vec!["!re".into(), "=name=antrean-budi".into(), "=target=10.0.0.9/32".into(),
+                             "=bytes=200/300".into(), "=parent=induk".into(), "=disabled=false".into()],
+                        // Cocok nama varian @domain cici walau target
+                        // IP bukan IP sesinya: mengisi sesi cici.
+                        vec!["!re".into(), "=name=cici@lain".into(), "=target=192.168.99.10".into(),
+                             "=bytes=40/50".into(), "=parent=none".into(), "=disabled=false".into()],
+                        // Cocok dodi tetapi sesi sudah punya counter:
+                        // queue trafik yang sama, jangan dobel/ganti.
+                        vec!["!re".into(), "=name=dodi".into(), "=target=10.0.0.11".into(),
+                             "=bytes=9999/9999".into(), "=parent=none".into(), "=disabled=false".into()],
+                        // Tak cocok sesi aktif mana pun: dibuang dari
+                        // top_users, bukan jadi pengguna queue.
+                        vec!["!re".into(), "=name=hantu".into(), "=target=10.0.0.50".into(),
+                             "=bytes=555/666".into(), "=parent=none".into(), "=disabled=false".into()],
+                        vec!["!re".into(), "=name=mati".into(), "=target=10.0.0.9".into(),
                              "=bytes=555/555".into(), "=parent=none".into(), "=disabled=true".into()],
                         vec!["!done".into()],
                     ],
@@ -813,24 +1102,7 @@ mod tests {
                 }
             }
         });
-        let m = MikrotikRecord {
-            id: 1, name: "Tes".into(), host: "127.0.0.1".into(), port: port as i64,
-            username: "acs".into(), password: "x".into(), enabled: true,
-            selected_interfaces: vec!["ether1".into()], location: String::new(),
-            latitude: None, longitude: None, capacity_mbps: 0.0,
-            ping_target: String::new(), backup_enabled: false, backup_time: "03:00".into(),
-            last_status: String::new(), last_seen_at: String::new(), last_poll_at: String::new(),
-            last_error: String::new(), identity: String::new(), board: String::new(),
-            version: String::new(), uptime: String::new(), cpu_load: None,
-            ram_used: None, ram_total: None, temperature: None,
-            interfaces: serde_json::json!([]), top_users: serde_json::json!([]),
-            ppp_active: None, ppp_total: None, ppp_isolir: None,
-            hotspot_active: None, hotspot_total: None, hotspot_isolir: None,
-            gateway: String::new(), ping_ms: None, ping_loss: None,
-            ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0,
-            rx_bps: 0.0, tx_bps: 0.0, data_since: String::new(),
-            created_at: String::new(), updated_at: String::new(),
-        };
+        let m = fake_record(port);
         let before_ms = now_ms();
         let snap = fetch_snapshot(&m, false).unwrap();
         let after_ms = now_ms();
@@ -842,15 +1114,130 @@ mod tests {
         assert_eq!(snap.identity, "GobesPPPoE");
         assert_eq!(snap.board, "RB4011");
         assert_eq!(snap.cpu_load, Some(23.0));
-        assert_eq!(snap.interfaces.len(), 1);
+        assert_eq!(snap.interfaces.len(), 3);
         assert_eq!(snap.interfaces[0].rx_bytes, 123456);
-        assert_eq!(snap.ppp_active, Some(2));
-        assert_eq!(snap.top_users[0].username, "pelanggan1");
-        assert_eq!(snap.top_users[0].rx_bytes, Some(10000), "sesi ganda dijumlah");
-        assert_eq!(snap.top_users[0].tx_bytes, Some(1500));
-        assert!(snap.top_users.iter().any(|u| u.username=="budi" && u.kind=="queue"));
-        assert!(!snap.top_users.iter().any(|u| u.username=="induk" || u.username=="mati"),
-            "queue induk/nonaktif dibuang: {:?}", snap.top_users);
+        assert_eq!(snap.ppp_active, Some(5));
+        let top = |name: &str| snap.top_users.iter().find(|u| u.username == name);
+        // Sesi ganda @domain dijumlah; sesi pertama counternya dari
+        // interface dinamis (download 9999 + 1000, upload 1111 + 500).
+        assert_eq!(top("pelanggan1").map(|u| (u.rx_bytes, u.tx_bytes)),
+                   Some((Some(10999), Some(1611))), "{:?}", snap.top_users);
+        // Queue cocok target IP / nama @domain mengisi sesi aktif.
+        assert_eq!(top("budi").map(|u| (u.kind.as_str(), u.rx_bytes, u.tx_bytes)),
+                   Some(("pppoe", Some(300), Some(200))));
+        assert_eq!(top("cici").map(|u| (u.rx_bytes, u.tx_bytes)),
+                   Some((Some(50), Some(40))));
+        // Queue duplikat sesi bercounter tidak menggelembungkan.
+        assert_eq!(top("dodi").map(|u| (u.rx_bytes, u.tx_bytes)),
+                   Some((Some(20), Some(10))));
+        assert!(!snap.top_users.iter().any(|u| u.kind == "queue"
+            || ["induk", "mati", "hantu"].contains(&u.username.as_str())),
+            "queue tak cocok/induk/nonaktif dibuang: {:?}", snap.top_users);
+        // Isolir PPPoE: pelanggan1 + gita (dedup @domain) dari
+        // profil, eka dari address-list host via remote-address.
+        // Comment/IP/subnet/list bernegasi tidak menambah nama.
+        assert_eq!(snap.ppp_isolir_users, vec!["eka", "gita", "pelanggan1"]);
+        assert_eq!(snap.ppp_isolir, Some(3));
+        assert_eq!(snap.ppp_isolir_active, Some(1), "hanya pelanggan1 aktif");
+        assert_eq!(snap.hotspot_isolir_users, vec!["voucher1"]);
+        assert_eq!(snap.hotspot_isolir, Some(1));
+        assert_eq!(snap.hotspot_isolir_active, Some(1));
+    }
+
+    #[test]
+    fn isolir_like_negasi_token() {
+        for v in ["isolir", "isolir-10M", "profil-isolasi", "suspend",
+                  "isolir-tidak-bayar", "suspend-nonpayment",
+                  "flex-isolir", "anon-isolir", "diisolir"] {
+            assert!(isolir_like(v), "{v} harus isolir");
+        }
+        for v in ["non-isolir", "non isolir", "tidak-isolir", "tidak diisolir",
+                  "bukan-isolir", "tanpa-isolir", "anti-isolir", "ex-isolir",
+                  "isolir-selesai", "isolir-batal", "isolir-off",
+                  "nonisolir", "unsuspend", "unsuspended", "reguler-10M"] {
+            assert!(!isolir_like(v), "{v} bukan isolir");
+        }
+    }
+
+    /// Sesi PPPoE/hotspot gagal dibaca (!trap): total isolir dari
+    /// secret/user tetap diketahui, tetapi isolir_active harus None
+    /// (belum diketahui), bukan Some(0). Queue tanpa sesi aktif yang
+    /// terbaca juga dibuang dari top_users.
+    #[test]
+    fn isolir_active_none_bila_sesi_tak_terbaca() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let read_sentence = |reader: &mut BufReader<TcpStream>| -> Vec<String> {
+                let mut words = Vec::new();
+                loop {
+                    let mut first = [0u8; 1];
+                    if reader.read_exact(&mut first).is_err() { return words; }
+                    let len = first[0] as usize;
+                    if len == 0 { return words; }
+                    let mut buf = vec![0u8; len];
+                    reader.read_exact(&mut buf).unwrap();
+                    words.push(String::from_utf8_lossy(&buf).into_owned());
+                }
+            };
+            loop {
+                let sentence = read_sentence(&mut reader);
+                if sentence.is_empty() { return; }
+                let reply: Vec<Vec<String>> = match sentence[0].as_str() {
+                    "/login" => vec![vec!["!done".into()]],
+                    "/system/identity/print" => vec![
+                        vec!["!re".into(), "=name=GobesPPPoE".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/system/resource/print" => vec![
+                        vec!["!re".into(), "=board-name=RB4011".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/interface/print" => vec![
+                        vec!["!re".into(), "=name=ether1".into(), "=type=ether".into(),
+                             "=running=true".into(), "=disabled=false".into(),
+                             "=rx-byte=1".into(), "=tx-byte=2".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/ppp/active/print" | "/ip/hotspot/active/print" => vec![
+                        vec!["!trap".into(), "=message=no such command".into()],
+                    ],
+                    "/ppp/secret/print" => vec![
+                        vec!["!re".into(), "=name=pelanggan1".into(), "=profile=isolir".into(),
+                             "=disabled=false".into(), "=service=pppoe".into(),
+                             "=remote-address=10.0.0.2".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/ip/hotspot/user/print" => vec![
+                        vec!["!re".into(), "=name=voucher1".into(), "=profile=suspend".into(),
+                             "=disabled=false".into()],
+                        vec!["!done".into()],
+                    ],
+                    "/queue/simple/print" => vec![
+                        vec!["!re".into(), "=name=pelanggan1".into(), "=target=10.0.0.2".into(),
+                             "=bytes=100/200".into(), "=parent=none".into(),
+                             "=disabled=false".into()],
+                        vec!["!done".into()],
+                    ],
+                    _ => vec![vec!["!done".into()]],
+                };
+                for sentence in reply {
+                    writer.write_all(&encode_sentence(&sentence)).unwrap();
+                }
+            }
+        });
+        let snap = fetch_snapshot(&fake_record(port), false).unwrap();
+        assert_eq!(snap.ppp_isolir, Some(1));
+        assert_eq!(snap.ppp_isolir_active, None, "sesi PPPoE tak terbaca");
+        assert_eq!(snap.hotspot_isolir, Some(1));
+        assert_eq!(snap.hotspot_isolir_active, None, "sesi hotspot tak terbaca");
+        assert!(snap.top_users.is_empty(),
+            "queue tanpa sesi aktif terbaca dibuang: {:?}", snap.top_users);
     }
 
     #[test]

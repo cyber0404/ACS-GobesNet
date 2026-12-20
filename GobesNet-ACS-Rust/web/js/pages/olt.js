@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.12';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.12';
-import { state } from '../core/state.js?v=0.3.12';
-import { esc } from '../core/utils.js?v=0.3.12';
+import { api } from '../core/api.js?v=0.3.13';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
+import { state } from '../core/state.js?v=0.3.13';
+import { esc } from '../core/utils.js?v=0.3.13';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur

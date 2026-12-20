@@ -1,4 +1,4 @@
-import { parseServerDate, t } from './i18n.js?v=0.3.12';
+import { parseServerDate, t } from './i18n.js?v=0.3.13';
 
 export function esc(value) {
   return String(value ?? '')

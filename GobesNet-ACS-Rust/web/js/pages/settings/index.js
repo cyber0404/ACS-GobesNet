@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.3.12';
-import { icon } from '../../core/icons.js?v=0.3.12';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.12';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.12';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.12';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.12';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.12';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.12';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.12';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.12';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.12';
-import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.12';
+import { api } from '../../core/api.js?v=0.3.13';
+import { icon } from '../../core/icons.js?v=0.3.13';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.13';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.13';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.13';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.13';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.13';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.13';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.13';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.13';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.13';
+import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.13';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -108,7 +108,7 @@ export async function renderSettings(view) {
                 <button type="button" class="btn btn-sm" data-action="apply-update" id="applyUpdateBtn" disabled>${t('Update Sekarang')}</button>
               </div></div>
               <div id="updateRes" class="result-text">${t('Belum dicek. Klik Cek versi terbaru.')}</div>
-              <p class="field-hint">${t('Rilis GitHub dibuat dari tag versi, contoh v0.3.12.')}</p>
+              <p class="field-hint">${t('Rilis GitHub dibuat dari tag versi, contoh v0.3.13.')}</p>
               </div></section>
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>
