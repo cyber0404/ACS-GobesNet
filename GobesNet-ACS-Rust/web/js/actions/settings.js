@@ -321,9 +321,12 @@ export const settingsActions = {
     const btn = $('#applyUpdateBtn');
     if (box) box.textContent = t('Mengecek GitHub…');
     if (btn) btn.disabled = true;
+    const st = await api('/api/update/status').catch(() => null);
+    const logHtml = st?.log?.length
+      ? `<br><span class="muted">${esc(t('Log update terakhir'))}:<br>${st.log.map((l) => esc(l)).join('<br>')}</span>` : '';
     const r = await api('/api/update/check').catch((e) => ({ ok: false, error: e?.message || String(e) }));
     if (!r.ok) {
-      if (box) box.textContent = r.error || t('Cek versi gagal');
+      if (box) box.innerHTML = esc(r.error || t('Cek versi gagal')) + logHtml;
       return;
     }
     if (r.update_available) {
@@ -334,7 +337,7 @@ export const settingsActions = {
         + (r.notes ? `<br><span class="muted">${esc(String(r.notes).slice(0, 600))}</span>` : '');
       if (btn) btn.disabled = !r.asset_ready;
     } else if (box) {
-      box.textContent = t('Sudah versi terbaru (v{version}).', { version: r.current_version });
+      box.innerHTML = esc(t('Sudah versi terbaru (v{version}).', { version: r.current_version })) + logHtml;
     }
   },
 

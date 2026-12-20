@@ -607,6 +607,19 @@ impl Db {
                 }
             }
         }
+        if m.enabled && m.last_status == "online" && !m.selected_interfaces.is_empty() {
+            let present: Vec<String> = m.interfaces.as_array().map(|a| a.iter()
+                .filter_map(|i| i["name"].as_str().map(|n| n.to_string())).collect())
+                .unwrap_or_default();
+            let missing: Vec<&String> = m.selected_interfaces.iter()
+                .filter(|sel| !present.contains(sel)).collect();
+            if !missing.is_empty() {
+                alerts.push(json!({"level":"sedang","kind":"interface_missing",
+                    "title": format!("Interface uplink MikroTik {} tidak ditemukan: {}",
+                        m.name, missing.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")),
+                    "detail": "Grafik dan total trafik interface itu berhenti dihitung sampai interface kembali atau pilihan diganti. Periksa nama interface di router."}));
+            }
+        }
         if m.last_status == "online" {
             if let Some(loss) = m.ping_loss {
                 if loss >= 20.0 {
@@ -1014,6 +1027,63 @@ mod tests {
         assert!(!summary["alerts"].as_array().unwrap().is_empty());
         assert!(db.delete_mikrotik(created.id).unwrap().is_some());
         assert!(db.list_mikrotiks().unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_simulator_trafik_offline_reset_interface_hilang() {
+        // Simulator lokal: urutan poll palsu tanpa router asli.
+        let (db, path) = temp_db("sim");
+        let input = MikrotikInput {
+            name: "Voucher Sim".into(), host: "10.0.0.2".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into(), "sfp1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        let snap = |ifaces: Vec<(&str, i64, i64)>| PollSnapshot {
+            identity: "Sim".into(), board: "hEX".into(), version: "6.49".into(),
+            interfaces: ifaces.into_iter().map(|(name, rx, txb)| InterfaceSnapshot {
+                name: name.into(), kind: "ether".into(), running: true,
+                rx_bytes: rx, tx_bytes: txb, ..Default::default() }).collect(),
+            hotspot_active: Some(5), hotspot_total: Some(20), hotspot_isolir: Some(1),
+            ..Default::default()
+        };
+        let shift = |db: &Db| {
+            let conn = db.conn();
+            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10", []).unwrap();
+        };
+        // Baseline lalu trafik naik di dua interface.
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 1_000_000, 0), ("sfp1", 2_000_000, 0)])).unwrap();
+        shift(&db);
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 3_000_000, 1_000_000), ("sfp1", 4_000_000, 1_000_000)])).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(4_000_000));
+        assert!(s["routers"][0]["rx_bps"].as_f64().unwrap() > 3_000_000.0);
+        assert_eq!(s["totals"]["hotspot_offline"], json!(15));
+        // Interface sfp1 hilang: alert jelas, usage tidak negatif/tidak karangan.
+        shift(&db);
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 4_000_000, 1_500_000)])).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(5_000_000));
+        assert!(s["alerts"].as_array().unwrap().iter()
+            .any(|a| a["kind"] == "interface_missing"), "alert interface hilang wajib ada: {}", s["alerts"]);
+        // Offline dua kali: satu event saja; online lagi menutup event.
+        db.record_mikrotik_failure(r.id, "timeout sim").unwrap();
+        db.record_mikrotik_failure(r.id, "timeout sim").unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["totals"]["offline"], json!(1));
+        assert_eq!(s["routers"][0]["events"].as_array().unwrap().len(), 1);
+        shift(&db);
+        // Counter reset sesudah reboot + interface kembali.
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 10_000, 5_000), ("sfp1", 20_000, 5_000)])).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["totals"]["online"], json!(1));
+        assert!(!s["routers"][0]["events"][0]["ended_at"].as_str().unwrap().is_empty(),
+            "event offline harus tertutup saat online lagi");
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(5_030_000),
+            "delta reset = counter sekarang kedua interface");
+        assert!(!s["alerts"].as_array().unwrap().iter().any(|a| a["kind"] == "interface_missing"));
         let _ = std::fs::remove_file(&path);
     }
 }

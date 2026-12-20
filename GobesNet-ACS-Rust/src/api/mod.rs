@@ -197,6 +197,7 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/olt/{idx}/map", put(map_olt_onu))
         .route("/api/olt/{idx}/label-qr.svg", get(olt_label_qr))
         .route("/api/update/check", get(update::check_update))
+        .route("/api/update/status", get(update::update_status))
         .route("/api/update/apply", post(update::apply_update))
         .route("/api/mikrotiks", get(mikrotik::list_mikrotiks).post(mikrotik::create_mikrotik))
         .route("/api/mikrotiks/test", post(mikrotik::test_mikrotik_form))

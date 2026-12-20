@@ -9,6 +9,22 @@ use std::os::unix::fs::PermissionsExt;
 
 pub const RELEASE_REPO: &str = "cyber0404/ACS-GobesNet";
 
+/// Pengaman anti klik dobel: hanya satu proses update berjalan.
+static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct UpdateGuard;
+impl Drop for UpdateGuard {
+    fn drop(&mut self) { UPDATING.store(false, std::sync::atomic::Ordering::SeqCst); }
+}
+
+fn log_line(dir: &std::path::Path, msg: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
+        .open(dir.join("update.log")) {
+        let _ = writeln!(f, "[{}] {}", chrono_stamp(), msg);
+    }
+}
+
 pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
     let v = v.trim().trim_start_matches('v');
     let mut parts = v.split(['.', '-']);
@@ -106,6 +122,11 @@ pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> imp
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({
             "ok": false, "error": "Hanya admin utama yang boleh memasang pembaruan."}))).into_response();
     }
+    if UPDATING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({
+            "ok": false, "error": "Update sedang berjalan. Tunggu sampai selesai, jangan klik lagi."}))).into_response();
+    }
+    let _guard = UpdateGuard;
     match apply_inner(&st).await {
         Ok(msg) => {
             audit(&st, "update_acs", RELEASE_REPO, &msg);
@@ -160,6 +181,8 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
     let stamp = chrono_stamp();
     let backup_dir = exe_dir.join("update-backups").join(format!("backup-{stamp}"));
     std::fs::create_dir_all(&backup_dir).map_err(|e| format!("Buat folder backup gagal: {e}"))?;
+    log_line(&backup_dir, &format!("Mulai update {} -> {} (asset {})", env!("CARGO_PKG_VERSION"), version, asset_name));
+    log_line(&backup_dir, "SHA256 binary cocok");
     // Backup binary lama + DB (VACUUM INTO = salinan konsisten).
     std::fs::copy(&exe, backup_dir.join("rust-acs.bak"))
         .map_err(|e| format!("Backup binary lama gagal: {e}"))?;
@@ -181,7 +204,9 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("Binary baru gagal uji versi ({ver_out}); versi lama tetap jalan."));
     }
+    log_line(&backup_dir, &format!("Backup binary+DB selesai di {}", backup_dir.display()));
     std::fs::rename(&tmp, &exe).map_err(|e| format!("Pasang binary baru gagal: {e}"))?;
+    log_line(&backup_dir, "Binary baru terpasang, restart + penjaga rollback dimulai");
 
     // Penjaga rollback: sesudah restart, cek /api/health versi baru;
     // gagal -> kembalikan binary backup + restart lagi.
@@ -256,4 +281,30 @@ mod tests {
         assert_eq!(pick_asset(&assets, "0.3.6", "aarch64").unwrap()["name"], "rust-acs-0.3.6-aarch64");
         assert_eq!(sha256_hex(b"abc").len(), 64);
     }
+}
+
+
+/// Status + log update terakhir, agar hasil jelas di UI.
+pub async fn update_status(State(_st): State<ApiState>) -> impl IntoResponse {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let base = exe.parent().map(|d| d.join("update-backups")).unwrap_or_default();
+    let mut latest: Option<std::path::PathBuf> = None;
+    if let Ok(entries) = std::fs::read_dir(&base) {
+        for e in entries.flatten() {
+            if latest.as_ref().map(|l| e.path() > *l).unwrap_or(true) {
+                latest = Some(e.path());
+            }
+        }
+    }
+    let log = latest.as_ref()
+        .and_then(|d| std::fs::read_to_string(d.join("update.log")).ok())
+        .unwrap_or_default();
+    let tail: Vec<&str> = log.lines().rev().take(20).collect();
+    Json(serde_json::json!({
+        "ok": true,
+        "current_version": env!("CARGO_PKG_VERSION"),
+        "updating": UPDATING.load(std::sync::atomic::Ordering::SeqCst),
+        "last_backup": latest.map(|d| d.display().to_string()),
+        "log": tail.into_iter().rev().collect::<Vec<_>>(),
+    }))
 }
