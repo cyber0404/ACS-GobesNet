@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.17';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.17';
-import { syncUrlFromState } from '../core/router.js?v=0.3.17';
-import { state } from '../core/state.js?v=0.3.17';
-import { esc } from '../core/utils.js?v=0.3.17';
+import { api } from '../core/api.js?v=0.3.18';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.18';
+import { syncUrlFromState } from '../core/router.js?v=0.3.18';
+import { state } from '../core/state.js?v=0.3.18';
+import { esc } from '../core/utils.js?v=0.3.18';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per

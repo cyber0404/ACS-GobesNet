@@ -2,6 +2,9 @@ export const en = {
   // Core chrome, login, dialogs, and shared UI
   'Panel administrasi': 'Administration panel',
   'Menu': 'Menu',
+  'Pemantauan': 'Monitoring',
+  'Jaringan': 'Network',
+  'Sistem': 'System',
   'Perangkat': 'Devices',
   'Pengaturan': 'Settings',
   'Impor': 'Import',
