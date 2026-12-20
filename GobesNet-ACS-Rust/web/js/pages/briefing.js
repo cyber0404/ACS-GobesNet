@@ -1,8 +1,8 @@
-import { api, toast } from '../core/api.js?v=0.3.14';
-import { icon } from '../core/icons.js?v=0.3.14';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.14';
-import { state } from '../core/state.js?v=0.3.14';
-import { esc } from '../core/utils.js?v=0.3.14';
+import { api, toast } from '../core/api.js?v=0.3.15';
+import { icon } from '../core/icons.js?v=0.3.15';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.15';
+import { state } from '../core/state.js?v=0.3.15';
+import { esc } from '../core/utils.js?v=0.3.15';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -65,12 +65,39 @@ function timeRows(times) {
     </div>`;
 }
 
+// Pernyataan jujur soal kirim WhatsApp: hanya menyatakan bisa dikirim
+// bila benar-benar terhubung dan ada penerima aktif; tidak pernah
+// menyatakan terkirim. Unduh .txt selalu bisa, terhubung atau tidak.
+export function briefingWaSendStatusText(waStatus, activeCount) {
+  const status = String(waStatus || 'belum_terhubung');
+  const count = Number(activeCount) || 0;
+  if (status === 'terhubung') {
+    return count > 0
+      ? t('WhatsApp terhubung — laporan bisa dikirim via WhatsApp ke {count} penerima aktif.', { count })
+      : t('WhatsApp terhubung, tetapi belum ada penerima aktif. Tambahkan atau aktifkan penerima di Langkah 2 agar laporan bisa dikirim via WhatsApp.');
+  }
+  const reason = status === 'menunggu_scan'
+    ? t('WhatsApp menunggu scan QR, belum terhubung.')
+    : status === 'terputus'
+      ? t('Koneksi WhatsApp terputus.')
+      : status === 'belum_terhubung'
+        ? t('WhatsApp belum terhubung.')
+        : t('Status WhatsApp belum diketahui.');
+  return t('{reason} Laporan belum bisa dikirim via WhatsApp dan tombol kirim nonaktif sampai terhubung; unduh laporan (.txt) tetap bisa.', { reason });
+}
+
 export function briefingWaBoxHtml(data) {
   const status = String(data?.wa_status || 'belum_terhubung');
   const info = WA_STATUS[status];
   const label = info ? info.label() : status;
   const tag = info ? info.tag : 'tag-warn';
-  const text = info ? info.text() : t('Status WhatsApp belum diketahui. Muat ulang halaman ini.');
+  const activeCount = (Array.isArray(data?.technicians) ? data.technicians : [])
+    .filter((tech) => tech.enabled !== false && tech.phone).length;
+  const text = status === 'terhubung'
+    ? briefingWaSendStatusText(status, activeCount)
+    : info
+      ? `${info.text()} ${t('Laporan belum bisa dikirim via WhatsApp; unduh laporan (.txt) tetap bisa.')}`
+      : t('Status WhatsApp belum diketahui. Muat ulang halaman ini. Laporan belum bisa dikirim via WhatsApp; unduh laporan (.txt) tetap bisa.');
   const qr = status === 'menunggu_scan' && typeof data?.qr_svg === 'string' && data.qr_svg.includes('<svg')
     ? `<div class="briefing-qr" role="img" aria-label="${t('Kode QR untuk menghubungkan WhatsApp')}">${data.qr_svg}</div>`
     : (status === 'menunggu_scan'
@@ -124,10 +151,15 @@ export function startBriefingPolling(data) {
             lastWaHtml = html;
           }
           const status = String(fresh.wa_status || '');
+          const activeCount = (Array.isArray(fresh.technicians) ? fresh.technicians : [])
+            .filter((tech) => tech.enabled !== false && tech.phone).length;
           const testBtn = document.getElementById('briefingTestBtn');
           if (testBtn) testBtn.disabled = status !== 'terhubung' || !document.getElementById('briefingTestPhone')?.value;
+          const sendStatusText = briefingWaSendStatusText(status, activeCount);
           const testHint = document.getElementById('briefingTestHint');
-          if (testHint) testHint.hidden = status === 'terhubung';
+          if (testHint) testHint.textContent = sendStatusText;
+          const sendStatus = document.getElementById('briefingWaSendStatus');
+          if (sendStatus) sendStatus.textContent = sendStatusText;
           if (status === 'terhubung' && lastWaStatus !== 'terhubung') {
             toast(t('WhatsApp terhubung.'));
           }
@@ -211,86 +243,31 @@ function historyRows(history) {
     </div>`;
 }
 
-// Tambahan MikroTik untuk pratinjau briefing, hanya bila datanya
-// benar-benar tersedia (dari /api/briefing atau /api/insights) dan
-// belum termasuk di teks pratinjau server. Angka total hanya dari
-// totals backend: null = belum diketahui/basi, tidak dijumlah sendiri
-// dari router yang masih segar. Isolir selalu dilabeli belum
-// terverifikasi Billing.
-function briefingNum(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+export function briefingHourlyTimes() {
+  return Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}:00`);
 }
-function briefingPair(active, total) {
-  const a = briefingNum(active); const tot = briefingNum(total);
-  if (a === null) return t('belum diketahui');
-  return tot === null ? formatNumber(a) : `${formatNumber(a)} / ${formatNumber(tot)}`;
+
+export function briefingScheduleStatusText(data) {
+  const times = briefingTimes(data);
+  const hourly = data?.hourly === true
+    || (times.length === 24 && times.every((time, i) => time === briefingHourlyTimes()[i]));
+  if (hourly) return t('Jadwal tersimpan: laporan tiap jam (00.00–23.00 WIB).');
+  return t('Jadwal tersimpan: {count} jam kirim sehari. Untuk laporan tiap jam, klik preset Tiap jam lalu Simpan.', { count: times.length });
 }
-export function briefingMikrotikHtml(data, insights) {
-  const preview = String(data?.preview || '');
-  if (/mikrotik/i.test(preview)) return '';
-  const mt = data?.mikrotik || insights?.mikrotik || insights?.data?.mikrotik || null;
-  if (!mt || typeof mt !== 'object') return '';
-  const routers = Array.isArray(mt.routers) ? mt.routers : [];
-  const totals = mt.totals && typeof mt.totals === 'object' ? mt.totals : {};
-  if (!routers.length && !Object.keys(totals).length) return '';
-  const enabled = routers.filter((r) => r && r.enabled !== false);
-  const online = briefingNum(totals.online)
-    ?? (routers.length ? routers.filter((r) => r?.online).length : null);
-  const routerTotal = briefingNum(totals.routers) ?? (routers.length || null);
-  const isolir = briefingNum(totals.isolir_detected);
-  const isolirActive = briefingNum(totals.isolir_active);
-  const isolirOffline = briefingNum(totals.isolir_offline)
-    ?? (isolir !== null && isolirActive !== null ? isolir - isolirActive : null);
-  const pppIsolir = briefingNum(totals.ppp_isolir);
-  const hotspotIsolir = briefingNum(totals.hotspot_isolir);
-  const isolirText = isolir !== null
-    ? t('Isolir terdeteksi {n} (belum terverifikasi Billing){detail}', {
-      n: formatNumber(isolir),
-      detail: isolirActive !== null && isolirOffline !== null
-        ? t(': {a} aktif, {o} offline', { a: formatNumber(isolirActive), o: formatNumber(isolirOffline) })
-        : t('; aktif/offline belum diketahui'),
-    })
-    : (pppIsolir !== null || hotspotIsolir !== null)
-      ? t('Isolir terdeteksi sebagian (belum terverifikasi Billing): PPPoE {ppp}, voucher {voucher}; total gabungan belum diketahui', {
-        ppp: pppIsolir === null ? t('belum diketahui') : formatNumber(pppIsolir),
-        voucher: hotspotIsolir === null ? t('belum diketahui') : formatNumber(hotspotIsolir),
-      })
-      : t('Isolir terdeteksi belum diketahui (belum terverifikasi Billing)');
-  const staleNames = enabled
-    .filter((r) => r.ppp_fresh === false || r.hotspot_fresh === false
-      || r.ppp_isolir_fresh === false || r.hotspot_isolir_fresh === false)
-    .map((r) => String(r.name || 'MikroTik'));
-  const staleText = staleNames.length
-    ? t('Data MikroTik basi/belum segar: {names}. Total gabungan bisa belum diketahui.', {
-      names: staleNames.map((name) => (name.length > 42 ? `${name.slice(0, 41)}…` : name)).join(', '),
-    })
-    : enabled.length
-      ? t('Data MikroTik segar.')
-      : t('Kesegaran data MikroTik belum diketahui.');
-  const lines = [
-    online !== null && routerTotal !== null
-      ? t('MikroTik {online} dari {total} online', { online: formatNumber(online), total: formatNumber(routerTotal) })
-      : t('MikroTik belum diketahui statusnya'),
-    `PPPoE ${t('aktif')} ${briefingPair(totals.ppp_active, totals.ppp_total)}`,
-    `${t('Voucher aktif')} ${briefingPair(totals.hotspot_active, totals.hotspot_total)}`,
-    isolirText,
-    staleText,
-  ];
-  return `<div class="briefing-mikrotik">
-    <h3>${t('MikroTik & isolir saat ini')}</h3>
-    <ul>${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>
-    <p class="field-hint">${t('Bagian ini ditampilkan di panel dari data MikroTik terkini; isi pesan WhatsApp mengikuti pratinjau di atas.')}</p>
-  </div>`;
+
+export function briefingSnapshotStatusText(data) {
+  const snap = data?.hourly_snapshot;
+  if (!snap?.slot) {
+    return t('Pembanding perubahan belum tersimpan. Snapshot metrik ditangkap otomatis tiap jam (hanya angka, tanpa nama/nomor), walau WhatsApp nonaktif.');
+  }
+  return t('Pembanding perubahan terakhir tersimpan untuk jam {slot} WIB ({date}). Snapshot ditangkap otomatis tiap jam, walau WhatsApp nonaktif.', {
+    slot: String(snap.slot).replace(':', '.'), date: snap.date || '-',
+  });
 }
 
 export async function renderBriefing(view) {
   stopBriefingPolling();
-  const [data, insights] = await Promise.all([
-    api('/api/briefing'),
-    api('/api/insights').catch(() => null),
-  ]);
+  const data = await api('/api/briefing');
 
   if (!data || data.ok === false) {
     view.innerHTML = `
@@ -298,7 +275,7 @@ export async function renderBriefing(view) {
         <header class="page-header">
           <div class="page-header-copy">
             <h1>${t('Briefing Harian')}</h1>
-            <p>${t('Ringkasan kondisi jaringan dikirim otomatis ke WhatsApp penerima pada jam yang diatur.')}</p>
+            <p>${t('Laporan rinci modem, OLT/PON, MikroTik, gangguan, dan perubahan tiap jam dikirim otomatis ke WhatsApp penerima pada jam yang diatur.')}</p>
           </div>
         </header>
         <section class="panel"><div class="panel-body">
@@ -323,7 +300,7 @@ export async function renderBriefing(view) {
       <header class="page-header">
         <div class="page-header-copy">
           <h1>${t('Briefing Harian')}</h1>
-          <p>${t('Ringkasan kondisi jaringan dikirim otomatis ke WhatsApp penerima pada jam yang diatur.')}</p>
+          <p>${t('Laporan rinci modem, OLT/PON, MikroTik, gangguan, dan perubahan tiap jam dikirim otomatis ke WhatsApp penerima pada jam yang diatur.')}</p>
         </div>
         <span class="tag ${enabled ? 'tag-on' : 'tag-off'}">${enabled ? t('Aktif') : t('Nonaktif')}</span>
       </header>
@@ -380,8 +357,16 @@ export async function renderBriefing(view) {
       <section class="panel">
         <div class="panel-head"><div>
           <h2>${t('Langkah 3 — Jam kirim')}</h2>
-          <p>${t('Briefing dikirim pada setiap jam di daftar ini (WIB). Boleh 2 kali, 7 kali, atau berapa pun sehari.')}</p>
+          <p>${t('Laporan rinci dikirim pada setiap jam di daftar ini (WIB). Untuk laporan berkala 1 jam, pakai preset Tiap jam. Jadwal lama tidak diubah otomatis.')}</p>
         </div></div>
+        <div class="panel-body">
+          <p class="field-hint" id="briefingScheduleStatus">${esc(briefingScheduleStatusText(data))}</p>
+          <div class="row-wrap briefing-actions">
+            <button type="button" class="btn btn-ghost" data-action="briefing-preset-hourly">${t('Preset tiap jam (24x sehari)')}</button>
+            <button type="button" class="btn btn-ghost" data-action="briefing-preset-default">${t('Preset pagi & sore (07.00 & 17.00)')}</button>
+          </div>
+          <p class="field-hint">${t('Preset hanya mengisi daftar jam di layar. Laporan baru terkirim sesudah klik Simpan jam kirim, briefing diaktifkan, WhatsApp terhubung, dan ada penerima aktif.')}</p>
+        </div>
         ${timeRows(times)}
         <div class="panel-body">
           <div class="form-grid">
@@ -407,13 +392,18 @@ export async function renderBriefing(view) {
       <section class="panel">
         <div class="panel-head"><div>
           <h2>${t('Pratinjau isi briefing')}</h2>
-          <p>${t('Contoh isi pesan yang diterima penerima, berdasarkan data jaringan saat ini.')}</p>
+          <p>${t('Isi persis laporan rinci yang diterima penerima dan yang diunduh, berdasarkan data jaringan saat ini.')}</p>
         </div></div>
         <div class="panel-body">
           ${data.preview
             ? `<pre class="briefing-preview">${esc(data.preview)}</pre>`
             : `<p class="empty-state">${t('Pratinjau belum tersedia.')}</p>`}
-          ${briefingMikrotikHtml(data, insights)}
+          <p class="field-hint">${esc(briefingSnapshotStatusText(data))}</p>
+          <p class="field-hint" id="briefingWaSendStatus">${esc(briefingWaSendStatusText(data.wa_status, activeTechnicians.length))}</p>
+          <div class="row-wrap briefing-actions">
+            <button type="button" class="btn btn-ghost" data-action="briefing-download-preview" ${data.preview ? '' : 'disabled'}>${icon('download', 'icon-sm')} ${t('Unduh laporan (.txt)')}</button>
+          </div>
+          <p class="field-hint">${t('Berkas .txt berisi persis pratinjau di atas, tanpa nomor WhatsApp dan tanpa kata sandi. Unduh bisa dipakai walau WhatsApp belum terhubung, dan unduhan bukan pengiriman ke siapa pun.')}</p>
         </div>
       </section>
 
@@ -433,7 +423,7 @@ export async function renderBriefing(view) {
               </select>
             </div>
           </div>
-          <p class="field-hint" id="briefingTestHint" ${waConnected ? 'hidden' : ''}>${t('Hubungkan WhatsApp dulu di Langkah 1 sebelum tes kirim.')}</p>
+          <p class="field-hint" id="briefingTestHint">${esc(briefingWaSendStatusText(data.wa_status, activeTechnicians.length))}</p>
           <div class="row-wrap briefing-actions">
             <button type="button" class="btn" id="briefingTestBtn" data-action="briefing-test" ${waConnected && activeTechnicians.length ? '' : 'disabled'}>${t('Tes kirim sekarang')}</button>
           </div>

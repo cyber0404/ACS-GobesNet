@@ -765,6 +765,54 @@ pub struct BriefingSnapshot {
     pub onu: Option<BriefingOnuSummary>,
     pub total_faults: i64, pub pending_tasks: i64, pub running_tasks: i64, pub failed_tasks: i64,
 }
+/// Satu port PON pada laporan berkala: angka cache ONU OLT asal,
+/// kesegaran mengikuti polling OLT itu (bukan patokan tetap).
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefingPonSummary {
+    pub port: i64, pub total: i64, pub online: i64, pub offline: i64,
+    pub rx_weak: i64, pub stale: bool, pub age_secs: Option<i64>,
+}
+/// Satu OLT pada laporan berkala. `has_cache` false = belum pernah ada
+/// hasil polling tersimpan; angka ONU-nya bukan 0 pasti.
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefingOltSummary {
+    pub name: String, pub polling_enabled: bool, pub has_cache: bool,
+    pub stale: bool, pub age_secs: Option<i64>, pub has_error: bool,
+    pub total: i64, pub online: i64, pub offline: i64, pub rx_weak: i64,
+    pub pons: Vec<BriefingPonSummary>,
+}
+/// Data lengkap laporan berkala 1 jam: modem + OLT/PON + MikroTik
+/// (JSON `mikrotik_summary`, totals null bila basi) + gangguan.
+/// Tidak memuat nomor WhatsApp, kata sandi, atau community SNMP.
+#[derive(Debug, Clone)]
+pub struct BriefingReportData {
+    pub base: BriefingSnapshot,
+    pub faults_last_hour: i64,
+    pub modem_last_inform_age_secs: Option<i64>,
+    pub olts: Vec<BriefingOltSummary>,
+    /// Null bila ringkasan MikroTik gagal dibaca (dinyatakan jujur di
+    /// laporan, bukan menggagalkan seluruh laporan).
+    pub mikrotik: Option<serde_json::Value>,
+}
+/// Snapshot metrik satu jam untuk pembanding "perubahan dari laporan
+/// sebelumnya". Hanya angka hitungan, tanpa nama/nomor/rahasia.
+/// slot = awal jam WIB "HH:00"; captured_unix = waktu tangkap nyata.
+#[derive(Debug, Clone, Serialize)]
+pub struct BriefingHourlySnapshot {
+    pub date: String, pub slot: String,
+    pub captured_at: String, pub captured_unix: i64,
+    pub metrics: serde_json::Value,
+}
+const BRIEFING_HOURLY_TABLE_SQL: &str =
+    "CREATE TABLE IF NOT EXISTS briefing_hourly_snapshots (
+        date TEXT NOT NULL, slot TEXT NOT NULL,
+        captured_at TEXT NOT NULL DEFAULT '',
+        captured_unix INTEGER NOT NULL DEFAULT 0,
+        metrics_json TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY (date, slot)
+     );
+     CREATE INDEX IF NOT EXISTS idx_briefing_hourly_captured
+        ON briefing_hourly_snapshots(captured_unix DESC);";
 fn map_olt_row(r: &rusqlite::Row) -> rusqlite::Result<OltRecord> {
     Ok(OltRecord { id: r.get(0)?, name: r.get(1)?, host: r.get(2)?, port: r.get(3)?,
         community: r.get(4)?, profile: r.get(5)?, polling_enabled: r.get::<_, i64>(6)? != 0,
@@ -968,6 +1016,10 @@ impl Db {
                 ON briefing_log(date, slot, phone) WHERE kind = 'harian';
              CREATE INDEX IF NOT EXISTS idx_briefing_log_id ON briefing_log(id DESC);",
         )?;
+        // Snapshot metrik per jam (pembanding perubahan jam
+        // sebelumnya). PK tanggal+slot membuat tangkapan pertama
+        // menang: restart dalam jam yang sama tidak menimpa/dobel.
+        conn.execute_batch(BRIEFING_HOURLY_TABLE_SQL)?;
         let has_briefing_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('briefing_technicians') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
         if !has_briefing_role { conn.execute("ALTER TABLE briefing_technicians ADD COLUMN role TEXT NOT NULL DEFAULT ''", [])?; }
         migrate_multi_olt(&conn)?;
@@ -2802,6 +2854,172 @@ impl Db {
             total_faults, pending_tasks: queue.pending_tasks,
             running_tasks: queue.running_tasks, failed_tasks: queue.failed_tasks,
         })
+    }
+
+    /// Data laporan berkala rinci. MikroTik memakai `mikrotik_summary`
+    /// yang sama dengan panel (totals null bila ada router aktif
+    /// basi/offline, bukan jumlah sebagian); kegagalan membacanya
+    /// menjadi None agar laporan tetap terbit dengan label jujur.
+    pub fn briefing_report_data(&self) -> Result<BriefingReportData> {
+        let base = self.briefing_snapshot()?;
+        let (faults_last_hour, modem_last_inform_age_secs) = {
+            let conn = self.conn();
+            let faults: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM faults \
+                 WHERE julianday(created_at) >= julianday('now','-1 hour') \
+                   AND julianday(created_at) <= julianday('now','+1 minute')",
+                [], |r| r.get(0))?;
+            let last_inform: Option<String> = conn.query_row(
+                "SELECT MAX(last_inform) FROM devices WHERE trim(last_inform) != ''",
+                [], |r| r.get(0))?;
+            (faults, last_inform.as_deref().and_then(rfc3339_age_secs))
+        };
+        let olt_records = self.list_olts().unwrap_or_default();
+        // Agregat ONU per OLT+PON dari cache nyata; RX lemah memakai
+        // ambang OLT asal, sama seperti briefing_snapshot/Pusat.
+        type PonRow = (i64, i64, i64, i64, i64);
+        let pon_rows: Vec<PonRow> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT o.olt_id, o.pon_port, COUNT(*), \
+                        COALESCE(SUM(CASE WHEN o.status = 'online' THEN 1 ELSE 0 END), 0), \
+                        COALESCE(SUM(CASE WHEN o.rx_power IS NOT NULL \
+                            AND o.rx_power <= COALESCE(t.rx_weak_threshold, -24.0) \
+                            THEN 1 ELSE 0 END), 0) \
+                 FROM olt_onus o LEFT JOIN olts t ON t.id = o.olt_id \
+                 GROUP BY o.olt_id, o.pon_port ORDER BY o.olt_id, o.pon_port")?;
+            let rows = stmt.query_map([], |r| Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            let mut out = Vec::new();
+            for row in rows { out.push(row?); }
+            out
+        };
+        let mut olts = Vec::new();
+        for olt in &olt_records {
+            let age_secs = rfc3339_age_secs(&olt.last_success_at);
+            let stale = olt_cache_stale(age_secs, olt.poll_secs);
+            let mut pons: Vec<BriefingPonSummary> = pon_rows.iter()
+                .filter(|(olt_id, port, ..)| *olt_id == olt.id && *port > 0)
+                .map(|(_, port, total, online, rx_weak)| BriefingPonSummary {
+                    port: *port, total: *total, online: *online,
+                    offline: (*total - *online).max(0), rx_weak: *rx_weak,
+                    stale, age_secs,
+                })
+                .collect();
+            // OLT 4 PON yang pernah berhasil dipolling: port kosong
+            // tetap tampil 0, sama seperti kapasitas PON di Pusat.
+            if olt.profile.contains("E04ID") && !olt.last_success_at.is_empty() {
+                for port in 1..=4 {
+                    if !pons.iter().any(|p| p.port == port) {
+                        pons.push(BriefingPonSummary {
+                            port, total: 0, online: 0, offline: 0,
+                            rx_weak: 0, stale, age_secs,
+                        });
+                    }
+                }
+                pons.sort_by_key(|p| p.port);
+            }
+            let (total, online, rx_weak) = pon_rows.iter()
+                .filter(|(olt_id, ..)| *olt_id == olt.id)
+                .fold((0i64, 0i64, 0i64), |(t, o, w), row| {
+                    (t + row.2, o + row.3, w + row.4)
+                });
+            olts.push(BriefingOltSummary {
+                name: if olt.name.trim().is_empty() { "OLT".into() } else { olt.name.clone() },
+                polling_enabled: olt.polling_enabled,
+                has_cache: total > 0 || !olt.last_success_at.is_empty(),
+                stale, age_secs,
+                has_error: !olt.last_error.trim().is_empty(),
+                total, online, offline: (total - online).max(0), rx_weak,
+                pons,
+            });
+        }
+        let mikrotik = match self.mikrotik_summary(false) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::warn!("Laporan berkala: ringkasan MikroTik gagal dibaca: {e}");
+                None
+            }
+        };
+        Ok(BriefingReportData {
+            base, faults_last_hour, modem_last_inform_age_secs, olts, mikrotik,
+        })
+    }
+
+    /// Snapshot jam ini sudah tertangkap? Cek murah tiap menit oleh
+    /// penjadwal agar data rinci hanya dibangun sekali per jam.
+    pub fn briefing_hourly_snapshot_exists(&self, date: &str, slot: &str) -> bool {
+        let conn = self.conn();
+        if conn.execute_batch(BRIEFING_HOURLY_TABLE_SQL).is_err() { return false; }
+        conn.query_row(
+            "SELECT COUNT(*) FROM briefing_hourly_snapshots WHERE date=?1 AND slot=?2",
+            params![date, slot], |r| r.get::<_, i64>(0),
+        ).map(|n| n > 0).unwrap_or(false)
+    }
+
+    /// Tangkap snapshot metrik jam ini. Tangkapan pertama menang
+    /// (INSERT OR IGNORE pada PK tanggal+slot): restart atau cek
+    /// ganda dalam jam yang sama tidak menimpa dan tidak dobel.
+    /// Retensi 35 hari dibersihkan di sini. True = baru tertangkap.
+    pub fn claim_briefing_hourly_snapshot(
+        &self, date: &str, slot: &str, captured_unix: i64,
+        metrics: &serde_json::Value,
+    ) -> Result<bool> {
+        let conn = self.conn();
+        conn.execute_batch(BRIEFING_HOURLY_TABLE_SQL)?;
+        let changed = conn.execute(
+            "INSERT OR IGNORE INTO briefing_hourly_snapshots\
+             (date, slot, captured_at, captured_unix, metrics_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![date, slot, now_rfc3339(), captured_unix,
+                    serde_json::to_string(metrics).unwrap_or_else(|_| "{}".into())],
+        )?;
+        conn.execute(
+            "DELETE FROM briefing_hourly_snapshots WHERE captured_unix < ?1",
+            params![captured_unix - 35 * 86_400],
+        )?;
+        Ok(changed > 0)
+    }
+
+    fn map_hourly_snapshot(
+        row: rusqlite::Result<(String, String, String, i64, String)>,
+    ) -> Option<BriefingHourlySnapshot> {
+        let (date, slot, captured_at, captured_unix, raw) = row.ok()?;
+        Some(BriefingHourlySnapshot {
+            date, slot, captured_at, captured_unix,
+            metrics: serde_json::from_str(&raw)
+                .unwrap_or_else(|_| serde_json::json!({})),
+        })
+    }
+
+    /// Snapshot pembanding terakhir yang tertangkap sebelum batas
+    /// waktu ini (dipakai agar snapshot jam berjalan yang baru saja
+    /// tertangkap tidak dibandingkan dengan dirinya sendiri).
+    pub fn briefing_hourly_snapshot_before(
+        &self, before_unix: i64,
+    ) -> Option<BriefingHourlySnapshot> {
+        let conn = self.conn();
+        conn.execute_batch(BRIEFING_HOURLY_TABLE_SQL).ok()?;
+        Self::map_hourly_snapshot(conn.query_row(
+            "SELECT date, slot, captured_at, captured_unix, metrics_json \
+             FROM briefing_hourly_snapshots WHERE captured_unix < ?1 \
+             ORDER BY captured_unix DESC LIMIT 1",
+            params![before_unix],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        ))
+    }
+
+    /// Snapshot per jam paling baru (untuk status di panel).
+    pub fn latest_briefing_hourly_snapshot(&self) -> Option<BriefingHourlySnapshot> {
+        let conn = self.conn();
+        conn.execute_batch(BRIEFING_HOURLY_TABLE_SQL).ok()?;
+        Self::map_hourly_snapshot(conn.query_row(
+            "SELECT date, slot, captured_at, captured_unix, metrics_json \
+             FROM briefing_hourly_snapshots \
+             ORDER BY captured_unix DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        ))
     }
 
     pub fn stats(&self) -> Result<DashboardStats> {

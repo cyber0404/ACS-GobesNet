@@ -1,24 +1,46 @@
-//! Briefing Harian WhatsApp untuk teknisi.
+//! Briefing Harian WhatsApp untuk teknisi + laporan berkala 1 jam rinci.
 //!
-//! Mengirim ringkasan kondisi jaringan (modem ACS + ONU SmartOLT) ke nomor
-//! WhatsApp teknisi pada jam yang diatur admin (bawaan 07.00 dan 17.00 WIB,
-//! setiap hari). Klien WhatsApp memakai library tidak resmi `whatsapp-rust`:
-//! sesi bisa logout sendiri dan nomor berisiko dibatasi/diblokir WhatsApp —
-//! peringatan itu wajib ditampilkan di UI. Kegagalan WhatsApp tidak boleh
-//! mengganggu ACS: semua error hanya dicatat di log dan riwayat briefing.
+//! Mengirim laporan kondisi jaringan (modem, OLT/PON, MikroTik
+//! trafik/PPPoE/voucher/isolir, gangguan, perubahan dari laporan
+//! sebelumnya, dan kesegaran data) ke nomor WhatsApp penerima pada jam
+//! yang diatur admin (bawaan 07.00 dan 17.00 WIB; preset tiap jam
+//! 00.00-23.00 tersedia di panel dan hanya berlaku sesudah admin
+//! memilih + menyimpan + mengaktifkan). Isi yang sama persis dipakai
+//! pratinjau panel, unduhan .txt, tes kirim, dan kiriman terjadwal:
+//! satu sumber, tidak ada versi panel yang lebih lengkap dari WA.
+//! Klien WhatsApp memakai library tidak resmi `whatsapp-rust`: sesi
+//! bisa logout sendiri dan nomor berisiko dibatasi/diblokir WhatsApp —
+//! peringatan itu wajib ditampilkan di UI. Kegagalan WhatsApp tidak
+//! boleh mengganggu ACS: semua error hanya dicatat di log dan riwayat.
 //!
-//! Bot hanya dimulai bila briefing diaktifkan atau admin menekan tombol
-//! hubungkan. Sesi tersimpan di berkas SQLite terpisah di samping DB ACS
-//! (`whatsapp-briefing.db`), tidak pernah di dalam repo.
+//! Snapshot metrik ditangkap penjadwal sekali per jam (PK tanggal+slot
+//! di DB, tangkapan pertama menang) walau WhatsApp nonaktif/belum ada
+//! penerima, agar perubahan jam sebelumnya tetap bisa dihitung sesudah
+//! restart. Snapshot hanya angka hitungan: tanpa nama, nomor, atau
+//! rahasia. Bot hanya dimulai bila briefing diaktifkan atau admin
+//! menekan tombol hubungkan. Sesi tersimpan di berkas SQLite terpisah
+//! di samping DB ACS (`whatsapp-briefing.db`), tidak pernah di repo.
 
-use crate::db::{BriefingSnapshot, Db};
+use crate::db::{BriefingHourlySnapshot, BriefingReportData, BriefingSnapshot, Db};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use whatsapp_rust::prelude::*;
 
 /// Jam kirim bawaan (keputusan Imam: pagi dan sore, setiap hari).
+/// Jadwal lama tidak pernah diubah otomatis menjadi tiap jam.
 pub const DEFAULT_TIMES: [&str; 2] = ["07:00", "17:00"];
+
+/// Preset laporan tiap jam: 00:00 sampai 23:00 (24 slot, batas
+/// maksimum normalize_times). Hanya daftar jam; aktif/nonaktif dan
+/// penerima tetap keputusan admin.
+pub fn hourly_times() -> Vec<String> {
+    (0..24).map(|h| format!("{h:02}:00")).collect()
+}
+
+pub fn is_hourly_schedule(times: &[String]) -> bool {
+    times == hourly_times().as_slice()
+}
 /// Jeda antar pesan ke teknisi berikutnya agar tidak terlihat seperti spam.
 const SEND_GAP: Duration = Duration::from_secs(2);
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -102,6 +124,15 @@ pub struct WibNow {
     pub hhmm: String,
     /// "Sabtu, 19 Desember 2026"
     pub label: String,
+    /// Detik Unix waktu ini (untuk umur snapshot pembanding).
+    pub unix: i64,
+}
+
+impl WibNow {
+    /// Awal jam berjalan "07:00" (kunci snapshot per jam).
+    pub fn hour_slot(&self) -> String {
+        format!("{}:00", &self.hhmm[..2])
+    }
 }
 
 pub fn wib_from_unix(unix_secs: i64) -> WibNow {
@@ -130,6 +161,7 @@ pub fn wib_from_unix(unix_secs: i64) -> WibNow {
         date: format!("{year:04}-{m:02}-{d:02}"),
         hhmm: format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60),
         label: format!("{}, {} {} {}", HARI[weekday], d, BULAN[(m - 1) as usize], year),
+        unix: unix_secs,
     }
 }
 
@@ -153,7 +185,9 @@ fn fmt_rx(rx: f64) -> String {
     format!("{rx:.1}").replace('.', ",")
 }
 
-/// Isi pesan briefing dari data nyata. Bahasa simpel, daftar maks 10 baris.
+/// Isi pesan briefing ringkas lama, dipertahankan untuk kompatibilitas
+/// tes; jalur produksi memakai compose_hourly_report.
+#[allow(dead_code)]
 pub fn compose_message(data: &BriefingSnapshot, now: &WibNow) -> String {
     let offline_total = (data.total_devices - data.online_devices).max(0);
     let mut msg = format!(
@@ -206,6 +240,661 @@ pub fn compose_message(data: &BriefingSnapshot, now: &WibNow) -> String {
     ));
     msg.push_str("\n\nSemangat bertugas!");
     msg
+}
+
+// ---------------------------------------------------------------------------
+// Laporan berkala rinci: satu isi untuk pratinjau, unduh, tes, dan WA.
+// ---------------------------------------------------------------------------
+
+fn fmt_int_id(v: i64) -> String {
+    let sign = if v < 0 { "-" } else { "" };
+    let digits = v.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push('.'); }
+        out.push(c);
+    }
+    format!("{sign}{out}")
+}
+
+fn fmt_signed(v: i64) -> String {
+    if v > 0 { format!("+{}", fmt_int_id(v)) } else { fmt_int_id(v) }
+}
+
+fn fmt_age(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 { format!("{secs} detik") }
+    else if secs < 3600 { format!("{} menit", secs / 60) }
+    else if secs < 86_400 {
+        let (h, m) = (secs / 3600, (secs % 3600) / 60);
+        if m > 0 { format!("{h} jam {m} menit") } else { format!("{h} jam") }
+    } else {
+        let (d, h) = (secs / 86_400, (secs % 86_400) / 3600);
+        if h > 0 { format!("{d} hari {h} jam") } else { format!("{d} hari") }
+    }
+}
+
+fn fmt_decimal(v: f64, digits: usize) -> String {
+    format!("{v:.digits$}").replace('.', ",")
+}
+
+fn fmt_bps(bps: Option<f64>) -> String {
+    match bps {
+        Some(v) if v.is_finite() && v >= 0.0 => {
+            if v >= 1e9 { format!("{} Gbps", fmt_decimal(v / 1e9, 2)) }
+            else if v >= 1e6 { format!("{} Mbps", fmt_decimal(v / 1e6, 1)) }
+            else if v >= 1e3 { format!("{} Kbps", fmt_decimal(v / 1e3, 0)) }
+            else { format!("{} bps", fmt_decimal(v, 0)) }
+        }
+        _ => "belum diketahui".into(),
+    }
+}
+
+fn fmt_bytes(bytes: Option<i64>) -> String {
+    match bytes {
+        Some(v) if v >= 0 => {
+            let v = v as f64;
+            if v >= 1e12 { format!("{} TB", fmt_decimal(v / 1e12, 2)) }
+            else if v >= 1e9 { format!("{} GB", fmt_decimal(v / 1e9, 2)) }
+            else if v >= 1e6 { format!("{} MB", fmt_decimal(v / 1e6, 1)) }
+            else if v >= 1e3 { format!("{} KB", fmt_decimal(v / 1e3, 0)) }
+            else { format!("{} B", fmt_decimal(v, 0)) }
+        }
+        _ => "belum diketahui".into(),
+    }
+}
+
+fn json_i64(v: &serde_json::Value) -> Option<i64> { v.as_i64() }
+fn json_f64(v: &serde_json::Value) -> Option<f64> {
+    v.as_f64().filter(|n| n.is_finite())
+}
+fn json_bool(v: &serde_json::Value) -> bool { v.as_bool().unwrap_or(false) }
+
+/// Angka mustahil (negatif, aktif/isolir melebihi total akun) menjadi
+/// belum diketahui, sama seperti sanitasi totals di Pusat Kendali.
+fn sane_group(
+    active: Option<i64>, total: Option<i64>, isolir: Option<i64>,
+) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let mut active = active.filter(|v| *v >= 0);
+    let total = total.filter(|v| *v >= 0);
+    let mut isolir = isolir.filter(|v| *v >= 0);
+    if let (Some(a), Some(t)) = (active, total) {
+        if a > t { active = None; }
+    }
+    if let (Some(i), Some(t)) = (isolir, total) {
+        if i > t { isolir = None; }
+    }
+    (active, total, isolir)
+}
+
+fn fmt_pair(active: Option<i64>, total: Option<i64>) -> String {
+    match (active, total) {
+        (Some(a), Some(t)) => format!("{} / {} akun", fmt_int_id(a), fmt_int_id(t)),
+        (Some(a), None) => format!("{} aktif, total akun belum diketahui", fmt_int_id(a)),
+        _ => "belum diketahui".into(),
+    }
+}
+
+struct MtTotals {
+    routers: i64, enabled: i64, online: i64, offline: i64, unknown: i64,
+    rx_bps: Option<f64>, tx_bps: Option<f64>, traffic_fresh: bool,
+    traffic_usable: bool, max_data_age_secs: Option<i64>,
+    usage_today_rx: Option<i64>, usage_today_tx: Option<i64>,
+    usage_partial: bool, usage_stale: bool,
+    ppp_active: Option<i64>, ppp_total: Option<i64>,
+    ppp_isolir: Option<i64>,
+    hotspot_active: Option<i64>, hotspot_total: Option<i64>,
+    hotspot_isolir: Option<i64>,
+    isolir_detected: Option<i64>, isolir_active: Option<i64>,
+    alerts: Vec<String>,
+}
+
+fn mt_totals(data: &BriefingReportData) -> Option<MtTotals> {
+    let mt = data.mikrotik.as_ref()?;
+    let t = &mt["totals"];
+    let (ppp_active, ppp_total, ppp_isolir) = sane_group(
+        json_i64(&t["ppp_active"]), json_i64(&t["ppp_total"]),
+        json_i64(&t["ppp_isolir"]));
+    let (hotspot_active, hotspot_total, hotspot_isolir) = sane_group(
+        json_i64(&t["hotspot_active"]), json_i64(&t["hotspot_total"]),
+        json_i64(&t["hotspot_isolir"]));
+    let ppp_isolir_active = json_i64(&t["ppp_isolir_active"])
+        .filter(|a| *a >= 0 && ppp_isolir.map(|i| *a <= i).unwrap_or(false));
+    let hotspot_isolir_active = json_i64(&t["hotspot_isolir_active"])
+        .filter(|a| *a >= 0 && hotspot_isolir.map(|i| *a <= i).unwrap_or(false));
+    // Total isolir gabungan hanya bila PPPoE dan voucher sama-sama
+    // lengkap+segar; angka sebagian tidak dijumlahkan.
+    let isolir_detected = match (ppp_isolir, hotspot_isolir) {
+        (Some(a), Some(b)) => Some(a + b), _ => None,
+    };
+    let isolir_active = match (ppp_isolir_active, hotspot_isolir_active) {
+        (Some(a), Some(b)) if isolir_detected.is_some() => Some(a + b),
+        _ => None,
+    };
+    let usage = &t["usage"]["today"];
+    Some(MtTotals {
+        routers: json_i64(&t["routers"]).unwrap_or(0),
+        enabled: json_i64(&t["enabled_routers"]).unwrap_or(0),
+        online: json_i64(&t["online"]).unwrap_or(0),
+        offline: json_i64(&t["offline"]).unwrap_or(0),
+        unknown: json_i64(&t["unknown_status"]).unwrap_or(0),
+        rx_bps: json_f64(&t["rx_bps"]), tx_bps: json_f64(&t["tx_bps"]),
+        traffic_fresh: json_bool(&t["traffic_fresh"]),
+        traffic_usable: json_bool(&t["traffic_usable"]),
+        max_data_age_secs: json_i64(&t["max_data_age_secs"]),
+        usage_today_rx: json_i64(&usage["rx_bytes"]),
+        usage_today_tx: json_i64(&usage["tx_bytes"]),
+        usage_partial: json_bool(&usage["partial"]),
+        usage_stale: json_bool(&usage["stale"]),
+        ppp_active, ppp_total, ppp_isolir,
+        hotspot_active, hotspot_total, hotspot_isolir,
+        isolir_detected, isolir_active,
+        alerts: mt["alerts"].as_array().map(|rows| rows.iter()
+            .filter_map(|a| a["title"].as_str().map(|s| s.to_string()))
+            .collect()).unwrap_or_default(),
+    })
+}
+
+/// Metrik angka untuk snapshot per jam + pembanding. Null = belum
+/// diketahui/basi, tidak pernah diganti 0.
+pub fn report_metrics(data: &BriefingReportData) -> serde_json::Value {
+    let b = &data.base;
+    let mt = mt_totals(data);
+    let get = |f: &dyn Fn(&MtTotals) -> Option<i64>| mt.as_ref().and_then(f);
+    serde_json::json!({
+        "modem_total": b.total_devices,
+        "modem_online": b.online_devices,
+        "modem_offline": (b.total_devices - b.online_devices).max(0),
+        "rx_weak": b.rx_weak_count,
+        "rx_critical": b.rx_critical_count,
+        "onu_total": b.onu.as_ref().map(|o| o.total),
+        "onu_online": b.onu.as_ref().map(|o| o.online),
+        "onu_offline": b.onu.as_ref().map(|o| o.offline),
+        "onu_rx_weak": b.onu.as_ref().map(|o| o.rx_weak),
+        "mt_online": mt.as_ref().map(|m| m.online),
+        "mt_offline": mt.as_ref().map(|m| m.offline),
+        "traffic_rx_bps": mt.as_ref().and_then(|m| m.rx_bps),
+        "traffic_tx_bps": mt.as_ref().and_then(|m| m.tx_bps),
+        "usage_today_rx_bytes": get(&|m| m.usage_today_rx),
+        "usage_today_tx_bytes": get(&|m| m.usage_today_tx),
+        "ppp_active": get(&|m| m.ppp_active),
+        "ppp_total": get(&|m| m.ppp_total),
+        "hotspot_active": get(&|m| m.hotspot_active),
+        "hotspot_total": get(&|m| m.hotspot_total),
+        "isolir_detected": get(&|m| m.isolir_detected),
+        "isolir_active": get(&|m| m.isolir_active),
+        "faults": b.total_faults,
+        "faults_last_hour": data.faults_last_hour,
+        "pending_tasks": b.pending_tasks,
+        "running_tasks": b.running_tasks,
+        "failed_tasks": b.failed_tasks,
+    })
+}
+
+fn router_stale_sources(r: &serde_json::Value) -> Vec<&'static str> {
+    let mut stale = Vec::new();
+    if !json_bool(&r["telemetry_fresh"]) { stale.push("telemetri"); }
+    if !json_bool(&r["traffic_fresh"]) { stale.push("trafik"); }
+    if !json_bool(&r["ppp_fresh"]) { stale.push("PPPoE"); }
+    if !json_bool(&r["hotspot_fresh"]) { stale.push("voucher"); }
+    if !json_bool(&r["ppp_isolir_fresh"]) { stale.push("isolir PPPoE"); }
+    if !json_bool(&r["hotspot_isolir_fresh"]) { stale.push("isolir voucher"); }
+    stale
+}
+
+/// Isi laporan berkala rinci dari data nyata. Angka basi/belum
+/// diketahui dinyatakan apa adanya; isolir selalu dilabeli belum
+/// terverifikasi Billing.
+pub fn compose_hourly_report(
+    data: &BriefingReportData,
+    now: &WibNow,
+    previous: Option<&BriefingHourlySnapshot>,
+) -> String {
+    let b = &data.base;
+    let offline_total = (b.total_devices - b.online_devices).max(0);
+    let mt = mt_totals(data);
+    let mut msg = format!(
+        "*Laporan Berkala Gobes Net*\n{} • {} WIB",
+        now.label, now.hhmm.replace(':', "."));
+
+    // ---- Modem ----
+    msg.push_str(&format!(
+        "\n\n*Modem (ACS)*\nTotal {} • Online {} • Offline {}",
+        fmt_int_id(b.total_devices), fmt_int_id(b.online_devices),
+        fmt_int_id(offline_total)));
+    if offline_total == 0 {
+        msg.push_str("\nSemua modem online.");
+    } else {
+        msg.push_str("\nModem offline (terlama dulu):");
+        for name in &b.offline_names {
+            msg.push_str(&format!("\n- {name}"));
+        }
+        let sisa = offline_total - b.offline_names.len() as i64;
+        if sisa > 0 { msg.push_str(&format!("\n...dan {} modem lainnya", fmt_int_id(sisa))); }
+    }
+    msg.push_str(&format!(
+        "\nSinyal RX modem: lemah {} • kritis {}",
+        fmt_int_id(b.rx_weak_count), fmt_int_id(b.rx_critical_count)));
+    if b.rx_list.is_empty() {
+        msg.push_str("\nSinyal semua modem aman.");
+    } else {
+        for (name, rx) in &b.rx_list {
+            msg.push_str(&format!("\n- {name}: {} dBm", fmt_rx(*rx)));
+        }
+        let sisa = b.rx_weak_count + b.rx_critical_count - b.rx_list.len() as i64;
+        if sisa > 0 { msg.push_str(&format!("\n...dan {} modem lainnya", fmt_int_id(sisa))); }
+    }
+
+    // ---- OLT / PON ----
+    msg.push_str("\n\n*OLT & ONU (SmartOLT)*");
+    if data.olts.is_empty() {
+        msg.push_str("\nBelum ada OLT terdaftar, data ONU belum diketahui.");
+    } else {
+        if let Some(onu) = &b.onu {
+            msg.push_str(&format!(
+                "\nONU total {} • Online {} • Offline {} • RX lemah {}",
+                fmt_int_id(onu.total), fmt_int_id(onu.online),
+                fmt_int_id(onu.offline), fmt_int_id(onu.rx_weak)));
+        } else {
+            msg.push_str("\nBelum ada cache ONU dari polling OLT; jumlah ONU belum diketahui.");
+        }
+        for olt in data.olts.iter().take(10) {
+            let freshness = if !olt.has_cache {
+                "belum pernah terbaca".to_string()
+            } else if olt.stale {
+                match olt.age_secs {
+                    Some(age) => format!("basi, terakhir terbaca {} lalu", fmt_age(age)),
+                    None => "basi".into(),
+                }
+            } else {
+                match olt.age_secs {
+                    Some(age) => format!("segar, terbaca {} lalu", fmt_age(age)),
+                    None => "segar".into(),
+                }
+            };
+            let polling = if olt.polling_enabled { "" } else { " • polling nonaktif" };
+            let error = if olt.has_error { " • polling terakhir gagal" } else { "" };
+            if olt.has_cache {
+                msg.push_str(&format!(
+                    "\n- {}: ONU {} • online {} • offline {} • RX lemah {} ({}{}{})",
+                    olt.name, fmt_int_id(olt.total), fmt_int_id(olt.online),
+                    fmt_int_id(olt.offline), fmt_int_id(olt.rx_weak),
+                    freshness, polling, error));
+            } else {
+                msg.push_str(&format!(
+                    "\n- {}: ONU belum diketahui ({}{}{})",
+                    olt.name, freshness, polling, error));
+            }
+            for pon in &olt.pons {
+                let capacity = if pon.total >= 64 { " • PON penuh (patokan 1:64)" }
+                    else if pon.total >= 58 { " • PON hampir penuh (patokan 1:64)" }
+                    else { "" };
+                msg.push_str(&format!(
+                    "\n  PON {}: {} ONU • online {} • offline {} • RX lemah {}{}",
+                    pon.port, fmt_int_id(pon.total), fmt_int_id(pon.online),
+                    fmt_int_id(pon.offline), fmt_int_id(pon.rx_weak), capacity));
+            }
+        }
+        if data.olts.len() > 10 {
+            msg.push_str(&format!("\n...dan {} OLT lainnya", data.olts.len() - 10));
+        }
+        if data.olts.iter().any(|o| o.stale && o.has_cache) {
+            msg.push_str("\nCatatan: angka ONU/PON dari OLT basi adalah cache terakhir, bukan kondisi sekarang.");
+        }
+    }
+
+    // ---- MikroTik ----
+    msg.push_str("\n\n*MikroTik, trafik, PPPoE, voucher, isolir*");
+    match &mt {
+        None => msg.push_str(
+            "\nData MikroTik gagal dibaca; trafik/PPPoE/voucher/isolir belum diketahui."),
+        Some(m) if m.routers == 0 => msg.push_str(
+            "\nBelum ada MikroTik terdaftar; trafik/PPPoE/voucher/isolir belum diketahui."),
+        Some(m) => {
+            msg.push_str(&format!(
+                "\nMikroTik aktif {} dari {} terdaftar • Online {} • Offline {} • Belum diketahui {}",
+                fmt_int_id(m.enabled), fmt_int_id(m.routers), fmt_int_id(m.online),
+                fmt_int_id(m.offline), fmt_int_id(m.unknown)));
+            if m.traffic_fresh {
+                msg.push_str(&format!(
+                    "\nTrafik sekarang: download {} • upload {}",
+                    fmt_bps(m.rx_bps), fmt_bps(m.tx_bps)));
+            } else if m.traffic_usable && m.rx_bps.is_some() && m.tx_bps.is_some() {
+                // Poll gagal sesaat (<2 menit): trafik terakhir
+                // ditahan dan tetap dilaporkan, berlabel basi+umur,
+                // bukan 0 dan bukan belum diketahui.
+                msg.push_str(&format!(
+                    "\nTrafik data terakhir (basi, umur tertua {}; poll gagal sesaat, belum dinyatakan offline): download {} • upload {}",
+                    m.max_data_age_secs.map(fmt_age)
+                        .unwrap_or_else(|| "belum diketahui".into()),
+                    fmt_bps(m.rx_bps), fmt_bps(m.tx_bps)));
+            } else {
+                msg.push_str(
+                    "\nTrafik sekarang belum diketahui lengkap (ada MikroTik aktif basi/offline/interface belum terbaca); angka sebagian tidak dijumlahkan.");
+            }
+            let usage_label = if m.usage_partial || m.usage_stale {
+                " (sebagian/basi, bukan total pasti)"
+            } else { "" };
+            msg.push_str(&format!(
+                "\nPemakaian tercatat hari ini: download {} • upload {}{}",
+                fmt_bytes(m.usage_today_rx), fmt_bytes(m.usage_today_tx), usage_label));
+            msg.push_str(&format!("\nPPPoE aktif {}", fmt_pair(m.ppp_active, m.ppp_total)));
+            msg.push_str(&format!(
+                "\nVoucher aktif {}", fmt_pair(m.hotspot_active, m.hotspot_total)));
+            match m.isolir_detected {
+                Some(total) => {
+                    let detail = match m.isolir_active {
+                        Some(active) => format!(
+                            ": {} masih aktif, {} offline",
+                            fmt_int_id(active), fmt_int_id((total - active).max(0))),
+                        None => "; aktif/offline belum diketahui".into(),
+                    };
+                    msg.push_str(&format!(
+                        "\nIsolir terdeteksi {} (belum terverifikasi Billing){}",
+                        fmt_int_id(total), detail));
+                    msg.push_str(&format!(
+                        "\n  PPPoE {} • Voucher {}",
+                        m.ppp_isolir.map(fmt_int_id).unwrap_or_else(|| "belum diketahui".into()),
+                        m.hotspot_isolir.map(fmt_int_id).unwrap_or_else(|| "belum diketahui".into())));
+                }
+                None => {
+                    msg.push_str(
+                        "\nIsolir terdeteksi total belum diketahui lengkap (belum terverifikasi Billing); data sebagian/basi tidak dijumlahkan.");
+                    msg.push_str(&format!(
+                        "\n  PPPoE {} • Voucher {}",
+                        m.ppp_isolir.map(fmt_int_id).unwrap_or_else(|| "belum diketahui".into()),
+                        m.hotspot_isolir.map(fmt_int_id).unwrap_or_else(|| "belum diketahui".into())));
+                }
+            }
+            // Rincian per router aktif (maks 10).
+            let routers = data.mikrotik.as_ref()
+                .and_then(|v| v["routers"].as_array()).cloned().unwrap_or_default();
+            let enabled_routers: Vec<_> = routers.iter()
+                .filter(|r| json_bool(&r["enabled"])).collect();
+            for r in enabled_routers.iter().take(10) {
+                let name = r["name"].as_str().unwrap_or("MikroTik");
+                let status = match r["last_status"].as_str().unwrap_or("") {
+                    "online" => "online", "offline" => "offline",
+                    _ => "belum diketahui",
+                };
+                let stale = router_stale_sources(r);
+                let freshness = if json_bool(&r["data_stale"]) {
+                    format!(
+                        "data terakhir basi, umur {} (poll gagal sesaat, belum dinyatakan offline)",
+                        json_i64(&r["data_age_secs"]).map(fmt_age)
+                            .unwrap_or_else(|| "belum diketahui".into()))
+                } else if stale.is_empty() {
+                    "segar".to_string()
+                } else {
+                    format!("basi/belum terbaca: {}", stale.join(", "))
+                };
+                msg.push_str(&format!(
+                    "\n- {name}: {status} • download {} • upload {} • PPPoE {} • voucher {} • {freshness}",
+                    fmt_bps(json_f64(&r["rx_bps"])), fmt_bps(json_f64(&r["tx_bps"])),
+                    fmt_pair(json_i64(&r["ppp_active"]), json_i64(&r["ppp_total"])),
+                    fmt_pair(json_i64(&r["hotspot_active"]), json_i64(&r["hotspot_total"]))));
+            }
+            if enabled_routers.len() > 10 {
+                msg.push_str(&format!(
+                    "\n...dan {} MikroTik aktif lainnya", enabled_routers.len() - 10));
+            }
+        }
+    }
+
+    // ---- Gangguan ----
+    let mut issues: Vec<String> = Vec::new();
+    if offline_total > 0 {
+        issues.push(format!("{} modem offline", fmt_int_id(offline_total)));
+    }
+    if b.rx_critical_count > 0 {
+        issues.push(format!("{} modem sinyal RX kritis", fmt_int_id(b.rx_critical_count)));
+    }
+    if let Some(onu) = &b.onu {
+        if onu.offline > 0 {
+            issues.push(format!("{} ONU offline", fmt_int_id(onu.offline)));
+        }
+    }
+    for olt in &data.olts {
+        if !olt.has_cache {
+            issues.push(format!("OLT {} belum pernah terbaca", olt.name));
+        } else if olt.stale {
+            issues.push(format!("Data OLT {} basi", olt.name));
+        }
+        if olt.has_error {
+            issues.push(format!("Polling OLT {} terakhir gagal", olt.name));
+        }
+        for pon in &olt.pons {
+            if pon.total >= 64 {
+                issues.push(format!("PON {} {} penuh ({} ONU, patokan 1:64)",
+                    pon.port, olt.name, fmt_int_id(pon.total)));
+            }
+        }
+    }
+    if let Some(m) = &mt {
+        if m.offline > 0 {
+            issues.push(format!("{} MikroTik offline", fmt_int_id(m.offline)));
+        }
+        if m.unknown > 0 {
+            issues.push(format!("{} MikroTik belum diketahui statusnya", fmt_int_id(m.unknown)));
+        }
+        for alert in m.alerts.iter().take(5) {
+            if !issues.contains(alert) { issues.push(alert.clone()); }
+        }
+    }
+    if data.faults_last_hour > 0 {
+        issues.push(format!("{} fault baru dalam 1 jam terakhir",
+            fmt_int_id(data.faults_last_hour)));
+    }
+    if b.failed_tasks > 0 {
+        issues.push(format!("{} perintah gagal di antrean", fmt_int_id(b.failed_tasks)));
+    }
+    let has_unknown_source = data.mikrotik.is_none()
+        || data.olts.iter().any(|o| o.stale || !o.has_cache)
+        || mt.as_ref().map(|m| m.routers > 0 && (!m.traffic_fresh
+            || m.ppp_active.is_none() || m.hotspot_active.is_none()
+            || m.isolir_detected.is_none())).unwrap_or(false);
+    msg.push_str("\n\n*Gangguan & antrean*");
+    if issues.is_empty() {
+        msg.push_str("\nTidak ada gangguan terdeteksi dari data yang terbaca.");
+        if has_unknown_source {
+            msg.push_str(" Sebagian sumber basi/belum diketahui, jadi ini bukan jaminan semua sehat.");
+        }
+    } else {
+        for issue in issues.iter().take(12) {
+            msg.push_str(&format!("\n- {issue}"));
+        }
+        if issues.len() > 12 {
+            msg.push_str(&format!("\n...dan {} gangguan lainnya", issues.len() - 12));
+        }
+    }
+    msg.push_str(&format!(
+        "\nFault aktif total {} ({} baru dalam 1 jam terakhir)",
+        fmt_int_id(b.total_faults), fmt_int_id(data.faults_last_hour)));
+    msg.push_str(&format!(
+        "\nAntrean perintah: {} menunggu, {} berjalan, {} gagal",
+        fmt_int_id(b.pending_tasks), fmt_int_id(b.running_tasks),
+        fmt_int_id(b.failed_tasks)));
+
+    // ---- Perubahan dari laporan sebelumnya ----
+    msg.push_str("\n\n*Perubahan dari laporan sebelumnya*");
+    let current = report_metrics(data);
+    match previous {
+        None => msg.push_str(
+            "\nBelum ada laporan pembanding tersimpan; perubahan belum bisa dihitung. Pembanding ditangkap otomatis tiap jam, laporan berikutnya akan memuat perubahannya."),
+        Some(prev) => {
+            let age = now.unix - prev.captured_unix;
+            if age < 0 {
+                msg.push_str(
+                    "\nWaktu laporan pembanding tidak masuk akal (jam server berubah); perubahan tidak dihitung.");
+            } else {
+                let prev_wib = wib_from_unix(prev.captured_unix);
+                let when = if prev.date == now.date {
+                    format!("{} WIB", prev_wib.hhmm.replace(':', "."))
+                } else {
+                    format!("{} {} WIB", prev_wib.label, prev_wib.hhmm.replace(':', "."))
+                };
+                msg.push_str(&format!(
+                    "\nPembanding: laporan {} ({} lalu).",
+                    when, fmt_age(age)));
+                if age > 3 * 3600 {
+                    msg.push_str(
+                        " Jeda lebih dari 1 jam (penjadwal/proses sempat berhenti), jadi ini bukan perubahan tepat 1 jam.");
+                }
+                let mut lines: Vec<String> = Vec::new();
+                for (key, label) in [
+                    ("modem_online", "Modem online"),
+                    ("modem_offline", "Modem offline"),
+                    ("rx_weak", "RX modem lemah"),
+                    ("rx_critical", "RX modem kritis"),
+                    ("onu_online", "ONU online"),
+                    ("onu_offline", "ONU offline"),
+                    ("onu_rx_weak", "ONU RX lemah"),
+                    ("ppp_active", "PPPoE aktif"),
+                    ("hotspot_active", "Voucher aktif"),
+                    ("isolir_detected", "Isolir terdeteksi"),
+                    ("mt_online", "MikroTik online"),
+                    ("pending_tasks", "Antrean menunggu"),
+                    ("failed_tasks", "Perintah gagal"),
+                ] {
+                    if let (Some(cur), Some(old)) =
+                        (json_i64(&current[key]), json_i64(&prev.metrics[key]))
+                    {
+                        lines.push(format!("{label} {}", fmt_signed(cur - old)));
+                    }
+                }
+                if let (Some(cur), Some(old)) =
+                    (json_i64(&current["faults"]), json_i64(&prev.metrics["faults"]))
+                {
+                    if cur >= old {
+                        lines.push(format!("Fault baru {}", fmt_int_id(cur - old)));
+                    }
+                }
+                for (key, label) in [
+                    ("traffic_rx_bps", "Download sekarang"),
+                    ("traffic_tx_bps", "Upload sekarang"),
+                ] {
+                    if let (Some(cur), Some(old)) =
+                        (json_f64(&current[key]), json_f64(&prev.metrics[key]))
+                    {
+                        let delta_mbps = (cur - old) / 1e6;
+                        let sign = if delta_mbps > 0.0 { "+" } else { "" };
+                        lines.push(format!(
+                            "{label} {sign}{} Mbps", fmt_decimal(delta_mbps, 1)));
+                    }
+                }
+                if prev.date == now.date {
+                    let usage = |m: &serde_json::Value| -> Option<i64> {
+                        match (json_i64(&m["usage_today_rx_bytes"]),
+                               json_i64(&m["usage_today_tx_bytes"])) {
+                            (Some(a), Some(b)) => Some(a + b), _ => None,
+                        }
+                    };
+                    if let (Some(cur), Some(old)) = (usage(&current), usage(&prev.metrics)) {
+                        if cur >= old {
+                            lines.push(format!(
+                                "Pemakaian tercatat bertambah {}",
+                                fmt_bytes(Some(cur - old))));
+                        }
+                    }
+                }
+                if lines.is_empty() {
+                    msg.push_str(
+                        "\nPerubahan belum bisa dihitung: angka pembanding atau angka sekarang belum diketahui/basi.");
+                } else {
+                    msg.push_str(&format!("\n{}", lines.join(" • ")));
+                    msg.push_str(
+                        "\nAngka yang belum diketahui/basi di salah satu laporan tidak ikut dibandingkan.");
+                }
+            }
+        }
+    }
+
+    // ---- Kesegaran data ----
+    msg.push_str("\n\n*Kesegaran data*");
+    match data.modem_last_inform_age_secs {
+        Some(age) => msg.push_str(&format!(
+            "\n- Modem: online dihitung dari inform 10 menit terakhir; inform terakhir {} lalu.",
+            fmt_age(age))),
+        None => msg.push_str(
+            "\n- Modem: belum ada inform tercatat; status modem belum diketahui."),
+    }
+    if data.olts.is_empty() {
+        msg.push_str("\n- OLT: belum ada OLT terdaftar.");
+    } else {
+        for olt in data.olts.iter().take(10) {
+            let text = if !olt.has_cache {
+                "belum pernah terbaca (basi/belum diketahui)".to_string()
+            } else if olt.stale {
+                match olt.age_secs {
+                    Some(age) => format!("basi (terakhir terbaca {} lalu)", fmt_age(age)),
+                    None => "basi".into(),
+                }
+            } else {
+                match olt.age_secs {
+                    Some(age) => format!("segar (terbaca {} lalu)", fmt_age(age)),
+                    None => "segar".into(),
+                }
+            };
+            msg.push_str(&format!("\n- OLT {}: {}", olt.name, text));
+        }
+    }
+    match &mt {
+        None => msg.push_str("\n- MikroTik: gagal dibaca (belum diketahui)."),
+        Some(m) if m.routers == 0 => {
+            msg.push_str("\n- MikroTik: belum ada yang terdaftar.")
+        }
+        Some(_) => {
+            let routers = data.mikrotik.as_ref()
+                .and_then(|v| v["routers"].as_array()).cloned().unwrap_or_default();
+            let enabled_routers: Vec<_> = routers.iter()
+                .filter(|r| json_bool(&r["enabled"])).collect();
+            if enabled_routers.is_empty() {
+                msg.push_str("\n- MikroTik: semua nonaktif, tidak ada data segar.");
+            }
+            for r in enabled_routers.iter().take(10) {
+                let name = r["name"].as_str().unwrap_or("MikroTik");
+                let stale = router_stale_sources(r);
+                if stale.is_empty() {
+                    msg.push_str(&format!("\n- MikroTik {name}: segar."));
+                } else {
+                    msg.push_str(&format!(
+                        "\n- MikroTik {name}: basi/belum terbaca ({})",
+                        stale.join(", ")));
+                }
+            }
+            if enabled_routers.len() > 10 {
+                msg.push_str(&format!(
+                    "\n- ...dan {} MikroTik aktif lainnya", enabled_routers.len() - 10));
+            }
+        }
+    }
+    msg.push_str("\n\nSemangat bertugas!");
+    msg
+}
+
+/// Tangkap snapshot metrik jam berjalan bila belum ada. Dipanggil
+/// penjadwal tiap menit; cek keberadaan dulu agar data rinci hanya
+/// dibangun sekali per jam. Error dikembalikan jujur ke pemanggil
+/// (penjadwal hanya mencatatnya, kiriman WA tidak terhalang).
+pub fn capture_hourly_snapshot(db: &Db, now: &WibNow) -> Result<bool, String> {
+    let slot = now.hour_slot();
+    if db.briefing_hourly_snapshot_exists(&now.date, &slot) {
+        return Ok(false);
+    }
+    let data = db.briefing_report_data().map_err(|e| e.to_string())?;
+    let metrics = report_metrics(&data);
+    db.claim_briefing_hourly_snapshot(&now.date, &slot, now.unix, &metrics)
+        .map_err(|e| e.to_string())
+}
+
+/// Laporan rinci saat ini dengan pembanding terakhir yang tertangkap
+/// minimal 5 menit lalu (snapshot jam berjalan tidak dibandingkan
+/// dengan dirinya sendiri). Satu-satunya penyusun isi pratinjau,
+/// unduhan, tes, dan kiriman terjadwal.
+pub fn current_report(db: &Db, now: &WibNow) -> Result<String, String> {
+    let data = db.briefing_report_data().map_err(|e| e.to_string())?;
+    let previous = db.briefing_hourly_snapshot_before(now.unix - 300);
+    Ok(compose_hourly_report(&data, now, previous.as_ref()))
 }
 
 /// Pengaturan briefing dari tabel settings. `briefing_times` berisi CSV
@@ -509,8 +1198,8 @@ async fn send_daily(db: &Db, wa: &WaManager, now: &WibNow, slot: &str) {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
     }
-    let message = match db.briefing_snapshot() {
-        Ok(data) => compose_message(&data, now),
+    let message = match current_report(db, now) {
+        Ok(message) => message,
         Err(e) => {
             tracing::warn!("Briefing {slot}: gagal membaca data: {e}");
             return;
@@ -543,12 +1232,28 @@ async fn send_daily(db: &Db, wa: &WaManager, now: &WibNow, slot: &str) {
 }
 
 /// Loop penjadwal. Berjalan selamanya; error WhatsApp/DB hanya di-log.
+/// Snapshot metrik per jam ditangkap walau briefing nonaktif/belum ada
+/// penerima (hanya angka hitungan, tanpa kiriman apa pun) agar
+/// pembanding perubahan tersedia begitu laporan dipakai/dikirim.
 pub async fn run_scheduler(db: Db, wa: Arc<WaManager>) {
     loop {
         // Cek segera (menangkap slot saat proses baru start), lalu tiap
         // awal menit berikutnya.
         let (enabled, times) = briefing_settings(&db);
         let now = wib_now();
+        {
+            let db2 = db.clone();
+            let now2 = now.clone();
+            match tokio::task::spawn_blocking(move || {
+                capture_hourly_snapshot(&db2, &now2)
+            }).await {
+                Ok(Ok(true)) => tracing::info!(
+                    "Snapshot laporan berkala {} {} tertangkap", now.date, now.hour_slot()),
+                Ok(Ok(false)) => {}
+                Ok(Err(e)) => tracing::warn!("Snapshot laporan berkala gagal: {e}"),
+                Err(e) => tracing::warn!("Snapshot laporan berkala gagal: {e}"),
+            }
+        }
         if enabled {
             // Bot hanya hidup bila briefing aktif; hidupkan kembali bila
             // sempat mati/logout agar siap sebelum jam kirim.
@@ -709,6 +1414,204 @@ mod tests {
         let history = db.briefing_history(50).unwrap();
         assert_eq!(history.len(), 5);
         assert!(history.iter().any(|h| h.status == "terkirim" && h.kind == "harian"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn sample_report() -> BriefingReportData {
+        use crate::db::{BriefingOltSummary, BriefingPonSummary};
+        BriefingReportData {
+            base: sample_snapshot(),
+            faults_last_hour: 1,
+            modem_last_inform_age_secs: Some(120),
+            olts: vec![BriefingOltSummary {
+                name: "OLT Utama".into(), polling_enabled: true, has_cache: true,
+                stale: true, age_secs: Some(7200), has_error: true,
+                total: 229, online: 227, offline: 2, rx_weak: 1,
+                pons: vec![
+                    BriefingPonSummary { port: 1, total: 64, online: 63, offline: 1, rx_weak: 1, stale: true, age_secs: Some(7200) },
+                    BriefingPonSummary { port: 2, total: 63, online: 63, offline: 0, rx_weak: 0, stale: true, age_secs: Some(7200) },
+                ],
+            }],
+            mikrotik: Some(serde_json::json!({
+                "routers": [{
+                    "name": "PPPoE Utama", "enabled": true, "last_status": "online",
+                    "rx_bps": 250_000_000.0, "tx_bps": 50_000_000.0,
+                    "telemetry_fresh": true, "traffic_fresh": true,
+                    "ppp_fresh": true, "hotspot_fresh": true,
+                    "ppp_isolir_fresh": true, "hotspot_isolir_fresh": true,
+                    "ppp_active": 229, "ppp_total": 234,
+                    "hotspot_active": 153, "hotspot_total": 400
+                }],
+                "totals": {
+                    "routers": 2, "enabled_routers": 2, "online": 2,
+                    "offline": 0, "unknown_status": 0,
+                    "rx_bps": 250_000_000.0, "tx_bps": 50_000_000.0,
+                    "traffic_fresh": true,
+                    "usage": { "today": {
+                        "rx_bytes": 5_000_000_000i64, "tx_bytes": 1_000_000_000i64,
+                        "partial": false, "stale": false } },
+                    "ppp_active": 229, "ppp_total": 234,
+                    "ppp_isolir": 5, "ppp_isolir_active": 4,
+                    "hotspot_active": 153, "hotspot_total": 400,
+                    "hotspot_isolir": 2, "hotspot_isolir_active": 1
+                },
+                "alerts": [{ "title": "CPU MikroTik PPPoE Utama tinggi (90%)" }]
+            })),
+        }
+    }
+
+    #[test]
+    fn preset_tiap_jam_valid_dan_tidak_mengubah_bawaan() {
+        let hourly = hourly_times();
+        assert_eq!(hourly.len(), 24);
+        assert_eq!(hourly[0], "00:00");
+        assert_eq!(hourly[23], "23:00");
+        assert_eq!(normalize_times(&hourly).unwrap(), hourly);
+        assert!(is_hourly_schedule(&hourly));
+        assert!(!is_hourly_schedule(
+            &DEFAULT_TIMES.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn laporan_rinci_semua_bagian_dan_delta() {
+        let now = wib_from_unix(1_797_638_400); // 07.00 WIB
+        let data = sample_report();
+        let mut prev_metrics = report_metrics(&data);
+        prev_metrics["modem_online"] = serde_json::json!(218);
+        prev_metrics["modem_offline"] = serde_json::json!(10);
+        prev_metrics["ppp_active"] = serde_json::json!(230);
+        prev_metrics["faults"] = serde_json::json!(1);
+        prev_metrics["traffic_rx_bps"] = serde_json::json!(200_000_000.0);
+        prev_metrics["usage_today_rx_bytes"] = serde_json::json!(4_000_000_000i64);
+        let previous = BriefingHourlySnapshot {
+            date: now.date.clone(), slot: "06:00".into(),
+            captured_at: String::new(), captured_unix: now.unix - 3600,
+            metrics: prev_metrics,
+        };
+        let msg = compose_hourly_report(&data, &now, Some(&previous));
+        for needle in [
+            "*Laporan Berkala Gobes Net*",
+            "Total 228 • Online 220 • Offline 8",
+            "PON 1: 64 ONU", "PON penuh (patokan 1:64)",
+            "basi, terakhir terbaca 2 jam lalu",
+            "cache terakhir, bukan kondisi sekarang",
+            "Trafik sekarang: download 250,0 Mbps • upload 50,0 Mbps",
+            "Pemakaian tercatat hari ini: download 5,00 GB • upload 1,00 GB",
+            "PPPoE aktif 229 / 234 akun",
+            "Voucher aktif 153 / 400 akun",
+            "Isolir terdeteksi 7 (belum terverifikasi Billing): 5 masih aktif, 2 offline",
+            "*Gangguan & antrean*", "8 modem offline",
+            "CPU MikroTik PPPoE Utama tinggi (90%)",
+            "Fault aktif total 2 (1 baru dalam 1 jam terakhir)",
+            "Pembanding: laporan 06.00 WIB (1 jam lalu).",
+            "Modem online +2", "Modem offline -2", "PPPoE aktif -1",
+            "Fault baru 1", "Download sekarang +50,0 Mbps",
+            "Pemakaian tercatat bertambah 1,00 GB",
+            "*Kesegaran data*", "OLT OLT Utama: basi",
+            "MikroTik PPPoE Utama: segar.",
+        ] {
+            assert!(msg.contains(needle), "hilang: {needle}\n{msg}");
+        }
+        assert!(!msg.contains("6281234567890"), "{msg}");
+    }
+
+    #[test]
+    fn laporan_poll_gagal_sesaat_data_ditahan_bukan_offline() {
+        // Poll gagal sesaat (<2 menit): totals backend tetap memuat
+        // trafik/PPPoE/voucher terakhir berlabel basi+umur; briefing
+        // tidak menyebutnya offline, 0, atau belum diketahui.
+        let now = wib_from_unix(1_797_638_400);
+        let mut data = sample_report();
+        let mt = data.mikrotik.as_mut().unwrap();
+        mt["totals"]["traffic_fresh"] = serde_json::json!(false);
+        mt["totals"]["traffic_usable"] = serde_json::json!(true);
+        mt["totals"]["traffic_stale"] = serde_json::json!(true);
+        mt["totals"]["data_stale"] = serde_json::json!(true);
+        mt["totals"]["stale_routers"] = serde_json::json!(1);
+        mt["totals"]["max_data_age_secs"] = serde_json::json!(45);
+        mt["routers"][0]["data_stale"] = serde_json::json!(true);
+        mt["routers"][0]["data_age_secs"] = serde_json::json!(45);
+        mt["routers"][0]["traffic_fresh"] = serde_json::json!(false);
+        mt["alerts"] = serde_json::json!([]);
+        let msg = compose_hourly_report(&data, &now, None);
+        assert!(msg.contains(
+            "Trafik data terakhir (basi, umur tertua 45 detik; poll gagal sesaat, belum dinyatakan offline): download 250,0 Mbps"),
+            "{msg}");
+        assert!(msg.contains("PPPoE aktif 229 / 234 akun"), "{msg}");
+        assert!(msg.contains("data terakhir basi, umur 45 detik"), "{msg}");
+        assert!(!msg.contains("MikroTik offline"), "{msg}");
+        assert!(!msg.contains("Trafik sekarang belum diketahui"), "{msg}");
+    }
+
+    #[test]
+    fn laporan_basi_tidak_dijumlahkan_dan_tanpa_pembanding_jujur() {
+        let now = wib_from_unix(1_797_638_400);
+        let mut data = sample_report();
+        // Totals basi = null dari backend; isolir sebagian tidak
+        // boleh dijumlahkan menjadi total gabungan.
+        data.mikrotik.as_mut().unwrap()["totals"]["rx_bps"] = serde_json::Value::Null;
+        data.mikrotik.as_mut().unwrap()["totals"]["tx_bps"] = serde_json::Value::Null;
+        data.mikrotik.as_mut().unwrap()["totals"]["traffic_fresh"] = serde_json::json!(false);
+        data.mikrotik.as_mut().unwrap()["totals"]["ppp_active"] = serde_json::Value::Null;
+        data.mikrotik.as_mut().unwrap()["totals"]["hotspot_isolir"] = serde_json::Value::Null;
+        data.mikrotik.as_mut().unwrap()["totals"]["hotspot_isolir_active"] = serde_json::Value::Null;
+        let metrics = report_metrics(&data);
+        assert!(metrics["ppp_active"].is_null(), "{metrics}");
+        assert!(metrics["isolir_detected"].is_null(), "{metrics}");
+        assert!(metrics["traffic_rx_bps"].is_null(), "{metrics}");
+        let msg = compose_hourly_report(&data, &now, None);
+        assert!(msg.contains("Trafik sekarang belum diketahui lengkap"), "{msg}");
+        assert!(msg.contains("PPPoE aktif belum diketahui"), "{msg}");
+        assert!(msg.contains("Isolir terdeteksi total belum diketahui lengkap"), "{msg}");
+        assert!(msg.contains("PPPoE 5 • Voucher belum diketahui"), "{msg}");
+        assert!(msg.contains("Belum ada laporan pembanding tersimpan"), "{msg}");
+        assert!(!msg.contains("Isolir terdeteksi 7"), "{msg}");
+
+        // Tanpa OLT/MikroTik sama sekali: belum diketahui, bukan 0.
+        let kosong = BriefingReportData {
+            base: BriefingSnapshot {
+                total_devices: 0, online_devices: 0, offline_names: vec![],
+                rx_weak_count: 0, rx_critical_count: 0, rx_list: vec![],
+                onu: None, total_faults: 0, pending_tasks: 0,
+                running_tasks: 0, failed_tasks: 0,
+            },
+            faults_last_hour: 0, modem_last_inform_age_secs: None,
+            olts: vec![], mikrotik: None,
+        };
+        let msg = compose_hourly_report(&kosong, &now, None);
+        assert!(msg.contains("Belum ada OLT terdaftar"), "{msg}");
+        assert!(msg.contains("Data MikroTik gagal dibaca"), "{msg}");
+        assert!(msg.contains("bukan jaminan semua sehat"), "{msg}");
+    }
+
+    #[test]
+    fn snapshot_per_jam_anti_dobel_restart_dan_pembanding() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-briefing-hourly-{}-{}.db",
+            std::process::id(),
+            crate::db::now_rfc3339().replace(':', "-")
+        ));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let jam6 = wib_from_unix(1_797_638_400 - 3600);
+        let jam7 = wib_from_unix(1_797_638_400);
+        // Tangkapan pertama jam 06 menang; tangkapan ulang jam yang
+        // sama (restart) tidak menimpa dan tidak dobel.
+        assert!(capture_hourly_snapshot(&db, &jam6).unwrap());
+        assert!(!capture_hourly_snapshot(&db, &jam6).unwrap());
+        let first = db.latest_briefing_hourly_snapshot().unwrap();
+        assert_eq!(first.slot, "06:00");
+        assert!(!db.claim_briefing_hourly_snapshot(
+            &jam6.date, "06:00", jam6.unix + 60,
+            &serde_json::json!({ "modem_online": 999 })).unwrap());
+        assert_eq!(
+            db.latest_briefing_hourly_snapshot().unwrap().captured_unix,
+            jam6.unix);
+        // Laporan jam 07 membandingkan ke snapshot 06; snapshot jam
+        // berjalan sendiri tidak jadi pembanding dirinya.
+        assert!(capture_hourly_snapshot(&db, &jam7).unwrap());
+        let msg = current_report(&db, &jam7).unwrap();
+        assert!(msg.contains("Pembanding: laporan 06.00 WIB (1 jam lalu)."), "{msg}");
+        assert_eq!(db.latest_briefing_hourly_snapshot().unwrap().slot, "07:00");
         let _ = std::fs::remove_file(path);
     }
 }

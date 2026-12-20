@@ -950,6 +950,7 @@ mod tests {
         gateway: String::new(), ping_ms: None, ping_loss: None,
         ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0,
         hotspot_checked_at: 0, ppp_secret_checked_at: 0, hotspot_user_checked_at: 0, traffic_checked_at: 0,
+        fail_since_at: 0, fail_count: 0,
         rx_bps: 0.0, tx_bps: 0.0, data_since: String::new(),
             created_at: String::new(), updated_at: String::new(),
         }

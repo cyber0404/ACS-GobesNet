@@ -1138,6 +1138,14 @@ impl Db {
             _ => population_notes.push(
                 "PPPoE aktif/total akun belum diketahui lengkap dari MikroTik (belum segar/lengkap atau tidak masuk akal), jadi tidak dibandingkan dengan modem ACS dan tidak ditampilkan sebagai nol.".to_string()),
         }
+        // Poll MikroTik gagal sesaat (<2 menit beruntun): angka
+        // terakhir tetap masuk total, tetapi wajib berlabel basi
+        // beserta umurnya, bukan disebut segar dan bukan offline.
+        if mt_totals["data_stale"].as_bool().unwrap_or(false) {
+            population_notes.push(format!(
+                "Data MikroTik sedang ditahan dari bacaan terakhir (poll gagal sesaat, belum 2 menit beruntun, jadi belum dinyatakan offline): umur data tertua {} detik. Angka PPPoE/voucher/trafik di atas adalah data terakhir itu.",
+                mt_totals["max_data_age_secs"].as_i64().unwrap_or(0)));
+        }
         // Lemah OLT vs ACS: sumber, ambang, populasi, waktu baca beda.
         let mut olt_thresholds: Vec<f64> = onus.iter().map(|o| o.weak_threshold).collect();
         olt_thresholds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -1207,6 +1215,9 @@ impl Db {
                 "isolir_detected": ppp_isolir_total,
                 "isolir_active": ppp_isolir_active,
                 "fresh": mt_totals["ppp_fresh"].as_bool().unwrap_or(false),
+                "usable": mt_totals["ppp_usable"].as_bool().unwrap_or(false),
+                "stale": mt_totals["ppp_stale"].as_bool().unwrap_or(false),
+                "data_age_secs": mt_totals["max_data_age_secs"],
             },
             "voucher": {
                 "active": hotspot_active_total,
@@ -1215,6 +1226,9 @@ impl Db {
                 "isolir_detected": hotspot_isolir_total,
                 "isolir_active": hotspot_isolir_active,
                 "fresh": mt_totals["hotspot_fresh"].as_bool().unwrap_or(false),
+                "usable": mt_totals["hotspot_usable"].as_bool().unwrap_or(false),
+                "stale": mt_totals["hotspot_stale"].as_bool().unwrap_or(false),
+                "data_age_secs": mt_totals["max_data_age_secs"],
             },
             "differences": {
                 "olt_onus_minus_acs_devices": onu_total - total,

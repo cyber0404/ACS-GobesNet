@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.14';
-import { refresh } from '../core/actions.js?v=0.3.14';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.14';
-import { esc } from '../core/utils.js?v=0.3.14';
-import { state } from '../core/state.js?v=0.3.14';
-import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.14';
+import { $, api, toast } from '../core/api.js?v=0.3.15';
+import { refresh } from '../core/actions.js?v=0.3.15';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.15';
+import { esc } from '../core/utils.js?v=0.3.15';
+import { state } from '../core/state.js?v=0.3.15';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.15';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -214,6 +214,7 @@ export const mikrotikActions = {
     try {
       const r = await api(`/api/mikrotiks/${encodeURIComponent(el.dataset.id)}/poll`, { method: 'POST' });
       if (!r.ok) toast(r.error || t('Cek MikroTik gagal'), 'error');
+      else if (r.warning) toast(r.warning);
       else toast(t('MikroTik terbaca'));
       await refreshMtLive();
     } finally { el.disabled = false; }
@@ -291,7 +292,7 @@ export const mikrotikActions = {
     const d = getMtData();
     const routers = d?.routers || [];
     const rows = routers.map((r) => `<tr>
-      <td>${esc(r.name)}</td><td>${esc(r.last_status)}</td>
+      <td>${esc(r.name)}</td><td>${esc(r.data_stale ? `${r.last_status} (data terakhir basi, umur ${r.data_age_secs ?? 0} detik)` : r.last_status)}</td>
       <td>${esc(fmtMbps(r.rx_bps))}</td><td>${esc(fmtMbps(r.tx_bps))}</td>
       <td>${t('Download')} ${esc(fmtBytes(r.usage?.today?.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(r.usage?.today?.tx_bytes))} · Total ${esc(fmtTotalBytes(r.usage?.today?.rx_bytes, r.usage?.today?.tx_bytes))}</td>
       <td>${t('Download')} ${esc(fmtBytes(r.usage?.month?.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(r.usage?.month?.tx_bytes))} · Total ${esc(fmtTotalBytes(r.usage?.month?.rx_bytes, r.usage?.month?.tx_bytes))}</td>

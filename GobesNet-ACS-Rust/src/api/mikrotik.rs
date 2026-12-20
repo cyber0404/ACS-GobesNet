@@ -268,6 +268,7 @@ pub async fn test_mikrotik_form(
         ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0,
         hotspot_checked_at: 0, ppp_secret_checked_at: 0,
         hotspot_user_checked_at: 0, traffic_checked_at: 0, rx_bps: 0.0, tx_bps: 0.0,
+        fail_since_at: 0, fail_count: 0,
         data_since: String::new(), created_at: String::new(), updated_at: String::new(),
     };
     let result = tokio::task::spawn_blocking(move || crate::mikrotik::fetch_snapshot(&probe, true)).await;
@@ -295,7 +296,30 @@ pub async fn poll_mikrotik(
     let db = st.db.clone();
     match tokio::task::spawn_blocking(move || crate::mikrotik::poll_one(&db, id)).await {
         Ok(Ok(_)) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
-        Ok(Err(e)) => err_json(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        Ok(Err(e)) => {
+            // Gagal sesaat (<2 menit beruntun) bukan offline:
+            // data terakhir ditahan berlabel basi+umur.
+            let router = st.db.get_mikrotik(id).ok().flatten()
+                .map(|m| m.to_api_json());
+            if let Some(r) = &router {
+                if r["poll_state"].as_str() == Some("gagal_sesaat") {
+                    let age = r["data_age_secs"].as_i64()
+                        .map(|a| format!(" Data terakhir berumur {a} detik ditahan."))
+                        .unwrap_or_default();
+                    return (StatusCode::OK, Json(serde_json::json!({
+                        "ok": true, "held": true, "router": r,
+                        "warning": format!(
+                            "Poll MikroTik gagal sesaat, belum dinyatakan offline (offline hanya sesudah gagal beruntun minimal 2 menit).{age} Penyebab: {e}"),
+                    }))).into_response();
+                }
+            }
+            (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({
+                "ok": false, "error": e, "router": router,
+                "offline_confirmed": router.as_ref()
+                    .map(|r| r["offline_confirmed"].as_bool().unwrap_or(false))
+                    .unwrap_or(false),
+            }))).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
@@ -417,14 +441,22 @@ fn export_rows(summary: &serde_json::Value) -> Vec<Vec<String>> {
             rows.push(vec![
                 r["name"].as_str().unwrap_or("").into(),
                 format!("{}:{}", r["host"].as_str().unwrap_or(""), r["port"]),
-                r["last_status"].as_str().unwrap_or("").into(),
+                if r["data_stale"].as_bool().unwrap_or(false) {
+                    format!("{} (data terakhir basi, umur {} detik, poll gagal sesaat)",
+                        r["last_status"].as_str().unwrap_or(""),
+                        r["data_age_secs"].as_i64().unwrap_or(0))
+                } else {
+                    r["last_status"].as_str().unwrap_or("").into()
+                },
                 r["board"].as_str().unwrap_or("").into(),
                 r["version"].as_str().unwrap_or("").into(),
                 r["uptime"].as_str().unwrap_or("").into(),
                 fmt(&r["cpu_load"], 0),
                 fmt(&r["ram_pct"], 1),
-                format!("{:.2}", r["rx_bps"].as_f64().unwrap_or(0.0) / 1e6),
-                format!("{:.2}", r["tx_bps"].as_f64().unwrap_or(0.0) / 1e6),
+                r["rx_bps"].as_f64().map(|v| format!("{:.2}", v / 1e6))
+                    .unwrap_or_else(|| "belum diketahui".into()),
+                r["tx_bps"].as_f64().map(|v| format!("{:.2}", v / 1e6))
+                    .unwrap_or_else(|| "belum diketahui".into()),
                 gb(&r["usage"]["today"]["rx_bytes"]), gb(&r["usage"]["today"]["tx_bytes"]),
                 gb(&r["usage"]["week"]["rx_bytes"]), gb(&r["usage"]["week"]["tx_bytes"]),
                 gb(&r["usage"]["month"]["rx_bytes"]), gb(&r["usage"]["month"]["tx_bytes"]),

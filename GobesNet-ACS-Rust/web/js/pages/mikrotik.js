@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.14';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.14';
-import { syncUrlFromState } from '../core/router.js?v=0.3.14';
-import { state } from '../core/state.js?v=0.3.14';
-import { esc } from '../core/utils.js?v=0.3.14';
+import { api } from '../core/api.js?v=0.3.15';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.15';
+import { syncUrlFromState } from '../core/router.js?v=0.3.15';
+import { state } from '../core/state.js?v=0.3.15';
+import { esc } from '../core/utils.js?v=0.3.15';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -262,6 +262,9 @@ function compareChartHtml(compare, range) {
 
 function statusTag(r) {
   if (!r.enabled) return `<span class="tag tag-warn">${t('Nonaktif')}</span>`;
+  // Poll gagal sesaat (<2 menit): bukan offline, data terakhir
+  // ditahan berlabel basi + umur.
+  if (r.data_stale) return `<span class="tag tag-warn">${esc(t('Online · data basi {n} detik', { n: r.data_age_secs ?? 0 }))}</span>`;
   if (r.last_status === 'online') return `<span class="tag tag-on">Online</span>`;
   if (r.last_status === 'offline') return `<span class="tag tag-off">Offline</span>`;
   return `<span class="tag tag-warn">${t('Belum dicek')}</span>`;
@@ -353,9 +356,9 @@ function liveHtml(d) {
   </div></section>` : ''}
 
   <div class="mt-stat-grid">
-    ${stat(t('MikroTik online'), routers.length ? `${totals.online || 0} / ${totals.routers || 0}` : t('belum ada MikroTik'), routers.length ? (totals.offline ? `${totals.offline} offline` : t('semua yang aktif terhubung')) : t('tambah MikroTik dulu'))}
-    ${stat(t('Total Download sekarang'), routers.length ? esc(fmtMbps(totals.rx_bps)) : t('belum diketahui'), t('gabungan semua MikroTik'), 'mt-rx')}
-    ${stat(t('Total Upload sekarang'), routers.length ? esc(fmtMbps(totals.tx_bps)) : t('belum diketahui'), t('gabungan semua MikroTik'), 'mt-tx')}
+    ${stat(t('MikroTik online'), routers.length ? `${totals.online || 0} / ${totals.routers || 0}` : t('belum ada MikroTik'), routers.length ? (totals.offline ? `${totals.offline} offline` : totals.data_stale ? esc(t('data terakhir basi, umur tertua {n} detik (poll gagal sesaat)', { n: totals.max_data_age_secs ?? 0 })) : t('semua yang aktif terhubung')) : t('tambah MikroTik dulu'))}
+    ${stat(totals.traffic_stale ? t('Total Download data terakhir') : t('Total Download sekarang'), routers.length ? esc(fmtMbps(totals.rx_bps)) : t('belum diketahui'), totals.traffic_stale ? esc(t('gabungan semua MikroTik · basi, umur tertua {n} detik', { n: totals.max_data_age_secs ?? 0 })) : t('gabungan semua MikroTik'), 'mt-rx')}
+    ${stat(totals.traffic_stale ? t('Total Upload data terakhir') : t('Total Upload sekarang'), routers.length ? esc(fmtMbps(totals.tx_bps)) : t('belum diketahui'), totals.traffic_stale ? esc(t('gabungan semua MikroTik · basi, umur tertua {n} detik', { n: totals.max_data_age_secs ?? 0 })) : t('gabungan semua MikroTik'), 'mt-tx')}
     ${stat(t('PPPoE aktif'), fmtNumOrUnknown(totals.ppp_active),
       totals.ppp_total == null ? t('total pelanggan belum diketahui') : `${t('dari')} ${esc(totals.ppp_total)} · offline ${fmtNumOrUnknown(totals.ppp_offline)} · isolir ${totals.ppp_isolir == null ? t('belum diketahui') : esc(totals.ppp_isolir)}`)}
     ${stat(t('Voucher aktif'), fmtNumOrUnknown(totals.hotspot_active),
@@ -410,7 +413,8 @@ function liveHtml(d) {
   </tr></thead><tbody>
   ${routers.map((r) => `<tr>
     <td data-label="${t('Nama')}"><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(r.host)}:${esc(r.port)} · ${esc(r.board || '-')} · ${esc(r.version || '-')}</small>
-      ${r.last_error && r.last_status === 'offline' ? `<small class="text-danger" style="display:block">${esc(r.last_error)}</small>` : ''}</td>
+      ${r.last_error && r.last_status === 'offline' ? `<small class="text-danger" style="display:block">${esc(r.last_error)}</small>` : ''}
+      ${r.data_stale ? `<small class="muted" style="display:block">${esc(t('Poll gagal sesaat, belum dinyatakan offline. Data terakhir berumur {n} detik.', { n: r.data_age_secs ?? 0 }))}</small>` : ''}</td>
     <td data-label="Status">${statusTag(r)}<small class="muted" style="display:block">${r.last_seen_at ? esc(formatDateTime(r.last_seen_at)) : t('belum pernah terbaca')}</small></td>
     <td data-label="${t('Download')}" class="mt-rx"><strong>${esc(fmtMbps(r.rx_bps))}</strong></td>
     <td data-label="${t('Upload')}" class="mt-tx"><strong>${esc(fmtMbps(r.tx_bps))}</strong></td>
@@ -449,7 +453,14 @@ function liveHtml(d) {
       <h2>${t('Pengguna trafik terbesar')}${selected ? ` · ${esc(selected.name)}` : ''}</h2>
       <p class="muted">${t('Sesi aktif sekarang, diurutkan dari Total terbesar. Angka Download/Upload/Total kumulatif sejak pengguna login (lihat Uptime), bukan kecepatan dan bukan pemakaian hari ini. Queue duplikat sesi dan queue induk @@ tidak ditampilkan. Download = ke pengguna, Upload = dari pengguna; bila salah satu belum terbaca, Total belum diketahui.')}</p>
       ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat, jadi pengguna trafik terbesar belum diketahui.')}</p>`
-        : selected.top_users_fresh === false ? `<p class="empty-state">${t('Router offline atau data basi: sesi pengguna terakhir tidak ditampilkan sebagai sesi sekarang. Catatan terbesar hari ini di bawah tetap data historis tercatat ACS.')}</p>`
+        : selected.top_users_usable === false ? `<p class="empty-state">${t('Router offline atau data basi: sesi pengguna terakhir tidak ditampilkan sebagai sesi sekarang. Catatan terbesar hari ini di bawah tetap data historis tercatat ACS.')}</p>`
+        : selected.top_users_stale ? `<p class="muted">${esc(t('Data sesi terakhir basi, berumur {n} detik (poll gagal sesaat, belum dinyatakan offline).', { n: selected.data_age_secs ?? 0 }))}</p>` + (topSession.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>${t('Pengguna')}</th><th>${t('Jenis')}</th><th>${t('Download sejak login')}</th><th>${t('Upload sejak login')}</th><th>${t('Total sejak login')}</th><th>Uptime</th></tr></thead><tbody>
+        ${topSession.map((u) => `<tr><td data-label="${t('Pengguna')}"><strong>${esc(u.username || '-')}</strong><small class="muted" style="display:block">${esc([u.address,u.mac].filter(Boolean).join(' · '))}</small></td>
+          <td data-label="${t('Jenis')}">${esc(u.kind)}</td>
+          <td data-label="${t('Download sejak login')}">${esc(fmtBytes(u.rx_bytes))}</td>
+          <td data-label="${t('Upload sejak login')}">${esc(fmtBytes(u.tx_bytes))}</td><td data-label="${t('Total sejak login')}"><strong>${esc(fmtTotalBytes(u.rx_bytes, u.tx_bytes))}</strong></td>
+          <td data-label="Uptime">${esc(u.uptime || '-')}</td></tr>`).join('')}
+      </tbody></table></div>` : `<p class="empty-state">${t('Pengguna aktif belum terbaca dari router ini.')}</p>`)
         : topSession.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>${t('Pengguna')}</th><th>${t('Jenis')}</th><th>${t('Download sejak login')}</th><th>${t('Upload sejak login')}</th><th>${t('Total sejak login')}</th><th>Uptime</th></tr></thead><tbody>
         ${topSession.map((u) => `<tr><td data-label="${t('Pengguna')}"><strong>${esc(u.username || '-')}</strong><small class="muted" style="display:block">${esc([u.address,u.mac].filter(Boolean).join(' · '))}</small></td>
           <td data-label="${t('Jenis')}">${esc(u.kind)}</td>

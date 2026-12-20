@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.14';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.14';
-import { state } from '../core/state.js?v=0.3.14';
-import { esc } from '../core/utils.js?v=0.3.14';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.15';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.15';
+import { state } from '../core/state.js?v=0.3.15';
+import { esc } from '../core/utils.js?v=0.3.15';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -474,6 +474,78 @@ function relativeAgeText(ageSecs) {
   }
   const days = Math.floor(secs / 86400); const h = Math.floor((secs % 86400) / 3600);
   return h ? t('{d} hari {h} jam lalu', { d: fmtNum(days), h: fmtNum(h) }) : t('{d} hari lalu', { d: fmtNum(days) });
+}
+
+// Kesegaran data Pusat/TV dari generatedAt server (RFC3339).
+// Ambang Segar = umur <= 90 detik: Mode TV memuat ulang tiap 30 detik,
+// jadi 90 detik = 3 siklus muat ulang. Itu toleransi wajar untuk
+// jaringan/server yang lambat sesaat; lewat dari itu data dianggap Basi
+// (mis. muat ulang gagal berulang atau server berhenti menjawab),
+// bukan ditampilkan seolah masih live. Tanpa generatedAt yang terbaca
+// statusnya "belum diketahui", tidak pernah diklaim Segar.
+const DATA_FRESH_MAX_SECS = 90;
+
+function generatedAtMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value < 1e11 ? value * 1000 : value;
+  }
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const raw = value.trim();
+  if (/^\d+(\.\d+)?$/.test(raw)) {
+    const n = Number(raw);
+    return n > 0 ? (n < 1e11 ? n * 1000 : n) : null;
+  }
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function dataFreshness(generatedAt, now = Date.now()) {
+  const ms = generatedAtMs(generatedAt);
+  if (ms === null) return { status: 'unknown', ageSecs: null, ms: null, future: false };
+  const diffMs = now - ms;
+  // Waktu data jauh di depan jam perangkat: jam salah satu pihak tidak
+  // cocok, umur tidak bisa dipastikan. Selisih kecil (<= ambang) tetap
+  // dihitung umur 0 supaya beda jam beberapa detik tidak jadi alarm palsu.
+  if (diffMs < -DATA_FRESH_MAX_SECS * 1000) {
+    return { status: 'unknown', ageSecs: null, ms, future: true };
+  }
+  const ageSecs = Math.max(0, Math.floor(diffMs / 1000));
+  return {
+    status: ageSecs <= DATA_FRESH_MAX_SECS ? 'fresh' : 'stale',
+    ageSecs,
+    ms,
+    future: false,
+  };
+}
+
+function freshnessInnerHtml(generatedAt) {
+  const info = dataFreshness(generatedAt);
+  const threshold = t('Segar bila umur data \u2264 {n} detik (3\u00d7 muat ulang TV 30 detik)',
+    { n: fmtNum(DATA_FRESH_MAX_SECS) });
+  if (info.status === 'unknown') {
+    const why = info.future
+      ? t('waktu data {when} di depan jam perangkat ini; periksa jam perangkat/server',
+        { when: fmtWhen(info.ms) })
+      : t('server belum mengirim waktu data yang bisa dibaca');
+    return `<strong>\u25cf ${esc(t('Kesegaran belum diketahui'))}</strong><span>${esc(why)} \u00b7 ${esc(threshold)}</span>`;
+  }
+  const ageText = info.ageSecs < 5 ? t('baru saja') : relativeAgeText(info.ageSecs);
+  const label = info.status === 'fresh' ? t('Segar') : t('Basi');
+  return `<strong>\u25cf ${esc(label)}</strong><span>${esc(t('data {age}', { age: ageText }))} \u00b7 ${esc(fmtWhen(info.ms))} \u00b7 ${esc(threshold)}</span>`;
+}
+
+function freshnessHtml(generatedAt, { tv = false } = {}) {
+  const info = dataFreshness(generatedAt);
+  return `<span class="pusat-freshness${tv ? ' tv-freshness' : ''} is-${info.status}" data-freshness${tv ? ' data-freshness-tv="true"' : ''} title="${esc(t('Umur dihitung dari waktu data dibuat server (generatedAt). Lewat {n} detik label berubah jadi Basi.', { n: fmtNum(DATA_FRESH_MAX_SECS) }))}">${freshnessInnerHtml(generatedAt)}</span>`;
+}
+
+// Umur diperbarui di tempat (timer Pusat/TV) supaya label Segar bisa
+// berubah jadi Basi walau muat ulang data sedang gagal/menggantung.
+function refreshFreshnessEl(el, generatedAt) {
+  if (!el) return;
+  const info = dataFreshness(generatedAt);
+  el.className = `pusat-freshness${el.dataset.freshnessTv ? ' tv-freshness' : ''} is-${info.status}`;
+  el.innerHTML = freshnessInnerHtml(generatedAt);
 }
 
 function ageSecsOf(row) {
@@ -1409,12 +1481,14 @@ function mikrotikHtml(d, { tv = false } = {}) {
     : mtIsolirPartial
       ? ` · ${esc(t('isolir terdeteksi sebagian (belum terverifikasi Billing); total gabungan belum diketahui'))}`
       : ` · ${esc(t('isolir terdeteksi belum diketahui'))}`;
-  return `<p class="pusat-note">${esc(t('Total sekarang'))}: <strong style="color:#f59e0b">↓ ${esc(fmtMbpsPusat(totals.rx_bps))}</strong>
+  return `<p class="pusat-note">${esc(totals.traffic_stale ? t('Total data terakhir (basi, umur tertua {n} detik; poll gagal sesaat, belum dinyatakan offline)', { n: totals.max_data_age_secs ?? 0 }) : t('Total sekarang'))}: <strong style="color:#f59e0b">↓ ${esc(fmtMbpsPusat(totals.rx_bps))}</strong>
     · <strong style="color:#38bdf8">↑ ${esc(fmtMbpsPusat(totals.tx_bps))}</strong>
     · PPPoE ${pair(totals.ppp_active, totals.ppp_total)}
     · ${esc(t('voucher'))} ${pair(totals.hotspot_active, totals.hotspot_total)}${isolirLine}</p>
   <ol class="pusat-list">${routers.map((r) => {
-    const stale = r.enabled && (r.ppp_fresh === false || r.hotspot_fresh === false);
+    const stale = r.enabled && r.data_stale;
+    const staleUnknown = r.enabled && !r.data_stale
+      && (r.ppp_usable === false || r.hotspot_usable === false);
     const isolirParts = [
       r.ppp_isolir == null ? null : t('isolir PPPoE terdeteksi {n}', { n: fmtNum(r.ppp_isolir) }),
       r.hotspot_isolir == null ? null : t('isolir voucher terdeteksi {n}', { n: fmtNum(r.hotspot_isolir) }),
@@ -1428,8 +1502,9 @@ function mikrotikHtml(d, { tv = false } = {}) {
       · ${esc(t('voucher'))} ${r.hotspot_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.hotspot_active))}
       ${r.ping_ms != null && Number.isFinite(Number(r.ping_ms)) ? `· ping ${esc(fmtNum(r.ping_ms, 1))} ms` : ''}
       ${isolirParts ? `· ${esc(isolirParts)} (${esc(t('belum terverifikasi Billing'))})` : ''}
-      ${stale ? `· ${esc(t('data MikroTik belum segar, total gabungan bisa belum diketahui'))}` : ''}</small></div>
-    <span class="tag ${!r.enabled ? 'tag-warn' : r.online ? 'tag-on' : 'tag-off'}">${!r.enabled ? esc(t('Nonaktif')) : r.online ? 'Online' : 'Offline'}</span>
+      ${stale ? `· ${esc(t('data terakhir basi, berumur {n} detik (poll gagal sesaat, belum dinyatakan offline)', { n: r.data_age_secs ?? 0 }))}` : ''}
+      ${staleUnknown ? `· ${esc(t('data MikroTik belum segar, total gabungan bisa belum diketahui'))}` : ''}</small></div>
+    <span class="tag ${!r.enabled || r.data_stale ? 'tag-warn' : r.online ? 'tag-on' : 'tag-off'}">${!r.enabled ? esc(t('Nonaktif')) : r.data_stale ? esc(t('Online · data basi')) : r.online ? 'Online' : 'Offline'}</span>
   </li>`;
   }).join('')}</ol>
   ${tv ? '' : `<button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="mikrotik">${esc(t('Buka MikroTik'))}</button>`}`;
@@ -1438,51 +1513,243 @@ function mikrotikHtml(d, { tv = false } = {}) {
 // Suara Mode TV saat MikroTik offline: bunyi + ucap nama router.
 // Browser hanya mengizinkan suara sesudah pengguna menekan tombol,
 // jadi ada tombol Aktifkan suara di Mode TV.
+//
+// Anti-spam (sekali per kejadian + cooldown):
+// - Router yang sudah diumumkan TIDAK diumumkan lagi selama masih
+//   offline, walau halaman TV muat ulang tiap 30 detik atau daftar
+//   offline berubah-ubah (A -> A+B -> A). Ia baru boleh diumumkan lagi
+//   sesudah terbukti pulih (online) lalu offline lagi = kejadian baru.
+// - Jeda global antar pengumuman suara: kejadian baru yang muncul di
+//   dalam cooldown digabung dan diumumkan sekali sesudah cooldown lewat
+//   (bila masih offline), bukan dibuang dan bukan diucapkan beruntun.
+// - Ucapan lama dibatalkan sebelum ucapan baru (tidak antre menumpuk),
+//   AudioContext dipakai ulang (tidak membuat konteks baru tiap bunyi),
+//   dan keadaan diumumkan disimpan di sessionStorage supaya reload tab
+//   TV yang sama tidak mengulang pengumuman kejadian yang sama.
+// - Menyalakan ulang tombol suara tidak mengulang pengumuman lama;
+//   mematikan tombol langsung menghentikan ucapan yang sedang jalan.
+const TV_SOUND_COOLDOWN_MS = 2 * 60 * 1000;
+const TV_SOUND_STATE_KEY = 'rust_acs_tv_sound_state';
 let tvSoundOn = false;
 try { tvSoundOn = localStorage.getItem('rust_acs_tv_sound') === 'true'; } catch (_) {}
-let tvLastAlertKey = '';
-let tvLastAlertAt = 0;
-function tvAlertMikrotikOffline(d) {
-  if (!tvSoundOn) return;
-  const offline = (d.mikrotik?.routers || []).filter((r) => r.enabled && !r.online && r.last_status === 'offline');
-  if (!offline.length) { tvLastAlertKey = ''; return; }
-  const key = offline.map((r) => r.name).sort().join('|');
-  const now = Date.now();
-  if (key === tvLastAlertKey && now - tvLastAlertAt < 10 * 60 * 1000) return;
-  tvLastAlertKey = key;
-  tvLastAlertAt = now;
+let tvAnnouncedOffline = new Set();
+let tvLastVoiceAt = 0;
+try {
+  const saved = JSON.parse(sessionStorage.getItem(TV_SOUND_STATE_KEY) || 'null');
+  if (saved && Array.isArray(saved.announced)) {
+    tvAnnouncedOffline = new Set(saved.announced.filter((v) => typeof v === 'string'));
+    tvLastVoiceAt = Number(saved.lastVoiceAt) || 0;
+  }
+} catch (_) {}
+let tvAudioCtx = null;
+
+function tvSaveSoundState() {
+  try {
+    sessionStorage.setItem(TV_SOUND_STATE_KEY, JSON.stringify({
+      announced: [...tvAnnouncedOffline],
+      lastVoiceAt: tvLastVoiceAt,
+    }));
+  } catch (_) {}
+}
+
+function tvRouterKey(r) {
+  return String(r.id ?? r.name ?? 'MikroTik');
+}
+
+function tvBeep() {
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (Ctx) {
-      const ctx = new Ctx();
-      [0, 0.35, 0.7].forEach((delay) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.frequency.value = 880;
-        gain.gain.value = 0.12;
-        osc.connect(gain).connect(ctx.destination);
-        osc.start(ctx.currentTime + delay);
-        osc.stop(ctx.currentTime + delay + 0.22);
+    if (!Ctx) return false;
+    if (!tvAudioCtx) tvAudioCtx = new Ctx();
+    if (tvAudioCtx.state === 'suspended') tvAudioCtx.resume();
+    [0, 0.35, 0.7].forEach((delay) => {
+      const osc = tvAudioCtx.createOscillator();
+      const gain = tvAudioCtx.createGain();
+      osc.frequency.value = 880;
+      gain.gain.value = 0.12;
+      osc.connect(gain).connect(tvAudioCtx.destination);
+      osc.start(tvAudioCtx.currentTime + delay);
+      osc.stop(tvAudioCtx.currentTime + delay + 0.22);
+    });
+    return true;
+  } catch (_) { return false; }
+}
+
+// Satu jalur ucapan untuk peringatan asli dan Tes Suara: suara id-ID
+// bila ada, antrean lama dibatalkan supaya ucapan tidak menumpuk/spam.
+function tvSpeak(message) {
+  try {
+    if (!window.speechSynthesis) return false;
+    const utter = new SpeechSynthesisUtterance(message);
+    utter.lang = 'id-ID';
+    const voice = (window.speechSynthesis.getVoices() || [])
+      .find((v) => /^id([-_]|$)/i.test(v.lang || ''));
+    if (voice) utter.voice = voice;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+    return true;
+  } catch (_) { return false; }
+}
+
+// Riwayat peringatan anti-dobel (localStorage, per browser/perangkat
+// ini saja; bukan data server). Hanya peringatan MikroTik offline yang
+// benar-benar lolos anti-spam dan dibunyikan yang dicatat: yang masih
+// cooldown, sudah pernah diumumkan, suara mati, tab tersembunyi, dan
+// Tes Suara TIDAK dicatat, jadi panel ini tidak ikut spam tiap muat
+// ulang 30 detik. Kunci gabung = router + jenis; pengulangan kunci
+// yang sama dalam <10 menit menaikkan hitungan (×N) pada baris yang
+// sama, bukan baris baru. Di luar jendela itu kejadian baru = baris baru.
+const TV_ALERT_HISTORY_KEY = 'rust_acs_tv_alert_history_v1';
+const TV_ALERT_MERGE_MS = 10 * 60 * 1000;
+const TV_ALERT_HISTORY_MAX = 30;
+const TV_ALERT_HISTORY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const TV_ALERT_KIND_OFFLINE = 'mikrotik-offline';
+
+function readTvAlertHistory(now = Date.now()) {
+  let parsed = null;
+  try { parsed = JSON.parse(localStorage.getItem(TV_ALERT_HISTORY_KEY) || 'null'); } catch (_) {}
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter(isObj)
+    .map((row) => {
+      const firstAt = num(row.firstAt);
+      const lastAt = num(row.lastAt);
+      const count = num(row.count);
+      if (!text(row.key).trim() || firstAt === null || lastAt === null
+        || firstAt <= 0 || lastAt <= 0) return null;
+      return {
+        key: text(row.key).trim().slice(0, 160),
+        router: (text(row.router).trim() || 'MikroTik').slice(0, 80),
+        kind: (text(row.kind).trim() || TV_ALERT_KIND_OFFLINE).slice(0, 40),
+        firstAt: Math.min(firstAt, lastAt),
+        lastAt: Math.max(firstAt, lastAt),
+        count: Math.min(9999, Math.max(1, Math.floor(count || 1))),
+      };
+    })
+    .filter((row) => row && now - row.lastAt <= TV_ALERT_HISTORY_MAX_AGE_MS)
+    .sort((a, b) => b.lastAt - a.lastAt)
+    .slice(0, TV_ALERT_HISTORY_MAX);
+}
+
+function recordTvAlertHistory(routers, now = Date.now()) {
+  if (!routers.length) return;
+  const entries = readTvAlertHistory(now);
+  for (const r of routers) {
+    const key = `${tvRouterKey(r)}|${TV_ALERT_KIND_OFFLINE}`;
+    const existing = entries.find((row) => row.key === key
+      && now - row.lastAt >= 0 && now - row.lastAt < TV_ALERT_MERGE_MS);
+    if (existing) {
+      existing.count = Math.min(9999, existing.count + 1);
+      existing.lastAt = now;
+      existing.router = (text(r.name).trim() || existing.router).slice(0, 80);
+    } else {
+      entries.unshift({
+        key,
+        router: (text(r.name).trim() || 'MikroTik').slice(0, 80),
+        kind: TV_ALERT_KIND_OFFLINE,
+        firstAt: now,
+        lastAt: now,
+        count: 1,
       });
     }
-  } catch (_) {}
+  }
+  entries.sort((a, b) => b.lastAt - a.lastAt);
   try {
-    if (window.speechSynthesis) {
-      const utter = new SpeechSynthesisUtterance(
-        `Peringatan. MikroTik ${offline.map((r) => r.name).join(', ')} offline.`);
-      utter.lang = 'id-ID';
-      window.speechSynthesis.speak(utter);
-    }
-  } catch (_) {}
+    localStorage.setItem(TV_ALERT_HISTORY_KEY,
+      JSON.stringify(entries.slice(0, TV_ALERT_HISTORY_MAX)));
+  } catch (_) { /* penyimpanan penuh/diblokir: peringatan tetap dibunyikan */ }
+}
+
+function alertHistoryHtml(limit = 8) {
+  const entries = readTvAlertHistory().slice(0, limit);
+  if (!entries.length) {
+    return emptyNote(t('Belum ada peringatan MikroTik offline yang dibunyikan di Mode TV pada browser/perangkat ini.'));
+  }
+  const now = Date.now();
+  return `<ol class="pusat-list">${entries.map((row) => {
+    const age = relativeAgeText(Math.max(0, (now - row.lastAt) / 1000));
+    const range = row.count > 1 && row.firstAt !== row.lastAt
+      ? ` \u00b7 ${t('pertama {when}', { when: fmtWhen(row.firstAt) })}` : '';
+    return `<li>
+      <div class="pusat-row-main"><strong>${esc(row.router)}</strong>
+        <small>${esc(t('MikroTik offline'))} \u00b7 ${esc(fmtWhen(row.lastAt))}${age ? ` (${esc(age)})` : ''}${esc(range)}</small></div>
+      ${row.count > 1 ? `<span class="tag tag-warn" title="${esc(t('Pengulangan router dan jenis yang sama dalam 10 menit digabung jadi hitungan ini.'))}">\u00d7${esc(fmtNum(row.count))}</span>` : '<span class="tag tag-off">Offline</span>'}
+    </li>`;
+  }).join('')}</ol>`;
+}
+
+// Tes Suara: mengaktifkan suara peringatan (tersimpan seperti tombol
+// Aktifkan suara) lalu bunyi + ucap tes sekali. Tes tidak dicatat ke
+// riwayat, tidak menandai router sebagai sudah diumumkan, dan tidak
+// mengonsumsi cooldown, jadi peringatan asli berikutnya tidak tertunda
+// atau terlewat gara-gara tes. Kejadian offline yang sudah ada akan
+// diumumkan pada muat ulang TV berikutnya (maks. 30 detik) bila belum
+// pernah diumumkan, tanpa bunyi dobel menimpa ucapan tes.
+function tvTestSound(view) {
+  tvSoundOn = true;
+  try { localStorage.setItem('rust_acs_tv_sound', 'true'); } catch (_) {}
+  const toggle = view.querySelector('[data-tv-sound]');
+  if (toggle) {
+    toggle.textContent = t('Suara peringatan aktif');
+    toggle.setAttribute('aria-pressed', 'true');
+  }
+  const beeped = tvBeep();
+  const spoken = tvSpeak('Tes suara. Suara peringatan Gobes Net aktif.');
+  const status = view.querySelector('[data-tv-sound-status]');
+  if (status) {
+    status.textContent = beeped && spoken
+      ? t('Bunyi dan ucapan tes dimainkan. Suara peringatan aktif.')
+      : beeped
+        ? t('Bunyi tes dimainkan; ucapan tidak tersedia di browser ini. Suara peringatan aktif.')
+        : spoken
+          ? t('Ucapan tes dimainkan; bunyi tidak tersedia di browser ini. Suara peringatan aktif.')
+          : t('Bunyi dan ucapan tidak tersedia di browser ini; suara peringatan tetap diaktifkan.');
+  }
+}
+
+function tvAlertMikrotikOffline(d) {
+  const routers = d.mikrotik?.routers || [];
+  const offline = routers.filter((r) => r.enabled && !r.online && r.last_status === 'offline');
+  const offlineKeys = new Set(offline.map(tvRouterKey));
+  // Router yang sudah pulih keluar dari daftar diumumkan: offline
+  // berikutnya adalah kejadian baru yang boleh diumumkan lagi.
+  let recovered = false;
+  // Data kosong (server belum menjawab) bukan bukti router pulih:
+  // jangan hapus tanda diumumkan, nanti pengumuman terulang percuma.
+  for (const key of routers.length ? [...tvAnnouncedOffline] : []) {
+    if (!offlineKeys.has(key)) { tvAnnouncedOffline.delete(key); recovered = true; }
+  }
+  if (recovered) tvSaveSoundState();
+  if (!tvSoundOn || document.hidden) return;
+  const fresh = offline.filter((r) => !tvAnnouncedOffline.has(tvRouterKey(r)));
+  if (!fresh.length) return;
+  const now = Date.now();
+  // Masih cooldown: jangan tandai sudah diumumkan. Paint TV berikutnya
+  // (30 detik) akan mengumumkan semua kejadian baru sekaligus, sekali.
+  if (now - tvLastVoiceAt < TV_SOUND_COOLDOWN_MS) return;
+  fresh.forEach((r) => tvAnnouncedOffline.add(tvRouterKey(r)));
+  tvLastVoiceAt = now;
+  tvSaveSoundState();
+  // Titik ini satu-satunya yang dicatat ke riwayat: kejadian baru,
+  // suara aktif, tab terlihat, dan cooldown sudah lewat.
+  recordTvAlertHistory(fresh, now);
+  tvBeep();
+  const names = fresh.map((r) => r.name || 'MikroTik');
+  const spoken = names.length > 3
+    ? `${names.slice(0, 3).join(', ')}, dan ${names.length - 3} MikroTik lainnya`
+    : names.join(', ');
+  tvSpeak(`Peringatan. MikroTik ${spoken} offline.`);
 }
 
 // ---------- Halaman Pusat Kendali ----------
 
 let lastSignal = { 7: [], 30: [] };
 let pusatGeneration = 0;
+let pusatFreshTimer = null;
 
 export async function renderPusat(view) {
   const generation = ++pusatGeneration;
+  if (pusatFreshTimer) { clearInterval(pusatFreshTimer); pusatFreshTimer = null; }
   const raw = await api('/api/insights').catch(() => null);
   // Pengguna bisa pindah menu selagi data dimuat; hasil lama tidak boleh
   // menimpa halaman yang sedang dibuka.
@@ -1505,11 +1772,12 @@ export async function renderPusat(view) {
     </header>
     <p class="page-help">${esc(t('Cara pakai: mulai dari Prioritas hari ini, lalu cek peta ODP dan grafik sinyal. Tiket pelanggan tetap di Billing, bukan di sini.'))}</p>
     ${unavailable ? `<p class="pusat-banner" role="alert">${esc(t('Data Pusat Kendali belum tersedia dari server. Menu lain tetap bisa dipakai; coba muat ulang sebentar lagi.'))}</p>` : ''}
-    ${d.generatedAt ? `<p class="pusat-updated">${esc(t('Data terakhir'))}: ${esc(fmtWhen(d.generatedAt))}</p>` : ''}
+    <p class="pusat-updated">${freshnessHtml(d.generatedAt)}</p>
     ${summaryCards(d)}
     <div class="pusat-grid">
       ${panel(t('Prioritas hari ini'), t('Yang paling perlu ditangani dulu.'), prioritiesHtml(d, 10, { expandable: true }), 'pusat-span-2')}
       ${panel(t('MikroTik'), t('Trafik live, PPPoE, dan voucher tiap router.'), mikrotikHtml(d), 'pusat-span-2')}
+      ${panel(t('Riwayat peringatan'), t('Peringatan MikroTik offline yang benar-benar dibunyikan di Mode TV pada browser/perangkat ini. Pengulangan router dan jenis yang sama dalam 10 menit digabung jadi hitungan, bukan baris baru.'), `<div data-alert-history>${alertHistoryHtml(8)}</div>`, 'pusat-span-2')}
       ${panel(t('Rekonsiliasi OLT, ACS & PPPoE'), t('Kenapa jumlah ONU, modem, dan sesi PPPoE bisa beda.'), reconciliationHtml(d), 'pusat-span-2')}
       ${panel(t('Peta ODP'), t('ODP adalah kotak pembagi kabel ke pelanggan.'), odpMapHtml(d), 'pusat-span-2')}
       ${panel(t('Grafik sinyal'), t('Rata-rata sinyal modem dan jumlah sinyal lemah per hari.'),
@@ -1608,12 +1876,24 @@ export async function renderPusat(view) {
       }
     });
   }
+
+  // Umur data berjalan terus walau halaman Pusat dibiarkan terbuka:
+  // label Segar berubah jadi Basi sendiri sesudah ambang 90 detik.
+  pusatFreshTimer = setInterval(() => {
+    if (generation !== pusatGeneration || state.page !== 'pusat' || !view.isConnected) {
+      clearInterval(pusatFreshTimer);
+      pusatFreshTimer = null;
+      return;
+    }
+    refreshFreshnessEl(view.querySelector('[data-freshness]'), d.generatedAt);
+  }, 1000);
 }
 
 // ---------- Mode TV NOC ----------
 
 let tvTimer = null;
 let tvGeneration = 0;
+let tvLastGeneratedAt = null;
 
 function tvClockText() {
   return new Date().toLocaleString(localeCode(), {
@@ -1629,6 +1909,8 @@ function tvSkeletonHtml() {
     <header class="tv-head"><div><h1>Gobes Net · NOC</h1>
       <p><span data-tv-clock>${esc(tvClockText())}</span> · v${esc(APP_VERSION)}</p></div>
       <div class="tv-actions"><span class="tv-updated">${esc(t('Memuat data… mencoba lagi otomatis tiap 30 detik'))}</span>
+      <button type="button" class="btn btn-ghost btn-sm" data-tv-sound-test>${esc(t('Tes suara'))}</button>
+      <span class="tv-sound-status" data-tv-sound-status aria-live="polite"></span>
       <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="pusat">${esc(t('Keluar TV'))}</button></div>
     </header>
     <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
@@ -1649,6 +1931,8 @@ function paintTv(view, d, unavailable) {
     .filter(({ st }) => st.offline > 0 || st.weak > 0)
     .sort((a, b) => (b.st.offline - a.st.offline) || (b.st.weak - a.st.weak));
   const problemOdp = problemOdpAll.slice(0, 6);
+  tvLastGeneratedAt = d.generatedAt ?? null;
+  tvAlertMikrotikOffline(d);
 
   view.innerHTML = `<div class="tv-page" data-tv-ready="true">
     <header class="tv-head">
@@ -1657,10 +1941,11 @@ function paintTv(view, d, unavailable) {
         <p><span data-tv-clock>${esc(tvClockText())}</span> · v${esc(APP_VERSION)}</p>
       </div>
       <div class="tv-actions">
-        <span class="tv-updated">${d.generatedAt
-          ? `${esc(t('Data'))} ${esc(fmtWhen(d.generatedAt))}`
-          : esc(t('Muat ulang otomatis tiap 30 detik'))}</span>
+        ${freshnessHtml(d.generatedAt, { tv: true })}
+        <span class="tv-updated">${esc(t('Muat ulang otomatis tiap 30 detik'))}</span>
         <button type="button" class="btn btn-ghost btn-sm" data-tv-sound aria-pressed="${tvSoundOn}">${tvSoundOn ? esc(t('Suara peringatan aktif')) : esc(t('Aktifkan suara peringatan'))}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-tv-sound-test>${esc(t('Tes suara'))}</button>
+        <span class="tv-sound-status" data-tv-sound-status aria-live="polite"></span>
         <button type="button" class="btn btn-ghost btn-sm" data-tv-fullscreen>${esc(t('Layar penuh'))}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="pusat">${esc(t('Keluar TV'))}</button>
       </div>
@@ -1703,6 +1988,11 @@ thresholdNote(d)],
         <div class="panel-body">${mikrotikHtml(d, { tv: true })}</div>
       </section>
       <section class="panel tv-panel tv-span-2">
+        <div class="panel-head"><div><h2>${esc(t('Riwayat peringatan'))}</h2>
+        <p>${esc(t('MikroTik offline yang benar-benar dibunyikan; pengulangan dalam 10 menit digabung jadi hitungan.'))}</p></div></div>
+        <div class="panel-body"><div data-alert-history>${alertHistoryHtml(5)}</div></div>
+      </section>
+      <section class="panel tv-panel tv-span-2">
         <div class="panel-head"><div><h2>${esc(t('Rekonsiliasi OLT, ACS & PPPoE'))}</h2></div></div>
         <div class="panel-body">${reconciliationHtml(d)}</div>
       </section>
@@ -1737,13 +2027,20 @@ thresholdNote(d)],
     </div>
   </div>`;
 
-  tvAlertMikrotikOffline(d);
+  view.querySelector('[data-tv-sound-test]')?.addEventListener('click', () => tvTestSound(view));
   view.querySelector('[data-tv-sound]')?.addEventListener('click', (event) => {
     tvSoundOn = !tvSoundOn;
     try { localStorage.setItem('rust_acs_tv_sound', String(tvSoundOn)); } catch (_) {}
     event.currentTarget.textContent = tvSoundOn ? t('Suara peringatan aktif') : t('Aktifkan suara peringatan');
     event.currentTarget.setAttribute('aria-pressed', String(tvSoundOn));
-    if (tvSoundOn) { tvLastAlertKey = ''; tvAlertMikrotikOffline(d); }
+    // Menyalakan suara hanya mengumumkan kejadian yang belum pernah
+    // diumumkan (anti-spam di tvAlertMikrotikOffline); mematikan suara
+    // langsung menghentikan ucapan yang sedang berjalan.
+    if (tvSoundOn) {
+      tvAlertMikrotikOffline(d);
+      const historyBox = view.querySelector('[data-alert-history]');
+      if (historyBox) historyBox.innerHTML = alertHistoryHtml(5);
+    } else { try { window.speechSynthesis?.cancel(); } catch (_) {} }
   });
   view.querySelector('[data-tv-fullscreen]')?.addEventListener('click', async () => {
     try {
@@ -1760,7 +2057,11 @@ export async function renderTv(view) {
   // Kerangka langsung tampil (data lama dipertahankan saat muat ulang),
   // dan timer coba-lagi dipasang SEBELUM data diminta: bila permintaan
   // gagal/menggantung, TV tetap mencoba lagi tiap 30 detik sejak awal.
-  if (!view.querySelector('[data-tv-ready]')) view.innerHTML = tvSkeletonHtml();
+  if (!view.querySelector('[data-tv-ready]')) {
+    view.innerHTML = tvSkeletonHtml();
+    view.querySelector('[data-tv-sound-test]')
+      ?.addEventListener('click', () => tvTestSound(view));
+  }
   let seconds = 0;
   tvTimer = setInterval(() => {
     if (generation !== tvGeneration || state.page !== 'tv' || !view.isConnected) {
@@ -1770,6 +2071,9 @@ export async function renderTv(view) {
     }
     const clock = view.querySelector('[data-tv-clock]');
     if (clock) clock.textContent = tvClockText();
+    // Umur data tetap berjalan walau muat ulang gagal dan data lama
+    // dipertahankan: label berubah Segar -> Basi tepat sesudah ambang.
+    refreshFreshnessEl(view.querySelector('[data-freshness]'), tvLastGeneratedAt);
     seconds += 1;
     if (seconds >= 30) {
       seconds = 0;

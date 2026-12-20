@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.3.14';
-import { refresh } from '../core/actions.js?v=0.3.14';
-import { t } from '../core/i18n.js?v=0.3.14';
-import { briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.14';
+import { $, api, toast } from '../core/api.js?v=0.3.15';
+import { refresh } from '../core/actions.js?v=0.3.15';
+import { t } from '../core/i18n.js?v=0.3.15';
+import { BRIEFING_DEFAULT_TIMES, briefingHourlyTimes, briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.15';
 
 async function run(el, work) {
   if (el && 'disabled' in el) el.disabled = true;
@@ -10,6 +10,18 @@ async function run(el, work) {
   } finally {
     if (el && el.isConnected && 'disabled' in el) el.disabled = false;
   }
+}
+
+// Nama berkas bertanggal WIB, contoh laporan-briefing-2026-12-21-0745-WIB.txt
+function briefingDownloadFilename(now = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(now).map((part) => [part.type, part.value]),
+  );
+  return `laporan-briefing-${parts.year}-${parts.month}-${parts.day}-${parts.hour}${parts.minute}-WIB.txt`;
 }
 
 export const briefingActions = {
@@ -102,6 +114,21 @@ export const briefingActions = {
     }
   },
 
+  // Preset hanya mengisi daftar di layar; berlaku sesudah Simpan.
+  'briefing-preset-hourly': async () => {
+    const body = document.getElementById('briefingTimesBody');
+    if (!body) return;
+    body.innerHTML = briefingHourlyTimes().map(briefingTimeRowHtml).join('');
+    toast(t('Daftar jam diisi tiap jam (00.00–23.00). Klik Simpan jam kirim dan aktifkan briefing agar laporan terkirim tiap jam.'));
+  },
+
+  'briefing-preset-default': async () => {
+    const body = document.getElementById('briefingTimesBody');
+    if (!body) return;
+    body.innerHTML = BRIEFING_DEFAULT_TIMES.map(briefingTimeRowHtml).join('');
+    toast(t('Daftar jam diisi pagi & sore (07.00 & 17.00). Klik Simpan jam kirim agar berlaku.'));
+  },
+
   'briefing-save-settings': async (el) => {
     const times = [...new Set(
       [...document.querySelectorAll('.briefing-time')].map((node) => node.value),
@@ -121,10 +148,44 @@ export const briefingActions = {
         toast(result.error || t('Gagal menyimpan jam kirim.'), 'error');
         return;
       }
-      toast(enabled
-        ? t('Tersimpan. Briefing aktif, dikirim jam {times} WIB.', { times: times.join(', ') })
-        : t('Tersimpan. Briefing nonaktif, tidak dikirim otomatis.'));
+      const hourly = times.length === 24
+        && times.every((time, i) => time === briefingHourlyTimes()[i]);
+      toast(!enabled
+        ? t('Tersimpan. Briefing nonaktif, tidak dikirim otomatis.')
+        : hourly
+          ? t('Tersimpan. Laporan rinci aktif tiap jam (00.00–23.00 WIB).')
+          : t('Tersimpan. Briefing aktif, dikirim jam {times} WIB.', { times: times.join(', ') }));
       await refresh();
+    });
+  },
+
+  // Unduh .txt: isi persis pratinjau laporan rinci terbaru dari
+  // server (sama dengan isi WhatsApp). Tanpa nomor WhatsApp/kata
+  // sandi, tetap bisa walau WhatsApp belum terhubung. Ini unduhan,
+  // bukan pengiriman; tidak dinyatakan terkirim ke siapa pun.
+  'briefing-download-preview': async (el) => {
+    await run(el, async () => {
+      const data = await api('/api/briefing').catch(() => null);
+      const preview = typeof data?.preview === 'string' && data.preview
+        ? data.preview
+        : document.querySelector('.briefing-preview')?.textContent || '';
+      if (!preview) {
+        toast(t('Pratinjau belum tersedia, belum ada yang bisa diunduh.'), 'error');
+        return;
+      }
+      const content = preview.endsWith('\n') ? preview : `${preview}\n`;
+      const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = briefingDownloadFilename();
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      toast(t('Laporan briefing diunduh (.txt).'));
     });
   },
 

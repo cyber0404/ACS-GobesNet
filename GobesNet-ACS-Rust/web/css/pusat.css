@@ -178,3 +178,22 @@ body.tv-mode .content{padding:18px 22px 22px}
 .pusat-bar-fill.is-warn{background:var(--warn)}
 .pusat-bar-fill.is-danger{background:var(--danger)}
 .pusat-map{border-color:var(--card-border)}
+
+/* Kesegaran data Pusat/TV, status Tes Suara TV.
+   Segar = umur generatedAt <= 90 detik; Basi = lewat ambang itu;
+   belum diketahui = server belum mengirim waktu data yang terbaca. */
+.pusat-freshness{
+  display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;
+  padding:6px 10px;border:1px solid var(--border);border-radius:999px;
+  background:var(--surface-2);color:var(--muted);
+  font-size:12.5px;line-height:1.45;overflow-wrap:anywhere;
+}
+.pusat-freshness strong{white-space:nowrap}
+.pusat-freshness.is-fresh{border-color:var(--accent);background:var(--accent-soft);color:var(--text)}
+.pusat-freshness.is-fresh strong{color:var(--accent)}
+.pusat-freshness.is-stale{border-color:var(--warn);background:var(--warn-soft);color:var(--text)}
+.pusat-freshness.is-stale strong{color:var(--warn)}
+.pusat-freshness.is-unknown strong{color:var(--muted)}
+.tv-freshness{font-size:clamp(13px,1.2vw,17px);font-weight:600}
+.tv-sound-status{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.tv-sound-status:empty{display:none}

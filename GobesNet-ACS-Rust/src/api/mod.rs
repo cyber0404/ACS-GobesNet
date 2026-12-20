@@ -1,3 +1,4 @@
+mod cindy;
 mod mikrotik;
 mod update;
 
@@ -178,6 +179,7 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/upload-logo", post(upload_logo))
         .route("/api/stats", get(get_stats))
         .route("/api/insights", get(get_insights))
+        .route("/api/cindy/command", post(cindy::cindy_command))
         .route("/api/system-health", get(system_health))
         .route("/api/report.csv", get(daily_report_csv))
         .route("/api/alarm-webhook/test", post(test_alarm_webhook))
@@ -309,6 +311,12 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
         || path == "/api/briefing" || path.starts_with("/api/briefing/")
         || (path.starts_with("/api/mikrotiks/") && path.contains("/backups/"));
     if *method == axum::http::Method::GET { return !admin_only_get; }
+    // Cindy: semua role login boleh bertanya/navigasi; aksi berisiko di
+    // dalamnya disaring ulang per role di api::cindy (viewer tidak bisa
+    // reboot/poll, poll MikroTik admin saja).
+    if path == "/api/cindy/command" {
+        return matches!(role, "admin" | "teknisi" | "viewer");
+    }
     if role != "teknisi" { return false; }
     // Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot,
     // catatan/ODP, polling/tes OLT manual (per OLT + semua). CRUD OLT dan
@@ -384,14 +392,23 @@ fn briefing_json(st: &ApiState) -> Result<serde_json::Value, String> {
     let (enabled, times) = crate::briefing::briefing_settings(&st.db);
     let technicians = st.db.briefing_technicians().map_err(|e| e.to_string())?;
     let history = st.db.briefing_history(50).map_err(|e| e.to_string())?;
-    let snapshot = st.db.briefing_snapshot().map_err(|e| e.to_string())?;
-    let preview = crate::briefing::compose_message(&snapshot, &crate::briefing::wib_now());
+    // Pratinjau = isi persis laporan rinci yang dikirim WA/unduh/tes.
+    let preview = crate::briefing::current_report(&st.db, &crate::briefing::wib_now())?;
     let (wa_status, qr_svg) = st.briefing_wa.snapshot();
+    let hourly_snapshot = st.db.latest_briefing_hourly_snapshot().map(|s| {
+        serde_json::json!({
+            "date": s.date, "slot": s.slot,
+            "captured_at": s.captured_at, "captured_unix": s.captured_unix,
+        })
+    });
     Ok(serde_json::json!({
         "ok": true,
         "enabled": enabled,
         "times": times,
         "time": times.first().cloned().unwrap_or_else(|| "07:00".into()),
+        "hourly": crate::briefing::is_hourly_schedule(&times),
+        "hourly_times": crate::briefing::hourly_times(),
+        "hourly_snapshot": hourly_snapshot,
         "technicians": technicians,
         "wa_status": wa_status,
         "qr_svg": qr_svg,
@@ -548,11 +565,11 @@ async fn briefing_test(
             "error": "WhatsApp belum terhubung. Hubungkan dulu lalu scan QR di HP."
         })));
     }
-    let preview = match st.db.briefing_snapshot() {
-        Ok(data) => crate::briefing::compose_message(&data, &now),
+    let preview = match crate::briefing::current_report(&st.db, &now) {
+        Ok(message) => message,
         Err(e) => {
-            let _ = st.db.finish_briefing_log(log_id, "gagal", &e.to_string());
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() })));
+            let _ = st.db.finish_briefing_log(log_id, "gagal", &e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e })));
         }
     };
     match st.briefing_wa.send_text(&phone, &preview).await {
