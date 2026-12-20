@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.5';
-import { icon } from '../core/icons.js?v=0.3.5';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
-import { renderPagination } from '../core/pagination.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
-import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.5';
+import { api } from '../core/api.js?v=0.3.6';
+import { icon } from '../core/icons.js?v=0.3.6';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
+import { renderPagination } from '../core/pagination.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
+import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.6';
 
 function renderScriptManager(items, tab) {
   const isVp = tab === 'vparams';

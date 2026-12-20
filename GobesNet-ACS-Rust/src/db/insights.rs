@@ -93,14 +93,17 @@ fn parse_ts(v: &str) -> Option<OffsetDateTime> {
 
 fn fmt_duration(secs: i64) -> String {
     let secs = secs.max(0);
-    // Bulatkan ke menit terdekat agar selaras jam tampil (05.59-06.05 = 6
-    // menit, bukan 5 menit karena detiknya terpotong).
-    let total_minutes = ((secs + 30) / 60).max(1);
-    if total_minutes < 60 {
-        format!("{total_minutes} menit")
+    // Durasi persis (kelas bug yang sama dengan riwayat online): jangan
+    // dibulatkan ke menit terdekat, 7 menit 47 detik bukan 8 menit.
+    if secs < 60 {
+        format!("{secs} detik")
+    } else if secs < 3600 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s > 0 { format!("{m} menit {s} detik") } else { format!("{m} menit") }
     } else if secs < 86400 {
-        let h = total_minutes / 60;
-        let m = total_minutes % 60;
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
         if m > 0 { format!("{h} jam {m} menit") } else { format!("{h} jam") }
     } else {
         let d = secs / 86400;
@@ -581,7 +584,14 @@ impl Db {
             // Skor desimal nyata dari kemiripan nama (1 angka di
             // belakang koma), tidak dibulatkan/dibatasi seragam.
             let confidence = ((cand.score * 1000.0).round() / 10.0).clamp(1.0, 99.9);
-            let mut reason = "Nama ONU mirip nama PPPoE modem ini".to_string();
+            // Jujur: saran ini dari kemiripan, nama TIDAK sama persis
+            // (mis. MDM6-UKUN-AP vs MDM1-UKUN-AP) — jangan dikarang sama.
+            let mismatch = onu_name_mismatch(&cand.onu.name, &cand.device.pppoe, &cand.device.serial, &cand.device.wan_mac, &cand.onu.mac);
+            let mut reason = if mismatch {
+                format!("Peringatan: nama OLT {} tidak sama dengan PPPoE {}; hanya mirip, periksa MAC/serial sebelum cocokkan manual", cand.onu.name.trim(), cand.device.pppoe.trim())
+            } else {
+                "Nama ONU mirip nama PPPoE modem ini".to_string()
+            };
             if cand.tied {
                 reason.push_str("; ada modem lain yang sama miripnya, periksa baik-baik");
             }
@@ -598,6 +608,8 @@ impl Db {
                 "suggested_pppoe": cand.device.pppoe,
                 "odp_name": cand.device.odp_name.trim(),
                 "confidence": confidence,
+                "name_mismatch": mismatch,
+                "name_warning": onu_name_warning(&cand.onu.name, &cand.device.pppoe, mismatch),
                 "reason": reason,
             }));
         }
@@ -1752,6 +1764,15 @@ mod tests {
         ));
         let db = Db::open(path.to_str().unwrap()).unwrap();
         (db, path)
+    }
+
+    #[test]
+    fn durasi_persis_tidak_dibulatkan() {
+        // 7 menit 47 detik bukan 8 menit (detik palsu kelas riwayat online).
+        assert_eq!(fmt_duration(467), "7 menit 47 detik");
+        assert_eq!(fmt_duration(480), "8 menit");
+        assert_eq!(fmt_duration(47), "47 detik");
+        assert_eq!(fmt_duration(3600 + 47 * 60), "1 jam 47 menit");
     }
 
     #[test]

@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.5';
-import { icon } from '../core/icons.js?v=0.3.5';
-import { t } from '../core/i18n.js?v=0.3.5';
-import { renderPagination } from '../core/pagination.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.5';
+import { api } from '../core/api.js?v=0.3.6';
+import { icon } from '../core/icons.js?v=0.3.6';
+import { t } from '../core/i18n.js?v=0.3.6';
+import { renderPagination } from '../core/pagination.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.6';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -215,6 +215,8 @@ function renderTable(devices, thresholds) {
 
 export async function renderDevices(view) {
   const response = await api('/api/devices?' + buildQuery());
+  // Error server jangan dirender seolah daftar modem kosong.
+  if (!response || response.ok === false) throw new Error(response?.error || t('Daftar modem gagal dimuat dari server.'));
   const devices = response.items || [];
   const total = response.total || 0;
   // Angka chip harus total sebelum pencarian, bukan hasil pencarian

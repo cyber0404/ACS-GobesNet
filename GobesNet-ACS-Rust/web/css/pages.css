@@ -1877,7 +1877,7 @@ select.input-compact{text-overflow:ellipsis}
    lepas sendiri saat overlay disembunyikan/dihapus dari DOM. */
 html:has(.olt-detail-overlay:not([hidden])),body:has(.olt-detail-overlay:not([hidden])){overflow:hidden}
 .olt-detail-drawer{position:relative;display:flex;flex-direction:column;width:min(560px,100vw);height:100dvh;border:none;border-left:1px solid var(--border-strong);border-radius:0;background:var(--surface);box-shadow:-18px 0 48px rgba(0,0,0,.35);animation:olt-detail-in .18s ease-out}
-@keyframes olt-detail-in{from{transform:translateX(28px);opacity:.4}to{transform:none;opacity:1}}
+@keyframes olt-detail-in{from{opacity:.4}to{opacity:1}}
 .olt-detail-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:18px}
 .olt-detail-close{position:absolute;top:10px;right:10px;z-index:2;width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:999px;background:var(--surface-2);color:var(--text);font-size:22px;line-height:1}
 .olt-detail-close:hover{border-color:var(--accent);color:var(--accent)}
@@ -1885,7 +1885,7 @@ html:has(.olt-detail-overlay:not([hidden])),body:has(.olt-detail-overlay:not([hi
    terlihat saat memuat/gagal (keadaan itu tidak punya tombol tutup). */
 .olt-detail-body [data-action="olt-detail-close"]{display:none}
 .olt-detail-body>.row-wrap:first-child{padding-right:48px;margin-bottom:12px}
-.olt-detail-body h2{font-size:17px;overflow-wrap:anywhere}
+.olt-detail-body h2{font-size:17px;overflow-wrap:anywhere;min-width:0;padding-left:2px}
 .olt-detail-body .health-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px}
 .olt-detail-body .health-grid>span{min-width:0;overflow-wrap:anywhere}
 .olt-detail-body label{flex:1 1 240px;min-width:0}

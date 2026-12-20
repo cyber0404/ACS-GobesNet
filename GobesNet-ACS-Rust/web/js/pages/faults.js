@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.5';
-import { icon } from '../core/icons.js?v=0.3.5';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
-import { renderPagination } from '../core/pagination.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
-import { esc } from '../core/utils.js?v=0.3.5';
+import { api } from '../core/api.js?v=0.3.6';
+import { icon } from '../core/icons.js?v=0.3.6';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
+import { renderPagination } from '../core/pagination.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
+import { esc } from '../core/utils.js?v=0.3.6';
 
 function decodeXmlEntities(value) {
   return String(value || '')
@@ -67,6 +67,8 @@ function renderFaultDetail(detail, hasParams) {
 
 export async function renderFaults(view) {
   const pageData = await api(`/api/faults?page=${state.faultPage}&limit=${state.faultLimit}${state.faultSearch.trim() ? '&q='+encodeURIComponent(state.faultSearch.trim()) : ''}`);
+  // Error server jangan dirender seolah tidak ada gangguan.
+  if (!pageData || pageData.ok === false) throw new Error(pageData?.error || t('Data gangguan gagal dimuat dari server.'));
   const list = pageData.items || [];
   const total = pageData.total || 0;
   state.faultPage = pageData.page || 1;

@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.5';
-import { refresh } from '../core/actions.js?v=0.3.5';
-import { t } from '../core/i18n.js?v=0.3.5';
-import { esc } from '../core/utils.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
-import { fmtBytes, fmtMbps, getMtData, mtInterfaceCheckboxes, refreshMtLive } from '../pages/mikrotik.js?v=0.3.5';
+import { $, api, toast } from '../core/api.js?v=0.3.6';
+import { refresh } from '../core/actions.js?v=0.3.6';
+import { t } from '../core/i18n.js?v=0.3.6';
+import { esc } from '../core/utils.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
+import { fmtBytes, fmtMbps, getMtData, mtInterfaceCheckboxes, refreshMtLive } from '../pages/mikrotik.js?v=0.3.6';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -102,7 +102,10 @@ export const mikrotikActions = {
       return;
     }
     toast(isEdit ? t('MikroTik diperbarui') : t('MikroTik ditambah'));
-    if (r.router?.id) state.mtRouter = r.router.id;
+    if (r.router?.id && String(state.mtRouter) !== String(r.router.id)) {
+      state.mtRouter = r.router.id;
+      state.mtInterface = '';
+    }
     await refresh();
   },
   'mt-delete': async (el) => {
@@ -110,7 +113,10 @@ export const mikrotikActions = {
     const r = await api(`/api/mikrotiks/${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' });
     if (!r.ok) { toast(r.error || t('Hapus MikroTik gagal'), 'error'); return; }
     toast(t('MikroTik dihapus'));
-    if (String(state.mtRouter) === String(el.dataset.id)) state.mtRouter = null;
+    if (String(state.mtRouter) === String(el.dataset.id)) {
+      state.mtRouter = null;
+      state.mtInterface = '';
+    }
     await refresh();
   },
   'mt-poll': async (el) => {
@@ -146,6 +152,11 @@ export const mikrotikActions = {
   'mt-interface': async (el) => {
     state.mtInterface = el.value;
     await refreshMtLive();
+  },
+  'mt-interface-pick': async (el) => {
+    state.mtInterface = el.dataset.interface || '';
+    await refreshMtLive();
+    document.querySelector('#mtLive')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
   'mt-range': async (el) => {
     state.mtRange = Number(el.dataset.range) || 3600;

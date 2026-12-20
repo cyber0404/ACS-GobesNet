@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.5';
-import { refresh } from '../core/actions.js?v=0.3.5';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
-import { esc } from '../core/utils.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
+import { $, api, toast } from '../core/api.js?v=0.3.6';
+import { refresh } from '../core/actions.js?v=0.3.6';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
+import { esc } from '../core/utils.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -96,7 +96,14 @@ function openForm(values) {
   $('#oltFormName')?.focus();
 }
 
-async function saveOlt() {
+// Anti klik dobel Simpan OLT: satu simpan berjalan pada satu waktu,
+// agar tidak lahir OLT ganda / log audit olt_update ganda.
+let oltSaving = false;
+async function saveOlt(el) {
+  if (oltSaving) return;
+  oltSaving = true;
+  if (el) el.disabled = true;
+  try {
   const val = (sel) => ($(sel)?.value || '').trim();
   const id = val('#oltFormId');
   const body = {
@@ -120,6 +127,7 @@ async function saveOlt() {
     if (res) { res.textContent = r.error || t('Gagal menyimpan OLT'); res.className = 'result-text text-danger'; }
     toast(r.error || t('Gagal menyimpan OLT'), 'error');
   }
+  } finally { oltSaving = false; if (el) el.disabled = false; }
 }
 
 async function deleteOlt(el) {
@@ -170,7 +178,7 @@ async function detail(idx, oltId) {
       <span>ACS <strong>${dev.online ? 'Online' : 'Offline'}</strong></span>
       <span>ODP <strong>${dev.odp_name ? esc(dev.odp_name) : `<a href="/devices/${encodeURIComponent(dev.id)}">${t('belum diisi — isi di detail modem')}</a>`}</strong></span>
       <span>${t('Jarak ODP')} <strong>${dev.odp_distance_m == null ? t('belum diisi') : esc(dev.odp_distance_m) + ' m'}</strong></span>
-    </div>` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
+    </div>${dev.name_mismatch ? `<p class="text-danger">${esc(t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
     <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
       <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : ''}
         <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">
@@ -201,7 +209,7 @@ export const oltActions = {
     threshold: el.dataset.threshold, communitySet: el.dataset.communitySet === 'true',
   }),
   'olt-form-cancel': () => { const p = $('#oltFormPanel'); if (p) p.hidden = true; },
-  'olt-save': () => saveOlt(),
+  'olt-save': (el) => saveOlt(el),
   'olt-delete': (el) => deleteOlt(el),
   'olt-detail': (el) => detail(el.dataset.idx, el.dataset.oltId),
   'olt-map-save': async (el) => {

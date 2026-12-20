@@ -933,7 +933,18 @@ async fn get_device_detail(
             pr
         }).collect();
         let note = db.device_note(&device_id)?;
-        let olt = db.olt_for_device_full(&dev)?;
+        // Nama ONU OLT vs PPPoE modem ini: beda = peringatan jujur di UI,
+        // jangan ditampilkan seolah sama (mis. MDM6-UKUN-AP vs MDM1-UKUN-AP).
+        let olt = db.olt_for_device_full(&dev)?.map(|o| {
+            let mismatch = crate::db::onu_name_mismatch(&o.name, &dev.pppoe_username, &dev.serial_number, &dev.wan_mac, &o.mac);
+            let warning = crate::db::onu_name_warning(&o.name, &dev.pppoe_username, mismatch);
+            let mut v = serde_json::to_value(&o).unwrap_or(serde_json::Value::Null);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("name_mismatch".into(), serde_json::json!(mismatch));
+                obj.insert("name_warning".into(), serde_json::json!(warning));
+            }
+            v
+        });
         let odp = db.device_odp(&device_id)?;
         let status_history = db.status_history(&device_id, Some(30))?;
         Ok(Some(serde_json::json!({
@@ -1385,6 +1396,9 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
                 "pppoe_username": matched.as_ref().and_then(|m| m.get("pppoe_username").cloned()).unwrap_or(serde_json::Value::Null),
                 "odp_name": matched.as_ref().and_then(|m| m.get("odp_name").cloned()).unwrap_or(serde_json::Value::Null),
                 "odp_distance_m": matched.as_ref().and_then(|m| m.get("odp_distance_m").cloned()).unwrap_or(serde_json::Value::Null),
+                "match_basis": matched.as_ref().and_then(|m| m.get("match_basis").cloned()).unwrap_or(serde_json::Value::Null),
+                "name_mismatch": matched.as_ref().and_then(|m| m.get("name_mismatch").cloned()).unwrap_or(serde_json::json!(false)),
+                "name_warning": matched.as_ref().and_then(|m| m.get("name_warning").cloned()).unwrap_or(serde_json::json!("")),
             }));
         }
         let matched_onu = items_json.iter().filter(|i| !i["device_id"].is_null()).count();
@@ -1536,7 +1550,7 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
                 }
         });
         sort_onus(&mut onus, q.sort.as_deref().unwrap_or("rx_asc"));
-        let mut out = String::from("olt_id,olt,nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat\r\n");
+        let mut out = String::from("olt_id,olt,nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat,peringatan_nama\r\n");
         for o in &onus {
             let matched = db.olt_device_match(o)?;
             if !needle.is_empty() {
@@ -1552,7 +1566,7 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
                 o.rx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
                 o.tx_power.map(|v| format!("{v:.2}")).unwrap_or_default(),
                 o.distance_m.map(|v| v.to_string()).unwrap_or_default(),
-                get("id"), get("pppoe_username"), get("odp_name"), get("odp_distance_m"), o.last_seen.clone()];
+                get("id"), get("pppoe_username"), get("odp_name"), get("odp_distance_m"), o.last_seen.clone(), get("name_warning")];
             out.push_str(&row.iter().map(|v| csv_cell(v)).collect::<Vec<_>>().join(","));
             out.push_str("\r\n");
         }

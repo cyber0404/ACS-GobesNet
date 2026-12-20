@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.5';
-import { logout } from '../core/auth.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
+import { $, api, toast } from '../core/api.js?v=0.3.6';
+import { logout } from '../core/auth.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.3.5';
-import { refresh } from '../core/actions.js?v=0.3.5';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.5';
-import { esc } from '../core/utils.js?v=0.3.5';
+} from '../core/status.js?v=0.3.6';
+import { refresh } from '../core/actions.js?v=0.3.6';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.6';
+import { esc } from '../core/utils.js?v=0.3.6';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -173,7 +173,7 @@ export const appActions = {
         .slice(0, 4)
         .map((o) => `<button type="button" class="global-suggest-item" role="option" aria-selected="false" data-action="global-search-pick" data-kind="onu" data-q="${esc(o.mac || o.name || q)}" data-label="${esc(o.name || o.mac || q)}">
           <strong>${esc(o.name || o.mac || '-')}</strong>
-          <small>ONU SmartOLT · ${esc(o.mac || '-')} · PON ${esc(o.pon_port ?? '-')}</small>
+          <small>ONU SmartOLT · ${esc(o.mac || '-')} · PON ${esc(o.pon_port ?? '-')}${o.name_mismatch ? ` · ${esc(t('nama beda'))} (${esc(o.pppoe_username || '-')})` : ''}</small>
         </button>`);
       renderSuggest(modemItems, onuItems, true);
     }, 200);

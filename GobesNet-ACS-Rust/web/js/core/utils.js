@@ -1,4 +1,4 @@
-import { parseServerDate, t } from './i18n.js?v=0.3.5';
+import { parseServerDate, t } from './i18n.js?v=0.3.6';
 
 export function esc(value) {
   return String(value ?? '')
@@ -27,10 +27,9 @@ export function isOnline(timestamp) {
 }
 
 export function formatUptime(seconds) {
-  // Bulatkan ke menit terdekat untuk tampilan jam:menit agar periode
-  // 05.59-06.05 terbaca 6 menit (bukan 5) dan 05.49-05.59 terbaca 10.
-  const raw = Number(seconds) || 0;
-  const total = raw >= 60 ? Math.round(raw / 60) * 60 : Math.floor(raw);
+  // Durasi persis, jangan dibulatkan ke menit terdekat: 7 menit 47 detik
+  // harus tampil begitu, bukan "8 menit 0 detik" (detik 0 palsu).
+  const total = Math.floor(Number(seconds) || 0);
   if (total <= 0) return '-';
   const days = Math.floor(total / 86400);
   const hours = Math.floor((total % 86400) / 3600);

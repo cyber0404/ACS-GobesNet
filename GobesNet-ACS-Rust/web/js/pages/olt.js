@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.5';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
-import { esc } from '../core/utils.js?v=0.3.5';
+import { api } from '../core/api.js?v=0.3.6';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
+import { esc } from '../core/utils.js?v=0.3.6';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('data OLT belum pernah terbaca');
@@ -34,7 +34,7 @@ function oltCard(olt, canPoll, isAdmin) {
         <span>${t('Total modem (ONU)')} <strong>${olt.total || 0}</strong></span>
         <span>Online <strong>${olt.online || 0}</strong></span>
         <span>Offline <strong>${olt.offline || 0}</strong></span>
-        <span>${t('Sinyal lemah')} (≤ ${esc(olt.rx_weak_threshold)} dBm) <strong>${olt.weak || 0}</strong></span>
+        <span>${t('Sinyal lemah (bacaan OLT)')} (≤ ${esc(olt.rx_weak_threshold)} dBm) <strong>${olt.weak || 0}</strong></span>
       </div>
       ${ponCards ? `<div class="pon-grid mb-12">${ponCards}</div>` : `<p class="muted mb-12">${t('Ringkasan per jalur (PON) belum terbaca. Klik Cek ulang untuk membaca lagi dari OLT.')}</p>`}
       <div class="health-grid mb-12">
@@ -101,6 +101,8 @@ function oltForm() {
 
 export async function renderOlt(view) {
   const d = await api('/api/olt');
+  // Error server jangan dirender seolah belum ada OLT/ONU.
+  if (!d || d.ok === false) throw new Error(d?.error || t('Data SmartOLT gagal dimuat dari server.'));
   const olts = d.olts || [];
   const items = d.items || [];
   const canPoll = state.role === 'admin' || state.role === 'teknisi';
@@ -118,7 +120,7 @@ export async function renderOlt(view) {
       <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap olt-cell-rx">${o.rx_power == null ? t('belum terbaca') : Number(o.rx_power).toFixed(2) + ' dBm'}</td>
       <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : Number(o.tx_power).toFixed(2) + ' dBm'}</td>
       <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</td>
-      <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
+      <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>${o.name_mismatch ? ` <span class="tag tag-warn" title="${esc(t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: o.pppoe_username || '-' }))}">${t('nama beda')}</span>` : ''}` : `<span class="muted">${t('belum cocok')}</span>`}</td>
       <td data-label="ODP" class="olt-cell-wrap">${o.odp_name ? `${esc(o.odp_name)}${o.odp_distance_m != null ? ` · ${esc(o.odp_distance_m)} m` : ''}` : o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}" title="${t('Isi nama/jarak ODP di detail modem')}">${t('belum diisi')}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
       <td data-label="" class="olt-cell-action"><button type="button" class="btn btn-ghost btn-sm" data-action="olt-detail" data-idx="${esc(o.idx)}" data-olt-id="${o.olt_id}">${t('Detail')}</button></td>
     </tr>`).join('');
@@ -127,7 +129,7 @@ export async function renderOlt(view) {
     <header class="page-header"><div class="page-header-copy">
       <h1>SmartOLT</h1>
       <p>${olts.length} OLT · ${t('gabungan semua OLT')}: ${t('Total modem (ONU)')} ${d.total || 0} · Online ${d.online || 0}
-      · Offline ${d.offline || 0} · ${t('Sinyal lemah')} ${d.weak || 0}
+      · Offline ${d.offline || 0} · ${t('Sinyal lemah (bacaan OLT)')} ${d.weak || 0} (${t('bisa beda dari Dasbor yang memakai laporan modem')})
       · ${t('sukses terakhir')} ${d.last_success_at ? esc(formatDateTime(d.last_success_at)) : t('belum pernah')}</p>
     </div>
     <div class="row-wrap">

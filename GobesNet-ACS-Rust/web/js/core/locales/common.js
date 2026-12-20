@@ -272,6 +272,8 @@ export const en = {
   "Muat ulang WLAN": "Refresh WLAN",
   "Muat ulang parameter": "Refresh parameters",
   "Nama / MAC OLT": "OLT name / MAC",
+  "nama beda": "different name",
+  "Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.": "Warning: OLT name {onu} does not match PPPoE {pppoe}. The match is not based on an identical name; check the MAC/serial/manual mapping before assuming this is the same customer.",
   "Nama ODP": "ODP name",
   "Nama OLT": "OLT name",
   "Nama berkas": "Filename",

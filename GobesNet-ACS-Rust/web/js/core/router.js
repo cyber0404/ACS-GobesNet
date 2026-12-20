@@ -1,4 +1,4 @@
-import { state } from './state.js?v=0.3.5';
+import { state } from './state.js?v=0.3.6';
 
 const FILTERS = new Set(['all', 'online', 'offline', 'crit', 'incomplete', 'zte', 'ciot', 'huawei', 'zicg', 'nokia', 'fiberhome', 'other']);
 const SORTS = new Set(['pppoe_asc', 'serial_asc', 'online_first', 'rx_worst', 'inform_desc']);
@@ -81,6 +81,17 @@ export function applyStateFromLocation() {
     if (simple === 'pusat') {
       state.pusatRange = params.get('range') === '30' ? 30 : 7;
     }
+    if (simple === 'mikrotik') {
+      // Pilihan router/rentang/interface ikut URL: reload halaman
+      // menampilkan analitik yang sama, tidak reset ke router pertama
+      // + 1 jam seolah bagian lain hilang. Nilai basi (router/interface
+      // sudah tidak ada) dikoreksi halaman MikroTik sesudah fetch.
+      const routerId = parseInt(params.get('router') || '', 10);
+      state.mtRouter = Number.isFinite(routerId) && routerId >= 1 ? routerId : null;
+      const range = parseInt(params.get('range') || '', 10);
+      state.mtRange = [3600, 86400, 604800, 2592000].includes(range) ? range : 3600;
+      state.mtInterface = (params.get('interface') || '').slice(0, 80);
+    }
     return;
   }
 
@@ -121,6 +132,9 @@ export function serializeStateToUrl() {
       break;
     case 'mikrotik':
       path = '/mikrotik';
+      if (state.mtRouter) params.set('router', String(state.mtRouter));
+      if (state.mtRange && state.mtRange !== 3600) params.set('range', String(state.mtRange));
+      if (state.mtInterface) params.set('interface', state.mtInterface);
       break;
     case 'briefing':
       path = '/briefing';

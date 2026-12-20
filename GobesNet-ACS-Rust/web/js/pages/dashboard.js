@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.5';
-import { icon } from '../core/icons.js?v=0.3.5';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.5';
+import { api } from '../core/api.js?v=0.3.6';
+import { icon } from '../core/icons.js?v=0.3.6';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.6';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -64,7 +64,7 @@ export async function renderDashboard(view) {
           <span class="overview-note">${t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices || 0) })}</span>
         </div>
         <div class="overview-cell">
-          <span class="overview-label">${t('Sinyal lemah')}</span>
+          <span class="overview-label">${t('Sinyal lemah (laporan modem)')}</span>
           <strong class="overview-value ${(stats.rx_warning || 0) + (stats.rx_critical || 0) ? 'text-danger' : ''}">${esc((stats.rx_warning || 0) + (stats.rx_critical || 0))}</strong>
           <span class="overview-note">${t('RX &le; {good} dBm; kritis &le; {alarm} dBm: {n} modem', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)), n: esc(stats.rx_critical || 0) })}</span>
         </div>

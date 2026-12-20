@@ -125,6 +125,33 @@ pub fn now_rfc3339() -> String {
         .unwrap_or_default()
 }
 
+/// Nama ONU di OLT tidak sama dengan akun PPPoE modem pasangannya
+/// (mis. OLT "MDM6-UKUN-AP" vs PPPoE "MDM1-UKUN-AP"). Perbandingan
+/// ternormalisasi: huruf besar/kecil, pemisah -/_/. dan @domain tidak
+/// dihitung beda. Nama ONU yang sebenarnya serial/MAC modem bukan
+/// "nama beda" (itu pengenal, bukan nama akun), jadi tidak diperingatkan.
+/// Hasil true hanya berarti nama terbukti beda; tidak mengarang bahwa
+/// keduanya pelanggan yang sama atau berbeda.
+pub fn onu_name_mismatch(onu_name: &str, pppoe: &str, serial: &str, wan_mac: &str, onu_mac: &str) -> bool {
+    let norm = |v: &str| v.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+    let acct = |v: &str| norm(v.split('@').next().unwrap_or(v));
+    let (on, pp) = (acct(onu_name), acct(pppoe));
+    if on.is_empty() || pp.is_empty() || on == pp {
+        return false;
+    }
+    // Nama ONU = serial/MAC: pengenal perangkat, bukan nama akun.
+    ![norm(serial), norm(wan_mac), norm(onu_mac)].iter().any(|id| !id.is_empty() && *id == on)
+}
+
+/// Teks peringatan jujur untuk nama beda; kosong bila nama sama.
+pub fn onu_name_warning(onu_name: &str, pppoe: &str, mismatch: bool) -> String {
+    if mismatch {
+        format!("Nama OLT {} tidak sama dengan PPPoE {}; cocoknya bukan dari nama yang sama, periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama", onu_name.trim(), pppoe.trim())
+    } else {
+        String::new()
+    }
+}
+
 pub fn rfc3339_age_secs(ts: &str) -> Option<i64> {
     OffsetDateTime::parse(ts, &Rfc3339).ok()
         .map(|dt| (OffsetDateTime::now_utc() - dt).whole_seconds().max(0))
@@ -2012,8 +2039,20 @@ impl Db {
     }
     pub fn add_audit_log_role(&self, actor: &str, role: &str, action: &str, target: &str, detail: &str) -> Result<()> {
         let conn = self.conn();
+        // Anti log ganda (mis. olt_update tercatat dua kali di detik yang
+        // sama karena klik dobel/retry): aksi persis sama
+        // (aktor/peran/aksi/target/detail) dalam 3 detik terakhir tidak
+        // dicatat lagi. Satu INSERT..SELECT atomik agar dua permintaan
+        // bersamaan tidak sama-sama lolos cek. Login gagal/terkunci adalah
+        // kejadian nyata berulang (hitung keamanan), tidak didedup.
         conn.execute(
-            "INSERT INTO audit_log (actor, role, action, target, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO audit_log (actor, role, action, target, detail, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE ?3 IN ('login_failed', 'login_locked')
+                OR NOT EXISTS (
+                    SELECT 1 FROM audit_log
+                    WHERE actor=?1 AND role=?2 AND action=?3 AND target=?4 AND detail=?5
+                      AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 seconds'))",
             params![actor, role, action, target, detail, now_rfc3339()],
         )?;
         conn.execute(
@@ -2334,9 +2373,10 @@ impl Db {
                 Err(e) => return Err(e.into()),
             };
             if let Some(mid)=manual {
-                if let Ok((id,pppoe,serial,model,last))=conn.query_row("SELECT id,pppoe_username,serial_number,model_name,last_inform FROM devices WHERE id=?1",params![mid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))) {
+                if let Ok((id,pppoe,serial,model,last,wan_mac))=conn.query_row("SELECT id,pppoe_username,serial_number,model_name,last_inform,wan_mac FROM devices WHERE id=?1",params![mid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))) {
                     let odp: DeviceOdp = conn.query_row("SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",params![id],|r|Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?})).unwrap_or_default();
-                    return Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,"model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),"odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m,"manual":true})));
+                    let mismatch = onu_name_mismatch(&onu.name, &pppoe, &serial, &wan_mac, &onu.mac);
+                    return Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,"model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),"odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m,"manual":true,"match_basis":"manual","name_mismatch":mismatch,"name_warning":onu_name_warning(&onu.name,&pppoe,mismatch)})));
                 }
                 // Mapping manual menunjuk modem yang sudah tidak ada:
                 // jangan diam-diam beralih ke tebakan otomatis.
@@ -2346,7 +2386,7 @@ impl Db {
         let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
         let (om,on)=(norm(&onu.mac),norm(&onu.name));
         let conn=self.conn();
-        let mut candidates: Vec<(u8,String,String,String,String,String)> = Vec::new();
+        let mut candidates: Vec<(u8,String,String,String,String,String,String)> = Vec::new();
         {
             let mut stmt=conn.prepare("SELECT id,wan_mac,serial_number,pppoe_username,model_name,last_inform FROM devices")?;
             let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))?;
@@ -2358,7 +2398,7 @@ impl Db {
                 let strength = if (!om.is_empty() && (om==m || om==sn || idn.ends_with(&om)))
                     || (!on.is_empty() && (on==sn || on==m)) { 2 }
                     else if !on.is_empty() && (on==pp || norm(onu.name.split('@').next().unwrap_or(&onu.name))==norm(pppoe.split('@').next().unwrap_or(&pppoe))) { 1 } else { 0 };
-                if strength > 0 { candidates.push((strength,id,pppoe,serial,model,last)); }
+                if strength > 0 { candidates.push((strength,id,pppoe,serial,model,last,wan_mac)); }
             }
         }
         let Some(best) = candidates.iter().map(|c| c.0).max() else { return Ok(None) };
@@ -2366,7 +2406,7 @@ impl Db {
         // Ambigu (mis. serial/MAC duplikat): jangan tebak modem pertama;
         // tampil belum cocok agar admin memetakan manual.
         if winners.len() != 1 { return Ok(None); }
-        let (_,id,pppoe,serial,model,last) = winners.remove(0);
+        let (strength,id,pppoe,serial,model,last,wan_mac) = winners.remove(0);
         let odp: DeviceOdp = match conn.query_row(
             "SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",
             params![id], |r| Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?})) {
@@ -2374,9 +2414,15 @@ impl Db {
             Err(rusqlite::Error::QueryReturnedNoRows) => DeviceOdp::default(),
             Err(e) => return Err(e.into()),
         };
+        // Cocok kuat lewat MAC/serial tetapi nama beda (MDM6 vs MDM1)
+        // wajib diperingatkan, bukan ditampilkan seolah nama sama.
+        let mismatch = onu_name_mismatch(&onu.name, &pppoe, &serial, &wan_mac, &onu.mac);
         Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,
             "model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),
-            "odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m})))
+            "odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m,
+            "match_basis": if strength == 2 { "mac_serial" } else { "name" },
+            "name_mismatch": mismatch,
+            "name_warning": onu_name_warning(&onu.name, &pppoe, mismatch)})))
     }
     /// Cache ONU gabungan semua OLT, atau satu OLT bila olt_id diisi.
     /// Nama OLT asal ikut terbawa agar UI/detail/export bisa menyebutnya.
@@ -3247,6 +3293,56 @@ mod tests {
         assert_eq!(audit_role_label("Cyber", "admin", "Cyber"), "Admin utama");
         assert_eq!(audit_role_label("budi", "teknisi", "Cyber"), "Teknisi");
         assert_eq!(audit_role_label("sari", "admin", "Cyber"), "Admin");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn audit_dedup_detik_sama_dan_nama_olt_beda_035() {
+        let path = std::env::temp_dir().join(format!("rust-acs-035dedup-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        // olt_update persis sama dua kali beruntun = satu baris audit.
+        db.add_audit_log_role("Cyber", "admin", "olt_update", "1:OLT Utama", "detail sama").unwrap();
+        db.add_audit_log_role("Cyber", "admin", "olt_update", "1:OLT Utama", "detail sama").unwrap();
+        assert_eq!(db.list_audit_log_page(Some(1), Some(10)).unwrap().total, 1);
+        // Detail beda / aktor beda adalah kejadian lain, tetap tercatat.
+        db.add_audit_log_role("Cyber", "admin", "olt_update", "1:OLT Utama", "detail lain").unwrap();
+        db.add_audit_log_role("budi", "teknisi", "olt_update", "1:OLT Utama", "detail sama").unwrap();
+        assert_eq!(db.list_audit_log_page(Some(1), Some(10)).unwrap().total, 3);
+        // Login gagal berulang tidak didedup (hitung keamanan).
+        db.add_audit_log_role("Cyber", "admin", "login_failed", "panel", "Login gagal dari 10.0.0.9").unwrap();
+        db.add_audit_log_role("Cyber", "admin", "login_failed", "panel", "Login gagal dari 10.0.0.9").unwrap();
+        assert_eq!(db.list_audit_log_page(Some(1), Some(10)).unwrap().total, 5);
+
+        // Nama OLT MDM6-UKUN-AP cocok MAC dengan PPPoE MDM1-UKUN-AP:
+        // cocoknya diakui lewat MAC/serial + peringatan nama beda,
+        // tidak dikarang namanya sama.
+        let mut dev = sample_device("dev-035nama");
+        dev.pppoe_username = "MDM1-UKUN-AP".into();
+        dev.serial_number = "SN035NAMA".into();
+        dev.wan_mac = "AA:BB:CC:DD:EE:35".into();
+        dev.last_inform = now_rfc3339();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        let olt_id = db.list_olts().unwrap()[0].id;
+        let onu = OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: "16777499".into(),
+            name: "MDM6-UKUN-AP".into(), mac: "AA:BB:CC:DD:EE:35".into(),
+            pon_port: 1, status: "online".into(), rx_power: Some(-23.0),
+            tx_power: Some(2.0), distance_m: Some(500), last_seen: now_rfc3339(),
+        };
+        db.replace_olt_onus(olt_id, std::slice::from_ref(&onu)).unwrap();
+        let matched = db.olt_device_match(&onu).unwrap().unwrap();
+        assert_eq!(matched["id"], "dev-035nama");
+        assert_eq!(matched["match_basis"], "mac_serial");
+        assert_eq!(matched["name_mismatch"], true);
+        let warning = matched["name_warning"].as_str().unwrap();
+        assert!(warning.contains("MDM6-UKUN-AP") && warning.contains("MDM1-UKUN-AP"), "{warning}");
+        // Nama sama (beda pemisah/@domain saja) dan nama=serial: tanpa peringatan.
+        assert!(!onu_name_mismatch("MDM1_UKUN.AP@gobes.net", "MDM1-UKUN-AP", "SN035NAMA", "AA:BB:CC:DD:EE:35", "AA:BB:CC:DD:EE:35"));
+        assert!(!onu_name_mismatch("SN035NAMA", "MDM1-UKUN-AP", "SN035NAMA", "AA:BB:CC:DD:EE:35", "AA:BB:CC:DD:EE:35"));
+        assert!(onu_name_mismatch("MDM6-UKUN-AP", "MDM1-UKUN-AP", "SN035NAMA", "AA:BB:CC:DD:EE:35", "AA:BB:CC:DD:EE:35"));
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));

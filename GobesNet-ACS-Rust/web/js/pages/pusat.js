@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.5';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.5';
-import { state } from '../core/state.js?v=0.3.5';
-import { esc } from '../core/utils.js?v=0.3.5';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.6';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.6';
+import { state } from '../core/state.js?v=0.3.6';
+import { esc } from '../core/utils.js?v=0.3.6';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -697,13 +697,13 @@ function signalChartHtml(points, days) {
   if (segment.length > 1) segments.push(segment);
   const weakMax = Math.max(1, ...weakValues.filter((v) => v !== null));
   const barW = Math.max(3, Math.min(18, (W - padL - padR) / Math.max(1, slots.length) * 0.55));
-  const bars = hasRx && hasWeak ? weakValues.map((v, i) => {
+  const barLabels = []; const bars = hasRx && hasWeak ? weakValues.map((v, i) => {
     if (v === null) return '';
     const h = Math.max(v > 0 ? 3 : 0, (v / weakMax) * (H - padT - padB) * 0.45);
     const barX = Math.max(padL, Math.min(W - padR - barW, x(i) - barW / 2));
     const labelX = Math.max(padL + 8, Math.min(W - padR - 8, x(i)));
-    const labelY = Math.max(14, Math.min(H - padB - 4, H - padB - h - 5));
-    return `<rect class="pusat-chart-bar" x="${barX.toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${v} ${esc(t('sinyal lemah'))}</title></rect><text class="pusat-chart-bar-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle">${esc(fmtNum(v))}</text>`;
+    let labelY = Math.max(14, Math.min(H - padB - 4, H - padB - h - 5)); const lineY = values[i] === null ? null : y(values[i]); if (lineY !== null && Math.abs(labelY - lineY) < 16) labelY = Math.max(14, Math.min(lineY - 16, H - padB - 4));
+    barLabels.push(`<text class="pusat-chart-bar-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle">${esc(fmtNum(v))}</text>`); return `<rect class="pusat-chart-bar" x="${barX.toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${v} ${esc(t('sinyal lemah'))}</title></rect>`;
   }).join('') : '';
   const dots = series.map((v, i) => (v === null ? '' : `<circle class="pusat-chart-dot" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${hasRx ? esc(fmtRx(v)) : `${v} ${esc(t('sinyal lemah'))}`}</title></circle>`)).join('');
   const fmtAxis = (v) => (hasRx ? fmtNum(v, 2) : fmtNum(Math.round(v)));
@@ -724,13 +724,13 @@ function signalChartHtml(points, days) {
       ${hasRx ? `<text class="pusat-chart-label" x="${padL - 6}" y="${padT - 10}" text-anchor="end">dBm</text>` : ''}
       ${bars}
       ${segments.map((pts) => `<polyline class="pusat-chart-line" points="${pts.join(' ')}"></polyline>`).join('')}
-      ${dots}
+      ${dots}${barLabels.join('')}
       <text class="pusat-chart-label" x="${padL}" y="${H - 10}">${esc(shortDate(slots[0].key))}</text>
       <text class="pusat-chart-label" x="${(W / 2).toFixed(0)}" y="${H - 10}" text-anchor="middle">${esc(shortDate(mid.key))}</text>
       <text class="pusat-chart-label" x="${W - padR}" y="${H - 10}" text-anchor="end">${esc(shortDate(slots[slots.length - 1].key))}</text>
     </svg></div>
     <p class="pusat-note">${esc(latestText)}${esc(daysText)} ${hasRx
-      ? esc(t('Garis: rata-rata sinyal masuk (RX) dalam dBm, makin dekat ke 0 makin bagus. Batang kuning: jumlah modem sinyal lemah.'))
+      ? esc(t('Garis: rata-rata sinyal masuk (RX) dalam dBm, makin dekat ke 0 makin bagus. Batang kuning: jumlah modem sinyal lemah catatan harian (snapshot), bisa beda dari angka live di atas karena modem berubah sesudah dicatat.'))
       : esc(t('Garis: jumlah modem sinyal lemah per hari.'))}</p>`;
 }
 
