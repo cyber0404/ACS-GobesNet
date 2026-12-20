@@ -1,5 +1,5 @@
-import { cleanDisplayText, esc } from '../../../core/utils.js?v=0.3.9';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.9';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.10';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.10';
 
 export function renderTasksTab({ tasks }) {
   const queue = tasks.filter((task) => ['pending', 'running'].includes(task.status)).length;
@@ -22,7 +22,7 @@ export function renderTasksTab({ tasks }) {
                 <tr>
                   <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                   <td><strong>${esc(task.task_type)}</strong></td>
-                  <td><span class="tag tag-info">${esc(task.status)}</span></td>
+                  <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span></td>
                   <td>${esc(cleanDisplayText(task.result || '-'))}</td>
                     <td>${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                 </tr>`).join('')}

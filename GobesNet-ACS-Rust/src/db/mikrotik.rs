@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS mikrotiks (
     ping_loss REAL,
     ping_target_used TEXT NOT NULL DEFAULT '',
     last_ping_at INTEGER NOT NULL DEFAULT 0,
+    last_ping_attempt_at INTEGER NOT NULL DEFAULT 0,
+    ppp_checked_at INTEGER NOT NULL DEFAULT 0,
     rx_bps REAL NOT NULL DEFAULT 0,
     tx_bps REAL NOT NULL DEFAULT 0,
     data_since TEXT NOT NULL DEFAULT '',
@@ -60,6 +62,7 @@ CREATE TABLE IF NOT EXISTS mikrotik_counters (
     rx_bytes INTEGER NOT NULL DEFAULT 0, tx_bytes INTEGER NOT NULL DEFAULT 0,
     rx_bps REAL NOT NULL DEFAULT 0, tx_bps REAL NOT NULL DEFAULT 0,
     updated_ts INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (mikrotik_id, interface)
 );
 CREATE TABLE IF NOT EXISTS mikrotik_samples (
@@ -158,15 +161,34 @@ pub struct MikrotikRecord {
     pub ping_loss: Option<f64>,
     pub ping_target_used: String,
     pub last_ping_at: i64,
+    pub last_ping_attempt_at: i64,
+    pub ppp_checked_at: i64,
     pub rx_bps: f64,
     pub tx_bps: f64,
     pub data_since: String,
     pub created_at: String,
     pub updated_at: String,
 }
+/// PPPoE hanya disebut "sekarang" bila /ppp/active benar-benar
+/// terbaca pada poll online terakhir dan umurnya masih masuk akal
+/// untuk poll 5 detik. Angka lama sesudah router offline/poll macet
+/// tidak boleh ikut total seolah masih segar.
+pub const PPP_FRESH_MAX_AGE_SECS: i64 = 30;
+
 impl MikrotikRecord {
     pub fn password_set(&self) -> bool { !self.password.is_empty() }
+    pub fn ppp_fresh_at(&self, now: i64) -> bool {
+        self.enabled
+            && self.last_status == "online"
+            && self.ppp_active.is_some()
+            && self.ppp_checked_at > 0
+            && now >= self.ppp_checked_at
+            && now - self.ppp_checked_at <= PPP_FRESH_MAX_AGE_SECS
+    }
     pub fn to_api_json(&self) -> Value {
+        self.to_api_json_at(now_ts())
+    }
+    pub fn to_api_json_at(&self, now: i64) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
         if let Some(o) = v.as_object_mut() {
             o.remove("password");
@@ -177,14 +199,31 @@ impl MikrotikRecord {
                 _ => None,
             };
             o.insert("ram_pct".into(), json!(ram_pct));
-            o.insert("ppp_offline".into(), json!(match (self.ppp_total, self.ppp_active) {
-                (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }));
+            let ppp_fresh = self.ppp_fresh_at(now);
+            o.insert("ppp_fresh".into(), json!(ppp_fresh));
+            o.insert("ppp_checked_at".into(),
+                if self.ppp_checked_at > 0 { json!(self.ppp_checked_at) } else { Value::Null });
+            if !ppp_fresh {
+                // Jangan tampilkan hitungan aktif lama sebagai angka
+                // sekarang. Total secret tetap boleh tampil sebagai
+                // data konfigurasi terakhir, tetapi offline tidak
+                // bisa dihitung dari pasangan yang tidak segar.
+                o.insert("ppp_active".into(), Value::Null);
+            }
+            o.insert("ppp_offline".into(), json!(if ppp_fresh {
+                match (self.ppp_total, self.ppp_active) {
+                    (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }
+            } else { None }));
             o.insert("hotspot_offline".into(), json!(match (self.hotspot_total, self.hotspot_active) {
                 (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }));
-            // last_ping_at = unix detik; 0 = belum pernah dicek, kirim
-            // null agar UI tidak menampilkannya sebagai tanggal epoch.
+            // last_ping_at = unix detik hasil ping konklusif terakhir;
+            // 0 = belum pernah ada hasil konklusif, kirim null agar UI
+            // tidak menampilkannya sebagai tanggal epoch. Percobaan
+            // yang belum konklusif dicatat terpisah untuk jeda 30 detik.
             o.insert("last_ping_at".into(),
                 if self.last_ping_at > 0 { json!(self.last_ping_at) } else { Value::Null });
+            o.insert("last_ping_attempt_at".into(),
+                if self.last_ping_attempt_at > 0 { json!(self.last_ping_attempt_at) } else { Value::Null });
         }
         v
     }
@@ -247,7 +286,14 @@ pub struct PollSnapshot {
     pub ram_total: Option<i64>,
     pub temperature: Option<f64>,
     pub interfaces: Vec<InterfaceSnapshot>,
+    /// Unix milidetik tepat sesudah /interface/print selesai dibaca.
+    /// Delta counter memakai waktu ini, bukan waktu selesai seluruh
+    /// snapshot (perintah opsional/ping bisa menambah beberapa detik).
+    pub counter_read_at_ms: i64,
     pub ppp_active: Option<i64>,
+    /// Unix milidetik tepat sesudah /ppp/active/print berhasil dibaca;
+    /// 0 bila perintah itu gagal/belum terbaca.
+    pub ppp_checked_at_ms: i64,
     pub ppp_total: Option<i64>,
     pub ppp_isolir: Option<i64>,
     pub hotspot_active: Option<i64>,
@@ -258,10 +304,14 @@ pub struct PollSnapshot {
     pub ping_ms: Option<f64>,
     pub ping_loss: Option<f64>,
     pub ping_target_used: String,
+    /// true hanya bila hasil ping konklusif (sent/received lengkap).
     pub ping_done: bool,
+    /// true bila ping sempat dicoba, termasuk hasil belum konklusif;
+    /// dipakai hanya untuk jeda percobaan, bukan mengklaim hasil.
+    pub ping_attempted: bool,
 }
 
-const MT_COLUMNS: &str = "id,name,host,port,username,password,enabled,selected_interfaces,location,latitude,longitude,capacity_mbps,ping_target,backup_enabled,backup_time,last_status,last_seen_at,last_poll_at,last_error,identity,board,version,uptime,cpu_load,ram_used,ram_total,temperature,interfaces_json,top_users_json,ppp_active,ppp_total,ppp_isolir,hotspot_active,hotspot_total,hotspot_isolir,gateway,ping_ms,ping_loss,ping_target_used,last_ping_at,rx_bps,tx_bps,data_since,created_at,updated_at";
+const MT_COLUMNS: &str = "id,name,host,port,username,password,enabled,selected_interfaces,location,latitude,longitude,capacity_mbps,ping_target,backup_enabled,backup_time,last_status,last_seen_at,last_poll_at,last_error,identity,board,version,uptime,cpu_load,ram_used,ram_total,temperature,interfaces_json,top_users_json,ppp_active,ppp_total,ppp_isolir,hotspot_active,hotspot_total,hotspot_isolir,gateway,ping_ms,ping_loss,ping_target_used,last_ping_at,rx_bps,tx_bps,data_since,created_at,updated_at,last_ping_attempt_at,ppp_checked_at";
 
 fn map_mt_row(r: &rusqlite::Row) -> rusqlite::Result<MikrotikRecord> {
     let sel: String = r.get(7)?;
@@ -286,6 +336,7 @@ fn map_mt_row(r: &rusqlite::Row) -> rusqlite::Result<MikrotikRecord> {
         ping_target_used: r.get(38)?, last_ping_at: r.get(39)?,
         rx_bps: r.get(40)?, tx_bps: r.get(41)?, data_since: r.get(42)?,
         created_at: r.get(43)?, updated_at: r.get(44)?,
+        last_ping_attempt_at: r.get(45)?, ppp_checked_at: r.get(46)?,
     })
 }
 
@@ -293,6 +344,12 @@ pub fn now_ts() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 /// Tanggal WIB (UTC+7) dari unix ts: "2026-12-20".
@@ -313,10 +370,82 @@ fn wib_week_start_day(ts: i64) -> String {
     let back = (d.weekday().number_days_from_monday()) as i64;
     wib_day(ts - back * 86400)
 }
-fn delta_bytes(cur: i64, prev: i64) -> i64 {
-    // Counter reset/reboot: counter turun -> anggap mulai dari 0 lagi,
-    // delta = nilai sekarang (trafik saat router mati tidak diketahui).
+/// Delta counter sesi pengguna: sesi PPPoE/voucher yang menyambung
+/// ulang memang memulai bytes dari 0, jadi nilai sekarang adalah
+/// pemakaian sesi baru sejak tersambung.
+fn session_delta_bytes(cur: i64, prev: i64) -> i64 {
     if cur >= prev { cur - prev } else { cur.max(0) }
+}
+
+/// Uptime RouterOS berbentuk "1w2d3h4m5s" (bagian nol bisa hilang).
+/// Bentuk jam "12:34:56" juga diterima. Kosong/aneh = belum diketahui.
+fn parse_router_uptime_secs(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if value.is_empty() { return None; }
+    if value.contains(':') {
+        let parts: Vec<&str> = value.split(':').collect();
+        if parts.len() != 3 { return None; }
+        let h: i64 = parts[0].trim().parse().ok()?;
+        let m: i64 = parts[1].trim().parse().ok()?;
+        let s: i64 = parts[2].trim().parse().ok()?;
+        if h < 0 || !(0..60).contains(&m) || !(0..60).contains(&s) { return None; }
+        return h.checked_mul(3600)?.checked_add(m * 60 + s);
+    }
+    let mut total: i64 = 0;
+    let mut number = String::new();
+    let mut seen = false;
+    for ch in value.chars() {
+        if ch.is_ascii_digit() {
+            number.push(ch);
+            continue;
+        }
+        let multiplier = match ch {
+            'w' => 7 * 86400,
+            'd' => 86400,
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        if number.is_empty() { return None; }
+        let n: i64 = number.parse().ok()?;
+        total = total.checked_add(n.checked_mul(multiplier)?)?;
+        number.clear();
+        seen = true;
+    }
+    if !seen || !number.is_empty() { None } else { Some(total) }
+}
+
+/// Reboot terbukti hanya dari uptime: uptime sekarang lebih kecil
+/// daripada uptime lama + lama interval (toleransi 5 detik untuk
+/// resolusi uptime dan urutan baca resource/interface). Ini juga
+/// menangkap reboot yang uptime barunya sudah melewati uptime lama
+/// karena router sempat lama tidak terpantau.
+fn router_reboot_proven(prev_uptime: &str, cur_uptime: &str, dt_ms: i64) -> bool {
+    match (parse_router_uptime_secs(prev_uptime), parse_router_uptime_secs(cur_uptime)) {
+        (Some(prev), Some(cur)) => {
+            let expected = prev as f64 + dt_ms as f64 / 1000.0;
+            (cur as f64) + 5.0 < expected
+        }
+        _ => false,
+    }
+}
+
+/// Hasil ping hanya boleh menggantikan hasil lama bila konklusif:
+/// loss terbaca 0..100, dan latency wajib ada kecuali semua paket
+/// hilang. Error API/timeout/baris tak lengkap bukan bukti loss 100%.
+fn ping_result_conclusive(snap: &PollSnapshot) -> bool {
+    if !snap.ping_done { return false; }
+    match snap.ping_loss {
+        Some(loss) if loss.is_finite() && (0.0..=100.0).contains(&loss) => {
+            if loss >= 100.0 {
+                snap.ping_ms.is_none()
+            } else {
+                matches!(snap.ping_ms, Some(ms) if ms.is_finite() && ms >= 0.0)
+            }
+        }
+        _ => false,
+    }
 }
 
 pub fn normalize_mt_name(name: &str) -> String {
@@ -339,6 +468,28 @@ fn ensure_mt_hourly_total(conn: &Connection) {
     if !has {
         let _ = conn.execute(
             "ALTER TABLE mikrotik_hourly ADD COLUMN total_bps_max REAL NOT NULL DEFAULT 0", []);
+    }
+}
+
+/// Kolom tambahan sesudah DB lama terbuat. Nilai lama tetap utuh;
+/// updated_ms=0 dibaca sebagai cadangan dari updated_ts (detik),
+/// ppp_checked_at=0 berarti kesegaran PPPoE belum terbukti.
+fn ensure_mt_columns(conn: &Connection) {
+    for (table, column, ddl) in [
+        ("mikrotiks", "last_ping_attempt_at",
+         "ALTER TABLE mikrotiks ADD COLUMN last_ping_attempt_at INTEGER NOT NULL DEFAULT 0"),
+        ("mikrotiks", "ppp_checked_at",
+         "ALTER TABLE mikrotiks ADD COLUMN ppp_checked_at INTEGER NOT NULL DEFAULT 0"),
+        ("mikrotik_counters", "updated_ms",
+         "ALTER TABLE mikrotik_counters ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let has: bool = conn.query_row(
+            &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"),
+            params![column], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0).unwrap_or(false);
+        if !has {
+            let _ = conn.execute(ddl, []);
+        }
     }
 }
 
@@ -367,6 +518,7 @@ impl Db {
     pub fn list_mikrotiks(&self) -> Result<Vec<MikrotikRecord>> {
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         ensure_mt_hourly_total(&conn);
         let mut stmt = conn.prepare(&format!("SELECT {MT_COLUMNS} FROM mikrotiks ORDER BY id"))?;
         let rows = stmt.query_map([], map_mt_row)?;
@@ -377,6 +529,7 @@ impl Db {
     pub fn get_mikrotik(&self, id: i64) -> Result<Option<MikrotikRecord>> {
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         match conn.query_row(&format!("SELECT {MT_COLUMNS} FROM mikrotiks WHERE id=?1"), params![id], map_mt_row) {
             Ok(m) => Ok(Some(m)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -389,6 +542,7 @@ impl Db {
         }
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         let now = now_rfc3339();
         conn.execute(
             "INSERT INTO mikrotiks(name,host,port,username,password,enabled,selected_interfaces,location,latitude,longitude,capacity_mbps,ping_target,backup_enabled,backup_time,created_at,updated_at)
@@ -409,6 +563,7 @@ impl Db {
         }
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         let changed = conn.execute(
             "UPDATE mikrotiks SET name=?2,host=?3,port=?4,username=?5,
              password=CASE WHEN ?6='' THEN password ELSE ?6 END,
@@ -428,6 +583,7 @@ impl Db {
     pub fn delete_mikrotik(&self, id: i64) -> Result<Option<Vec<String>>> {
         let mut conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         let paths: Vec<String> = {
             let mut stmt = conn.prepare("SELECT path FROM mikrotik_backups WHERE mikrotik_id=?1")?;
             let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0))?;
@@ -449,22 +605,44 @@ impl Db {
     pub fn record_mikrotik_poll(&self, id: i64, snap: &PollSnapshot) -> Result<()> {
         let mut conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         let ts = now_ts();
         let now = now_rfc3339();
         let day = wib_day(ts);
-        let selected: Vec<String> = conn.query_row(
-            "SELECT selected_interfaces FROM mikrotiks WHERE id=?1", params![id],
-            |r| r.get::<_, String>(0))
-            .map(|s| serde_json::from_str(&s).unwrap_or_default())
+        // Waktu counter dibaca di router (ms), bukan waktu snapshot
+        // selesai diproses. Snapshot lama/tes tanpa timestamp memakai
+        // waktu catat sebagai cadangan.
+        let counter_ms = if snap.counter_read_at_ms > 0 {
+            snap.counter_read_at_ms
+        } else {
+            now_ms()
+        };
+        let (selected, capacity_mbps, prev_uptime): (Vec<String>, f64, String) = conn.query_row(
+            "SELECT selected_interfaces,capacity_mbps,uptime FROM mikrotiks WHERE id=?1",
+            params![id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?)))
+            .map(|(s, capacity, uptime)| {
+                (serde_json::from_str(&s).unwrap_or_default(), capacity, uptime)
+            })
             .unwrap_or_default();
-        // Counter sebelumnya per interface.
+        let capacity_bps = if capacity_mbps.is_finite() && capacity_mbps > 0.0 {
+            Some(capacity_mbps * 1_000_000.0)
+        } else {
+            None
+        };
+        // Counter sebelumnya per interface. DB lama hanya punya
+        // updated_ts detik; updated_ms=0 berarti pakai detik*1000.
         let mut prev: HashMap<String, (i64, i64, i64)> = HashMap::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT interface,rx_bytes,tx_bytes,updated_ts FROM mikrotik_counters WHERE mikrotik_id=?1")?;
+                "SELECT interface,rx_bytes,tx_bytes,updated_ts,updated_ms FROM mikrotik_counters WHERE mikrotik_id=?1")?;
             let rows = stmt.query_map(params![id], |r| Ok((
-                r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
-            for row in rows { let (n, rx, txb, t) = row?; prev.insert(n, (rx, txb, t)); }
+                r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)))?;
+            for row in rows {
+                let (n, rx, txb, t, ms) = row?;
+                prev.insert(n, (rx, txb, if ms > 0 { ms } else { t.saturating_mul(1000) }));
+            }
         }
         ensure_mt_hourly_total(&conn);
         let mut ifaces = snap.interfaces.clone();
@@ -476,39 +654,77 @@ impl Db {
         let mut counted_selected = false;
         let tx = conn.transaction()?;
         for iface in ifaces.iter_mut() {
-            let (rx_bps, tx_bps, d_rx, d_tx) = match prev.get(&iface.name) {
-                Some(&(prx, ptx, pts)) if ts > pts && ts - pts <= 3600 => {
-                    let dt = (ts - pts) as f64;
-                    let drx = delta_bytes(iface.rx_bytes, prx);
-                    let dtx = delta_bytes(iface.tx_bytes, ptx);
-                    ((drx as f64 * 8.0) / dt, (dtx as f64 * 8.0) / dt, drx, dtx)
+            let previous = prev.get(&iface.name).copied();
+            // Snapshot yang timestamp counter-nya tidak lebih baru
+            // daripada baseline adalah data basi/terlambat: jangan
+            // timpa baseline yang lebih baru dengannya.
+            let stale_counter = matches!(previous, Some((_, _, prev_ms)) if counter_ms <= prev_ms);
+            let mut interval_counted = false;
+            let (rx_bps, tx_bps, d_rx, d_tx) = match previous {
+                Some((prx, ptx, prev_ms))
+                    if counter_ms > prev_ms && counter_ms - prev_ms <= 3_600_000 =>
+                {
+                    let dt_ms = counter_ms - prev_ms;
+                    let reboot = router_reboot_proven(&prev_uptime, &snap.uptime, dt_ms);
+                    let counter_dropped = iface.rx_bytes < prx || iface.tx_bytes < ptx;
+                    if counter_dropped && !reboot {
+                        // Counter turun tanpa bukti reboot (uptime tidak
+                        // turun): ini bukan reset yang boleh dihitung
+                        // sebagai delta=nilai sekarang. Tolak interval
+                        // ini, lalu jadikan nilai sekarang baseline baru.
+                        (0.0, 0.0, 0, 0)
+                    } else {
+                        let (drx, dtx) = if reboot {
+                            // Sesudah reboot counter mulai dari 0; nilai
+                            // sekarang = trafik sejak router hidup lagi.
+                            (iface.rx_bytes.max(0), iface.tx_bytes.max(0))
+                        } else {
+                            (iface.rx_bytes - prx, iface.tx_bytes - ptx)
+                        };
+                        let rx_bps = drx as f64 * 8000.0 / dt_ms as f64;
+                        let tx_bps = dtx as f64 * 8000.0 / dt_ms as f64;
+                        if capacity_bps.map(|cap| rx_bps > cap || tx_bps > cap).unwrap_or(false) {
+                            // Bps melebihi kapasitas uplink yang diisi
+                            // tidak masuk akal: tolak bps+delta interval
+                            // ini (jangan cemari grafik/puncak/total),
+                            // baseline tetap digeser ke counter sekarang
+                            // agar interval berikutnya normal lagi.
+                            (0.0, 0.0, 0, 0)
+                        } else {
+                            interval_counted = true;
+                            (rx_bps, tx_bps, drx, dtx)
+                        }
+                    }
                 }
                 _ => (0.0, 0.0, 0, 0),
             };
             iface.rx_bps = rx_bps;
             iface.tx_bps = tx_bps;
-            tx.execute(
-                "INSERT INTO mikrotik_counters(mikrotik_id,interface,rx_bytes,tx_bytes,rx_bps,tx_bps,updated_ts)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7)
-                 ON CONFLICT(mikrotik_id,interface) DO UPDATE SET rx_bytes=excluded.rx_bytes,
-                   tx_bytes=excluded.tx_bytes,rx_bps=excluded.rx_bps,tx_bps=excluded.tx_bps,updated_ts=excluded.updated_ts",
-                params![id, iface.name, iface.rx_bytes, iface.tx_bytes, rx_bps, tx_bps, ts])?;
-            // Agregat menit per interface (grafik per interface, 30 hari).
-            let minute = ts - (ts % 60);
-            tx.execute(
-                "INSERT INTO mikrotik_iface_minute(mikrotik_id,interface,minute_ts,rx_bps_sum,tx_bps_sum,samples)
-                 VALUES(?1,?2,?3,?4,?5,1)
-                 ON CONFLICT(mikrotik_id,interface,minute_ts) DO UPDATE SET
-                   rx_bps_sum=rx_bps_sum+excluded.rx_bps_sum, tx_bps_sum=tx_bps_sum+excluded.tx_bps_sum,
-                   samples=samples+1",
-                params![id, iface.name, minute, rx_bps, tx_bps])?;
+            if !stale_counter {
+                tx.execute(
+                    "INSERT INTO mikrotik_counters(mikrotik_id,interface,rx_bytes,tx_bytes,rx_bps,tx_bps,updated_ts,updated_ms)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                     ON CONFLICT(mikrotik_id,interface) DO UPDATE SET rx_bytes=excluded.rx_bytes,
+                       tx_bytes=excluded.tx_bytes,rx_bps=excluded.rx_bps,tx_bps=excluded.tx_bps,
+                       updated_ts=excluded.updated_ts,updated_ms=excluded.updated_ms",
+                    params![id, iface.name, iface.rx_bytes, iface.tx_bytes, rx_bps, tx_bps,
+                            counter_ms / 1000, counter_ms])?;
+                // Agregat menit per interface (grafik per interface, 30 hari).
+                let minute = ts - (ts % 60);
+                tx.execute(
+                    "INSERT INTO mikrotik_iface_minute(mikrotik_id,interface,minute_ts,rx_bps_sum,tx_bps_sum,samples)
+                     VALUES(?1,?2,?3,?4,?5,1)
+                     ON CONFLICT(mikrotik_id,interface,minute_ts) DO UPDATE SET
+                       rx_bps_sum=rx_bps_sum+excluded.rx_bps_sum, tx_bps_sum=tx_bps_sum+excluded.tx_bps_sum,
+                       samples=samples+1",
+                    params![id, iface.name, minute, rx_bps, tx_bps])?;
+            }
             if selected.iter().any(|s| s == &iface.name) {
                 total_rx_bps += rx_bps;
                 total_tx_bps += tx_bps;
                 usage_rx += d_rx;
                 usage_tx += d_tx;
-                if prev.get(&iface.name)
-                    .map(|&(_, _, pts)| ts > pts && ts - pts <= 3600).unwrap_or(false) {
+                if interval_counted {
                     counted_selected = true;
                 }
             }
@@ -530,8 +746,8 @@ impl Db {
                 params![id, day, u.kind, u.username], |r| Ok((r.get(0)?, r.get(1)?))).ok();
             let (drx, dtx) = match last {
                 Some((lrx, ltx)) => (
-                    u.rx_bytes.zip(lrx).map(|(c, p)| delta_bytes(c, p)).unwrap_or(0),
-                    u.tx_bytes.zip(ltx).map(|(c, p)| delta_bytes(c, p)).unwrap_or(0),
+                    u.rx_bytes.zip(lrx).map(|(c, p)| session_delta_bytes(c, p)).unwrap_or(0),
+                    u.tx_bytes.zip(ltx).map(|(c, p)| session_delta_bytes(c, p)).unwrap_or(0),
                 ),
                 None => (0, 0),
             };
@@ -547,11 +763,14 @@ impl Db {
             (Some(u), Some(t)) if t > 0 => Some(u as f64 / t as f64 * 100.0),
             _ => None,
         };
+        let ping_conclusive = ping_result_conclusive(snap);
         tx.execute(
             "INSERT INTO mikrotik_samples(mikrotik_id,ts,rx_bps,tx_bps,cpu_load,ram_pct,ppp_active,hotspot_active,ping_ms,ping_loss)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![id, ts, total_rx_bps, total_tx_bps, snap.cpu_load, ram_pct,
-                    snap.ppp_active, snap.hotspot_active, snap.ping_ms, snap.ping_loss])?;
+                    snap.ppp_active, snap.hotspot_active,
+                    if ping_conclusive { snap.ping_ms } else { None },
+                    if ping_conclusive { snap.ping_loss } else { None }])?;
         let hour = ts - (ts % 3600);
         tx.execute(
             "INSERT INTO mikrotik_hourly(mikrotik_id,hour_ts,rx_bps_sum,tx_bps_sum,rx_bps_max,tx_bps_max,total_bps_max,samples)
@@ -575,6 +794,8 @@ impl Db {
              ping_loss=CASE WHEN ?22 THEN ?21 ELSE ping_loss END,
              ping_target_used=CASE WHEN ?22 THEN ?23 ELSE ping_target_used END,
              last_ping_at=CASE WHEN ?22 THEN ?24 ELSE last_ping_at END,
+             last_ping_attempt_at=CASE WHEN ?29 THEN ?24 ELSE last_ping_attempt_at END,
+             ppp_checked_at=CASE WHEN ?28>0 THEN ?28 ELSE ppp_checked_at END,
              rx_bps=?25,tx_bps=?26,
              data_since=CASE WHEN data_since='' AND ?27 THEN ?2 ELSE data_since END,updated_at=?2
              WHERE id=?1",
@@ -584,9 +805,13 @@ impl Db {
                     serde_json::to_string(&snap.top_users).unwrap_or_else(|_| "[]".into()),
                     snap.ppp_active, snap.ppp_total, snap.ppp_isolir,
                     snap.hotspot_active, snap.hotspot_total, snap.hotspot_isolir,
-                    snap.gateway, snap.ping_ms, snap.ping_loss, snap.ping_done as i64,
+                    snap.gateway, snap.ping_ms, snap.ping_loss, ping_conclusive as i64,
                     snap.ping_target_used, ts, total_rx_bps, total_tx_bps,
-                    counted_selected as i64])?;
+                    counted_selected as i64,
+                    if snap.ppp_active.is_some() {
+                        if snap.ppp_checked_at_ms > 0 { snap.ppp_checked_at_ms / 1000 } else { ts }
+                    } else { 0 },
+                    (snap.ping_attempted || ping_conclusive) as i64])?;
         // Retensi: sampel mentah 48 jam, agregat jam/menit 35 hari.
         tx.execute("DELETE FROM mikrotik_samples WHERE ts < ?1", params![ts - 48 * 3600])?;
         tx.execute("DELETE FROM mikrotik_hourly WHERE hour_ts < ?1", params![ts - 35 * 86400])?;
@@ -599,6 +824,7 @@ impl Db {
     pub fn record_mikrotik_failure(&self, id: i64, error: &str) -> Result<()> {
         let mut conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         let now = now_rfc3339();
         let err: String = error.chars().take(300).collect();
         let tx = conn.transaction()?;
@@ -721,6 +947,7 @@ impl Db {
     pub fn mikrotik_series(&self, id: Option<i64>, range_secs: i64, interface: Option<&str>) -> Result<Value> {
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         let ts = now_ts();
         let from = ts - range_secs;
         let mut points: Vec<Value> = Vec::new();
@@ -914,7 +1141,7 @@ impl Db {
                 }
                 v
             };
-            let mut obj = m.to_api_json();
+            let mut obj = m.to_api_json_at(ts);
             obj["usage"] = self.mikrotik_usage(&conn, m.id);
             // data_since tampil = hari pertama total tercatat (bisa
             // kosong), bukan poll pertama sebelum interface dipilih.
@@ -952,12 +1179,31 @@ impl Db {
             })))?;
             for row in rows { map_nodes.push(row?); }
         }
+        // Total PPPoE hanya lengkap bila SEMUA MikroTik aktif segar.
+        // Satu router offline/basi membuat total belum diketahui,
+        // bukan jumlah sebagian atau angka lama router itu.
+        let enabled_routers: Vec<&MikrotikRecord> =
+            routers.iter().filter(|m| m.enabled).collect();
+        let ppp_fresh = !enabled_routers.is_empty()
+            && enabled_routers.iter().all(|m| m.ppp_fresh_at(ts));
         let ppp = |key: &str| -> Option<i64> {
+            if !ppp_fresh { return None; }
+            let mut total = 0i64;
+            for m in &enabled_routers {
+                total += match key {
+                    "ppp_active" => m.ppp_active,
+                    "ppp_total" => m.ppp_total,
+                    _ => m.ppp_isolir,
+                }?;
+            }
+            Some(total)
+        };
+        let hotspot = |key: &str| -> Option<i64> {
             let vals: Vec<i64> = routers.iter().filter(|m| m.enabled)
                 .filter_map(|m| match key {
-                    "ppp_active" => m.ppp_active, "ppp_total" => m.ppp_total,
-                    "ppp_isolir" => m.ppp_isolir, "hotspot_active" => m.hotspot_active,
-                    "hotspot_total" => m.hotspot_total, _ => m.hotspot_isolir,
+                    "hotspot_active" => m.hotspot_active,
+                    "hotspot_total" => m.hotspot_total,
+                    _ => m.hotspot_isolir,
                 }).collect();
             if vals.is_empty() { None } else { Some(vals.iter().sum()) }
         };
@@ -971,11 +1217,11 @@ impl Db {
                 "ppp_active": ppp("ppp_active"), "ppp_total": ppp("ppp_total"),
                 "ppp_offline": match (ppp("ppp_total"), ppp("ppp_active")) {
                     (Some(t), Some(a)) => json!((t - a).max(0)), _ => Value::Null },
-                "ppp_isolir": ppp("ppp_isolir"),
-                "hotspot_active": ppp("hotspot_active"), "hotspot_total": ppp("hotspot_total"),
-                "hotspot_offline": match (ppp("hotspot_total"), ppp("hotspot_active")) {
+                "ppp_isolir": ppp("ppp_isolir"), "ppp_fresh": ppp_fresh,
+                "hotspot_active": hotspot("hotspot_active"), "hotspot_total": hotspot("hotspot_total"),
+                "hotspot_offline": match (hotspot("hotspot_total"), hotspot("hotspot_active")) {
                     (Some(t), Some(a)) => json!((t - a).max(0)), _ => Value::Null },
-                "hotspot_isolir": ppp("hotspot_isolir"),
+                "hotspot_isolir": hotspot("hotspot_isolir"),
             },
             "alerts": all_alerts,
             "map_nodes": map_nodes,
@@ -1009,7 +1255,9 @@ impl Db {
                 "rx_bps": r["rx_bps"], "tx_bps": r["tx_bps"],
                 "cpu_load": r["cpu_load"], "ram_pct": r["ram_pct"],
                 "uptime": r["uptime"], "temperature": r["temperature"],
-                "ppp_active": r["ppp_active"], "hotspot_active": r["hotspot_active"],
+                "ppp_active": r["ppp_active"], "ppp_fresh": r["ppp_fresh"],
+                "ppp_checked_at": r["ppp_checked_at"],
+                "hotspot_active": r["hotspot_active"],
                 "ping_ms": r["ping_ms"], "ping_loss": r["ping_loss"],
                 "usage_today": r["usage"]["today"],
             })).collect();
@@ -1020,6 +1268,7 @@ impl Db {
     pub fn add_mikrotik_backup(&self, id: i64, filename: &str, path: &str, size: i64, kind: &str) -> Result<i64> {
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         conn.execute(
             "INSERT INTO mikrotik_backups(mikrotik_id,filename,path,size_bytes,kind,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
             params![id, filename, path, size, kind, now_rfc3339()])?;
@@ -1028,6 +1277,7 @@ impl Db {
     pub fn mikrotik_backup_path(&self, id: i64, backup_id: i64) -> Result<Option<(String, String)>> {
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         match conn.query_row(
             "SELECT filename,path FROM mikrotik_backups WHERE mikrotik_id=?1 AND id=?2",
             params![id, backup_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
@@ -1039,6 +1289,7 @@ impl Db {
     pub fn mikrotik_backup_done_today(&self, id: i64) -> bool {
         let conn = self.conn();
         let _ = conn.execute_batch(MIKROTIK_TABLES_SQL);
+        ensure_mt_columns(&conn);
         let today = wib_day(now_ts());
         conn.query_row(
             "SELECT COUNT(*) FROM mikrotik_backups WHERE mikrotik_id=?1 AND kind='jadwal'
@@ -1048,6 +1299,7 @@ impl Db {
     pub fn save_odp_location(&self, name: &str, location: &str, lat: Option<f64>, lng: Option<f64>) -> Result<()> {
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_columns(&conn);
         conn.execute(
             "INSERT INTO odp_locations(name,location,latitude,longitude,updated_at) VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(name) DO UPDATE SET location=excluded.location,latitude=excluded.latitude,
@@ -1094,20 +1346,21 @@ mod tests {
         let updated = db.update_mikrotik(created.id, &edit).unwrap().unwrap();
         assert_eq!(updated.password, "rahasia-router");
         // Poll pertama: baseline, bps 0. Poll kedua counter naik.
-        let snap = |rx: i64, txb: i64| PollSnapshot {
+        let snap = |rx: i64, txb: i64, uptime: &str| PollSnapshot {
             identity: "Gobes".into(), board: "RB4011".into(), version: "7.15".into(),
+            uptime: uptime.into(),
             interfaces: vec![InterfaceSnapshot { name: "ether1".into(), kind: "ether".into(),
                 running: true, rx_bytes: rx, tx_bytes: txb, ..Default::default() }],
             ppp_active: Some(10), ppp_total: Some(12), ppp_isolir: None,
             ..Default::default()
         };
-        db.record_mikrotik_poll(created.id, &snap(1_000_000, 500_000)).unwrap();
+        db.record_mikrotik_poll(created.id, &snap(1_000_000, 500_000, "2d")).unwrap();
         // Geser counter lama 10 detik ke belakang agar delta terhitung.
         {
             let conn = db.conn();
-            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10", []).unwrap();
+            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10, updated_ms=updated_ms-10000", []).unwrap();
         }
-        db.record_mikrotik_poll(created.id, &snap(2_000_000, 1_000_000)).unwrap();
+        db.record_mikrotik_poll(created.id, &snap(2_000_000, 1_000_000, "2d10s")).unwrap();
         let summary = db.mikrotik_summary(true).unwrap();
         let r = &summary["routers"][0];
         assert_eq!(r["usage"]["today"]["rx_bytes"], json!(1_000_000));
@@ -1115,12 +1368,13 @@ mod tests {
         assert!(r["rx_bps"].as_f64().unwrap() > 700_000.0);
         assert_eq!(summary["totals"]["ppp_offline"], json!(2));
         assert!(summary["totals"]["ppp_isolir"].is_null(), "isolir belum diketahui harus null");
-        // Counter reset (reboot): delta = nilai sekarang, bukan negatif.
+        // Counter reset sesudah reboot terbukti (uptime turun):
+        // delta = nilai sekarang, bukan negatif.
         {
             let conn = db.conn();
-            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10", []).unwrap();
+            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10, updated_ms=updated_ms-10000", []).unwrap();
         }
-        db.record_mikrotik_poll(created.id, &snap(100_000, 50_000)).unwrap();
+        db.record_mikrotik_poll(created.id, &snap(100_000, 50_000, "1m")).unwrap();
         let summary = db.mikrotik_summary(true).unwrap();
         assert_eq!(summary["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_100_000));
         // Offline event + hapus bersih.
@@ -1144,8 +1398,9 @@ mod tests {
             backup_time: "03:00".into(), ..Default::default()
         };
         let r = db.create_mikrotik(&input).unwrap();
-        let snap = |ifaces: Vec<(&str, i64, i64)>| PollSnapshot {
+        let snap = |ifaces: Vec<(&str, i64, i64)>, uptime: &str| PollSnapshot {
             identity: "Sim".into(), board: "hEX".into(), version: "6.49".into(),
+            uptime: uptime.into(),
             interfaces: ifaces.into_iter().map(|(name, rx, txb)| InterfaceSnapshot {
                 name: name.into(), kind: "ether".into(), running: true,
                 rx_bytes: rx, tx_bytes: txb, ..Default::default() }).collect(),
@@ -1154,19 +1409,19 @@ mod tests {
         };
         let shift = |db: &Db| {
             let conn = db.conn();
-            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10", []).unwrap();
+            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10, updated_ms=updated_ms-10000", []).unwrap();
         };
         // Baseline lalu trafik naik di dua interface.
-        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 1_000_000, 0), ("sfp1", 2_000_000, 0)])).unwrap();
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 1_000_000, 0), ("sfp1", 2_000_000, 0)], "3d")).unwrap();
         shift(&db);
-        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 3_000_000, 1_000_000), ("sfp1", 4_000_000, 1_000_000)])).unwrap();
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 3_000_000, 1_000_000), ("sfp1", 4_000_000, 1_000_000)], "3d10s")).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
         assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(4_000_000));
         assert!(s["routers"][0]["rx_bps"].as_f64().unwrap() > 3_000_000.0);
         assert_eq!(s["totals"]["hotspot_offline"], json!(15));
         // Interface sfp1 hilang: alert jelas, usage tidak negatif/tidak karangan.
         shift(&db);
-        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 4_000_000, 1_500_000)])).unwrap();
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 4_000_000, 1_500_000)], "3d20s")).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
         assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(5_000_000));
         assert!(s["alerts"].as_array().unwrap().iter()
@@ -1179,7 +1434,7 @@ mod tests {
         assert_eq!(s["routers"][0]["events"].as_array().unwrap().len(), 1);
         shift(&db);
         // Counter reset sesudah reboot + interface kembali.
-        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 10_000, 5_000), ("sfp1", 20_000, 5_000)])).unwrap();
+        db.record_mikrotik_poll(r.id, &snap(vec![("ether1", 10_000, 5_000), ("sfp1", 20_000, 5_000)], "2m")).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
         assert_eq!(s["totals"]["online"], json!(1));
         assert!(!s["routers"][0]["events"][0]["ended_at"].as_str().unwrap().is_empty(),
@@ -1254,7 +1509,7 @@ mod tests {
         // Interval terhitung + ping: data_since = hari ini WIB, ping detik unix.
         {
             let conn = db.conn();
-            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10", []).unwrap();
+            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10, updated_ms=updated_ms-10000", []).unwrap();
         }
         db.record_mikrotik_poll(r.id, &snap(2_000_000, true)).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
@@ -1298,6 +1553,280 @@ mod tests {
         assert_eq!(pred["growth_mbps_per_day"], json!(10.0), "{pred}");
         assert_eq!(pred["peak_mbps_now"], json!(230.0), "{pred}");
         assert_eq!(pred["eta_100pct_days"], json!(77.0), "{pred}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_timestamp_counter_ms_dan_snapshot_basi_ditolak() {
+        let (db, path) = temp_db("counter-ms");
+        let input = MikrotikInput {
+            name: "Counter MS".into(), host: "10.0.0.20".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        let base = now_ms() - 30_000;
+        let snap = |rx: i64, counter_ms: i64, uptime: &str| PollSnapshot {
+            uptime: uptime.into(), counter_read_at_ms: counter_ms,
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(), kind: "ether".into(),
+                running: true, rx_bytes: rx, tx_bytes: 0, ..Default::default() }],
+            ..Default::default()
+        };
+        db.record_mikrotik_poll(r.id, &snap(1_000_000, base, "2d")).unwrap();
+        db.record_mikrotik_poll(r.id, &snap(2_000_000, base + 10_000, "2d10s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["rx_bps"], json!(800_000.0),
+            "1 MB dalam tepat 10 detik dari timestamp baca counter");
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_000_000));
+        // Snapshot terlambat dengan counter jauh lebih besar tidak
+        // boleh menimpa baseline yang timestamp-nya lebih baru.
+        db.record_mikrotik_poll(r.id, &snap(100_000_000, base + 5_000, "2d5s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["rx_bps"], json!(0.0));
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_000_000));
+        {
+            let conn = db.conn();
+            let (rx, updated_ms): (i64, i64) = conn.query_row(
+                "SELECT rx_bytes,updated_ms FROM mikrotik_counters WHERE mikrotik_id=?1 AND interface='ether1'",
+                params![r.id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            assert_eq!((rx, updated_ms), (2_000_000, base + 10_000));
+        }
+        db.record_mikrotik_poll(r.id, &snap(3_000_000, base + 20_000, "2d20s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["rx_bps"], json!(800_000.0));
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(2_000_000));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_bps_melebihi_kapasitas_ditolak_baseline_bergeser() {
+        let (db, path) = temp_db("capacity");
+        let input = MikrotikInput {
+            name: "Kapasitas".into(), host: "10.0.0.21".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()], capacity_mbps: 10.0,
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        let base = now_ms() - 40_000;
+        let snap = |rx: i64, txb: i64, counter_ms: i64, uptime: &str| PollSnapshot {
+            uptime: uptime.into(), counter_read_at_ms: counter_ms,
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(), kind: "ether".into(),
+                running: true, rx_bytes: rx, tx_bytes: txb, ..Default::default() }],
+            ..Default::default()
+        };
+        db.record_mikrotik_poll(r.id, &snap(1_000_000, 0, base, "2d")).unwrap();
+        // RX 20 MB/10 detik = 16 Mbps > kapasitas 10 Mbps: seluruh
+        // interval ditolak, bukan dijepit ke 10 Mbps dan bukan masuk total.
+        db.record_mikrotik_poll(r.id, &snap(21_000_000, 1_000_000, base + 10_000, "2d10s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["rx_bps"], json!(0.0));
+        assert_eq!(s["routers"][0]["tx_bps"], json!(0.0));
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(0));
+        assert!(s["routers"][0]["data_since"].is_null(),
+            "interval ditolak bukan awal pencatatan total");
+        // Baseline sudah bergeser: interval normal berikutnya terhitung.
+        db.record_mikrotik_poll(r.id, &snap(22_000_000, 2_000_000, base + 20_000, "2d20s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["rx_bps"], json!(800_000.0));
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_000_000));
+        // Tepat sama dengan kapasitas boleh; yang ditolak hanya > kapasitas.
+        db.record_mikrotik_poll(r.id, &snap(34_500_000, 2_000_000, base + 30_000, "2d30s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["rx_bps"], json!(10_000_000.0));
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(13_500_000));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_counter_turun_hanya_reset_bila_uptime_turun() {
+        assert_eq!(parse_router_uptime_secs("1w2d3h4m5s"), Some(788_645));
+        assert_eq!(parse_router_uptime_secs("12:34:56"), Some(45_296));
+        assert_eq!(parse_router_uptime_secs(""), None);
+        assert_eq!(parse_router_uptime_secs("kemarin"), None);
+        let (db, path) = temp_db("counter-drop");
+        let input = MikrotikInput {
+            name: "Counter Turun".into(), host: "10.0.0.22".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        let base = now_ms() - 50_000;
+        let snap = |rx: i64, counter_ms: i64, uptime: &str| PollSnapshot {
+            uptime: uptime.into(), counter_read_at_ms: counter_ms,
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(), kind: "ether".into(),
+                running: true, rx_bytes: rx, tx_bytes: 0, ..Default::default() }],
+            ..Default::default()
+        };
+        db.record_mikrotik_poll(r.id, &snap(2_000_000, base, "2d")).unwrap();
+        // Turun tetapi uptime lanjut: bukan reboot, interval ditolak.
+        db.record_mikrotik_poll(r.id, &snap(100_000, base + 10_000, "2d10s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["rx_bps"], json!(0.0));
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(0));
+        assert!(s["routers"][0]["data_since"].is_null());
+        // Baseline bergeser ke 100 ribu, kenaikan berikutnya normal.
+        db.record_mikrotik_poll(r.id, &snap(1_100_000, base + 20_000, "2d20s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_000_000));
+        // Uptime tidak terbaca juga bukan bukti reboot.
+        db.record_mikrotik_poll(r.id, &snap(50_000, base + 30_000, "")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_000_000));
+        db.record_mikrotik_poll(r.id, &snap(1_050_000, base + 40_000, "")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(2_000_000));
+
+        // Reboot lama tidak terpantau: uptime baru 1,5 jam memang
+        // melewati uptime lama 1 jam, tetapi seharusnya sudah 2 jam
+        // sesudah interval 1 jam, jadi reboot tetap terbukti.
+        let mut input2 = input.clone();
+        input2.name = "Reboot Lama".into();
+        input2.host = "10.0.0.23".into();
+        let r2 = db.create_mikrotik(&input2).unwrap();
+        let base2 = now_ms() - 3_700_000;
+        db.record_mikrotik_poll(r2.id, &snap(2_000_000, base2, "1h")).unwrap();
+        db.record_mikrotik_poll(r2.id, &snap(100_000, base2 + 3_600_000, "1h30m")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        let router2 = s["routers"].as_array().unwrap().iter()
+            .find(|v| v["id"] == json!(r2.id)).unwrap();
+        assert_eq!(router2["usage"]["today"]["rx_bytes"], json!(100_000));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_pppoe_segar_dan_ping_konklusif_saja() {
+        let (db, path) = temp_db("ppp-ping-fresh");
+        let input = MikrotikInput {
+            name: "PPPoE Segar".into(), host: "10.0.0.24".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        let snap = |ppp: Option<i64>, ping_done: bool, ping_attempted: bool,
+                    ping_ms: Option<f64>, ping_loss: Option<f64>, target: &str| PollSnapshot {
+            uptime: "2d".into(), counter_read_at_ms: now_ms(),
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(), kind: "ether".into(),
+                running: true, rx_bytes: 1_000_000, tx_bytes: 0, ..Default::default() }],
+            ppp_active: ppp, ppp_total: Some(12), ppp_isolir: Some(1),
+            ppp_checked_at_ms: if ppp.is_some() { now_ms() } else { 0 },
+            ping_done, ping_attempted, ping_ms, ping_loss,
+            ping_target_used: target.into(),
+            ..Default::default()
+        };
+        db.record_mikrotik_poll(r.id,
+            &snap(Some(10), true, true, Some(3.5), Some(0.0), "192.168.4.254")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["ppp_active"], json!(10));
+        assert_eq!(s["routers"][0]["ppp_fresh"], json!(true));
+        assert!(s["routers"][0]["ppp_checked_at"].as_i64().unwrap() > 0);
+        assert_eq!(s["totals"]["ppp_active"], json!(10));
+        assert_eq!(s["totals"]["ppp_total"], json!(12));
+        assert_eq!(s["totals"]["ppp_offline"], json!(2));
+        assert_eq!(s["totals"]["ppp_fresh"], json!(true));
+        // Buat hasil ping lama jelas agar percobaan berikutnya terbukti
+        // hanya memperbarui attempt, bukan hasil/waktu hasil.
+        let old_ping = now_ts() - 100;
+        {
+            let conn = db.conn();
+            conn.execute("UPDATE mikrotiks SET last_ping_at=?1,last_ping_attempt_at=?1 WHERE id=?2",
+                params![old_ping, r.id]).unwrap();
+        }
+        // /ppp/active gagal + ping belum konklusif (loss karangan 100
+        // pada snapshot harus diabaikan DB).
+        db.record_mikrotik_poll(r.id,
+            &snap(None, false, true, None, Some(100.0), "target-lain")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert!(s["routers"][0]["ppp_active"].is_null());
+        assert_eq!(s["routers"][0]["ppp_fresh"], json!(false));
+        assert!(s["totals"]["ppp_active"].is_null());
+        assert!(s["totals"]["ppp_total"].is_null());
+        assert_eq!(s["routers"][0]["ping_ms"], json!(3.5));
+        assert_eq!(s["routers"][0]["ping_loss"], json!(0.0));
+        assert_eq!(s["routers"][0]["ping_target_used"], json!("192.168.4.254"));
+        assert_eq!(s["routers"][0]["last_ping_at"], json!(old_ping));
+        assert!(s["routers"][0]["last_ping_attempt_at"].as_i64().unwrap() > old_ping);
+        // ping_done tanpa loss lengkap juga belum konklusif.
+        db.record_mikrotik_poll(r.id,
+            &snap(Some(9), true, true, None, None, "target-lain")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["totals"]["ppp_active"], json!(9));
+        assert_eq!(s["routers"][0]["ping_ms"], json!(3.5));
+        assert_eq!(s["routers"][0]["last_ping_at"], json!(old_ping));
+        // Offline: angka PPPoE terakhir tidak lagi disebut sekarang.
+        db.record_mikrotik_failure(r.id, "timeout").unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert!(s["routers"][0]["ppp_active"].is_null());
+        assert!(s["totals"]["ppp_active"].is_null());
+        assert_eq!(s["totals"]["ppp_fresh"], json!(false));
+        // Online lagi tetapi checked_at sudah lewat 30 detik = basi.
+        db.record_mikrotik_poll(r.id,
+            &snap(Some(8), false, false, None, None, "")).unwrap();
+        {
+            let conn = db.conn();
+            conn.execute("UPDATE mikrotiks SET ppp_checked_at=?1 WHERE id=?2",
+                params![now_ts() - PPP_FRESH_MAX_AGE_SECS - 1, r.id]).unwrap();
+        }
+        // Router kedua segar tidak boleh membuat total sebagian
+        // tampil seolah total semua router.
+        let mut input2 = input.clone();
+        input2.name = "PPPoE Kedua".into();
+        input2.host = "10.0.0.25".into();
+        let r2 = db.create_mikrotik(&input2).unwrap();
+        db.record_mikrotik_poll(r2.id,
+            &snap(Some(5), false, false, None, None, "")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert!(s["totals"]["ppp_active"].is_null(),
+            "satu router basi membuat total PPPoE belum diketahui: {}", s["totals"]);
+        // Sesudah router pertama segar lagi, total lengkap kembali.
+        db.record_mikrotik_poll(r.id,
+            &snap(Some(8), false, false, None, None, "")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["totals"]["ppp_active"], json!(13));
+        assert_eq!(s["totals"]["ppp_total"], json!(24));
+        assert_eq!(s["totals"]["ppp_fresh"], json!(true));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_db_lama_kolom_baru_dan_counter_detik_migrasi() {
+        let (db, path) = temp_db("legacy-columns");
+        let input = MikrotikInput {
+            name: "DB Lama".into(), host: "10.0.0.26".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        let snap = |rx: i64, uptime: &str| PollSnapshot {
+            uptime: uptime.into(), counter_read_at_ms: now_ms(),
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(), kind: "ether".into(),
+                running: true, rx_bytes: rx, tx_bytes: 0, ..Default::default() }],
+            ppp_active: Some(3), ppp_total: Some(4), ppp_checked_at_ms: now_ms(),
+            ..Default::default()
+        };
+        db.record_mikrotik_poll(r.id, &snap(1_000_000, "2d")).unwrap();
+        // Simulasikan DB sebelum kolom baru ada; counter lama hanya
+        // punya updated_ts detik yang digeser 10 detik ke belakang.
+        {
+            let conn = db.conn();
+            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10", []).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE mikrotiks DROP COLUMN last_ping_attempt_at;
+                 ALTER TABLE mikrotiks DROP COLUMN ppp_checked_at;
+                 ALTER TABLE mikrotik_counters DROP COLUMN updated_ms;").unwrap();
+        }
+        let listed = db.list_mikrotiks().unwrap();
+        assert_eq!(listed[0].ppp_checked_at, 0, "DB lama belum membuktikan kesegaran PPPoE");
+        db.record_mikrotik_poll(r.id, &snap(2_000_000, "2d10s")).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_000_000),
+            "baseline detik lama tetap terbaca sebagai cadangan ms");
+        assert_eq!(s["routers"][0]["ppp_active"], json!(3));
+        assert_eq!(s["routers"][0]["ppp_fresh"], json!(true));
         let _ = std::fs::remove_file(&path);
     }
 }

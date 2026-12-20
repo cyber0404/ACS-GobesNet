@@ -265,7 +265,7 @@ pub async fn test_mikrotik_form(
         ppp_active: None, ppp_total: None, ppp_isolir: None,
         hotspot_active: None, hotspot_total: None, hotspot_isolir: None,
         gateway: String::new(), ping_ms: None, ping_loss: None,
-        ping_target_used: String::new(), last_ping_at: 0, rx_bps: 0.0, tx_bps: 0.0,
+        ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0, rx_bps: 0.0, tx_bps: 0.0,
         data_since: String::new(), created_at: String::new(), updated_at: String::new(),
     };
     let result = tokio::task::spawn_blocking(move || crate::mikrotik::fetch_snapshot(&probe, true)).await;

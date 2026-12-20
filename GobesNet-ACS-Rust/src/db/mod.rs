@@ -171,6 +171,8 @@ pub struct TaskQueueCounts {
     pub pending_tasks: i64,
     pub running_tasks: i64,
     pub failed_tasks: i64,
+    pub done_tasks: i64,
+    pub cancelled_tasks: i64,
 }
 
 impl TaskQueueCounts {
@@ -178,10 +180,10 @@ impl TaskQueueCounts {
 }
 
 pub fn task_queue_counts_conn(conn: &Connection) -> Result<TaskQueueCounts> {
-    let (pending_tasks, running_tasks, failed_tasks): (i64, i64, i64) = conn.query_row(
-        "SELECT COALESCE(SUM(status='pending'),0), COALESCE(SUM(status='running'),0), COALESCE(SUM(status='failed'),0) FROM tasks",
-        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    Ok(TaskQueueCounts { pending_tasks, running_tasks, failed_tasks })
+    let (pending_tasks, running_tasks, failed_tasks, done_tasks, cancelled_tasks): (i64, i64, i64, i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(status='pending'),0), COALESCE(SUM(status='running'),0), COALESCE(SUM(status='failed'),0), COALESCE(SUM(status='done'),0), COALESCE(SUM(status IN ('cancelled','canceled')),0) FROM tasks",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+    Ok(TaskQueueCounts { pending_tasks, running_tasks, failed_tasks, done_tasks, cancelled_tasks })
 }
 
 pub fn is_recent_rfc3339(ts: &str, max_age_seconds: i64) -> bool {
@@ -445,6 +447,8 @@ pub struct Paged<T> {
     pub pending_tasks: i64,
     pub running_tasks: i64,
     pub failed_tasks: i64,
+    pub done_tasks: i64,
+    pub cancelled_tasks: i64,
 }
 
 impl<T> Paged<T> {
@@ -468,6 +472,8 @@ impl<T> Paged<T> {
             pending_tasks: 0,
             running_tasks: 0,
             failed_tasks: 0,
+            done_tasks: 0,
+            cancelled_tasks: 0,
         }
     }
 }
@@ -1603,12 +1609,22 @@ impl Db {
             }
         }
         let mut paged = Paged::new(items, total, page, limit);
-        // Antrean dihitung dari tabel yang sama dengan daftar ini, satu
-        // sumber, supaya header tidak beda angka dari daftar tugas.
-        let queue = task_queue_counts_conn(&conn)?;
+        // Rincian status dihitung dari tabel + saringan yang sama dengan
+        // total daftar ini, satu sumber: menunggu+berjalan+selesai+gagal+
+        // dibatalkan harus sama persis dengan badge/total riwayat.
+        let queue = if let Some(did) = device_id {
+            let (pending_tasks, running_tasks, failed_tasks, done_tasks, cancelled_tasks): (i64, i64, i64, i64, i64) = conn.query_row(
+                "SELECT COALESCE(SUM(status='pending'),0), COALESCE(SUM(status='running'),0), COALESCE(SUM(status='failed'),0), COALESCE(SUM(status='done'),0), COALESCE(SUM(status IN ('cancelled','canceled')),0) FROM tasks WHERE device_id = ?1",
+                params![did], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            TaskQueueCounts { pending_tasks, running_tasks, failed_tasks, done_tasks, cancelled_tasks }
+        } else {
+            task_queue_counts_conn(&conn)?
+        };
         paged.pending_tasks = queue.pending_tasks;
         paged.running_tasks = queue.running_tasks;
         paged.failed_tasks = queue.failed_tasks;
+        paged.done_tasks = queue.done_tasks;
+        paged.cancelled_tasks = queue.cancelled_tasks;
         Ok(paged)
     }
 
@@ -2839,6 +2855,20 @@ mod tests {
         assert!(!db.cancel_task(&id).unwrap());
         assert!(db.retry_task(&id).unwrap());
         assert_eq!(db.list_tasks(Some("dev-task")).unwrap()[0].status, "pending");
+        // Badge/total riwayat = jumlah semua status (termasuk dibatalkan
+        // dan selesai), bukan hanya antrean+gagal.
+        let done_id = db.enqueue_task("dev-task", "refresh", &serde_json::json!({})).unwrap();
+        db.finish_task(&done_id, "done", "ok").unwrap();
+        let cancel_id = db.enqueue_task("dev-task", "summon", &serde_json::json!({})).unwrap();
+        assert!(db.cancel_task(&cancel_id).unwrap());
+        let page = db.list_tasks_page(None, Some(1), Some(25)).unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(
+            page.pending_tasks + page.running_tasks + page.done_tasks
+                + page.failed_tasks + page.cancelled_tasks,
+            page.total
+        );
+        assert_eq!((page.pending_tasks, page.done_tasks, page.cancelled_tasks), (1, 1, 1));
         db.record_fault("dev-task", "cwmp", "9005", "Invalid parameter", "").unwrap();
         assert_eq!(db.list_faults_page_search(Some(1), Some(25), Some("9005")).unwrap().total, 1);
         assert_eq!(db.list_faults_page_search(Some(1), Some(25), Some("%")).unwrap().total, 0);

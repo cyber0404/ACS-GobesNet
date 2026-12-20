@@ -12,10 +12,10 @@
 .pusat-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 
 .pusat-summary{
-  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;overflow:hidden;
+  display:flex;flex-wrap:wrap;gap:1px;overflow:hidden;
   background:var(--border);border:1px solid var(--border);border-radius:var(--radius-lg);
 }
-.pusat-stat{display:flex;flex-direction:column;gap:2px;min-width:0;padding:14px 16px;background:var(--surface)}
+.pusat-stat{display:flex;flex:1 1 150px;flex-direction:column;gap:2px;min-width:0;padding:14px 16px;background:var(--surface)}
 .pusat-stat span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
 .pusat-stat strong{font-family:var(--font-mono);font-size:30px;line-height:1.15;color:var(--text)}
 .pusat-stat small{font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
@@ -106,7 +106,7 @@ body.tv-mode .content{padding:18px 22px 22px}
 .tv-head p{margin-top:4px;font-size:clamp(15px,1.6vw,21px);color:var(--muted)}
 .tv-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tv-updated{font-size:13px;color:var(--muted);margin-right:4px}
-.tv-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+.tv-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px}
 .tv-stat{
   padding:18px 20px;border-radius:14px;background:var(--surface);
   border:1px solid var(--border);border-top:6px solid var(--accent);min-width:0;
@@ -126,16 +126,15 @@ body.tv-mode .content{padding:18px 22px 22px}
 .tv-panel .pusat-empty{font-size:16px}
 
 @media(max-width:1100px){
-  .pusat-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .tv-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:860px){
   .pusat-grid,.tv-grid{grid-template-columns:minmax(0,1fr)}
   .pusat-span-2,.tv-span-2{grid-column:span 1}
   .tv-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .tv-stat:last-child{grid-column:span 2}
 }
 @media(max-width:560px){
-  .pusat-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pusat-stat{flex-basis:calc(50% - 1px)}
   .pusat-stat{padding:12px}
   .pusat-stat strong{font-size:25px}
   .pusat-facts{grid-template-columns:minmax(0,1fr)}

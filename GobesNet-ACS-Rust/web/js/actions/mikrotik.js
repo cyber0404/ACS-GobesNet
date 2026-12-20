@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.9';
-import { refresh } from '../core/actions.js?v=0.3.9';
-import { t } from '../core/i18n.js?v=0.3.9';
-import { esc } from '../core/utils.js?v=0.3.9';
-import { state } from '../core/state.js?v=0.3.9';
-import { fmtBytes, fmtMbps, getMtData, mtInterfaceCheckboxes, refreshMtLive } from '../pages/mikrotik.js?v=0.3.9';
+import { $, api, toast } from '../core/api.js?v=0.3.10';
+import { refresh } from '../core/actions.js?v=0.3.10';
+import { t } from '../core/i18n.js?v=0.3.10';
+import { esc } from '../core/utils.js?v=0.3.10';
+import { state } from '../core/state.js?v=0.3.10';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.10';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -80,6 +80,45 @@ function openForm(router = null) {
   panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+// Panel konfirmasi hapus tepat di kolom aksi: penjelasan + Yakin hapus
+// + Batal eksplisit, berlaku 30 detik. State di modul halaman membuat
+// refresh live 5 detik tidak menimpa panel dan tidak mengulang durasi.
+let mtDeleteTimer = null;
+function closeMtDeleteConfirm(id, { focus = false } = {}) {
+  const key = CSS.escape(String(id));
+  const panel = document.querySelector(`[data-mt-delete-confirm="${key}"]`);
+  const name = panel?.querySelector('[data-action="mt-delete"]')?.dataset.name
+    || getMtPendingDelete()?.name || '';
+  clearMtPendingDelete(id);
+  if (mtDeleteTimer) { clearTimeout(mtDeleteTimer); mtDeleteTimer = null; }
+  let btn = document.querySelector(`[data-action="mt-delete"][data-id="${key}"]:not([data-confirm="1"])`);
+  if (!btn && panel) {
+    // Sesudah refresh live tombol Hapus memang tidak dirender selama
+    // konfirmasi menunggu; kembalikan tombolnya saat panel ditutup.
+    const actions = panel.closest('td')?.querySelector('.mt-actions');
+    if (actions) {
+      actions.insertAdjacentHTML('beforeend',
+        `<button type="button" class="btn btn-ghost btn-sm mt-delete-btn" data-action="mt-delete" data-id="${esc(id)}" data-name="${esc(name)}">${esc(t('Hapus'))}</button>`);
+      btn = actions.querySelector(`[data-action="mt-delete"][data-id="${key}"]`);
+    }
+  }
+  panel?.remove();
+  if (btn) { btn.hidden = false; if (focus) btn.focus({ preventScroll: true }); }
+}
+function armMtDelete(el) {
+  const pending = { id: el.dataset.id, name: el.dataset.name || '', until: Date.now() + 30000 };
+  setMtPendingDelete(pending);
+  el.hidden = true;
+  el.closest('.mt-actions')?.insertAdjacentHTML('afterend', mtDeleteConfirmHtml(pending));
+  const panel = document.querySelector(`[data-mt-delete-confirm="${CSS.escape(String(pending.id))}"]`);
+  // Kolom aksi bisa di luar pandangan (tabel lebar): bawa panel ke layar.
+  panel?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  // Fokus ke Batal (pilihan aman), bukan ke Yakin hapus.
+  panel?.querySelector('[data-action="mt-delete-cancel"]')?.focus({ preventScroll: true });
+  if (mtDeleteTimer) clearTimeout(mtDeleteTimer);
+  mtDeleteTimer = setTimeout(() => closeMtDeleteConfirm(pending.id), 30000);
+}
+
 export const mikrotikActions = {
   'mt-add': async () => openForm(null),
   'mt-edit': async (el) => {
@@ -126,38 +165,36 @@ export const mikrotikActions = {
   },
   'mt-delete': async (el) => {
     // Konfirmasi dua langkah di halaman (bukan confirm bawaan browser
-    // yang bisa terhalang di HP/PWA): klik pertama meminta kepastian
-    // dengan nama router, klik kedua benar-benar menghapus.
-    if (el.dataset.confirm !== '1') {
-      el.dataset.confirm = '1';
-      el.dataset.confirmUntil = String(Date.now() + 10000);
-      // Teks pendek agar muat di kolom aksi; nama lengkap ada di toast.
-      el.textContent = t('Yakin hapus? Klik lagi');
-      el.classList.add('btn-danger');
-      toast(t('Hapus MikroTik {name}? Data trafik, riwayat, dan backup config router ini ikut terhapus dari ACS. Routernya sendiri tidak diubah. Klik tombol yang sama sekali lagi untuk menghapus.', { name: el.dataset.name || '' }));
-      // Kolom aksi bisa di luar pandangan (tabel lebar): bawa tombol
-      // konfirmasi ke layar, jangan biarkan klik pertama "tidak tampil".
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-      el.focus({ preventScroll: true });
-      const until = el.dataset.confirmUntil;
-      setTimeout(() => {
-        if (el.isConnected && el.dataset.confirmUntil === until) {
-          el.dataset.confirm = ''; el.dataset.confirmUntil = '';
-          el.textContent = t('Hapus'); el.classList.remove('btn-danger');
-        }
-      }, 10000);
+    // yang bisa terhalang di HP/PWA): klik Hapus membuka panel dekat
+    // tombol berisi penjelasan + Yakin hapus + Batal; hanya Yakin
+    // hapus dalam 30 detik yang benar-benar menghapus.
+    if (el.dataset.confirm !== '1') { armMtDelete(el); return; }
+    const pending = getMtPendingDelete();
+    if (!pending || String(pending.id) !== String(el.dataset.id)) {
+      closeMtDeleteConfirm(el.dataset.id, { focus: true });
+      toast(t('Konfirmasi hapus sudah lewat 30 detik, tidak ada yang dihapus. Klik Hapus lagi bila masih ingin menghapus.'), 'error');
       return;
     }
-    el.disabled = true;
+    const panel = el.closest('[data-mt-delete-confirm]');
+    panel?.querySelectorAll('button').forEach((b) => { b.disabled = true; });
     el.textContent = t('Menghapus…');
+    if (mtDeleteTimer) { clearTimeout(mtDeleteTimer); mtDeleteTimer = null; }
     const r = await api(`/api/mikrotiks/${encodeURIComponent(el.dataset.id)}/delete`, { method: 'POST' });
-    if (!r.ok) { el.disabled = false; el.dataset.confirm = ''; el.dataset.confirmUntil = ''; el.textContent = t('Hapus'); el.classList.remove('btn-danger'); toast(r.error || t('Hapus MikroTik gagal'), 'error'); return; }
+    if (!r.ok) {
+      closeMtDeleteConfirm(el.dataset.id, { focus: true });
+      toast(r.error || t('Hapus MikroTik gagal'), 'error');
+      return;
+    }
+    clearMtPendingDelete(el.dataset.id);
     if (String(state.mtRouter) === String(el.dataset.id)) {
       state.mtRouter = null;
       state.mtInterface = '';
     }
     toast(t('MikroTik {name} dihapus', { name: el.dataset.name || '' }));
     await refresh();
+  },
+  'mt-delete-cancel': async (el) => {
+    closeMtDeleteConfirm(el.dataset.id, { focus: true });
   },
   'mt-toggle': async (el) => {
     const router = (getMtData()?.routers || []).find((r) => String(r.id) === String(el.dataset.id));

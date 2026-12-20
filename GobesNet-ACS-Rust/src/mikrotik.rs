@@ -7,12 +7,14 @@
 //! Kata sandi tidak pernah masuk log/error/audit.
 
 use crate::db::{
-    now_ts, wib_day, wib_hhmm, Db, InterfaceSnapshot, MikrotikRecord, PollSnapshot, UserSnapshot,
+    now_ms, now_ts, wib_day, wib_hhmm, Db, InterfaceSnapshot, MikrotikRecord, PollSnapshot,
+    UserSnapshot,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 type Row = HashMap<String, String>;
@@ -239,6 +241,9 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
         "/interface/print",
         "=.proplist=name,type,running,disabled,rx-byte,tx-byte,comment",
     ])?;
+    // Timestamp counter = saat counter selesai dibaca (ms). Perintah
+    // opsional dan ping sesudah ini tidak boleh memperpanjang dt.
+    let counter_read_at_ms = now_ms();
     let res = resource.first().cloned().unwrap_or_default();
     let total_mem = num_i64(&res, "total-memory");
     let free_mem = num_i64(&res, "free-memory");
@@ -260,6 +265,7 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             comment: r.get("comment").cloned().unwrap_or_default(),
             rx_bps: 0.0, tx_bps: 0.0,
         }).filter(|i| !i.name.is_empty()).collect(),
+        counter_read_at_ms,
         ..Default::default()
     };
     // Suhu: ROS7 /system/health/print baris name/value; ROS6 field langsung.
@@ -290,6 +296,7 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
         "=.proplist=name,service,caller-id,address,uptime,bytes-in,bytes-out",
     ]) {
         snap.ppp_active = Some(rows.len() as i64);
+        snap.ppp_checked_at_ms = now_ms();
         for r in &rows {
             snap.top_users.push(UserSnapshot {
                 kind: "pppoe".into(),
@@ -394,32 +401,50 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             snap.gateway.clone()
         };
         if !target.is_empty() {
-            snap.ping_done = true;
-            snap.ping_target_used = target.clone();
-            match client.command(&["/ping", &format!("=address={target}"), "=count=5"]) {
-                Ok(rows) => {
-                    if let Some(last) = rows.last() {
-                        snap.ping_loss = last.get("packet-loss")
-                            .and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok());
-                        snap.ping_ms = last.get("avg-rtt")
-                            .and_then(|v| parse_rtt_ms(v));
-                        if snap.ping_loss.is_none() {
-                            let sent = num_i64(last, "sent").unwrap_or(0);
-                            let received = num_i64(last, "received").unwrap_or(0);
-                            if sent > 0 {
-                                snap.ping_loss = Some((sent - received).max(0) as f64 / sent as f64 * 100.0);
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    snap.ping_ms = None;
-                    snap.ping_loss = Some(100.0);
+            snap.ping_attempted = true;
+            // Hanya hasil konklusif yang menandai ping_done dan boleh
+            // menggantikan hasil lama. Error API/timeout/baris tak
+            // lengkap bukan bukti packet loss 100%.
+            if let Ok(rows) = client.command(&["/ping", &format!("=address={target}"), "=count=5"]) {
+                if let Some((ping_ms, ping_loss)) = parse_ping_result(&rows, 5) {
+                    snap.ping_done = true;
+                    snap.ping_target_used = target;
+                    snap.ping_ms = ping_ms;
+                    snap.ping_loss = Some(ping_loss);
                 }
             }
         }
     }
     Ok(snap)
+}
+
+/// Hasil ping konklusif hanya bila baris ringkasan terakhir memuat
+/// sent persis sejumlah count yang diminta dan received yang masuk
+/// akal. packet-loss router, bila ada, harus cocok dengan hitungan
+/// sent/received. Latency wajib terbaca bila ada balasan; semua
+/// paket hilang adalah hasil konklusif dengan latency kosong.
+fn parse_ping_result(rows: &[Row], expected_sent: i64) -> Option<(Option<f64>, f64)> {
+    let last = rows.iter().rev().find(|r| r.contains_key("sent"))?;
+    let sent = num_i64(last, "sent")?;
+    let received = num_i64(last, "received")?;
+    if sent != expected_sent || received < 0 || received > sent {
+        return None;
+    }
+    let loss = (sent - received) as f64 / sent as f64 * 100.0;
+    if let Some(raw_loss) = last.get("packet-loss") {
+        let reported: f64 = raw_loss.trim().trim_end_matches('%').parse().ok()?;
+        if !reported.is_finite() || (reported - loss).abs() > 0.01 {
+            return None;
+        }
+    }
+    if received == 0 {
+        return Some((None, 100.0));
+    }
+    let ping_ms = last.get("avg-rtt").and_then(|v| parse_rtt_ms(v))?;
+    if !ping_ms.is_finite() || ping_ms < 0.0 {
+        return None;
+    }
+    Some((Some(ping_ms), loss))
 }
 
 fn parse_rtt_ms(v: &str) -> Option<f64> {
@@ -440,10 +465,26 @@ fn parse_rtt_ms(v: &str) -> Option<f64> {
     v.parse::<f64>().ok()
 }
 
+/// Kunci per MikroTik: poll manual dan poll berkala untuk router
+/// yang sama tidak boleh jalan bersamaan (counter/baseline/sampel
+/// bisa saling menimpa), sedangkan router berbeda tetap paralel.
+fn poll_lock(id: i64) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<i64, Arc<Mutex<()>>>>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks.lock().unwrap_or_else(|e| e.into_inner());
+    locks.entry(id).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
+
 pub fn poll_one(db: &Db, id: i64) -> Result<PollSnapshot, String> {
+    let lock = poll_lock(id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let m = db.get_mikrotik(id).map_err(|e| e.to_string())?
         .ok_or_else(|| "MikroTik tidak ditemukan".to_string())?;
-    let do_ping = now_ts() - m.last_ping_at >= 30;
+    // Jeda ping dihitung dari percobaan terakhir, bukan hanya hasil
+    // konklusif: ping yang error/tidak konklusif tidak dicoba ulang
+    // tiap poll 5 detik, tetapi juga tidak mengklaim hasil baru.
+    let last_ping_try = m.last_ping_at.max(m.last_ping_attempt_at);
+    let do_ping = now_ts() - last_ping_try >= 30;
     match fetch_snapshot(&m, do_ping) {
         Ok(snap) => {
             db.record_mikrotik_poll(id, &snap).map_err(|e| e.to_string())?;
@@ -699,11 +740,18 @@ mod tests {
             ppp_active: None, ppp_total: None, ppp_isolir: None,
             hotspot_active: None, hotspot_total: None, hotspot_isolir: None,
             gateway: String::new(), ping_ms: None, ping_loss: None,
-            ping_target_used: String::new(), last_ping_at: 0,
+            ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0,
             rx_bps: 0.0, tx_bps: 0.0, data_since: String::new(),
             created_at: String::new(), updated_at: String::new(),
         };
+        let before_ms = now_ms();
         let snap = fetch_snapshot(&m, false).unwrap();
+        let after_ms = now_ms();
+        assert!((before_ms..=after_ms).contains(&snap.counter_read_at_ms),
+            "timestamp counter ms saat interface dibaca: {}", snap.counter_read_at_ms);
+        assert!((before_ms..=after_ms).contains(&snap.ppp_checked_at_ms),
+            "timestamp PPPoE ms saat ppp active dibaca: {}", snap.ppp_checked_at_ms);
+        assert!(snap.ppp_checked_at_ms >= snap.counter_read_at_ms);
         assert_eq!(snap.identity, "GobesPPPoE");
         assert_eq!(snap.board, "RB4011");
         assert_eq!(snap.cpu_load, Some(23.0));
@@ -712,5 +760,146 @@ mod tests {
         assert_eq!(snap.ppp_active, Some(1));
         assert_eq!(snap.top_users[0].username, "pelanggan1");
         assert_eq!(snap.top_users[0].rx_bytes, Some(9000));
+    }
+
+    #[test]
+    fn ping_hanya_konklusif_bila_sent_received_lengkap() {
+        let row = |pairs: &[(&str, &str)]| -> Row {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        // Sebagian balasan: latency + loss terhitung dari sent/received.
+        assert_eq!(
+            parse_ping_result(&[row(&[
+                ("sent", "5"), ("received", "4"),
+                ("packet-loss", "20%"), ("avg-rtt", "12ms"),
+            ])], 5),
+            Some((Some(12.0), 20.0)));
+        // Semua hilang juga konklusif, latency memang kosong.
+        assert_eq!(
+            parse_ping_result(&[row(&[
+                ("sent", "5"), ("received", "0"), ("packet-loss", "100%"),
+            ])], 5),
+            Some((None, 100.0)));
+        // Belum selesai, field hilang, angka mustahil, loss tidak
+        // cocok, dan latency hilang bukan hasil konklusif.
+        for rows in [
+            vec![row(&[("sent", "4"), ("received", "4"), ("avg-rtt", "1ms")])],
+            vec![row(&[("sent", "5"), ("avg-rtt", "1ms")])],
+            vec![row(&[("received", "5"), ("packet-loss", "0%"), ("avg-rtt", "1ms")])],
+            vec![row(&[("sent", "5"), ("received", "6"), ("avg-rtt", "1ms")])],
+            vec![row(&[("sent", "5"), ("received", "4"),
+                        ("packet-loss", "0%"), ("avg-rtt", "1ms")])],
+            vec![row(&[("sent", "5"), ("received", "5"), ("packet-loss", "0%")])],
+            vec![],
+        ] {
+            assert_eq!(parse_ping_result(&rows, 5), None, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn poll_one_router_sama_terserialisasi_router_beda_beda_kunci() {
+        assert!(Arc::ptr_eq(&poll_lock(9_000_001), &poll_lock(9_000_001)));
+        assert!(!Arc::ptr_eq(&poll_lock(9_000_001), &poll_lock(9_000_002)));
+
+        use crate::db::{Db, MikrotikInput};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        {
+            let active = active.clone();
+            let max_active = max_active.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let active = active.clone();
+                    let max_active = max_active.clone();
+                    std::thread::spawn(move || {
+                        let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_active.fetch_max(now_active, Ordering::SeqCst);
+                        stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut writer = stream;
+                        let read_sentence = |reader: &mut BufReader<TcpStream>| -> Vec<String> {
+                            let mut words = Vec::new();
+                            loop {
+                                let mut first = [0u8; 1];
+                                if reader.read_exact(&mut first).is_err() { return words; }
+                                let len = first[0] as usize;
+                                if len == 0 { return words; }
+                                let mut buf = vec![0u8; len];
+                                if reader.read_exact(&mut buf).is_err() { return words; }
+                                words.push(String::from_utf8_lossy(&buf).into_owned());
+                            }
+                        };
+                        loop {
+                            let sentence = read_sentence(&mut reader);
+                            if sentence.is_empty() { break; }
+                            if sentence[0] == "/system/identity/print" {
+                                // Beri kesempatan poll kedua menyusul
+                                // bila serialisasi tidak bekerja.
+                                std::thread::sleep(Duration::from_millis(250));
+                            }
+                            let reply: Vec<Vec<String>> = match sentence[0].as_str() {
+                                "/login" => vec![vec!["!done".into()]],
+                                "/system/identity/print" => vec![
+                                    vec!["!re".into(), "=name=Serial".into()],
+                                    vec!["!done".into()],
+                                ],
+                                "/system/resource/print" => vec![
+                                    vec!["!re".into(), "=board-name=hEX".into(),
+                                         "=version=7.15".into(), "=uptime=2d".into()],
+                                    vec!["!done".into()],
+                                ],
+                                "/interface/print" => vec![
+                                    vec!["!re".into(), "=name=ether1".into(), "=type=ether".into(),
+                                         "=running=true".into(), "=disabled=false".into(),
+                                         "=rx-byte=1000000".into(), "=tx-byte=500000".into()],
+                                    vec!["!done".into()],
+                                ],
+                                _ => vec![vec!["!done".into()]],
+                            };
+                            for sentence in reply {
+                                if writer.write_all(&encode_sentence(&sentence)).is_err() {
+                                    active.fetch_sub(1, Ordering::SeqCst);
+                                    return;
+                                }
+                            }
+                        }
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+        }
+        let path = std::env::temp_dir()
+            .join(format!("gobesnet-mt-serial-{}.db", uuid::Uuid::new_v4()));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let router = db.create_mikrotik(&MikrotikInput {
+            name: "Serial".into(), host: "127.0.0.1".into(), port: port as i64,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        }).unwrap();
+        let first = {
+            let db = db.clone();
+            let id = router.id;
+            std::thread::spawn(move || poll_one(&db, id))
+        };
+        let second = {
+            let db = db.clone();
+            let id = router.id;
+            std::thread::spawn(move || poll_one(&db, id))
+        };
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(max_active.load(Ordering::SeqCst), 1,
+            "dua poll_one router sama tidak boleh terhubung bersamaan");
+        let summary = db.mikrotik_summary(true).unwrap();
+        assert_eq!(summary["totals"]["online"], serde_json::json!(1));
+        assert_eq!(summary["routers"][0]["ppp_active"], serde_json::json!(0));
+        assert_eq!(summary["routers"][0]["ppp_fresh"], serde_json::json!(true));
+        let _ = std::fs::remove_file(&path);
     }
 }

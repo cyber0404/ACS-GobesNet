@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.9';
-import { state } from '../core/state.js?v=0.3.9';
-import { refresh } from '../core/actions.js?v=0.3.9';
-import { t } from '../core/i18n.js?v=0.3.9';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.10';
+import { state } from '../core/state.js?v=0.3.10';
+import { refresh } from '../core/actions.js?v=0.3.10';
+import { t } from '../core/i18n.js?v=0.3.10';
 
 let searchTimer;
 
@@ -78,7 +78,7 @@ export const acsActions = {
   },
 
   'cancel-task': async (el) => {
-    if (!confirm(t('Batalkan task pending ini?'))) return;
+    if (!confirm(t('Batalkan tugas yang masih menunggu ini?'))) return;
     const r = await api(`/api/tasks/${encodeURIComponent(el.dataset.id)}/cancel`, { method: 'POST' });
     toast(r.ok ? t('Task dibatalkan') : (r.error || t('Gagal membatalkan task')), r.ok ? 'info' : 'error');
     if (r.ok) await refresh();

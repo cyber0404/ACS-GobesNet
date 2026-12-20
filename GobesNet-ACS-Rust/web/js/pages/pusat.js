@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.9';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.9';
-import { state } from '../core/state.js?v=0.3.9';
-import { esc } from '../core/utils.js?v=0.3.9';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.10';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.10';
+import { state } from '../core/state.js?v=0.3.10';
+import { esc } from '../core/utils.js?v=0.3.10';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -221,8 +221,7 @@ function normalize(raw, available = true) {
     isolatedStatus: firstObj(root, ['isolated_status', 'isolatedStatus', 'status_isolir']),
     thresholds: (() => {
       const th = firstObj(summary, ['rx_thresholds']);
-      const good = num(th.good); const alarm = num(th.alarm);
-      return { good: good === null ? -24 : good, alarm: alarm === null ? -27 : alarm };
+      return { good: num(th.good), alarm: num(th.alarm) };
     })(),
     mikrotik: isObj(root.mikrotik) ? root.mikrotik : { routers: [], totals: {}, alerts: [] },
     security: normalizeSecurity(securityRaw),
@@ -468,6 +467,17 @@ function queueCounts(d) {
   return { pending, running, failed, queue };
 }
 
+// Label ambang persis dari pengaturan server; belum termuat = belum
+// terbaca, bukan angka bawaan. Desimal dipertahankan (mis. -24,5),
+// tidak dibulatkan jadi -25.
+function thresholdNote(d, withCritical = null) {
+  const { good, alarm } = d.thresholds;
+  if (good === null || alarm === null) return t('ambang sinyal belum terbaca dari pengaturan');
+  const fmtThr = (v) => fmtNum(v, Number.isInteger(v) ? 0 : 1);
+  const base = t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm', { good: fmtThr(good), alarm: fmtThr(alarm) });
+  return withCritical === null ? base : `${base}: ${withCritical}`;
+}
+
 function queueNote(q) {
   if (q.pending === null && q.running === null && q.failed === null) return t('antrean belum terbaca');
   return t('{pending} menunggu · {running} berjalan · {failed} gagal', {
@@ -510,17 +520,14 @@ function summaryCards(d) {
     [t('Modem online'), online, total !== null ? t('dari {total} modem', { total: fmtNum(total) }) : t('sedang terhubung')],
     [t('Modem offline'), offline, t('tidak melapor ke ACS')],
     [t('Sinyal lemah (laporan modem)'), weak,
-      t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm: {n}', {
-        good: fmtNum(d.thresholds.good), alarm: fmtNum(d.thresholds.alarm),
-        n: critical === null ? '-' : fmtNum(critical),
-      })],
+thresholdNote(d, critical === null ? '-' : fmtNum(critical))],
     // Nol yang benar-benar kosong tampil 0; belum diketahui tampil kata-katanya.
     [t('Perlu tindakan'), priorities, t('lihat daftar prioritas')],
     [t('Terisolir'), isolated === null ? t('Belum diketahui') : isolated,
       isolated === null
         ? t('data isolir ada di Billing, belum terhubung ke ACS')
         : t('lihat sumber isolir di bawah')],
-    [t('Antrean tugas (menunggu + berjalan)'), queue.queue, queueNote(queue)],
+    [t('Antrean tugas'), queue.queue, queueNote(queue)],
     [t('Saran cocokkan'), mapping,
       unmatched !== null
         ? t('dari {n} ONU yang belum cocok ke modem', { n: fmtNum(unmatched) })
@@ -814,7 +821,7 @@ function ponHtml(d, limit = Infinity) {
     return `<div class="pusat-bar-row">
       <div class="pusat-bar-head"><strong>${esc(label)}${statusText ? ` <span class="tag ${pct >= 100 ? 'tag-off' : 'tag-warn'}">${esc(statusText)}</span>` : ''}</strong>
         <span>${used === null ? '-' : esc(fmtNum(used))}${capacity !== null ? ` / ${esc(fmtNum(capacity))}` : ''} ONU${free !== null ? ` · ${esc(t('sisa {n}', { n: fmtNum(free) }))}` : ''}${pct !== null ? ` · ${esc(fmtNum(pct))}%` : ''}</span></div>
-      <small class="pusat-note">${esc(freshness)}${stale ? ` <span class="tag tag-warn">${esc(t('basi'))}</span>` : ''}</small>
+      <small class="pusat-note">${esc(freshness)}</small>
       <div class="pusat-bar-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct === null ? 0 : Math.round(pct)}">
         <div class="pusat-bar-fill ${pct !== null && pct >= 100 ? 'is-danger' : pct !== null && pct >= 90 ? 'is-warn' : ''}" style="width:${pct === null ? 0 : pct.toFixed(1)}%"></div>
       </div>
@@ -1335,7 +1342,7 @@ function tvSkeletonHtml() {
       <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="pusat">${esc(t('Keluar TV'))}</button></div>
     </header>
     <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
-      ${[t('Online'), t('Offline'), t('Sinyal lemah (laporan modem)'), t('Prioritas'), t('Antrean tugas (menunggu + berjalan)'), t('Terisolir')].map(stat).join('')}
+      ${[t('Online'), t('Offline'), t('Sinyal lemah (laporan modem)'), t('Prioritas'), t('Antrean tugas'), t('Terisolir')].map(stat).join('')}
     </section>
     <div class="tv-grid">
       ${panelBox(t('Prioritas'))}${panelBox(t('Trafik MikroTik'), 'tv-span-2')}
@@ -1374,9 +1381,9 @@ function paintTv(view, d, unavailable) {
         [t('Online'), online, 'ok', ''],
         [t('Offline'), offline, offline ? 'danger' : 'ok', ''],
         [t('Sinyal lemah (laporan modem)'), weak, weak ? 'warn' : 'ok',
-          t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm', { good: fmtNum(d.thresholds.good), alarm: fmtNum(d.thresholds.alarm) })],
+thresholdNote(d)],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
-        [t('Antrean tugas (menunggu + berjalan)'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
+        [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
         [t('Terisolir'), isolatedCount, 'info',
           isolatedCount === null ? t('Belum diketahui — data isolir ada di Billing, belum terhubung ke ACS') : ''],
       ].map(([label, value, kind, note]) => `<div class="tv-stat is-${kind}">

@@ -2173,3 +2173,22 @@ html,body{overflow-x:clip}
 .olt-table td.olt-cell-rx{white-space:nowrap}
 @media(min-width:761px) and (max-width:1180px){.olt-status-tags{justify-content:flex-end}}
 @media(max-width:760px){.olt-status-tags{justify-content:flex-end}}
+
+/* Riwayat aksi (Pengaturan > Data): 6 kolom harus utuh di dalam panel.
+   Lebar kolom ditetapkan proporsional + teks membungkus, jadi kolom
+   Detail/Target tidak terpotong tepi kanan dan tidak perlu geser
+   horizontal untuk membaca catatan audit. */
+.settings-audit-table{overflow-x:visible}
+.settings-audit-table table.fit-table{width:100%;min-width:0;table-layout:fixed}
+.settings-audit-table th,.settings-audit-table td{
+  white-space:normal;overflow-wrap:anywhere;word-break:break-word;vertical-align:top}
+.settings-audit-table th:nth-child(1),.settings-audit-table td:nth-child(1){width:15%}
+.settings-audit-table th:nth-child(2),.settings-audit-table td:nth-child(2){width:11%}
+.settings-audit-table th:nth-child(3),.settings-audit-table td:nth-child(3){width:11%}
+.settings-audit-table th:nth-child(4),.settings-audit-table td:nth-child(4){width:16%}
+.settings-audit-table th:nth-child(5),.settings-audit-table td:nth-child(5){width:17%}
+.settings-audit-table th:nth-child(6),.settings-audit-table td:nth-child(6){width:30%;min-width:0}
+@media(max-width:760px){
+  .settings-audit-table table.fit-table{font-size:11.5px}
+  .settings-audit-table th,.settings-audit-table td{padding:7px 5px}
+}

@@ -1,12 +1,12 @@
-import { esc } from '../../../core/utils.js?v=0.3.9';
-import { icon } from '../../../core/icons.js?v=0.3.9';
-import { t } from '../../../core/i18n.js?v=0.3.9';
+import { esc, taskStatusLabel } from '../../../core/utils.js?v=0.3.10';
+import { icon } from '../../../core/icons.js?v=0.3.10';
+import { t } from '../../../core/i18n.js?v=0.3.10';
 import {
   collectPortMappings,
   collectWanSlots,
   isPortMappingEnabled,
   pickLeaf,
-} from '../derive.js?v=0.3.9';
+} from '../derive.js?v=0.3.10';
 
 const WAN_SLOTS = [1, 2, 3, 4];
 const WLAN_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -116,7 +116,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
   const mappingTaskNotice = lastMappingTask && ['pending', 'running', 'failed'].includes(lastMappingTask.status)
     ? `<div class="row-wrap mb-10">
         <span class="muted fs-115">${t('Task Port Forwarding terakhir:')}</span>
-        <span class="tag ${lastMappingTask.status === 'failed' ? 'tag-off' : 'tag-warn'}">${esc(lastMappingTask.status)}</span>
+        <span class="tag ${lastMappingTask.status === 'failed' ? 'tag-off' : 'tag-warn'}">${esc(taskStatusLabel(lastMappingTask.status))}</span>
         ${lastMappingTask.result ? `<span class="muted fs-115 wrap-anywhere">${esc(lastMappingTask.result)}</span>` : ''}
       </div>`
     : '';

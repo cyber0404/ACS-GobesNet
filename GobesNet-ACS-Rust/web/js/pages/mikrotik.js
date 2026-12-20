@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.9';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.9';
-import { syncUrlFromState } from '../core/router.js?v=0.3.9';
-import { state } from '../core/state.js?v=0.3.9';
-import { esc } from '../core/utils.js?v=0.3.9';
+import { api } from '../core/api.js?v=0.3.10';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.10';
+import { syncUrlFromState } from '../core/router.js?v=0.3.10';
+import { state } from '../core/state.js?v=0.3.10';
+import { esc } from '../core/utils.js?v=0.3.10';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -13,6 +13,31 @@ import { esc } from '../core/utils.js?v=0.3.9';
 let lastData = null;
 let liveTimer = null;
 export function getMtData() { return lastData; }
+
+// Konfirmasi hapus MikroTik disimpan di state modul (bukan hanya di
+// DOM/toast): refresh live 5 detik mengganti #mtLive, tetapi panel
+// konfirmasi + tombol Batal + sisa durasinya harus tetap tampil dan
+// tidak diulang dari awal oleh refresh.
+let mtPendingDelete = null;
+export function getMtPendingDelete() {
+  if (mtPendingDelete && mtPendingDelete.until <= Date.now()) mtPendingDelete = null;
+  return mtPendingDelete;
+}
+export function setMtPendingDelete(value) { mtPendingDelete = value; }
+export function clearMtPendingDelete(id) {
+  if (!id || String(mtPendingDelete?.id) === String(id)) mtPendingDelete = null;
+}
+export function mtDeleteConfirmHtml(router) {
+  return `<div class="mt-delete-confirm" data-mt-delete-confirm="${esc(router.id)}" role="alert">
+    <strong>${esc(t('Hapus MikroTik {name}?', { name: router.name || '' }))}</strong>
+    <p>${esc(t('Data trafik, riwayat, dan backup config router ini ikut terhapus dari ACS. Routernya sendiri tidak diubah.'))}</p>
+    <p>${esc(t('Pilih Yakin hapus atau Batal dalam 30 detik. Sesudah itu konfirmasi tertutup sendiri dan tidak ada yang terhapus.'))}</p>
+    <div class="mt-delete-confirm-actions">
+      <button type="button" class="btn btn-danger btn-sm" data-action="mt-delete" data-confirm="1" data-id="${esc(router.id)}" data-name="${esc(router.name || '')}">${esc(t('Yakin hapus'))}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-delete-cancel" data-id="${esc(router.id)}">${esc(t('Batal'))}</button>
+    </div>
+  </div>`;
+}
 
 export function fmtMbps(bps) {
   if (bps == null || !Number.isFinite(Number(bps))) return t('belum diketahui');
@@ -186,7 +211,7 @@ export function mtInterfaceCheckboxes(interfaces, selected) {
   if (!interfaces?.length) return `<p class="muted">${t('Interface belum terbaca dari router.')}</p>`;
   return interfaces.map((i) => `<label class="mt-iface-item">
     <input type="checkbox" data-mt-iface value="${esc(i.name)}" ${sel.has(i.name) ? 'checked' : ''}>
-    <span><strong>${esc(i.name)}</strong> <small class="muted">${esc(i.type || '')}${i.disabled ? ` · ${t('nonaktif di router')}` : i.running ? ' · running' : ''}</small>
+    <span><strong>${esc(i.name)}</strong> <small class="muted">${esc(i.type || '')}${i.disabled ? ` · ${t('nonaktif di router')}` : i.running ? ` · ${t('berjalan')}` : ''}</small>
     <small class="muted" style="display:block">RX ${esc(fmtBytes(i.rx_bytes))} · TX ${esc(fmtBytes(i.tx_bytes))}${i.comment ? ` · ${esc(i.comment)}` : ''}</small></span>
   </label>`).join('');
 }
@@ -292,8 +317,8 @@ function liveHtml(d) {
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-toggle" data-id="${r.id}">${r.enabled ? t('Nonaktifkan') : t('Aktifkan')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-poll" data-id="${r.id}">${t('Cek sekarang')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-backup" data-id="${r.id}">${t('Backup config')}</button>
-      <button type="button" class="btn btn-ghost btn-sm mt-delete-btn" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>` : ''}
-    </div></td>
+      ${getMtPendingDelete() && String(getMtPendingDelete().id) === String(r.id) ? '' : `<button type="button" class="btn btn-ghost btn-sm mt-delete-btn" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>`}` : ''}
+    </div>${isAdmin && getMtPendingDelete() && String(getMtPendingDelete().id) === String(r.id) ? mtDeleteConfirmHtml(r) : ''}</td>
   </tr>`).join('')}
   </tbody></table></div>` : `<p class="empty-state">${isAdmin
     ? t('Belum ada MikroTik. Klik Tambah MikroTik, isi IP + username + kata sandi, Tes koneksi, centang interface uplink, lalu Simpan.')
@@ -353,7 +378,7 @@ function liveHtml(d) {
         ${selIfaces.map((i) => `<tr>
           <td data-label="Interface"><strong>${esc(i.name)}</strong>${(selected.selected_interfaces || []).includes(i.name) ? ` <span class="tag tag-on">${t('uplink terpilih')}</span>` : ''}${state.mtInterface === i.name ? ` <span class="tag tag-warn">${t('grafik aktif')}</span>` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}</td>
           <td data-label="${t('Jenis')}">${esc(i.type || '-')}</td>
-          <td data-label="Status">${i.disabled ? t('nonaktif di router') : i.running ? 'running' : t('tidak running')}</td>
+          <td data-label="Status">${i.disabled ? t('nonaktif di router') : i.running ? t('berjalan') : t('tidak berjalan')}</td>
           <td data-label="Download (RX)">${esc(fmtBytes(i.rx_bytes))}</td>
           <td data-label="Upload (TX)">${esc(fmtBytes(i.tx_bytes))}</td>
           <td data-label="" class="mt-no-print"><button type="button" class="btn btn-ghost btn-sm" data-action="mt-interface-pick" data-interface="${esc(i.name)}">${t('Grafik')}</button></td>
@@ -531,10 +556,10 @@ function replaceLive(live, html) {
   const pageY = scroller ? scroller.scrollTop : window.scrollY;
   const wrapScroll = [...live.querySelectorAll('.table-wrap')]
     .map((el) => [el.scrollLeft, el.scrollTop]);
-  const confirmBtn = live.querySelector('[data-action="mt-delete"][data-confirm="1"]');
-  const confirmUntil = Number(confirmBtn?.dataset.confirmUntil || 0);
-  const pending = confirmBtn && confirmUntil > Date.now()
-    ? { id: confirmBtn.dataset.id, until: confirmUntil, focused: document.activeElement === confirmBtn }
+  const activeEl = document.activeElement;
+  const focusConfirm = activeEl && live.contains(activeEl)
+    && ['mt-delete', 'mt-delete-cancel'].includes(activeEl.dataset?.action)
+    ? { action: activeEl.dataset.action, id: activeEl.dataset.id }
     : null;
   live.innerHTML = html;
   [...live.querySelectorAll('.table-wrap')].forEach((el, i) => {
@@ -542,21 +567,9 @@ function replaceLive(live, html) {
   });
   if (scroller) { scroller.scrollLeft = pageX; scroller.scrollTop = pageY; }
   else window.scrollTo(pageX, pageY);
-  if (pending) {
-    const btn = live.querySelector(`[data-action="mt-delete"][data-id="${CSS.escape(String(pending.id))}"]`);
-    if (btn) {
-      btn.dataset.confirm = '1';
-      btn.dataset.confirmUntil = String(pending.until);
-      btn.textContent = t('Yakin hapus? Klik lagi');
-      btn.classList.add('btn-danger');
-      setTimeout(() => {
-        if (btn.isConnected && btn.dataset.confirmUntil === String(pending.until)) {
-          btn.dataset.confirm = ''; btn.dataset.confirmUntil = '';
-          btn.textContent = t('Hapus'); btn.classList.remove('btn-danger');
-        }
-      }, Math.max(0, pending.until - Date.now()));
-      if (pending.focused) btn.focus({ preventScroll: true });
-    }
+  if (focusConfirm) {
+    const btn = live.querySelector(`[data-action="${focusConfirm.action}"][data-id="${CSS.escape(String(focusConfirm.id))}"]`);
+    if (btn) btn.focus({ preventScroll: true });
   }
 }
 

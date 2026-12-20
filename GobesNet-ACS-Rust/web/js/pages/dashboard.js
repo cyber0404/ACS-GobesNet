@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.9';
-import { icon } from '../core/icons.js?v=0.3.9';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.9';
-import { state } from '../core/state.js?v=0.3.9';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.9';
+import { api } from '../core/api.js?v=0.3.10';
+import { icon } from '../core/icons.js?v=0.3.10';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.10';
+import { state } from '../core/state.js?v=0.3.10';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.10';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -23,7 +23,15 @@ export async function renderDashboard(view) {
     exact.map((v,i)=>[v-base[i],i]).sort((a,b)=>b[0]-a[0]).forEach(([,i])=>{ if(rest>0){base[i]++;rest--;} });
     return base;
   })();
-  const thresholds = stats.rx_thresholds || { optimal: -20, good: -24, alarm: -27 };
+  // Ambang hanya dari pengaturan server; sebelum termuat jangan tampil
+  // angka bawaan (-20/-24/-27) yang bisa beda dari pengaturan Imam.
+  const rawThresholds = stats.rx_thresholds || {};
+  const thresholds = {
+    optimal: Number.isFinite(Number(rawThresholds.optimal)) && rawThresholds.optimal != null ? Number(rawThresholds.optimal) : null,
+    good: Number.isFinite(Number(rawThresholds.good)) && rawThresholds.good != null ? Number(rawThresholds.good) : null,
+    alarm: Number.isFinite(Number(rawThresholds.alarm)) && rawThresholds.alarm != null ? Number(rawThresholds.alarm) : null,
+  };
+  const thresholdsKnown = thresholds.good !== null && thresholds.alarm !== null;
   // Antrean satu sumber dari /api/stats (definisi server yang sama
   // dengan Pusat/TV/ACS/Pengaturan/Briefing); health hanya cadangan
   // bila stats lama belum memuat rinciannya.
@@ -32,7 +40,7 @@ export async function renderDashboard(view) {
     running: stats.running_tasks ?? health.running_tasks ?? 0,
     failed: stats.failed_tasks ?? health.failed_tasks ?? 0,
   };
-  const thr = (value) => Number(value).toFixed(1);
+  const thr = (value) => (value === null ? t('belum terbaca') : Number(value).toFixed(1));
 
   view.innerHTML = `
     <div class="page dashboard-page">
@@ -74,10 +82,10 @@ export async function renderDashboard(view) {
         <div class="overview-cell">
           <span class="overview-label">${t('Sinyal lemah (laporan modem)')}</span>
           <strong class="overview-value ${(stats.rx_warning || 0) + (stats.rx_critical || 0) ? 'text-danger' : ''}">${esc((stats.rx_warning || 0) + (stats.rx_critical || 0))}</strong>
-          <span class="overview-note">${t('RX &le; {good} dBm; kritis &le; {alarm} dBm: {n} modem', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)), n: esc(stats.rx_critical || 0) })}</span>
+          <span class="overview-note">${thresholdsKnown ? t('RX &le; {good} dBm; kritis &le; {alarm} dBm: {n} modem', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)), n: esc(stats.rx_critical || 0) }) : t('ambang sinyal belum terbaca dari pengaturan')}</span>
         </div>
         <div class="overview-cell">
-          <span class="overview-label">${t('Antrean tugas (menunggu + berjalan)')}</span>
+          <span class="overview-label">${t('Antrean tugas')}</span>
           <strong class="overview-value">${esc(queue.pending + queue.running)}</strong>
           <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(queue.pending), running: esc(queue.running), failed: esc(queue.failed) })}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
         </div>
@@ -202,7 +210,7 @@ export async function renderDashboard(view) {
                         <td><strong>${esc(device.model_name || '-')}</strong></td>
                         <td class="mono">${esc(device.serial_number || '-')}</td>
                         <td>${esc(device.pppoe_username || '-')}</td>
-                        <td>${rxMeter(device.rx_power, thresholds)}</td>
+                        <td>${rxMeter(device.rx_power, thresholdsKnown ? thresholds : null)}</td>
                         <td class="mono">${device.temperature != null ? esc(device.temperature) + '°C' : '-'}</td>
                         <td>${esc((device.wlan_ssids && device.wlan_ssids.length ? device.wlan_ssids.join(' • ') : device.wlan_ssid) || '-')}</td>
                       </tr>`).join('')}

@@ -1,4 +1,4 @@
-import { parseServerDate, t } from './i18n.js?v=0.3.9';
+import { parseServerDate, t } from './i18n.js?v=0.3.10';
 
 export function esc(value) {
   return String(value ?? '')
@@ -56,6 +56,30 @@ export function rxMeter(rx, thresholds = null) {
         <div class="rx-fill" style="width:${percent}%"></div>
       </div>
     </div>`;
+}
+
+// Status tugas dari server (pending/running/done/failed/cancelled)
+// selalu tampil bahasa Indonesia, bukan istilah mentah server.
+export function taskStatusLabel(status) {
+  return {
+    pending: t('Menunggu'),
+    running: t('Berjalan'),
+    done: t('Selesai'),
+    failed: t('Gagal'),
+    cancelled: t('Dibatalkan'),
+    canceled: t('Dibatalkan'),
+  }[String(status || '').toLowerCase()] || String(status || '-');
+}
+
+export function taskStatusTagClass(status) {
+  return {
+    pending: 'tag-warn',
+    running: 'tag-info',
+    done: 'tag-on',
+    failed: 'tag-off',
+    cancelled: 'tag-warn',
+    canceled: 'tag-warn',
+  }[String(status || '').toLowerCase()] || 'tag-info';
 }
 
 export function onlineTag(timestamp) {

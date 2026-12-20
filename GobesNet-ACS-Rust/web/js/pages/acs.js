@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.9';
-import { icon } from '../core/icons.js?v=0.3.9';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.9';
-import { renderPagination } from '../core/pagination.js?v=0.3.9';
-import { state } from '../core/state.js?v=0.3.9';
-import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.9';
+import { api } from '../core/api.js?v=0.3.10';
+import { icon } from '../core/icons.js?v=0.3.10';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.10';
+import { renderPagination } from '../core/pagination.js?v=0.3.10';
+import { state } from '../core/state.js?v=0.3.10';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.10';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -399,9 +399,9 @@ function renderTasks(tasksPage) {
       <div class="acs-pane-head">
         <div>
           <h2>${t('Riwayat perintah ke modem')}</h2>
-          <p>${t('Semua tugas yang pernah dijadwalkan/diproses ACS. Antrean aktif hanya yang menunggu + berjalan.')}</p>
+          <p>${t('Semua tugas yang dijadwalkan/diproses ACS. Antrean aktif hanya yang menunggu + berjalan. Riwayat selesai/gagal disimpan 500 terbaru; tugas baru dapat menghapus yang paling lama, jadi total bisa berubah antar muat ulang.')}</p>
         </div>
-        <span class="page-count">${t('Antrean (menunggu + berjalan): {queue} · {pending} menunggu · {running} berjalan · {failed} gagal · Riwayat total: {total}', { queue: (tasksPage.pending_tasks || 0) + (tasksPage.running_tasks || 0), pending: tasksPage.pending_tasks || 0, running: tasksPage.running_tasks || 0, failed: tasksPage.failed_tasks || 0, total })}</span>
+        <span class="page-count">${t('Antrean tugas: {queue} ({pending} menunggu · {running} berjalan) · {done} selesai · {failed} gagal · {cancelled} dibatalkan · Riwayat total: {total}', { queue: (tasksPage.pending_tasks || 0) + (tasksPage.running_tasks || 0), pending: tasksPage.pending_tasks || 0, running: tasksPage.running_tasks || 0, done: tasksPage.done_tasks || 0, failed: tasksPage.failed_tasks || 0, cancelled: tasksPage.cancelled_tasks || 0, total })}</span>
       </div>
       <div class="table-wrap tasks-table-wrap">
         <table class="tasks-table">
@@ -422,7 +422,7 @@ function renderTasks(tasksPage) {
                     <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                     <td class="mono">${esc(task.device_id)}</td>
                     <td><strong>${esc(task.task_type)}</strong></td>
-                    <td><span class="tag tag-info">${esc(task.status)}</span></td>
+                    <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span></td>
                     <td class="task-result">${esc(cleanDisplayText(task.result || '-'))}</td>
                     <td class="task-action">${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                   </tr>`).join('')}
