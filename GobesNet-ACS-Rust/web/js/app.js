@@ -1,35 +1,35 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.3.13';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.13';
-import { checkAuth, login } from './core/auth.js?v=0.3.13';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.3.13';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.13';
-import { pageTitles, state } from './core/state.js?v=0.3.13';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.13';
-import { esc } from './core/utils.js?v=0.3.13';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.13';
+import { $, setPageLoading, toast } from './core/api.js?v=0.3.14';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.14';
+import { checkAuth, login } from './core/auth.js?v=0.3.14';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.3.14';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.14';
+import { pageTitles, state } from './core/state.js?v=0.3.14';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.14';
+import { esc } from './core/utils.js?v=0.3.14';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.14';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.3.13';
-import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.13';
-import { renderDevices } from './pages/devices.js?v=0.3.13';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.3.13';
-import { renderAcs } from './pages/acs.js?v=0.3.13';
-import { renderFaults } from './pages/faults.js?v=0.3.13';
-import { renderOlt } from './pages/olt.js?v=0.3.13';
-import { renderMikrotik } from './pages/mikrotik.js?v=0.3.13';
-import { renderBriefing } from './pages/briefing.js?v=0.3.13';
-import { renderSettings } from './pages/settings/index.js?v=0.3.13';
-import { renderImport } from './pages/import.js?v=0.3.13';
-import { renderProfiles } from './pages/profiles.js?v=0.3.13';
+import { renderDashboard } from './pages/dashboard.js?v=0.3.14';
+import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.14';
+import { renderDevices } from './pages/devices.js?v=0.3.14';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.3.14';
+import { renderAcs } from './pages/acs.js?v=0.3.14';
+import { renderFaults } from './pages/faults.js?v=0.3.14';
+import { renderOlt } from './pages/olt.js?v=0.3.14';
+import { renderMikrotik } from './pages/mikrotik.js?v=0.3.14';
+import { renderBriefing } from './pages/briefing.js?v=0.3.14';
+import { renderSettings } from './pages/settings/index.js?v=0.3.14';
+import { renderImport } from './pages/import.js?v=0.3.14';
+import { renderProfiles } from './pages/profiles.js?v=0.3.14';
 
-import { acsActions } from './actions/acs.js?v=0.3.13';
-import { appActions } from './actions/app.js?v=0.3.13';
-import { deviceActions } from './actions/devices.js?v=0.3.13';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.3.13';
-import { faultsActions, importActions } from './actions/misc.js?v=0.3.13';
-import { settingsActions } from './actions/settings.js?v=0.3.13';
-import { oltActions } from './actions/olt.js?v=0.3.13';
-import { mikrotikActions } from './actions/mikrotik.js?v=0.3.13';
-import { briefingActions } from './actions/briefing.js?v=0.3.13';
+import { acsActions } from './actions/acs.js?v=0.3.14';
+import { appActions } from './actions/app.js?v=0.3.14';
+import { deviceActions } from './actions/devices.js?v=0.3.14';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.3.14';
+import { faultsActions, importActions } from './actions/misc.js?v=0.3.14';
+import { settingsActions } from './actions/settings.js?v=0.3.14';
+import { oltActions } from './actions/olt.js?v=0.3.14';
+import { mikrotikActions } from './actions/mikrotik.js?v=0.3.14';
+import { briefingActions } from './actions/briefing.js?v=0.3.14';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -144,6 +144,7 @@ function reportError(error) {
 }
 
 function bindEvents() {
+  $('#globalSearch')?.setAttribute('aria-keyshortcuts', 'Control+K Meta+K');
   window.addEventListener('popstate', async () => {
     if (document.body.classList.contains('auth-locked')) return;
     applyStateFromLocation();
@@ -206,6 +207,20 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', async (event) => {
+    // Ctrl+K (Windows/Linux) / Cmd+K (macOS): lompat ke pencarian
+    // global dari mana pun, isi lama terpilih agar bisa langsung
+    // ditimpa ketikan baru. Saat layar login terkunci tidak jalan.
+    if ((event.ctrlKey || event.metaKey) && !event.altKey
+        && String(event.key || '').toLowerCase() === 'k'
+        && !document.body.classList.contains('auth-locked')) {
+      const search = $('#globalSearch');
+      if (search && !search.disabled && search.offsetParent !== null) {
+        event.preventDefault();
+        search.focus();
+        search.select();
+        return;
+      }
+    }
     if (event.key === 'Escape') {
       const suggest = document.querySelector('#globalSearchSuggest');
       if (suggest && !suggest.hidden) { if (window.__hideGlobalSuggest) window.__hideGlobalSuggest(); else { suggest.hidden = true; suggest.innerHTML = ''; } return; }

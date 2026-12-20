@@ -163,6 +163,10 @@ pub struct MikrotikRecord {
     pub last_ping_at: i64,
     pub last_ping_attempt_at: i64,
     pub ppp_checked_at: i64,
+    pub hotspot_checked_at: i64,
+    pub ppp_secret_checked_at: i64,
+    pub hotspot_user_checked_at: i64,
+    pub traffic_checked_at: i64,
     pub rx_bps: f64,
     pub tx_bps: f64,
     pub data_since: String,
@@ -188,6 +192,17 @@ pub fn normalize_top_username(name: &str) -> String {
     n.trim_matches(|c| c=='<' || c=='>').trim().to_string()
 }
 
+/// Jenis pengguna ternormalisasi. Alias lama/kosong tidak boleh
+/// menjadi jenis kedua untuk sesi yang sama (itu menggelembungkan
+/// top PPPoE/voucher saat digabung antar-jenis).
+pub fn normalize_top_kind(kind: &str) -> String {
+    match kind.trim().to_lowercase().as_str() {
+        "" | "ppp" | "pppoe" => "pppoe".into(),
+        "hotspot" | "voucher" => "voucher".into(),
+        other => other.to_string(),
+    }
+}
+
 /// Daftar isolir tanpa duplikat varian nama/@domain, urut nama.
 /// Bentuk nama pertama dipertahankan untuk tampilan.
 fn dedup_isolir_users(users: &[String]) -> Vec<String> {
@@ -204,21 +219,104 @@ fn dedup_isolir_users(users: &[String]) -> Vec<String> {
     out
 }
 
-/// Samakan hitungan isolir dengan daftar nama yang benar-benar ada:
-/// daftar tak kosong adalah sumber kebenaran jumlahnya (duplikat
-/// varian tidak menggelembungkan), aktif dijepit 0..total, dan
-/// sumber tak terbaca (total None) tidak menyisakan nama/aktif lama
-/// yang tampil seolah pasti. Total tanpa daftar (pemanggil lama)
-/// tetap dipertahankan apa adanya.
-fn sanitize_isolir(count: Option<i64>, users: &[String], active: Option<i64>)
-    -> (Option<i64>, Vec<String>, Option<i64>) {
-    let Some(count) = count.filter(|c| *c >= 0) else {
-        return (None, Vec::new(), None);
+/// Samakan hitungan isolir dengan daftar nama yang benar-benar ada.
+/// Duplikat varian nama/@domain tidak menggelembungkan total. Bila
+/// daftar nama lebih sedikit daripada total mentah, daftar itu
+/// sebagian: total dipertahankan dan status per nama hanya dikirim
+/// bila daftar aktif/offline terbukti lengkap (jumlahnya cocok),
+/// bukan daftar sebagian yang bisa disalahartikan frontend sebagai
+/// daftar lengkap. Sumber tak terbaca (total None) tidak menyisakan
+/// nama/aktif lama yang tampil seolah pasti.
+fn sanitize_isolir(
+    count: Option<i64>,
+    users: &[String],
+    active: Option<i64>,
+    active_users: &[String],
+    offline_users: &[String],
+) -> (Option<i64>, Vec<String>, Option<i64>, Option<Vec<String>>, Option<Vec<String>>) {
+    let Some(raw_count) = count.filter(|c| *c >= 0) else {
+        return (None, Vec::new(), None, None, None);
     };
+    let raw_named = users.iter()
+        .filter(|u| !normalize_top_username(u).is_empty()).count() as i64;
     let users = dedup_isolir_users(users);
-    let count = if users.is_empty() { count } else { users.len() as i64 };
-    let active = active.map(|a| a.clamp(0, count));
-    (Some(count), users, active)
+    let count = if users.is_empty() || raw_named < raw_count {
+        raw_count
+    } else {
+        users.len() as i64
+    };
+    let display: HashMap<String, String> = users.iter()
+        .map(|u| (normalize_top_username(u), u.clone())).collect();
+    let subset = |list: &[String]| -> Vec<String> {
+        dedup_isolir_users(list).into_iter()
+            .filter_map(|u| display.get(&normalize_top_username(&u)).cloned())
+            .collect()
+    };
+    let mut active_list = subset(active_users);
+    let mut offline_list = subset(offline_users);
+    // Nama yang diklaim aktif sekaligus offline statusnya tidak
+    // diketahui; jangan pilih salah satu secara acak.
+    let active_keys: std::collections::HashSet<String> = active_list.iter()
+        .map(|u| normalize_top_username(u)).collect();
+    let offline_keys: std::collections::HashSet<String> = offline_list.iter()
+        .map(|u| normalize_top_username(u)).collect();
+    let overlap: std::collections::HashSet<String> =
+        active_keys.intersection(&offline_keys).cloned().collect();
+    if !overlap.is_empty() {
+        active_list.retain(|u| !overlap.contains(&normalize_top_username(u)));
+        offline_list.retain(|u| !overlap.contains(&normalize_top_username(u)));
+    }
+    let users_complete = count == users.len() as i64;
+    let mut active = active.map(|a| a.clamp(0, count));
+    if active.is_none() {
+        if users_complete
+            && active_list.len() + offline_list.len() == users.len()
+            && (!active_list.is_empty() || !offline_list.is_empty() || count == 0) {
+            active = Some(active_list.len() as i64);
+        } else if !active_list.is_empty() && offline_list.is_empty() {
+            // Daftar aktif eksplisit dari pembaca router adalah
+            // daftar lengkap; jumlahnya menjadi aktif diketahui.
+            active = Some(active_list.len() as i64);
+        } else if !offline_list.is_empty() && active_list.is_empty() {
+            active = Some((count - offline_list.len() as i64).clamp(0, count));
+        }
+    }
+    let Some(active_count) = active else {
+        return (Some(count), users, None, None, None);
+    };
+    let offline_count = count - active_count;
+    // Daftar yang jumlahnya melebihi hitungan aktif/offline adalah
+    // tidak konsisten: status per nama belum diketahui.
+    if active_list.len() as i64 > active_count
+        || offline_list.len() as i64 > offline_count {
+        return (Some(count), users, Some(active_count), None, None);
+    }
+    if active_count == 0 {
+        active_list = Vec::new();
+        offline_list = users.clone();
+    } else if offline_count == 0 {
+        active_list = users.clone();
+        offline_list = Vec::new();
+    } else if users_complete
+        && active_list.len() as i64 == active_count
+        && offline_list.is_empty() {
+        let keys: std::collections::HashSet<String> = active_list.iter()
+            .map(|u| normalize_top_username(u)).collect();
+        offline_list = users.iter()
+            .filter(|u| !keys.contains(&normalize_top_username(u))).cloned().collect();
+    } else if users_complete
+        && offline_list.len() as i64 == offline_count
+        && active_list.is_empty() {
+        let keys: std::collections::HashSet<String> = offline_list.iter()
+            .map(|u| normalize_top_username(u)).collect();
+        active_list = users.iter()
+            .filter(|u| !keys.contains(&normalize_top_username(u))).cloned().collect();
+    }
+    let active_out = (active_list.len() as i64 == active_count)
+        .then_some(active_list);
+    let offline_out = (offline_list.len() as i64 == offline_count)
+        .then_some(offline_list);
+    (Some(count), users, Some(active_count), active_out, offline_out)
 }
 
 fn fresh_at(enabled: bool, status: &str, checked_at: i64, now: i64) -> bool {
@@ -245,86 +343,207 @@ impl MikrotikRecord {
             o.remove("password");
             o.insert("password_set".into(), json!(self.password_set()));
             o.insert("online".into(), json!(self.last_status == "online"));
-            let ram_pct = match (self.ram_used, self.ram_total) {
-                (Some(u), Some(t)) if t > 0 => Some(((u as f64 / t as f64) * 1000.0).round() / 10.0),
-                _ => None,
-            };
-            o.insert("ram_pct".into(), json!(ram_pct));
-            let ppp_fresh = self.ppp_fresh_at(now);
-            o.insert("ppp_fresh".into(), json!(ppp_fresh));
-            o.insert("ppp_checked_at".into(),
-                if self.ppp_checked_at > 0 { json!(self.ppp_checked_at) } else { Value::Null });
-            if !ppp_fresh {
-                // Jangan tampilkan hitungan aktif lama sebagai angka
-                // sekarang. Total secret tetap boleh tampil sebagai
-                // data konfigurasi terakhir, tetapi offline tidak
-                // bisa dihitung dari pasangan yang tidak segar.
-                o.insert("ppp_active".into(), Value::Null);
-            }
-            // Top pengguna sesi hanya "sekarang" bila router online
-            // dan baru terlihat; sesudah offline daftar lama basi
-            // dan tidak boleh tampil seolah sesi masih berjalan.
+            // Kesegaran telemetri/traffic/total akun dipisah: router
+            // online dengan satu perintah gagal tidak membuat angka
+            // lama perintah itu tampil sebagai angka sekarang.
             let seen_age = OffsetDateTime::parse(&self.last_seen_at, &Rfc3339)
                 .map(|t| now - t.unix_timestamp()).unwrap_or(i64::MAX);
-            let top_fresh = self.enabled && self.last_status == "online"
-                && (0..=PPP_FRESH_MAX_AGE_SECS).contains(&seen_age);
-            o.insert("top_users_fresh".into(), json!(top_fresh));
-            if !top_fresh {
-                o.insert("top_users".into(), json!([]));
-            } else {
-                // Ranking sesi sekarang hanya pengguna nyata yang
-                // counternya terbaca >0: queue agregat (mis.
-                // bypass-icmp) bukan pengguna, sesi 0 B/belum
-                // terbaca tidak ikut ranking, dan varian nama yang
-                // sama tampil sekali (counter terbesar, bukan jumlah
-                // duplikat trafik yang sama).
-                let mut best: HashMap<String, (i64, Value)> = HashMap::new();
+            let telemetry_fresh = self.enabled && self.last_status == "online"
+                && (-PPP_FRESH_MAX_AGE_SECS..=PPP_FRESH_MAX_AGE_SECS).contains(&seen_age);
+            o.insert("telemetry_fresh".into(), json!(telemetry_fresh));
+            o.insert("telemetry_stale".into(), json!(!telemetry_fresh));
+            o.insert("telemetry_age_secs".into(),
+                if seen_age == i64::MAX { Value::Null } else { json!(seen_age.max(0)) });
+            if !telemetry_fresh {
+                // CPU/RAM/suhu lama bukan kondisi sekarang. Identitas,
+                // board, versi, uptime terakhir tetap data konfigurasi
+                // terakhir dan diberi label stale di atas.
+                for key in ["cpu_load", "ram_used", "ram_total", "temperature"] {
+                    o.insert(key.into(), Value::Null);
+                }
+            }
+            let ram_pct = if telemetry_fresh {
+                match (self.ram_used, self.ram_total) {
+                    (Some(u), Some(t)) if t > 0 =>
+                        Some(((u as f64 / t as f64) * 1000.0).round() / 10.0),
+                    _ => None,
+                }
+            } else { None };
+            o.insert("ram_pct".into(), json!(ram_pct));
+
+            let ppp_fresh = self.ppp_fresh_at(now);
+            let ppp_total_fresh = self.ppp_total.is_some()
+                && fresh_at(self.enabled, &self.last_status,
+                            self.ppp_secret_checked_at, now);
+            o.insert("ppp_fresh".into(), json!(ppp_fresh));
+            o.insert("ppp_total_fresh".into(), json!(ppp_total_fresh));
+            o.insert("ppp_checked_at".into(),
+                if self.ppp_checked_at > 0 { json!(self.ppp_checked_at) } else { Value::Null });
+            o.insert("ppp_secret_checked_at".into(),
+                if self.ppp_secret_checked_at > 0 {
+                    json!(self.ppp_secret_checked_at)
+                } else { Value::Null });
+            if !ppp_fresh {
+                o.insert("ppp_active".into(), Value::Null);
+            }
+            if !ppp_total_fresh {
+                o.insert("ppp_total".into(), Value::Null);
+            }
+            let hotspot_fresh = self.hotspot_active.is_some()
+                && fresh_at(self.enabled, &self.last_status,
+                            self.hotspot_checked_at, now);
+            let hotspot_total_fresh = self.hotspot_total.is_some()
+                && fresh_at(self.enabled, &self.last_status,
+                            self.hotspot_user_checked_at, now);
+            o.insert("hotspot_fresh".into(), json!(hotspot_fresh));
+            o.insert("hotspot_total_fresh".into(), json!(hotspot_total_fresh));
+            o.insert("hotspot_checked_at".into(),
+                if self.hotspot_checked_at > 0 {
+                    json!(self.hotspot_checked_at)
+                } else { Value::Null });
+            o.insert("hotspot_user_checked_at".into(),
+                if self.hotspot_user_checked_at > 0 {
+                    json!(self.hotspot_user_checked_at)
+                } else { Value::Null });
+            if !hotspot_fresh {
+                o.insert("hotspot_active".into(), Value::Null);
+            }
+            if !hotspot_total_fresh {
+                o.insert("hotspot_total".into(), Value::Null);
+            }
+
+            // Top sesi: saring per jenis menurut kesegaran sumbernya.
+            // PPPoE basi tidak menyembunyikan voucher segar, dan
+            // sebaliknya; campuran butuh kedua sumber segar. Duplikat
+            // username+jenis dipilih counter terbesar (trafik sama),
+            // jenis berbeda dijumlah sebagai campuran.
+            let mut by_kind: HashMap<(String, String), (i64, Value)> = HashMap::new();
+            let mut top_partial = !ppp_fresh || !hotspot_fresh;
+            if telemetry_fresh {
                 if let Some(rows) = self.top_users.as_array() {
                     for row in rows {
-                        let kind = row["kind"].as_str().unwrap_or("").trim().to_lowercase();
+                        let kind = normalize_top_kind(row["kind"].as_str().unwrap_or(""));
                         if kind == "queue" { continue; }
-                        let key = normalize_top_username(row["username"].as_str().unwrap_or(""));
+                        let kind_fresh = match kind.as_str() {
+                            "pppoe" => ppp_fresh,
+                            "voucher" => hotspot_fresh,
+                            "campuran" => ppp_fresh && hotspot_fresh,
+                            _ => telemetry_fresh,
+                        };
+                        if !kind_fresh {
+                            top_partial = true;
+                            continue;
+                        }
+                        let key = normalize_top_username(
+                            row["username"].as_str().unwrap_or(""));
                         if key.is_empty() { continue; }
-                        let known = row["rx_bytes"].as_i64().unwrap_or(0).max(0)
-                            + row["tx_bytes"].as_i64().unwrap_or(0).max(0);
+                        let rx = row["rx_bytes"].as_i64().filter(|v| *v >= 0);
+                        let txb = row["tx_bytes"].as_i64().filter(|v| *v >= 0);
+                        let known = rx.unwrap_or(0).saturating_add(txb.unwrap_or(0));
                         if known <= 0 { continue; }
-                        let replace = best.get(&key).map(|(old, _)| known > *old).unwrap_or(true);
+                        let slot = (key.clone(), kind.clone());
+                        let replace = by_kind.get(&slot)
+                            .map(|(old, _)| known > *old).unwrap_or(true);
                         if replace {
                             let mut row = row.clone();
-                            row["username"] = json!(key.clone());
-                            best.insert(key, (known, row));
+                            row["username"] = json!(key);
+                            row["kind"] = json!(kind);
+                            row["rx_bytes"] = json!(rx);
+                            row["tx_bytes"] = json!(txb);
+                            by_kind.insert(slot, (known, row));
                         }
                     }
                 }
-                let mut rows: Vec<(i64, Value)> = best.into_values().collect();
-                rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(||
-                    a.1["username"].as_str().cmp(&b.1["username"].as_str())));
-                o.insert("top_users".into(),
-                    json!(rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()));
+            } else {
+                top_partial = true;
             }
-            // Bps tersimpan dari DB lama yang mustahil tidak boleh
-            // tampil/ikut total agregat; interval sah berikutnya
-            // akan mengisi lagi angka sebenarnya.
-            for key in ["rx_bps", "tx_bps"] {
-                let bps = o.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if !bps.is_finite() || bps < 0.0 || bps > MAX_PLAUSIBLE_BPS {
-                    o.insert(key.into(), json!(0.0));
+            let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
+            for ((username, _), (_, row)) in by_kind {
+                grouped.entry(username).or_default().push(row);
+            }
+            let mut rows: Vec<(i64, Value)> = Vec::new();
+            for (username, mut parts) in grouped {
+                parts.sort_by(|a, b| a["kind"].as_str().cmp(&b["kind"].as_str()));
+                let mut iter = parts.into_iter();
+                let Some(mut agg) = iter.next() else { continue };
+                for row in iter {
+                    for key in ["rx_bytes", "tx_bytes"] {
+                        agg[key] = match (agg[key].as_i64(), row[key].as_i64()) {
+                            (Some(a), Some(b)) => json!(a.saturating_add(b)),
+                            (a, b) => json!(a.or(b)),
+                        };
+                    }
+                    if agg["kind"] != row["kind"] {
+                        agg["kind"] = json!("campuran");
+                    }
                 }
+                let rx = agg["rx_bytes"].as_i64();
+                let txb = agg["tx_bytes"].as_i64();
+                let known = rx.unwrap_or(0).saturating_add(txb.unwrap_or(0));
+                agg["username"] = json!(username);
+                agg["total_bytes"] = match (rx, txb) {
+                    (Some(a), Some(b)) => json!(a.saturating_add(b)),
+                    _ => Value::Null,
+                };
+                agg["counter_complete"] = json!(rx.is_some() && txb.is_some());
+                rows.push((known, agg));
             }
-            o.insert("ppp_offline".into(), json!(if ppp_fresh {
+            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(||
+                a.1["username"].as_str().cmp(&b.1["username"].as_str())));
+            let top_fresh = telemetry_fresh && (ppp_fresh || hotspot_fresh);
+            o.insert("top_users_fresh".into(), json!(top_fresh));
+            o.insert("top_users_partial".into(), json!(top_partial));
+            o.insert("top_users".into(),
+                json!(rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()));
+
+            // Bps sekarang hanya bila semua interface terpilih ada
+            // pada snapshot segar. Satu interface hilang/basi membuat
+            // total router sebagian, jadi null (belum diketahui),
+            // bukan jumlah interface yang tersisa.
+            let present: std::collections::HashSet<&str> = self.interfaces
+                .as_array().map(|rows| rows.iter()
+                    .filter_map(|r| r["name"].as_str()).collect())
+                .unwrap_or_default();
+            let selected_unique: std::collections::HashSet<&str> =
+                self.selected_interfaces.iter().map(|s| s.as_str()).collect();
+            let traffic_fresh = telemetry_fresh && !selected_unique.is_empty()
+                && selected_unique.iter().all(|name| present.contains(name))
+                && fresh_at(self.enabled, &self.last_status,
+                            self.traffic_checked_at, now);
+            o.insert("traffic_checked_at".into(),
+                if self.traffic_checked_at > 0 {
+                    json!(self.traffic_checked_at)
+                } else { Value::Null });
+            o.insert("traffic_fresh".into(), json!(traffic_fresh));
+            o.insert("traffic_partial".into(), json!(!traffic_fresh));
+            for (key, bps) in [("rx_bps", self.rx_bps), ("tx_bps", self.tx_bps)] {
+                o.insert(key.into(), if traffic_fresh
+                    && bps.is_finite() && (0.0..=MAX_PLAUSIBLE_BPS).contains(&bps) {
+                    json!(bps)
+                } else {
+                    Value::Null
+                });
+            }
+            o.insert("ppp_offline".into(), json!(if ppp_fresh && ppp_total_fresh {
                 match (self.ppp_total, self.ppp_active) {
                     (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }
             } else { None }));
-            o.insert("hotspot_offline".into(), json!(match (self.hotspot_total, self.hotspot_active) {
-                (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }));
-            // last_ping_at = unix detik hasil ping konklusif terakhir;
-            // 0 = belum pernah ada hasil konklusif, kirim null agar UI
-            // tidak menampilkannya sebagai tanggal epoch. Percobaan
-            // yang belum konklusif dicatat terpisah untuk jeda 30 detik.
+            o.insert("hotspot_offline".into(),
+                json!(if hotspot_fresh && hotspot_total_fresh {
+                    match (self.hotspot_total, self.hotspot_active) {
+                        (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }
+                } else { None }));
+            // Ping berkala 30 detik; hasil >2 menit diberi label basi
+            // walau nilai terakhir tetap ditampilkan beserta waktunya.
+            let ping_fresh = self.last_ping_at > 0
+                && (-30..=120).contains(&(now - self.last_ping_at));
+            o.insert("ping_fresh".into(), json!(ping_fresh));
             o.insert("last_ping_at".into(),
                 if self.last_ping_at > 0 { json!(self.last_ping_at) } else { Value::Null });
             o.insert("last_ping_attempt_at".into(),
-                if self.last_ping_attempt_at > 0 { json!(self.last_ping_attempt_at) } else { Value::Null });
+                if self.last_ping_attempt_at > 0 {
+                    json!(self.last_ping_attempt_at)
+                } else { Value::Null });
         }
         v
     }
@@ -402,9 +621,17 @@ pub struct PollSnapshot {
     pub hotspot_isolir: Option<i64>,
     pub ppp_isolir_users: Vec<String>,
     pub ppp_isolir_active: Option<i64>,
+    /// Nama isolir yang sesinya terbukti aktif/offline pada poll ini.
+    /// Kosong + active None berarti status per nama belum diketahui.
+    pub ppp_isolir_active_users: Vec<String>,
+    pub ppp_isolir_offline_users: Vec<String>,
     pub hotspot_isolir_users: Vec<String>,
     pub hotspot_isolir_active: Option<i64>,
+    pub hotspot_isolir_active_users: Vec<String>,
+    pub hotspot_isolir_offline_users: Vec<String>,
     pub hotspot_checked_at_ms: i64,
+    pub ppp_secret_checked_at_ms: i64,
+    pub hotspot_user_checked_at_ms: i64,
     pub top_users: Vec<UserSnapshot>,
     pub gateway: String,
     pub ping_ms: Option<f64>,
@@ -432,14 +659,14 @@ fn dedup_top_users(users: &[UserSnapshot]) -> Vec<UserSnapshot> {
     let mut order: Vec<String> = Vec::new();
     let mut seen_names = std::collections::HashSet::new();
     for u in users {
-        let kind = u.kind.trim().to_lowercase();
+        let kind = normalize_top_kind(&u.kind);
         if kind == "queue" { continue; }
         let key = normalize_top_username(&u.username);
         if key.is_empty() { continue; }
         if seen_names.insert(key.clone()) { order.push(key.clone()); }
         let mut u = u.clone();
         u.username = key.clone();
-        u.kind = if kind.is_empty() { "pppoe".into() } else { kind.clone() };
+        u.kind = kind.clone();
         u.rx_bytes = u.rx_bytes.filter(|v| *v >= 0);
         u.tx_bytes = u.tx_bytes.filter(|v| *v >= 0);
         match by_kind.get(&(key.clone(), kind.clone())) {
@@ -487,7 +714,7 @@ fn dedup_top_users(users: &[UserSnapshot]) -> Vec<UserSnapshot> {
     out
 }
 
-const MT_COLUMNS: &str = "id,name,host,port,username,password,enabled,selected_interfaces,location,latitude,longitude,capacity_mbps,ping_target,backup_enabled,backup_time,last_status,last_seen_at,last_poll_at,last_error,identity,board,version,uptime,cpu_load,ram_used,ram_total,temperature,interfaces_json,top_users_json,ppp_active,ppp_total,ppp_isolir,hotspot_active,hotspot_total,hotspot_isolir,gateway,ping_ms,ping_loss,ping_target_used,last_ping_at,rx_bps,tx_bps,data_since,created_at,updated_at,last_ping_attempt_at,ppp_checked_at";
+const MT_COLUMNS: &str = "id,name,host,port,username,password,enabled,selected_interfaces,location,latitude,longitude,capacity_mbps,ping_target,backup_enabled,backup_time,last_status,last_seen_at,last_poll_at,last_error,identity,board,version,uptime,cpu_load,ram_used,ram_total,temperature,interfaces_json,top_users_json,ppp_active,ppp_total,ppp_isolir,hotspot_active,hotspot_total,hotspot_isolir,gateway,ping_ms,ping_loss,ping_target_used,last_ping_at,rx_bps,tx_bps,data_since,created_at,updated_at,last_ping_attempt_at,ppp_checked_at,hotspot_checked_at,ppp_secret_checked_at,hotspot_user_checked_at,traffic_checked_at";
 
 fn map_mt_row(r: &rusqlite::Row) -> rusqlite::Result<MikrotikRecord> {
     let sel: String = r.get(7)?;
@@ -513,6 +740,8 @@ fn map_mt_row(r: &rusqlite::Row) -> rusqlite::Result<MikrotikRecord> {
         rx_bps: r.get(40)?, tx_bps: r.get(41)?, data_since: r.get(42)?,
         created_at: r.get(43)?, updated_at: r.get(44)?,
         last_ping_attempt_at: r.get(45)?, ppp_checked_at: r.get(46)?,
+        hotspot_checked_at: r.get(47)?, ppp_secret_checked_at: r.get(48)?,
+        hotspot_user_checked_at: r.get(49)?, traffic_checked_at: r.get(50)?,
     })
 }
 
@@ -546,13 +775,6 @@ fn wib_week_start_day(ts: i64) -> String {
     let back = (d.weekday().number_days_from_monday()) as i64;
     wib_day(ts - back * 86400)
 }
-/// Delta counter sesi pengguna: sesi PPPoE/voucher yang menyambung
-/// ulang memang memulai bytes dari 0, jadi nilai sekarang adalah
-/// pemakaian sesi baru sejak tersambung.
-fn session_delta_bytes(cur: i64, prev: i64) -> i64 {
-    if cur >= prev { cur - prev } else { cur.max(0) }
-}
-
 /// Uptime RouterOS berbentuk "1w2d3h4m5s" (bagian nol bisa hilang).
 /// Bentuk jam "12:34:56" juga diterima. Kosong/aneh = belum diketahui.
 pub fn parse_router_uptime_secs_pub(value: &str) -> Option<i64> { parse_router_uptime_secs(value) }
@@ -689,6 +911,33 @@ fn ensure_mt_columns(conn: &Connection) {
          "ALTER TABLE mikrotiks ADD COLUMN hotspot_isolir_checked_at INTEGER NOT NULL DEFAULT 0"),
         ("mikrotik_counters", "updated_ms",
          "ALTER TABLE mikrotik_counters ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0"),
+        ("mikrotiks", "ppp_secret_checked_at",
+         "ALTER TABLE mikrotiks ADD COLUMN ppp_secret_checked_at INTEGER NOT NULL DEFAULT 0"),
+        ("mikrotiks", "hotspot_user_checked_at",
+         "ALTER TABLE mikrotiks ADD COLUMN hotspot_user_checked_at INTEGER NOT NULL DEFAULT 0"),
+        ("mikrotiks", "traffic_checked_at",
+         "ALTER TABLE mikrotiks ADD COLUMN traffic_checked_at INTEGER NOT NULL DEFAULT 0"),
+        // Daftar status per nama isolir; JSON null = belum diketahui,
+        // [] = terbukti tidak ada pada sisi itu.
+        ("mikrotiks", "ppp_isolir_active_users_json",
+         "ALTER TABLE mikrotiks ADD COLUMN ppp_isolir_active_users_json TEXT NOT NULL DEFAULT 'null'"),
+        ("mikrotiks", "ppp_isolir_offline_users_json",
+         "ALTER TABLE mikrotiks ADD COLUMN ppp_isolir_offline_users_json TEXT NOT NULL DEFAULT 'null'"),
+        ("mikrotiks", "hotspot_isolir_active_users_json",
+         "ALTER TABLE mikrotiks ADD COLUMN hotspot_isolir_active_users_json TEXT NOT NULL DEFAULT 'null'"),
+        ("mikrotiks", "hotspot_isolir_offline_users_json",
+         "ALTER TABLE mikrotiks ADD COLUMN hotspot_isolir_offline_users_json TEXT NOT NULL DEFAULT 'null'"),
+        // Cakupan total harian: counted=interval benar-benar terhitung,
+        // partial=ada interface/interval terpilih yang hilang/ditolak.
+        ("mikrotik_usage_day", "partial",
+         "ALTER TABLE mikrotik_usage_day ADD COLUMN partial INTEGER NOT NULL DEFAULT 0"),
+        ("mikrotik_usage_day", "counted",
+         "ALTER TABLE mikrotik_usage_day ADD COLUMN counted INTEGER NOT NULL DEFAULT 1"),
+        // Baseline pengguna lintas tengah malam + deteksi restart sesi.
+        ("mikrotik_user_usage", "last_seen_at",
+         "ALTER TABLE mikrotik_user_usage ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0"),
+        ("mikrotik_user_usage", "last_uptime_secs",
+         "ALTER TABLE mikrotik_user_usage ADD COLUMN last_uptime_secs INTEGER"),
     ] {
         let has: bool = conn.query_row(
             &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"),
@@ -825,6 +1074,19 @@ impl Db {
         } else {
             now_ms()
         };
+        // Snapshot yang seluruh cap bacanya sudah lama tidak boleh
+        // menyegarkan last_seen/isolir hanya karena baru dicatat.
+        // Cap masa depan (jitter jam/tes) dijepit ke waktu catat.
+        let reference_ms = [counter_ms, snap.ppp_checked_at_ms,
+            snap.hotspot_checked_at_ms, snap.ppp_secret_checked_at_ms,
+            snap.hotspot_user_checked_at_ms].into_iter().max().unwrap_or(counter_ms);
+        let seen_ts = if reference_ms > 0
+            && reference_ms < (ts - PPP_FRESH_MAX_AGE_SECS) * 1000 {
+            reference_ms / 1000
+        } else { ts };
+        let seen_at = OffsetDateTime::from_unix_timestamp(seen_ts)
+            .ok().and_then(|t| t.format(&Rfc3339).ok())
+            .unwrap_or_else(|| now.clone());
         let (selected, capacity_mbps, prev_uptime, prev_poll_at): (Vec<String>, f64, String, String) = conn.query_row(
             "SELECT selected_interfaces,capacity_mbps,uptime,last_poll_at FROM mikrotiks WHERE id=?1",
             params![id],
@@ -864,7 +1126,9 @@ impl Db {
         let selected: Vec<String> = { let mut seen=std::collections::HashSet::new(); selected.into_iter().filter(|n| seen.insert(n.clone())).collect() };
         let (mut total_rx_bps, mut total_tx_bps) = (0f64, 0f64);
         let mut usage_by_day: HashMap<String,(i64,i64)> = HashMap::new();
-        let mut rate_valid_selected = false;
+        let mut usage_partial = false;
+        let mut rate_valid_selected;
+        let mut selected_rate_valid_count = 0usize;
         // Interval yang benar-benar terhitung: interface terpilih ada
         // dan counter sebelumnya valid. Poll pertama (baseline) atau
         // poll tanpa interface terpilih bukan awal pencatatan total.
@@ -884,10 +1148,12 @@ impl Db {
             let mut interval_counted = false;
             let mut rate_valid = false;
             let mut prev_ms_for_usage: Option<i64> = None;
+            let mut selected_interval_rejected = false;
             let (rx_bps, tx_bps, d_rx, d_tx) = match previous {
-                Some((prx, ptx, prev_ms))
-                    if counter_ms > prev_ms && counter_ms - prev_ms <= 3_600_000 =>
-                {
+                Some((prx, ptx, prev_ms)) if counter_ms > prev_ms => {
+                    // Gap >1 jam tetap delta counter sah bila monoton
+                    // dan laju rata-ratanya masuk akal; menolaknya
+                    // membuat total periode hilang sebagian diam-diam.
                     let dt_ms = counter_ms - prev_ms;
                     prev_ms_for_usage = Some(prev_ms);
                     let reboot_dt_ms = uptime_elapsed_ms.map(|ms| ms.min(dt_ms)).unwrap_or(dt_ms);
@@ -898,6 +1164,7 @@ impl Db {
                         // turun): ini bukan reset yang boleh dihitung
                         // sebagai delta=nilai sekarang. Tolak interval
                         // ini, lalu jadikan nilai sekarang baseline baru.
+                        selected_interval_rejected = true;
                         (0.0, 0.0, 0, 0)
                     } else {
                         let (drx, dtx) = if reboot {
@@ -907,18 +1174,36 @@ impl Db {
                         } else {
                             (iface.rx_bytes - prx, iface.tx_bytes - ptx)
                         };
-                        // Rata-rata sebenarnya selama interval. Gap >2 menit
-                        // delta total tetap sah, tetapi bukan sampel laju
-                        // sesaat: jangan masuk grafik/rata-rata sebagai 0.
-                        let avg_rx = drx as f64 * 8000.0 / dt_ms as f64;
-                        let avg_tx = dtx as f64 * 8000.0 / dt_ms as f64;
-                        let (rx_bps, tx_bps) = if dt_ms > 120_000 { (0.0, 0.0) } else { (avg_rx, avg_tx) };
+                        // Sesudah reboot counter hanya terkumpul selama
+                        // uptime baru; laju dan pembagian hari memakai
+                        // jendela itu, bukan seluruh gap sejak poll lama.
+                        let effective_dt_ms = if reboot {
+                            parse_router_uptime_secs(&snap.uptime)
+                                .map(|secs| (secs * 1000).clamp(0, dt_ms))
+                                .unwrap_or(dt_ms)
+                        } else { dt_ms };
+                        if reboot {
+                            prev_ms_for_usage = Some(counter_ms - effective_dt_ms);
+                        }
+                        // Gap >2 menit delta total tetap sah, tetapi
+                        // bukan sampel laju sesaat: jangan masuk
+                        // grafik/rata-rata sebagai 0.
+                        let avg_rx = if effective_dt_ms > 0 {
+                            drx as f64 * 8000.0 / effective_dt_ms as f64
+                        } else if drx > 0 { f64::INFINITY } else { 0.0 };
+                        let avg_tx = if effective_dt_ms > 0 {
+                            dtx as f64 * 8000.0 / effective_dt_ms as f64
+                        } else if dtx > 0 { f64::INFINITY } else { 0.0 };
+                        let (rx_bps, tx_bps) = if dt_ms > 120_000 {
+                            (0.0, 0.0)
+                        } else { (avg_rx, avg_tx) };
                         if dt_ms < 1000 || avg_rx > capacity_bps || avg_tx > capacity_bps {
                             // Bps melebihi kapasitas uplink yang diisi
                             // tidak masuk akal: tolak bps+delta interval
                             // ini (jangan cemari grafik/puncak/total),
                             // baseline tetap digeser ke counter sekarang
                             // agar interval berikutnya normal lagi.
+                            selected_interval_rejected = true;
                             (0.0, 0.0, 0, 0)
                         } else {
                             interval_counted = true;
@@ -953,28 +1238,68 @@ impl Db {
                 }
             }
             if selected.iter().any(|s| s == &iface.name) {
-                if rate_valid { total_rx_bps += rx_bps; total_tx_bps += tx_bps; rate_valid_selected = true; }
+                if rate_valid {
+                    total_rx_bps += rx_bps;
+                    total_tx_bps += tx_bps;
+                    selected_rate_valid_count += 1;
+                }
+                if selected_interval_rejected || previous.is_none() {
+                    // Baseline pertama/interval ditolak berarti trafik
+                    // sebelum titik ini pada hari yang sama tidak
+                    // tercatat: total hari itu sebagian, bukan lengkap.
+                    usage_partial = true;
+                }
                 if interval_counted {
                     counted_selected = true;
                     selected_d_rx = selected_d_rx.saturating_add(d_rx.max(0));
                     selected_d_tx = selected_d_tx.saturating_add(d_tx.max(0));
-                    // Bagi delta proporsional bila interval melewati tengah malam WIB.
+                    // Bagi delta proporsional bila interval melewati
+                    // tengah malam WIB; sisa pembulatan masuk segmen
+                    // terakhir agar jumlah antarhari persis delta.
                     let start_ms = prev_ms_for_usage.unwrap_or(counter_ms);
                     selected_max_dt_ms = selected_max_dt_ms.max(counter_ms - start_ms);
                     let total_ms = (counter_ms-start_ms).max(1) as f64;
+                    let mut segments: Vec<(String, i64)> = Vec::new();
                     let mut cursor = start_ms;
                     while cursor < counter_ms {
                         let day_start_wib = ((cursor/1000 + 25200) / 86400) * 86400 - 25200;
                         let next_ms = ((day_start_wib + 86400) * 1000).min(counter_ms);
-                        let frac = (next_ms-cursor) as f64 / total_ms;
-                        let e = usage_by_day.entry(wib_day(cursor/1000)).or_insert((0,0));
-                        e.0 += (d_rx as f64 * frac).round() as i64;
-                        e.1 += (d_tx as f64 * frac).round() as i64;
+                        segments.push((wib_day(cursor/1000), next_ms-cursor));
                         cursor = next_ms;
                     }
-                    if usage_by_day.is_empty() { usage_by_day.insert(day.clone(),(d_rx,d_tx)); }
+                    if segments.is_empty() {
+                        segments.push((wib_day(counter_ms/1000), 0));
+                    }
+                    let (mut allocated_rx, mut allocated_tx) = (0i64, 0i64);
+                    let last_idx = segments.len() - 1;
+                    for (idx, (seg_day, seg_ms)) in segments.into_iter().enumerate() {
+                        let (seg_rx, seg_tx) = if idx == last_idx {
+                            (d_rx - allocated_rx, d_tx - allocated_tx)
+                        } else {
+                            let frac = seg_ms as f64 / total_ms;
+                            ((d_rx as f64 * frac).round() as i64,
+                             (d_tx as f64 * frac).round() as i64)
+                        };
+                        allocated_rx += seg_rx;
+                        allocated_tx += seg_tx;
+                        let e = usage_by_day.entry(seg_day).or_insert((0,0));
+                        e.0 += seg_rx;
+                        e.1 += seg_tx;
+                    }
                 }
             }
+        }
+        if selected.iter().any(|name| !ifaces.iter().any(|i| &i.name == name)) {
+            usage_partial = true;
+        }
+        // Sampel laju router hanya lengkap bila SEMUA interface
+        // terpilih punya interval laju valid; jumlah sebagian tidak
+        // masuk grafik/total sekarang.
+        rate_valid_selected = !selected.is_empty()
+            && selected_rate_valid_count == selected.len();
+        if !rate_valid_selected {
+            total_rx_bps = 0.0;
+            total_tx_bps = 0.0;
         }
         // Agregat terpilih melebihi kapasitas uplink selama interval
         // terpanjangnya = outlier/terhitung ganda: tolak total +
@@ -990,6 +1315,7 @@ impl Db {
                 || total_rx_bps > capacity_bps
                 || total_tx_bps > capacity_bps {
                 counted_selected = false;
+                usage_partial = true;
                 rate_valid_selected = false;
                 total_rx_bps = 0.0;
                 total_tx_bps = 0.0;
@@ -997,63 +1323,118 @@ impl Db {
             }
         }
         // Catat baris hari juga saat delta 0 asal interval terhitung,
-        // agar "sejak" jujur dan hari sepi tidak dianggap belum ada data.
+        // agar "sejak" jujur dan hari sepi tidak dianggap belum ada
+        // data. Baseline/interval ditolak/interface hilang hanya
+        // menandai hari sebagian (counted=0), bukan mengklaim total 0.
         if counted_selected {
             for (d,(urx,utx)) in &usage_by_day {
             tx.execute(
-                "INSERT INTO mikrotik_usage_day(mikrotik_id,day,rx_bytes,tx_bytes) VALUES(?1,?2,?3,?4)
+                "INSERT INTO mikrotik_usage_day(mikrotik_id,day,rx_bytes,tx_bytes,partial,counted) VALUES(?1,?2,?3,?4,?5,1)
                  ON CONFLICT(mikrotik_id,day) DO UPDATE SET rx_bytes=rx_bytes+excluded.rx_bytes,
-                   tx_bytes=tx_bytes+excluded.tx_bytes",
-                params![id, d, urx, utx])?;
+                   tx_bytes=tx_bytes+excluded.tx_bytes,
+                   partial=MAX(partial,excluded.partial), counted=1",
+                params![id, d, urx, utx, usage_partial as i64])?;
             }
+        } else if !selected.is_empty() && usage_partial {
+            tx.execute(
+                "INSERT INTO mikrotik_usage_day(mikrotik_id,day,rx_bytes,tx_bytes,partial,counted) VALUES(?1,?2,0,0,1,0)
+                 ON CONFLICT(mikrotik_id,day) DO UPDATE SET partial=1",
+                params![id, wib_day(counter_ms/1000)])?;
         }
         // Pemakaian per pengguna (delta counter sesi, tahan reset sesi).
         // Dedup dulu: queue tak cocok/agregat tidak pernah jadi
         // pengguna hari ini, varian nama yang sama tidak dobel.
         let top_users = dedup_top_users(&snap.top_users);
-        // Jarak poll sebelumnya membatasi delta sah satu pengguna:
-        // delta jauh melebihi kapasitas uplink x jarak poll adalah
-        // counter agregat/salah atribusi, bukan pemakaian pengguna.
-        let user_poll_dt_secs = OffsetDateTime::parse(&prev_poll_at, &Rfc3339)
-            .map(|t| (ts - t.unix_timestamp()).max(0)).unwrap_or(0);
+        let today_start_ts = ((ts + 25200) / 86400) * 86400 - 25200;
+        let seconds_since_midnight = (ts - today_start_ts).max(0);
         for u in &top_users {
             let uname = u.username.clone();
             if uname.is_empty() || (u.rx_bytes.is_none() && u.tx_bytes.is_none()) { continue; }
-            let last: Option<(Option<i64>, Option<i64>)> = tx.query_row(
-                "SELECT last_rx,last_tx FROM mikrotik_user_usage WHERE mikrotik_id=?1 AND day=?2 AND kind=?3 AND username=?4",
-                params![id, day, u.kind, uname], |r| Ok((r.get(0)?, r.get(1)?))).ok();
-            let session_restarted = parse_router_uptime_secs(&u.uptime).map(|s| s <= 900).unwrap_or(false);
+            // Baseline hari ini; bila belum ada, baseline terakhir
+            // hari sebelumnya dipakai agar delta lintas tengah malam
+            // tidak hilang seluruhnya. Alias kind lama dinormalisasi
+            // saat dibaca agar hotspot/voucher tidak jadi dua baris.
+            type UserBaseline = (String, Option<i64>, Option<i64>, i64, Option<i64>);
+            let baseline: Option<UserBaseline> = tx.query_row(
+                "SELECT day,last_rx,last_tx,last_seen_at,last_uptime_secs
+                 FROM mikrotik_user_usage
+                 WHERE mikrotik_id=?1 AND username=?2 AND day<=?3
+                   AND (kind=?4 OR (?4='voucher' AND kind='hotspot')
+                        OR (?4='pppoe' AND kind IN ('','ppp')))
+                 ORDER BY day DESC LIMIT 1",
+                params![id, uname, day, u.kind],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok();
+            let session_secs = parse_router_uptime_secs(&u.uptime);
+            let session_started_today = session_secs
+                .is_some_and(|secs| secs <= seconds_since_midnight + 5);
+            let (prev_day, prev_rx, prev_tx, prev_seen, prev_uptime) = match baseline {
+                Some((d, rx, txb, seen, up)) => (Some(d), rx, txb, seen, up),
+                None => (None, None, None, 0, None),
+            };
+            let elapsed_secs = if prev_seen > 0 { (ts - prev_seen).max(0) } else { 0 };
+            // Restart terbukti dari uptime yang mundur terhadap
+            // baseline, atau counter turun dan sesi sekarang mulai
+            // sesudah baseline. Sesi sama yang mulai hari ini tidak
+            // boleh dihitung penuh lagi pada poll berikutnya.
+            let counter_dropped = matches!((u.rx_bytes, prev_rx),
+                    (Some(c), Some(p)) if c < p)
+                || matches!((u.tx_bytes, prev_tx),
+                    (Some(c), Some(p)) if c < p);
+            let session_restarted = match (session_secs, prev_uptime) {
+                (Some(cur), Some(prev)) if elapsed_secs > 0 =>
+                    cur + 5 < prev + elapsed_secs,
+                _ => counter_dropped && session_secs.is_some_and(|secs|
+                    prev_seen > 0 && ts - secs > prev_seen + 5),
+            };
+            // Fraksi delta yang jatuh hari ini bila baseline kemarin.
+            // Baseline lama tanpa cap waktu tidak dialokasikan secara
+            // karangan; hanya baseline hari ini yang fraksinya pasti 1.
+            let today_fraction = if prev_day.as_deref() == Some(day.as_str()) {
+                1.0
+            } else if prev_seen > 0 && prev_seen < today_start_ts && ts > prev_seen {
+                ((ts - today_start_ts) as f64 / (ts - prev_seen) as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let delta = |cur: Option<i64>, prev: Option<i64>| -> i64 {
                 match (cur, prev) {
-                    (Some(c), Some(p)) if c >= p => c-p,
-                    (Some(c), Some(_)) if session_restarted => c.max(0),
-                    // Counter turun tanpa bukti sesi baru (queue dibuat ulang/
-                    // username dipakai lagi): jangan hitung seluruh counter lama.
+                    (Some(c), Some(p)) if c >= p && !session_restarted =>
+                        ((c - p) as f64 * today_fraction).round() as i64,
+                    (Some(c), None) if session_started_today || session_restarted =>
+                        c.max(0),
+                    (Some(c), Some(_)) if session_restarted =>
+                        c.max(0),
+                    // Counter turun tanpa bukti sesi baru, atau sesi
+                    // lama baru pertama terlihat hari ini: jadikan
+                    // baseline, jangan klaim seluruh counter sebagai
+                    // pemakaian hari ini.
                     _ => 0,
                 }
             };
-            let (mut drx, mut dtx) = match last {
-                Some((lrx, ltx)) => (delta(u.rx_bytes,lrx), delta(u.tx_bytes,ltx)),
-                None => (0, 0),
-            };
-            // Sesi yang baru restart counternya terkumpul selama
-            // uptime sesi itu, bukan hanya sejak poll terakhir.
-            // Kelonggaran minimum 15 detik untuk urutan baca/jitter
-            // poll 5 detik; baseline tetap digeser walau ditolak.
-            let session_secs = if session_restarted {
-                parse_router_uptime_secs(&u.uptime).unwrap_or(0)
-            } else { 0 };
-            let bound_bytes = capacity_bps / 8.0
-                * user_poll_dt_secs.max(session_secs).max(15) as f64;
+            let (mut drx, mut dtx) = (delta(u.rx_bytes, prev_rx),
+                                      delta(u.tx_bytes, prev_tx));
+            // Delta sah dibatasi kapasitas x jendela akumulasinya:
+            // uptime sesi bila restart/mulai hari ini, jarak baseline
+            // bila delta biasa, minimum 15 detik untuk jitter poll.
+            let bound_window = if session_restarted
+                || (session_started_today && prev_day.is_none()) {
+                session_secs.unwrap_or(0)
+            } else {
+                elapsed_secs
+            }.max(15);
+            let bound_bytes = capacity_bps / 8.0 * bound_window as f64;
             if drx as f64 > bound_bytes { drx = 0; }
             if dtx as f64 > bound_bytes { dtx = 0; }
             tx.execute(
-                "INSERT INTO mikrotik_user_usage(mikrotik_id,day,kind,username,rx_bytes,tx_bytes,last_rx,last_tx)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                "INSERT INTO mikrotik_user_usage(mikrotik_id,day,kind,username,rx_bytes,tx_bytes,last_rx,last_tx,last_seen_at,last_uptime_secs)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
                  ON CONFLICT(mikrotik_id,day,kind,username) DO UPDATE SET
                    rx_bytes=rx_bytes+excluded.rx_bytes, tx_bytes=tx_bytes+excluded.tx_bytes,
-                   last_rx=excluded.last_rx, last_tx=excluded.last_tx",
-                params![id, day, u.kind, uname, drx, dtx, u.rx_bytes, u.tx_bytes])?;
+                   last_rx=excluded.last_rx, last_tx=excluded.last_tx,
+                   last_seen_at=excluded.last_seen_at,
+                   last_uptime_secs=excluded.last_uptime_secs",
+                params![id, day, u.kind, uname, drx, dtx, u.rx_bytes, u.tx_bytes,
+                        ts, session_secs])?;
         }
         let ram_pct = match (snap.ram_used, snap.ram_total) {
             (Some(u), Some(t)) if t > 0 => Some(u as f64 / t as f64 * 100.0),
@@ -1086,12 +1467,21 @@ impl Db {
         // Isolir: dedup nama + samakan jumlah; sumber tak terbaca
         // (None) mengosongkan daftar/aktif dan cap kesegarannya,
         // bukan menyisakan angka lama yang tampil pasti.
-        let (ppp_isolir, ppp_isolir_users, ppp_isolir_active) =
-            sanitize_isolir(snap.ppp_isolir, &snap.ppp_isolir_users, snap.ppp_isolir_active);
-        let (hotspot_isolir, hotspot_isolir_users, hotspot_isolir_active) =
-            sanitize_isolir(snap.hotspot_isolir, &snap.hotspot_isolir_users, snap.hotspot_isolir_active);
+        let (ppp_isolir, ppp_isolir_users, ppp_isolir_active,
+             ppp_isolir_active_users, ppp_isolir_offline_users) = sanitize_isolir(
+                snap.ppp_isolir, &snap.ppp_isolir_users, snap.ppp_isolir_active,
+                &snap.ppp_isolir_active_users, &snap.ppp_isolir_offline_users);
+        let (hotspot_isolir, hotspot_isolir_users, hotspot_isolir_active,
+             hotspot_isolir_active_users, hotspot_isolir_offline_users) = sanitize_isolir(
+                snap.hotspot_isolir, &snap.hotspot_isolir_users, snap.hotspot_isolir_active,
+                &snap.hotspot_isolir_active_users, &snap.hotspot_isolir_offline_users);
+        let checked_secs = |ms: i64, present: bool| -> i64 {
+            if !present { 0 }
+            else if ms > 0 { (ms / 1000).min(ts) }
+            else { seen_ts }
+        };
         tx.execute(
-            "UPDATE mikrotiks SET last_status='online',last_seen_at=?2,last_poll_at=?2,last_error='',
+            "UPDATE mikrotiks SET last_status='online',last_seen_at=?37,last_poll_at=?2,last_error='',
              identity=?3,board=?4,version=?5,uptime=?6,cpu_load=?7,ram_used=?8,ram_total=?9,
              temperature=?10,interfaces_json=?11,top_users_json=?12,ppp_active=?13,ppp_total=?14,
              ppp_isolir=?15,hotspot_active=?16,hotspot_total=?17,hotspot_isolir=?18,gateway=?19,
@@ -1104,6 +1494,10 @@ impl Db {
              hotspot_checked_at=CASE WHEN ?30>0 THEN ?30 ELSE hotspot_checked_at END,
              ppp_isolir_users_json=?31,ppp_isolir_active=?32,hotspot_isolir_users_json=?33,hotspot_isolir_active=?34,
              ppp_isolir_checked_at=?35,hotspot_isolir_checked_at=?36,
+             ppp_secret_checked_at=?38,hotspot_user_checked_at=?39,
+             ppp_isolir_active_users_json=?40,ppp_isolir_offline_users_json=?41,
+             hotspot_isolir_active_users_json=?42,hotspot_isolir_offline_users_json=?43,
+             traffic_checked_at=?44,
              rx_bps=?25,tx_bps=?26,
              data_since=CASE WHEN data_since='' AND ?27 THEN ?2 ELSE data_since END,updated_at=?2
              WHERE id=?1",
@@ -1116,15 +1510,21 @@ impl Db {
                     snap.gateway, snap.ping_ms, snap.ping_loss, ping_conclusive as i64,
                     snap.ping_target_used, ts, total_rx_bps, total_tx_bps,
                     counted_selected as i64,
-                    if snap.ppp_active.is_some() {
-                        if snap.ppp_checked_at_ms > 0 { snap.ppp_checked_at_ms / 1000 } else { ts }
-                    } else { 0 },
+                    checked_secs(snap.ppp_checked_at_ms, snap.ppp_active.is_some()),
                     (snap.ping_attempted || ping_conclusive) as i64,
-                    if snap.hotspot_active.is_some() { if snap.hotspot_checked_at_ms>0 {snap.hotspot_checked_at_ms/1000} else {ts} } else {0},
+                    checked_secs(snap.hotspot_checked_at_ms, snap.hotspot_active.is_some()),
                     serde_json::to_string(&ppp_isolir_users).unwrap_or_else(|_| "[]".into()), ppp_isolir_active,
                     serde_json::to_string(&hotspot_isolir_users).unwrap_or_else(|_| "[]".into()), hotspot_isolir_active,
-                    if ppp_isolir.is_some() { ts } else { 0 },
-                    if hotspot_isolir.is_some() { ts } else { 0 }])?;
+                    if ppp_isolir.is_some() { seen_ts } else { 0 },
+                    if hotspot_isolir.is_some() { seen_ts } else { 0 },
+                    seen_at,
+                    checked_secs(snap.ppp_secret_checked_at_ms, snap.ppp_total.is_some()),
+                    checked_secs(snap.hotspot_user_checked_at_ms, snap.hotspot_total.is_some()),
+                    serde_json::to_string(&ppp_isolir_active_users).unwrap_or_else(|_| "null".into()),
+                    serde_json::to_string(&ppp_isolir_offline_users).unwrap_or_else(|_| "null".into()),
+                    serde_json::to_string(&hotspot_isolir_active_users).unwrap_or_else(|_| "null".into()),
+                    serde_json::to_string(&hotspot_isolir_offline_users).unwrap_or_else(|_| "null".into()),
+                    if rate_valid_selected { seen_ts } else { 0 }])?;
         // Retensi: sampel mentah 48 jam, agregat jam/menit 35 hari.
         tx.execute("DELETE FROM mikrotik_samples WHERE ts < ?1", params![ts - 48 * 3600])?;
         tx.execute("DELETE FROM mikrotik_hourly WHERE hour_ts < ?1", params![ts - 35 * 86400])?;
@@ -1162,107 +1562,192 @@ impl Db {
         let today = wib_day(ts);
         let week = wib_week_start_day(ts);
         let month = format!("{}-01", &today[..7.min(today.len())]);
-        let sum = |from: &str| -> (i64, i64) {
-            let (rx, txb) = conn.query_row(
-                "SELECT COALESCE(SUM(rx_bytes),0),COALESCE(SUM(tx_bytes),0) FROM mikrotik_usage_day WHERE mikrotik_id=?1 AND day>=?2",
-                params![id, from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-                .unwrap_or((0, 0));
-            (rx.max(0), txb.max(0))
-        };
-        // Hari pertama total benar-benar tercatat. data_since lama bisa
-        // lebih awal (poll sebelum interface dipilih), jadi jangan
-        // pakai itu untuk mengklaim cakupan total.
-        let first_day: Option<String> = conn.query_row(
-            "SELECT MIN(day) FROM mikrotik_usage_day WHERE mikrotik_id=?1",
-            params![id], |r| r.get::<_, Option<String>>(0)).ok().flatten();
-        // "Sejak" tiap periode = yang paling akhir antara awal periode
-        // dan hari pertama tercatat; belum ada catatan = null.
-        let since = |period_start: &str| -> Value {
-            match &first_day {
-                Some(first) => json!(if first.as_str() > period_start { first.clone() } else { period_start.to_string() }),
-                None => Value::Null,
-            }
-        };
-        // Koreksi outlier agregat lama (audit 0.3.13: total hari ini
-        // 69,71 TB padahal counter ether1 sejak boot hanya 5,67 TB).
-        // Bila uptime router menutupi seluruh periode, pemakaian
-        // periode itu tidak mungkin melebihi jumlah counter sekarang
-        // interface terpilih; kelebihan di atasnya adalah catatan
-        // rusak dan dijepit ke batas fisik itu, bukan ditampilkan
-        // pasti. Koreksi hanya tampilan (data mentah tidak dihapus)
-        // dan ditandai outlier_corrected agar UI bisa melabelinya.
         let today_start = ((ts + 25200) / 86400) * 86400 - 25200;
         let wib = OffsetDateTime::from_unix_timestamp(ts + 25200)
             .unwrap_or(OffsetDateTime::UNIX_EPOCH);
         let week_start = today_start
             - wib.weekday().number_days_from_monday() as i64 * 86400;
         let month_start = today_start - (wib.day() as i64 - 1) * 86400;
-        // Acuan akhir periode = terakhir router terlihat; sesudah
-        // offline batas tidak boleh lepas hanya karena waktu berjalan.
-        let reference = OffsetDateTime::parse(&m.last_seen_at, &Rfc3339)
-            .map(|t| t.unix_timestamp()).unwrap_or(ts).min(ts);
-        let counter_bound = |period_start: i64| -> (Option<i64>, Option<i64>) {
-            if reference < period_start {
-                // Router belum pernah terlihat pada periode ini:
-                // catatan pemakaian periode ini tidak mungkin sah.
-                return if m.last_seen_at.is_empty() {
-                    (None, None)
-                } else {
-                    (Some(0), Some(0))
-                };
+        let earliest = week.as_str().min(month.as_str()).to_string();
+
+        // Baris masa depan tidak pernah masuk periode berjalan.
+        // Baris counted=0 hanya penanda cakupan sebagian, bukan
+        // total 0 yang pasti. Byte negatif per baris dijepit 0 agar
+        // tidak mengurangi hari lain.
+        #[derive(Clone)]
+        struct UsageRow { day: String, rx: i64, tx: i64, partial: bool, counted: bool }
+        let mut rows: Vec<UsageRow> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT day,MAX(rx_bytes,0),MAX(tx_bytes,0),partial,counted
+             FROM mikrotik_usage_day
+             WHERE mikrotik_id=?1 AND day>=?2 AND day<=?3 ORDER BY day") {
+            if let Ok(mapped) = stmt.query_map(params![id, earliest, today], |r| Ok(UsageRow {
+                day: r.get(0)?, rx: r.get(1)?, tx: r.get(2)?,
+                partial: r.get::<_, i64>(3)? != 0,
+                counted: r.get::<_, i64>(4)? != 0,
+            })) {
+                rows.extend(mapped.flatten());
             }
-            let Some(uptime) = parse_router_uptime_secs(&m.uptime) else {
+        }
+        let first_day: Option<String> = conn.query_row(
+            "SELECT MIN(day) FROM mikrotik_usage_day
+             WHERE mikrotik_id=?1 AND day<=?2 AND counted<>0",
+            params![id, today], |r| r.get::<_, Option<String>>(0)).ok().flatten();
+
+        // Kesegaran cakupan: total tercatat tetap ditampilkan saat
+        // basi, tetapi ditandai partial/stale dan as_of-nya jelas.
+        let reference = OffsetDateTime::parse(&m.last_seen_at, &Rfc3339)
+            .map(|t| t.unix_timestamp()).ok();
+        let seen_age = reference.map(|seen| ts - seen);
+        let fresh = m.enabled && m.last_status == "online"
+            && seen_age.is_some_and(|age|
+                (-PPP_FRESH_MAX_AGE_SECS..=PPP_FRESH_MAX_AGE_SECS).contains(&age));
+        let present: std::collections::HashSet<&str> = m.interfaces
+            .as_array().map(|items| items.iter()
+                .filter_map(|i| i["name"].as_str()).collect())
+            .unwrap_or_default();
+        let selected_missing = m.selected_interfaces.is_empty()
+            || m.selected_interfaces.iter().any(|name| !present.contains(name.as_str()));
+        // Batas kapasitas periode hanya bila kapasitas uplink memang
+        // diisi; batas kewajaran per interface bukan kapasitas total.
+        let capacity_bps = if m.capacity_mbps.is_finite() && m.capacity_mbps > 0.0 {
+            Some((m.capacity_mbps * 1_000_000.0).min(MAX_PLAUSIBLE_BPS))
+        } else { None };
+
+        // Batas fisik periode: counter interface bila uptime menutupi
+        // periode, dan kapasitas uplink x lama periode sampai router
+        // terakhir terlihat. Kelebihan adalah catatan rusak lama
+        // (audit: 69,71 TB vs counter ether1 5,67 TB), dijepit dan
+        // ditandai outlier_corrected, bukan ditampilkan pasti.
+        let period_bound = |period_start: i64| -> (Option<i64>, Option<i64>) {
+            let Some(reference) = reference.map(|seen| seen.min(ts)) else {
                 return (None, None);
             };
-            if uptime < reference - period_start || m.selected_interfaces.is_empty() {
+            if reference < period_start {
+                // Total tercatat tidak dihapus jadi 0 hanya karena
+                // router basi; label partial/stale yang menandainya.
                 return (None, None);
             }
-            let mut seen = std::collections::HashSet::new();
-            let (mut rx, mut txb) = (0i64, 0i64);
-            let rows = m.interfaces.as_array().cloned().unwrap_or_default();
-            for name in &m.selected_interfaces {
-                if !seen.insert(name.clone()) { continue; }
-                let Some(iface) = rows.iter().find(|i| i["name"].as_str() == Some(name.as_str()))
-                else { return (None, None) };
-                let (irx, itx) = (iface["rx_bytes"].as_i64().unwrap_or(-1),
-                                  iface["tx_bytes"].as_i64().unwrap_or(-1));
-                if irx < 0 || itx < 0 { return (None, None); }
-                rx = rx.saturating_add(irx);
-                txb = txb.saturating_add(itx);
+            let elapsed = (reference - period_start).max(0) as f64;
+            let capacity_bound = capacity_bps
+                .map(|bps| (bps / 8.0 * (elapsed + 2.0)) as i64);
+            let mut bound_rx = capacity_bound;
+            let mut bound_tx = capacity_bound;
+            if let Some(uptime) = parse_router_uptime_secs(&m.uptime) {
+                if uptime >= reference - period_start
+                    && !m.selected_interfaces.is_empty() {
+                    let mut seen = std::collections::HashSet::new();
+                    let (mut rx, mut txb) = (0i64, 0i64);
+                    let mut complete = true;
+                    let items = m.interfaces.as_array().cloned().unwrap_or_default();
+                    for name in &m.selected_interfaces {
+                        if !seen.insert(name.clone()) { continue; }
+                        let Some(iface) = items.iter()
+                            .find(|i| i["name"].as_str() == Some(name.as_str()))
+                        else { complete = false; break };
+                        let (irx, itx) = (iface["rx_bytes"].as_i64().unwrap_or(-1),
+                                          iface["tx_bytes"].as_i64().unwrap_or(-1));
+                        if irx < 0 || itx < 0 { complete = false; break; }
+                        rx = rx.saturating_add(irx);
+                        txb = txb.saturating_add(itx);
+                    }
+                    if complete {
+                        // Counter 0 satu arah lebih mungkin field tak
+                        // terbaca; batas kapasitas tetap berlaku.
+                        if rx > 0 {
+                            bound_rx = Some(bound_rx.map_or(rx, |b| b.min(rx)));
+                        }
+                        if txb > 0 {
+                            bound_tx = Some(bound_tx.map_or(txb, |b| b.min(txb)));
+                        }
+                    }
+                }
             }
-            // Counter 0 di satu arah lebih mungkin field tak terbaca
-            // daripada bukti pemakaian arah itu nol; jangan jepit.
-            (if rx > 0 { Some(rx) } else { None },
-             if txb > 0 { Some(txb) } else { None })
+            (bound_rx, bound_tx)
         };
         let cap = |raw: (i64, i64), period_start: i64| -> (i64, i64, bool) {
-            let (bound_rx, bound_tx) = counter_bound(period_start);
+            let (bound_rx, bound_tx) = period_bound(period_start);
             let rx = bound_rx.map(|b| raw.0.min(b)).unwrap_or(raw.0);
             let txb = bound_tx.map(|b| raw.1.min(b)).unwrap_or(raw.1);
             (rx, txb, rx != raw.0 || txb != raw.1)
         };
-        let raw_today = sum(&today);
-        let (drx, dtx, today_corrected) = cap(raw_today, today_start);
-        // Koreksi hari ini ikut mengoreksi minggu/bulan yang memuat
-        // hari yang sama, walau uptime tidak menutupi seluruh
-        // minggu/bulan: ganti komponen hari ini yang rusak dengan
-        // hasil koreksinya, lalu jepit batas periode bila ada.
-        let propagate = |raw: (i64, i64), period_start: i64| -> (i64, i64, bool) {
-            let adjusted = ((raw.0 - raw_today.0 + drx).max(0),
-                            (raw.1 - raw_today.1 + dtx).max(0));
-            let (rx, txb, capped) = cap(adjusted, period_start);
-            (rx, txb, capped || rx != raw.0 || txb != raw.1)
+
+        struct PeriodAgg {
+            raw: (i64, i64), recorded_days: i64, expected_days: i64,
+            first: Option<String>, last: Option<String>, any_partial: bool,
+        }
+        let aggregate = |from: &str, period_start: i64| -> PeriodAgg {
+            let mut agg = PeriodAgg {
+                raw: (0, 0), recorded_days: 0,
+                expected_days: ((today_start - period_start) / 86400 + 1).max(1),
+                first: None, last: None, any_partial: false,
+            };
+            for row in rows.iter().filter(|r| r.day.as_str() >= from) {
+                if row.partial { agg.any_partial = true; }
+                if !row.counted { continue; }
+                agg.raw.0 = agg.raw.0.saturating_add(row.rx);
+                agg.raw.1 = agg.raw.1.saturating_add(row.tx);
+                agg.recorded_days += 1;
+                if agg.first.is_none() { agg.first = Some(row.day.clone()); }
+                agg.last = Some(row.day.clone());
+            }
+            agg
         };
-        let (wrx, wtx, week_corrected) = propagate(sum(&week), week_start);
-        let (mrx, mtx, month_corrected) = propagate(sum(&month), month_start);
+        let today_agg = aggregate(&today, today_start);
+        let (today_rx, today_tx, today_corrected) = cap(today_agg.raw, today_start);
+        // Koreksi hari ini ikut mengoreksi minggu/bulan yang memuat
+        // hari yang sama, lalu batas periode itu sendiri diterapkan.
+        let corrected = |agg: &PeriodAgg, period_start: i64| -> (i64, i64, bool) {
+            let adjusted = ((agg.raw.0 - today_agg.raw.0 + today_rx).max(0),
+                            (agg.raw.1 - today_agg.raw.1 + today_tx).max(0));
+            let (rx, txb, capped) = cap(adjusted, period_start);
+            // Periode yang memuat hari ini tidak boleh lebih kecil
+            // daripada komponen hari ini yang sudah dikoreksi.
+            let rx = rx.max(today_rx);
+            let txb = txb.max(today_tx);
+            (rx, txb, capped || rx != agg.raw.0 || txb != agg.raw.1)
+        };
+        let week_agg = aggregate(&week, week_start);
+        let month_agg = aggregate(&month, month_start);
+        let (week_rx, week_tx, week_corrected) = corrected(&week_agg, week_start);
+        let (month_rx, month_tx, month_corrected) = corrected(&month_agg, month_start);
+
+        let period_json = |agg: &PeriodAgg, rx: i64, txb: i64, corrected_flag: bool| -> Value {
+            let missing_days = (agg.expected_days - agg.recorded_days).max(0);
+            let partial = agg.recorded_days == 0 || missing_days > 0
+                || agg.any_partial || !fresh || selected_missing || corrected_flag;
+            json!({
+                // Belum ada interval terhitung = belum diketahui,
+                // bukan 0 B pasti. Hari sepi terhitung tetap 0.
+                "rx_bytes": if agg.recorded_days > 0 { json!(rx) } else { Value::Null },
+                "tx_bytes": if agg.recorded_days > 0 { json!(txb) } else { Value::Null },
+                "total_bytes": if agg.recorded_days > 0 {
+                    json!(rx.saturating_add(txb))
+                } else { Value::Null },
+                "since": agg.first,
+                "coverage_start": agg.first,
+                "coverage_end": agg.last,
+                "recorded_days": agg.recorded_days,
+                "expected_days": agg.expected_days,
+                "missing_days": missing_days,
+                "partial": partial,
+                "complete": !partial,
+                "fresh": fresh,
+                "stale": !fresh,
+                "as_of": if m.last_seen_at.is_empty() {
+                    Value::Null
+                } else { json!(m.last_seen_at) },
+                "outlier_corrected": corrected_flag,
+            })
+        };
         json!({
-            "today": {"rx_bytes": drx, "tx_bytes": dtx, "since": since(&today),
-                      "outlier_corrected": today_corrected},
-            "week": {"rx_bytes": wrx, "tx_bytes": wtx, "since": since(&week),
-                     "outlier_corrected": week_corrected},
-            "month": {"rx_bytes": mrx, "tx_bytes": mtx, "since": since(&month),
-                      "outlier_corrected": month_corrected},
+            "today": period_json(&today_agg, today_rx, today_tx, today_corrected),
+            "week": period_json(&week_agg, week_rx, week_tx, week_corrected),
+            "month": period_json(&month_agg, month_rx, month_tx, month_corrected),
             "data_since_day": first_day,
+            "fresh": fresh,
+            "stale": !fresh,
+            "partial": today_agg.recorded_days == 0 || !fresh || selected_missing,
         })
     }
 
@@ -1273,21 +1758,25 @@ impl Db {
                 "title": format!("MikroTik {} offline", m.name),
                 "detail": if m.last_error.is_empty() { "Tidak terhubung ke API RouterOS".to_string() } else { m.last_error.clone() }}));
         }
+        let telemetry_fresh = m.enabled && m.last_status == "online"
+            && OffsetDateTime::parse(&m.last_seen_at, &Rfc3339)
+                .map(|t| (-PPP_FRESH_MAX_AGE_SECS..=PPP_FRESH_MAX_AGE_SECS)
+                    .contains(&(now_ts() - t.unix_timestamp()))).unwrap_or(false);
         if let Some(cpu) = m.cpu_load {
-            if m.last_status == "online" && cpu >= 85.0 {
+            if telemetry_fresh && cpu >= 85.0 {
                 alerts.push(json!({"level":"sedang","kind":"cpu",
                     "title": format!("CPU MikroTik {} tinggi ({:.0}%)", m.name, cpu),
                     "detail": "Periksa beban router; trafik/queue bisa ikut lambat"}));
             }
         }
         if let (Some(u), Some(t)) = (m.ram_used, m.ram_total) {
-            if m.last_status == "online" && t > 0 && (u as f64 / t as f64) >= 0.90 {
+            if telemetry_fresh && t > 0 && (u as f64 / t as f64) >= 0.90 {
                 alerts.push(json!({"level":"sedang","kind":"ram",
                     "title": format!("RAM MikroTik {} hampir penuh ({:.0}%)", m.name, u as f64 / t as f64 * 100.0),
                     "detail": "Periksa proses/queue di router"}));
             }
         }
-        if m.last_status == "online" && !m.selected_interfaces.is_empty() {
+        if telemetry_fresh && !m.selected_interfaces.is_empty() {
             // Trafik turun drastis: sekarang <20% rata-rata 1 jam
             // sebelumnya (di luar 5 menit terakhir), baseline >1 Mbps.
             let ts = now_ts();
@@ -1317,7 +1806,8 @@ impl Db {
                     "detail": "Grafik dan total trafik interface itu berhenti dihitung sampai interface kembali atau pilihan diganti. Periksa nama interface di router."}));
             }
         }
-        if m.last_status == "online" {
+        if telemetry_fresh && m.last_ping_at > 0
+            && (-30..=120).contains(&(now_ts() - m.last_ping_at)) {
             if let Some(loss) = m.ping_loss {
                 if loss >= 20.0 {
                     alerts.push(json!({"level":"sedang","kind":"ping_loss",
@@ -1337,6 +1827,10 @@ impl Db {
         ensure_mt_columns(&conn);
         let ts = now_ts();
         let from = ts - range_secs;
+        let routers_expected: i64 = if id.is_some() { 1 } else {
+            conn.query_row("SELECT COUNT(*) FROM mikrotiks WHERE enabled<>0",
+                [], |r| r.get(0)).unwrap_or(0)
+        };
         let mut points: Vec<Value> = Vec::new();
         if let (Some(mid), Some(iface)) = (id, interface.filter(|s| !s.is_empty())) {
             let bucket = if range_secs <= 3600 { 60 } else if range_secs <= 86400 { 300 }
@@ -1347,8 +1841,11 @@ impl Db {
                  GROUP BY b ORDER BY b")?;
             let rows = stmt.query_map(params![mid, iface, from, bucket],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))?;
-            for row in rows { let (t, rx, txb) = row?; points.push(json!({"ts":t,"rx_bps":rx,"tx_bps":txb})); }
-            return Ok(json!({"points": points, "bucket_secs": bucket, "interface": iface}));
+            for row in rows { let (t, rx, txb) = row?;
+                points.push(json!({"ts":t,"rx_bps":rx,"tx_bps":txb,
+                    "routers_reporting":1,"routers_expected":1,"partial":false})); }
+            return Ok(json!({"points": points, "bucket_secs": bucket, "interface": iface,
+                "routers_expected": 1, "partial": false}));
         }
         if range_secs <= 86400 {
             let bucket = if range_secs <= 3600 { 15 } else { 300 };
@@ -1358,27 +1855,41 @@ impl Db {
             // Gabungan: jumlah antar router per bucket perlu subquery.
             drop(stmt);
             let mut stmt = conn.prepare(
-                "SELECT b, SUM(rx), SUM(txb) FROM (
+                "SELECT b, SUM(rx), SUM(txb), COUNT(*) FROM (
                    SELECT (ts/?3)*?3 AS b, mikrotik_id, AVG(rx_bps) AS rx, AVG(tx_bps) AS txb
                    FROM mikrotik_samples WHERE (?1 IS NULL OR mikrotik_id=?1) AND ts>=?2 AND rx_bps<=25000000000 AND tx_bps<=25000000000
                    GROUP BY b, mikrotik_id) GROUP BY b ORDER BY b")?;
             let rows = stmt.query_map(params![id, from, bucket],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))?;
-            for row in rows { let (t, rx, txb) = row?; points.push(json!({"ts":t,"rx_bps":rx,"tx_bps":txb})); }
-            return Ok(json!({"points": points, "bucket_secs": bucket}));
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?,
+                        r.get::<_, f64>(2)?, r.get::<_, i64>(3)?)))?;
+            for row in rows { let (t, rx, txb, reporting) = row?;
+                points.push(json!({"ts":t,"rx_bps":rx,"tx_bps":txb,
+                    "routers_reporting":reporting,
+                    "routers_expected":routers_expected,
+                    "partial":reporting < routers_expected})); }
+            let partial = points.iter().any(|pt| pt["partial"].as_bool().unwrap_or(false));
+            return Ok(json!({"points": points, "bucket_secs": bucket,
+                "routers_expected": routers_expected, "partial": partial}));
         }
         let bucket = if range_secs <= 604800 { 3600 } else { 21600 };
         let mut stmt = conn.prepare(
-            "SELECT b, SUM(rx), SUM(txb) FROM (
+            "SELECT b, SUM(rx), SUM(txb), COUNT(*) FROM (
                SELECT (hour_ts/?3)*?3 AS b, mikrotik_id,
                       SUM(rx_bps_sum)/MAX(SUM(samples),1) AS rx,
                       SUM(tx_bps_sum)/MAX(SUM(samples),1) AS txb
                FROM mikrotik_hourly WHERE (?1 IS NULL OR mikrotik_id=?1) AND hour_ts>=?2 AND samples>0 AND rx_bps_sum/samples<=25000000000 AND tx_bps_sum/samples<=25000000000
                GROUP BY b, mikrotik_id) GROUP BY b ORDER BY b")?;
         let rows = stmt.query_map(params![id, from, bucket],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))?;
-        for row in rows { let (t, rx, txb) = row?; points.push(json!({"ts":t,"rx_bps":rx,"tx_bps":txb})); }
-        Ok(json!({"points": points, "bucket_secs": bucket}))
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?, r.get::<_, i64>(3)?)))?;
+        for row in rows { let (t, rx, txb, reporting) = row?;
+            points.push(json!({"ts":t,"rx_bps":rx,"tx_bps":txb,
+                "routers_reporting":reporting,
+                "routers_expected":routers_expected,
+                "partial":reporting < routers_expected})); }
+        let partial = points.iter().any(|pt| pt["partial"].as_bool().unwrap_or(false));
+        Ok(json!({"points": points, "bucket_secs": bucket,
+            "routers_expected": routers_expected, "partial": partial}))
     }
 
     fn mikrotik_peak_prediction(&self, conn: &Connection, m: &MikrotikRecord) -> Value {
@@ -1473,13 +1984,15 @@ impl Db {
         let today = wib_day(ts);
         let mut router_json = Vec::new();
         let mut all_alerts = Vec::new();
-        let (mut tot_rx, mut tot_tx) = (0f64, 0f64);
-        let (mut online, mut offline) = (0i64, 0i64);
+        let (mut online, mut offline, mut unknown_status) = (0i64, 0i64, 0i64);
         for m in &routers {
             if m.enabled {
-                if m.last_status == "online" { online += 1; tot_rx += m.rx_bps; tot_tx += m.tx_bps; }
+                if m.last_status == "online" { online += 1; }
                 else if m.last_status == "offline" { offline += 1; }
+                else { unknown_status += 1; }
             }
+        }
+        for m in &routers {
             let alerts = self.mikrotik_alerts(&conn, m);
             for a in &alerts {
                 let mut a = a.clone();
@@ -1528,12 +2041,11 @@ impl Db {
                         r.get::<_, String>(0)?, r.get::<_, String>(1)?,
                         r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))) {
                         for (kind, username, rx, txb) in rows.flatten() {
-                            let kind = kind.trim().to_lowercase();
+                            let kind = normalize_top_kind(&kind);
                             if kind == "queue" { continue; }
                             let key = normalize_top_username(&username);
                             let (rx, txb) = (rx.max(0), txb.max(0));
                             if key.is_empty() || rx + txb <= 0 { continue; }
-                            let kind = if kind.is_empty() { "pppoe".to_string() } else { kind };
                             let slot = by_kind.entry((key, kind)).or_insert((0, 0));
                             if rx + txb > slot.0 + slot.1 { *slot = (rx, txb); }
                         }
@@ -1550,6 +2062,7 @@ impl Db {
                     entry["rx_bytes"] = json!(entry["rx_bytes"].as_i64().unwrap_or(0) + rx);
                     entry["tx_bytes"] = json!(entry["tx_bytes"].as_i64().unwrap_or(0) + txb);
                     entry["total_bytes"] = json!(entry["total_bytes"].as_i64().unwrap_or(0) + rx + txb);
+                    entry["counter_complete"] = json!(true);
                 }
                 let mut v: Vec<Value> = best.into_values()
                     .filter(|u| u["total_bytes"].as_i64().unwrap_or(0) > 0).collect();
@@ -1565,34 +2078,47 @@ impl Db {
             obj["events"] = json!(events);
             obj["backups"] = json!(backups);
             obj["top_users_today"] = json!(top_today);
+            obj["top_users_today_partial"] = obj["usage"]["today"]["partial"].clone();
+            obj["top_users_today_stale"] = obj["usage"]["today"]["stale"].clone();
+            obj["top_users_today_as_of"] = obj["usage"]["today"]["as_of"].clone();
             // Isolir/hotspot hanya angka pasti bila sumbernya baru
             // terbaca pada router online; basi/offline/tak terbaca
             // tampil belum diketahui (null + daftar kosong), bukan
             // angka lama. Daftar didedup dan jumlah disamakan.
-            let isolir_row = conn.query_row(
-                "SELECT hotspot_checked_at,ppp_isolir_users_json,ppp_isolir_active,hotspot_isolir_users_json,hotspot_isolir_active,ppp_isolir_checked_at,hotspot_isolir_checked_at FROM mikrotiks WHERE id=?1",
-                params![m.id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?)))
-                .unwrap_or((0, "[]".into(), None, "[]".into(), None, 0, 0));
-            let (hc, pu, pa, hu, ha, pic, hic) = isolir_row;
-            let hotspot_fresh = fresh_at(m.enabled, &m.last_status, hc, ts);
-            obj["hotspot_checked_at"] = if hc > 0 { json!(hc) } else { Value::Null };
-            obj["hotspot_fresh"] = json!(hotspot_fresh);
-            if !hotspot_fresh {
-                obj["hotspot_active"] = Value::Null;
-                obj["hotspot_offline"] = Value::Null;
-            }
+            type IsolirRow = (String, Option<i64>, String, String,
+                              String, Option<i64>, String, String, i64, i64);
+            let isolir_row: IsolirRow = conn.query_row(
+                "SELECT ppp_isolir_users_json,ppp_isolir_active,
+                        ppp_isolir_active_users_json,ppp_isolir_offline_users_json,
+                        hotspot_isolir_users_json,hotspot_isolir_active,
+                        hotspot_isolir_active_users_json,hotspot_isolir_offline_users_json,
+                        ppp_isolir_checked_at,hotspot_isolir_checked_at
+                 FROM mikrotiks WHERE id=?1",
+                params![m.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                                       r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+                                       r.get(8)?, r.get(9)?)))
+                .unwrap_or_else(|_| ("[]".into(), None, "null".into(), "null".into(),
+                                     "[]".into(), None, "null".into(), "null".into(), 0, 0));
+            let (pu, pa, pau, pou, hu, ha, hau, hou, pic, hic) = isolir_row;
             let parse_users = |raw: &str| -> Vec<String> {
                 serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
             };
-            for (prefix, count, users, active, checked) in [
-                ("ppp", m.ppp_isolir, parse_users(&pu), pa, pic),
-                ("hotspot", m.hotspot_isolir, parse_users(&hu), ha, hic),
+            let parse_status_users = |raw: &str| -> Vec<String> {
+                serde_json::from_str::<Option<Vec<String>>>(raw)
+                    .ok().flatten().unwrap_or_default()
+            };
+            for (prefix, count, users, active, active_users, offline_users, checked) in [
+                ("ppp", m.ppp_isolir, parse_users(&pu), pa,
+                 parse_status_users(&pau), parse_status_users(&pou), pic),
+                ("hotspot", m.hotspot_isolir, parse_users(&hu), ha,
+                 parse_status_users(&hau), parse_status_users(&hou), hic),
             ] {
                 let fresh = fresh_at(m.enabled, &m.last_status, checked, ts);
-                let (count, users, active) = if fresh {
-                    sanitize_isolir(count, &users, active)
+                let (count, users, active, active_users, offline_users) = if fresh {
+                    sanitize_isolir(count, &users, active,
+                                    &active_users, &offline_users)
                 } else {
-                    (None, Vec::new(), None)
+                    (None, Vec::new(), None, None, None)
                 };
                 obj[format!("{prefix}_isolir")] = json!(count);
                 obj[format!("{prefix}_isolir_users")] = json!(users);
@@ -1601,6 +2127,10 @@ impl Db {
                     (Some(t), Some(a)) => json!((t - a).max(0)),
                     _ => Value::Null,
                 };
+                // null = status per nama belum diketahui; [] = terbukti
+                // tidak ada nama pada sisi aktif/offline itu.
+                obj[format!("{prefix}_isolir_active_users")] = json!(active_users);
+                obj[format!("{prefix}_isolir_offline_users")] = json!(offline_users);
                 obj[format!("{prefix}_isolir_fresh")] = json!(fresh && count.is_some());
                 obj[format!("{prefix}_isolir_checked_at")] =
                     if checked > 0 { json!(checked) } else { Value::Null };
@@ -1634,80 +2164,158 @@ impl Db {
             })))?;
             for row in rows { map_nodes.push(row?); }
         }
-        // Total PPPoE hanya lengkap bila SEMUA MikroTik aktif segar.
-        // Satu router offline/basi membuat total belum diketahui,
-        // bukan jumlah sebagian atau angka lama router itu.
+        // Total gabungan hanya lengkap bila SEMUA MikroTik aktif
+        // melaporkan sumber yang sama secara segar. Satu router
+        // offline/basi/tak terbaca membuat total itu null +
+        // partial, bukan jumlah sebagian router yang tersisa.
         let enabled_routers: Vec<&MikrotikRecord> =
             routers.iter().filter(|m| m.enabled).collect();
-        let ppp_fresh = !enabled_routers.is_empty()
-            && enabled_routers.iter().all(|m| m.ppp_fresh_at(ts));
-        let ppp = |key: &str| -> Option<i64> {
-            if !ppp_fresh { return None; }
+        let enabled_json: Vec<&Value> = router_json.iter()
+            .filter(|r| r["enabled"].as_bool().unwrap_or(false)).collect();
+        let all_fresh = |key: &str| -> bool {
+            !enabled_json.is_empty() && enabled_json.iter()
+                .all(|r| r[key].as_bool().unwrap_or(false))
+        };
+        let some_fresh = |key: &str| -> bool {
+            enabled_json.iter().any(|r| r[key].as_bool().unwrap_or(false))
+        };
+        let sum_fresh = |fresh_key: &str, value_key: &str| -> Option<i64> {
+            if !all_fresh(fresh_key) { return None; }
             let mut total = 0i64;
-            for m in &enabled_routers {
-                total += match key {
-                    "ppp_active" => m.ppp_active,
-                    _ => m.ppp_total,
-                }?;
+            for r in &enabled_json {
+                total = total.checked_add(r[value_key].as_i64()?)?;
             }
             Some(total)
         };
-        let hotspot_fresh = !enabled_routers.is_empty() && router_json.iter()
-            .filter(|r| r["enabled"].as_bool().unwrap_or(false))
-            .all(|r| r["hotspot_fresh"].as_bool().unwrap_or(false));
-        let hotspot = |key: &str| -> Option<i64> {
-            if !hotspot_fresh { return None; }
-            let mut total=0i64;
-            for m in &enabled_routers { total += match key {
-                "hotspot_active" => m.hotspot_active,
-                _ => m.hotspot_total,
-            }?; }
-            Some(total)
-        };
+        let ppp_fresh = all_fresh("ppp_fresh");
+        let ppp_total_fresh = all_fresh("ppp_total_fresh");
+        let ppp_active_total = sum_fresh("ppp_fresh", "ppp_active");
+        let ppp_accounts_total = sum_fresh("ppp_total_fresh", "ppp_total");
+        let hotspot_fresh = all_fresh("hotspot_fresh");
+        let hotspot_total_fresh = all_fresh("hotspot_total_fresh");
+        let hotspot_active_total = sum_fresh("hotspot_fresh", "hotspot_active");
+        let hotspot_accounts_total =
+            sum_fresh("hotspot_total_fresh", "hotspot_total");
+
+        // Traffic sekarang gabungan: semua router aktif harus segar
+        // dan semua interface terpilihnya ada.
+        let traffic_reporting = enabled_json.iter()
+            .filter(|r| r["traffic_fresh"].as_bool().unwrap_or(false)).count() as i64;
+        let traffic_fresh = !enabled_json.is_empty()
+            && traffic_reporting == enabled_json.len() as i64;
+        let (tot_rx, tot_tx): (Option<f64>, Option<f64>) = if traffic_fresh {
+            let mut rx = 0f64;
+            let mut txb = 0f64;
+            for r in &enabled_json {
+                rx += r["rx_bps"].as_f64().unwrap_or(0.0);
+                txb += r["tx_bps"].as_f64().unwrap_or(0.0);
+            }
+            (Some(rx), Some(txb))
+        } else { (None, None) };
+
         // Total isolir punya kesegarannya sendiri (daftar profil/
-        // address-list terbaca), terpisah dari sesi aktif: sesi tak
-        // terbaca tidak menyembunyikan total isolir yang segar, dan
-        // isolir basi satu router membuat total gabungan belum
-        // diketahui. Angka diambil dari router_json yang sudah
-        // didedup/disamakan, bukan hitungan mentah tersimpan.
+        // address-list terbaca), terpisah dari sesi aktif.
         let isolir_total = |prefix: &str, field: &str| -> Option<i64> {
-            let enabled: Vec<&Value> = router_json.iter()
-                .filter(|r| r["enabled"].as_bool().unwrap_or(false)).collect();
-            if enabled.is_empty()
-                || !enabled.iter().all(|r| r[format!("{prefix}_isolir_fresh")]
-                    .as_bool().unwrap_or(false)) {
-                return None;
-            }
-            let mut total = 0i64;
-            for r in enabled {
-                total += r[format!("{prefix}_isolir{field}")].as_i64()?;
-            }
-            Some(total)
+            sum_fresh(&format!("{prefix}_isolir_fresh"),
+                      &format!("{prefix}_isolir{field}"))
         };
         let ppp_isolir_total = isolir_total("ppp", "");
         let ppp_isolir_active_total = isolir_total("ppp", "_active");
         let hotspot_isolir_total = isolir_total("hotspot", "");
         let hotspot_isolir_active_total = isolir_total("hotspot", "_active");
+
+        // Agregat pemakaian periode antar-router. Bila ada router
+        // aktif tanpa catatan periode itu, jumlahnya null (bukan
+        // jumlah sebagian). Bila semua punya catatan tetapi ada
+        // yang partial/stale, jumlah tercatat tetap dikirim dengan
+        // label partial/stale yang eksplisit.
+        let usage_total = |period: &str| -> Value {
+            let reporting: Vec<&&Value> = enabled_json.iter()
+                .filter(|r| r["usage"][period]["rx_bytes"].as_i64().is_some()
+                    && r["usage"][period]["tx_bytes"].as_i64().is_some())
+                .collect();
+            let complete_reporting = !enabled_json.is_empty()
+                && reporting.len() == enabled_json.len();
+            let (rx, txb) = if complete_reporting {
+                (Some(reporting.iter()
+                    .map(|r| r["usage"][period]["rx_bytes"].as_i64().unwrap_or(0))
+                    .sum::<i64>()),
+                 Some(reporting.iter()
+                    .map(|r| r["usage"][period]["tx_bytes"].as_i64().unwrap_or(0))
+                    .sum::<i64>()))
+            } else { (None, None) };
+            let partial = enabled_json.is_empty() || !complete_reporting
+                || enabled_json.iter().any(|r|
+                    r["usage"][period]["partial"].as_bool().unwrap_or(true));
+            let stale = enabled_json.is_empty() || enabled_json.iter().any(|r|
+                r["usage"][period]["stale"].as_bool().unwrap_or(true));
+            let since = reporting.iter()
+                .filter_map(|r| r["usage"][period]["since"].as_str())
+                .max().map(|v| v.to_string());
+            json!({
+                "rx_bytes": rx, "tx_bytes": txb,
+                "total_bytes": match (rx, txb) {
+                    (Some(a), Some(b)) => json!(a.saturating_add(b)),
+                    _ => Value::Null,
+                },
+                "since": since,
+                "partial": partial,
+                "complete": !partial,
+                "stale": stale,
+                "fresh": !stale,
+                "routers_reporting": reporting.len(),
+                "routers_enabled": enabled_json.len(),
+                "outlier_corrected": enabled_json.iter().any(|r|
+                    r["usage"][period]["outlier_corrected"]
+                        .as_bool().unwrap_or(false)),
+            })
+        };
+        let usage_totals = json!({
+            "today": usage_total("today"),
+            "week": usage_total("week"),
+            "month": usage_total("month"),
+        });
         Ok(json!({
             "ok": true,
             "generated_at": now_rfc3339(),
             "routers": router_json,
             "totals": {
-                "routers": routers.len(), "online": online, "offline": offline,
+                "routers": routers.len(),
+                "enabled_routers": enabled_routers.len(),
+                "disabled_routers": routers.len() - enabled_routers.len(),
+                "online": online, "offline": offline,
+                "unknown_status": unknown_status,
                 "rx_bps": tot_rx, "tx_bps": tot_tx,
-                "ppp_active": ppp("ppp_active"), "ppp_total": ppp("ppp_total"),
-                "ppp_offline": match (ppp("ppp_total"), ppp("ppp_active")) {
+                "traffic_fresh": traffic_fresh,
+                "traffic_partial": !enabled_json.is_empty() && !traffic_fresh,
+                "traffic_routers_reporting": traffic_reporting,
+                "traffic_routers_enabled": enabled_json.len(),
+                "usage": usage_totals,
+                "ppp_active": ppp_active_total, "ppp_total": ppp_accounts_total,
+                "ppp_offline": match (ppp_accounts_total, ppp_active_total) {
                     (Some(t), Some(a)) => json!((t - a).max(0)), _ => Value::Null },
+                "ppp_partial": !enabled_json.is_empty()
+                    && (!ppp_fresh || !ppp_total_fresh),
+                "ppp_total_fresh": ppp_total_fresh,
                 "ppp_isolir": ppp_isolir_total, "ppp_fresh": ppp_fresh,
                 "ppp_isolir_fresh": ppp_isolir_total.is_some(),
+                "ppp_isolir_partial": !enabled_json.is_empty()
+                    && ppp_isolir_total.is_none() && some_fresh("ppp_isolir_fresh"),
                 "ppp_isolir_active": ppp_isolir_active_total,
                 "ppp_isolir_offline": match (ppp_isolir_total, ppp_isolir_active_total) {
                     (Some(t), Some(a)) => json!((t - a).max(0)), _ => Value::Null },
-                "hotspot_active": hotspot("hotspot_active"), "hotspot_total": hotspot("hotspot_total"),
-                "hotspot_offline": match (hotspot("hotspot_total"), hotspot("hotspot_active")) {
+                "hotspot_active": hotspot_active_total,
+                "hotspot_total": hotspot_accounts_total,
+                "hotspot_offline": match (hotspot_accounts_total, hotspot_active_total) {
                     (Some(t), Some(a)) => json!((t - a).max(0)), _ => Value::Null },
+                "hotspot_partial": !enabled_json.is_empty()
+                    && (!hotspot_fresh || !hotspot_total_fresh),
+                "hotspot_total_fresh": hotspot_total_fresh,
                 "hotspot_isolir": hotspot_isolir_total, "hotspot_fresh": hotspot_fresh,
                 "hotspot_isolir_fresh": hotspot_isolir_total.is_some(),
+                "hotspot_isolir_partial": !enabled_json.is_empty()
+                    && hotspot_isolir_total.is_none()
+                    && some_fresh("hotspot_isolir_fresh"),
                 "hotspot_isolir_active": hotspot_isolir_active_total,
                 "hotspot_isolir_offline": match (hotspot_isolir_total, hotspot_isolir_active_total) {
                     (Some(t), Some(a)) => json!((t - a).max(0)), _ => Value::Null },
@@ -1738,22 +2346,39 @@ impl Db {
             }
         }
         let routers: Vec<Value> = summary["routers"].as_array().cloned().unwrap_or_default()
-            .into_iter().map(|r| json!({
-                "id": r["id"], "name": r["name"], "online": r["online"],
-                "enabled": r["enabled"], "last_status": r["last_status"],
-                "rx_bps": r["rx_bps"], "tx_bps": r["tx_bps"],
-                "cpu_load": r["cpu_load"], "ram_pct": r["ram_pct"],
-                "uptime": r["uptime"], "temperature": r["temperature"],
-                "ppp_active": r["ppp_active"], "ppp_fresh": r["ppp_fresh"],
-                "ppp_checked_at": r["ppp_checked_at"],
-                "hotspot_active": r["hotspot_active"], "hotspot_fresh": r["hotspot_fresh"],
-                "ppp_isolir": r["ppp_isolir"], "ppp_isolir_active": r["ppp_isolir_active"], "ppp_isolir_offline": r["ppp_isolir_offline"], "ppp_isolir_users": r["ppp_isolir_users"],
-                "ppp_isolir_fresh": r["ppp_isolir_fresh"], "ppp_isolir_checked_at": r["ppp_isolir_checked_at"],
-                "hotspot_isolir": r["hotspot_isolir"], "hotspot_isolir_active": r["hotspot_isolir_active"], "hotspot_isolir_offline": r["hotspot_isolir_offline"], "hotspot_isolir_users": r["hotspot_isolir_users"],
-                "hotspot_isolir_fresh": r["hotspot_isolir_fresh"], "hotspot_isolir_checked_at": r["hotspot_isolir_checked_at"],
-                "ping_ms": r["ping_ms"], "ping_loss": r["ping_loss"],
-                "usage_today": r["usage"]["today"],
-            })).collect();
+            .into_iter().map(|r| {
+                let mut out = json!({
+                    "id": r["id"], "name": r["name"], "online": r["online"],
+                    "enabled": r["enabled"], "last_status": r["last_status"],
+                    "rx_bps": r["rx_bps"], "tx_bps": r["tx_bps"],
+                    "traffic_fresh": r["traffic_fresh"],
+                    "traffic_partial": r["traffic_partial"],
+                    "telemetry_fresh": r["telemetry_fresh"],
+                    "telemetry_stale": r["telemetry_stale"],
+                    "cpu_load": r["cpu_load"], "ram_pct": r["ram_pct"],
+                    "uptime": r["uptime"], "temperature": r["temperature"],
+                    "ping_ms": r["ping_ms"], "ping_loss": r["ping_loss"],
+                    "ping_fresh": r["ping_fresh"],
+                    "usage": r["usage"],
+                    "usage_today": r["usage"]["today"],
+                });
+                for key in [
+                    "ppp_active", "ppp_fresh", "ppp_total", "ppp_total_fresh",
+                    "ppp_checked_at", "hotspot_active", "hotspot_fresh",
+                    "hotspot_total", "hotspot_total_fresh",
+                    "ppp_isolir", "ppp_isolir_active", "ppp_isolir_offline",
+                    "ppp_isolir_users", "ppp_isolir_active_users",
+                    "ppp_isolir_offline_users", "ppp_isolir_fresh",
+                    "ppp_isolir_checked_at", "hotspot_isolir",
+                    "hotspot_isolir_active", "hotspot_isolir_offline",
+                    "hotspot_isolir_users", "hotspot_isolir_active_users",
+                    "hotspot_isolir_offline_users", "hotspot_isolir_fresh",
+                    "hotspot_isolir_checked_at",
+                ] {
+                    out[key] = r[key].clone();
+                }
+                out
+            }).collect();
         (json!({"routers": routers, "totals": summary["totals"], "alerts": summary["alerts"]}),
          priorities)
     }
@@ -2076,7 +2701,8 @@ mod tests {
         // boleh menimpa baseline yang timestamp-nya lebih baru.
         db.record_mikrotik_poll(r.id, &snap(100_000_000, base + 5_000, "2d5s")).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
-        assert_eq!(s["routers"][0]["rx_bps"], json!(0.0));
+        assert!(s["routers"][0]["rx_bps"].is_null(),
+            "snapshot terlambat bukan laju sekarang terukur");
         assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(1_000_000));
         {
             let conn = db.conn();
@@ -2114,9 +2740,12 @@ mod tests {
         // interval ditolak, bukan dijepit ke 10 Mbps dan bukan masuk total.
         db.record_mikrotik_poll(r.id, &snap(21_000_000, 1_000_000, base + 10_000, "2d10s")).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
-        assert_eq!(s["routers"][0]["rx_bps"], json!(0.0));
-        assert_eq!(s["routers"][0]["tx_bps"], json!(0.0));
-        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(0));
+        assert!(s["routers"][0]["rx_bps"].is_null(),
+            "interval ditolak bukan laju 0 yang terukur");
+        assert!(s["routers"][0]["tx_bps"].is_null());
+        assert!(s["routers"][0]["usage"]["today"]["rx_bytes"].is_null(),
+            "belum ada interval terhitung = belum diketahui, bukan 0");
+        assert_eq!(s["routers"][0]["usage"]["today"]["partial"], json!(true));
         assert!(s["routers"][0]["data_since"].is_null(),
             "interval ditolak bukan awal pencatatan total");
         // Baseline sudah bergeser: interval normal berikutnya terhitung.
@@ -2157,8 +2786,9 @@ mod tests {
         // Turun tetapi uptime lanjut: bukan reboot, interval ditolak.
         db.record_mikrotik_poll(r.id, &snap(100_000, base + 10_000, "2d10s")).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
-        assert_eq!(s["routers"][0]["rx_bps"], json!(0.0));
-        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(0));
+        assert!(s["routers"][0]["rx_bps"].is_null(),
+            "snapshot 40 detik lalu basi, bps sekarang belum diketahui");
+        assert!(s["routers"][0]["usage"]["today"]["rx_bytes"].is_null());
         assert!(s["routers"][0]["data_since"].is_null());
         // Baseline bergeser ke 100 ribu, kenaikan berikutnya normal.
         db.record_mikrotik_poll(r.id, &snap(1_100_000, base + 20_000, "2d20s")).unwrap();
@@ -2185,7 +2815,15 @@ mod tests {
         let s = db.mikrotik_summary(true).unwrap();
         let router2 = s["routers"].as_array().unwrap().iter()
             .find(|v| v["id"] == json!(r2.id)).unwrap();
-        assert_eq!(router2["usage"]["today"]["rx_bytes"], json!(100_000));
+        // Delta reboot dibagi sejak router hidup lagi; bila melewati
+        // tengah malam WIB, sebagian masuk hari kemarin.
+        { let conn=db.conn();
+          let total:i64=conn.query_row(
+              "SELECT COALESCE(SUM(rx_bytes),0) FROM mikrotik_usage_day WHERE mikrotik_id=?1 AND counted<>0",
+              params![r2.id],|x|x.get(0)).unwrap();
+          assert_eq!(total,100_000); }
+        assert!(router2["usage"]["today"]["rx_bytes"].as_i64()
+            .is_some_and(|v| (0..=100_000).contains(&v)));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2236,7 +2874,11 @@ mod tests {
         assert!(s["routers"][0]["ppp_active"].is_null());
         assert_eq!(s["routers"][0]["ppp_fresh"], json!(false));
         assert!(s["totals"]["ppp_active"].is_null());
-        assert!(s["totals"]["ppp_total"].is_null());
+        // Secret tetap terbaca pada snapshot ini, jadi total akun
+        // diketahui terpisah dari sesi aktif yang gagal dibaca.
+        assert_eq!(s["totals"]["ppp_total"], json!(12));
+        assert!(s["totals"]["ppp_offline"].is_null());
+        assert_eq!(s["totals"]["ppp_partial"], json!(true));
         assert_eq!(s["routers"][0]["ping_ms"], json!(3.5));
         assert_eq!(s["routers"][0]["ping_loss"], json!(0.0));
         assert_eq!(s["routers"][0]["ping_target_used"], json!("192.168.4.254"));
@@ -2310,6 +2952,18 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE mikrotiks DROP COLUMN last_ping_attempt_at;
                  ALTER TABLE mikrotiks DROP COLUMN ppp_checked_at;
+                 ALTER TABLE mikrotiks DROP COLUMN hotspot_checked_at;
+                 ALTER TABLE mikrotiks DROP COLUMN ppp_secret_checked_at;
+                 ALTER TABLE mikrotiks DROP COLUMN hotspot_user_checked_at;
+                 ALTER TABLE mikrotiks DROP COLUMN traffic_checked_at;
+                 ALTER TABLE mikrotiks DROP COLUMN ppp_isolir_active_users_json;
+                 ALTER TABLE mikrotiks DROP COLUMN ppp_isolir_offline_users_json;
+                 ALTER TABLE mikrotiks DROP COLUMN hotspot_isolir_active_users_json;
+                 ALTER TABLE mikrotiks DROP COLUMN hotspot_isolir_offline_users_json;
+                 ALTER TABLE mikrotik_usage_day DROP COLUMN partial;
+                 ALTER TABLE mikrotik_usage_day DROP COLUMN counted;
+                 ALTER TABLE mikrotik_user_usage DROP COLUMN last_seen_at;
+                 ALTER TABLE mikrotik_user_usage DROP COLUMN last_uptime_secs;
                  ALTER TABLE mikrotik_counters DROP COLUMN updated_ms;").unwrap();
         }
         let listed = db.list_mikrotiks().unwrap();
@@ -2337,14 +2991,18 @@ mod tests {
         // 100 GB dalam 5 detik = 160 Gbps, outlier walau kapasitas kosong.
         db.record_mikrotik_poll(r.id,&snap(100_000_000_000,base+5_000,vec![])).unwrap();
         let s=db.mikrotik_summary(true).unwrap();
-        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"],json!(0));
+        assert!(s["routers"][0]["usage"]["today"]["rx_bytes"].is_null());
         // Gap 10 menit: delta total sah, tetapi tidak jadi sampel 0.
         db.record_mikrotik_poll(r.id,&snap(100_600_000_000,base+605_000,vec![
             UserSnapshot{kind:"voucher".into(),username:"budi".into(),uptime:"2d".into(),rx_bytes:Some(1_000_000),tx_bytes:Some(0),..Default::default()},
             UserSnapshot{kind:"queue".into(),username:"<hotspot-budi>".into(),rx_bytes:Some(2_000_000),tx_bytes:Some(0),..Default::default()},
         ])).unwrap();
-        let s=db.mikrotik_summary(true).unwrap();
-        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"],json!(600_000_000));
+        let _s=db.mikrotik_summary(true).unwrap();
+        { let conn=db.conn();
+          let total:i64=conn.query_row(
+              "SELECT COALESCE(SUM(rx_bytes),0) FROM mikrotik_usage_day WHERE mikrotik_id=?1 AND counted<>0",
+              params![r.id],|x|x.get(0)).unwrap();
+          assert_eq!(total,600_000_000,"delta gap terbagi antarhari bila melewati tengah malam"); }
         { let conn=db.conn(); let n:i64=conn.query_row("SELECT COUNT(*) FROM mikrotik_samples WHERE mikrotik_id=?1",params![r.id],|x|x.get(0)).unwrap(); assert_eq!(n,0,"gap/outlier tidak jadi sampel"); }
         // Queue bukan pengguna hari ini dan baris 0 B tidak masuk
         // ranking: budi baru baseline, queue tidak dihitung sama sekali.
@@ -2365,7 +3023,8 @@ mod tests {
             selected_interfaces:vec!["ether1".into()], backup_time:"03:00".into(), ..Default::default() };
         let r=db.create_mikrotik(&input).unwrap(); let base=now_ms();
         let snap=|ifaces:Vec<InterfaceSnapshot>,ms:i64,up:&str| PollSnapshot{uptime:up.into(),counter_read_at_ms:ms,
-            interfaces:ifaces, top_users:vec![UserSnapshot{kind:"pppoe".into(),username:"budi".into(),
+            interfaces:ifaces, ppp_active:Some(1), ppp_checked_at_ms:ms,
+            top_users:vec![UserSnapshot{kind:"pppoe".into(),username:"budi".into(),
                 uptime:"2d".into(),rx_bytes:Some(1000),tx_bytes:Some(0),..Default::default()}],..Default::default()};
         let ether=|rx:i64| InterfaceSnapshot{name:"ether1".into(),kind:"ether".into(),running:true,rx_bytes:rx,tx_bytes:0,..Default::default()};
         db.record_mikrotik_poll(r.id,&snap(vec![ether(10_000_000)],base,"2d")).unwrap();
@@ -2378,7 +3037,7 @@ mod tests {
         // uptime router normal lanjut: BUKAN reboot, delta ditolak.
         db.record_mikrotik_poll(r.id,&snap(vec![ether(1_000_000)],base+600_000,"2d600s")).unwrap();
         let s=db.mikrotik_summary(true).unwrap();
-        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"],json!(0),
+        assert!(s["routers"][0]["usage"]["today"]["rx_bytes"].is_null(),
             "counter interface hilang sesaat tidak dihitung sebagai reboot");
         assert_eq!(s["routers"][0]["top_users_fresh"],json!(true));
         assert_eq!(s["routers"][0]["top_users"].as_array().unwrap().len(),1);
@@ -2392,7 +3051,7 @@ mod tests {
 
     #[test]
     fn mikrotik_top_queue_nol_dedup_isolir_basi_dan_total_outlier() {
-        // Regresi audit live 0.3.13: total hari ini 69,71 TB vs
+        // Regresi audit live 0.3.14: total hari ini 69,71 TB vs
         // counter ether1 5,67 TB, top aktif sesi 0 B + queue
         // bypass-icmp, top harian queue agregat 363 GB, isolir basi.
         let (db, path) = temp_db("audit0312");
@@ -2517,8 +3176,8 @@ mod tests {
         // Delta pengguna 100 MB sesaat juga outlier ditolak.
         db.record_mikrotik_poll(r.id, &snap(13_500_000, base+10_000, "2d10s", 100_000_000)).unwrap();
         let s = db.mikrotik_summary(true).unwrap();
-        assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(0));
-        assert_eq!(s["routers"][0]["rx_bps"], json!(0.0));
+        assert!(s["routers"][0]["usage"]["today"]["rx_bytes"].is_null());
+        assert!(s["routers"][0]["rx_bps"].is_null());
         assert!(s["routers"][0]["top_users_today"].as_array().unwrap().is_empty(),
             "delta pengguna outlier tidak masuk top hari ini");
         // Baseline bergeser: interval normal berikutnya terhitung.
@@ -2534,4 +3193,173 @@ mod tests {
           assert_eq!(n,1,"hanya interval normal yang jadi sampel"); }
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn mikrotik_periode_sebagian_basi_dan_total_gabungan_jujur() {
+        let (db, path) = temp_db("period-partial-stale");
+        let input = MikrotikInput { name:"Periode".into(), host:"10.0.0.50".into(), port:8728,
+            username:"acs".into(), password:Some("x".into()), enabled:true,
+            selected_interfaces:vec!["ether1".into()], backup_time:"03:00".into(),
+            ..Default::default() };
+        let r = db.create_mikrotik(&input).unwrap();
+        let base = now_ms() - 10_000;
+        let snap = |rx:i64, ms:i64| PollSnapshot {
+            uptime:"2d".into(), counter_read_at_ms:ms,
+            interfaces:vec![InterfaceSnapshot{name:"ether1".into(),kind:"ether".into(),
+                running:true,rx_bytes:rx,tx_bytes:rx/2,..Default::default()}],
+            ppp_active:Some(2), ppp_total:Some(3), ppp_checked_at_ms:now_ms(),
+            hotspot_active:Some(1), hotspot_total:Some(4),
+            hotspot_checked_at_ms:now_ms(), ..Default::default() };
+        db.record_mikrotik_poll(r.id, &snap(1_000_000, base)).unwrap();
+        db.record_mikrotik_poll(r.id, &snap(2_000_000, base + 10_000)).unwrap();
+        // Catatan periode terkendali: hari ini lengkap, kemarin ada,
+        // besok masa depan tidak boleh ikut total mana pun.
+        let today = wib_day(now_ts());
+        let yesterday = wib_day(now_ts() - 86400);
+        let tomorrow = wib_day(now_ts() + 86400);
+        { let conn=db.conn();
+          conn.execute("DELETE FROM mikrotik_usage_day WHERE mikrotik_id=?1",
+              params![r.id]).unwrap();
+          for (day, rx) in [(&today, 100i64), (&yesterday, 1000), (&tomorrow, 999_999)] {
+              conn.execute(
+                  "INSERT INTO mikrotik_usage_day(mikrotik_id,day,rx_bytes,tx_bytes,partial,counted)
+                   VALUES(?1,?2,?3,?4,0,1)",
+                  params![r.id, day, rx, rx/2]).unwrap();
+          } }
+        let s = db.mikrotik_summary(true).unwrap();
+        let usage = &s["routers"][0]["usage"];
+        assert_eq!(usage["today"]["rx_bytes"], json!(100));
+        assert_eq!(usage["today"]["total_bytes"], json!(150));
+        assert_eq!(usage["today"]["partial"], json!(false), "{usage}");
+        assert_eq!(usage["today"]["complete"], json!(true));
+        let yesterday_in_week = wib_week_start_day(now_ts()) <= yesterday;
+        assert_eq!(usage["week"]["rx_bytes"],
+            json!(if yesterday_in_week { 1100 } else { 100 }));
+        let yesterday_in_month = format!("{}-01", &today[..7]) <= yesterday;
+        assert_eq!(usage["month"]["rx_bytes"],
+            json!(if yesterday_in_month { 1100 } else { 100 }));
+        assert_eq!(s["totals"]["usage"]["today"]["rx_bytes"], json!(100));
+        assert_eq!(s["totals"]["usage"]["today"]["partial"], json!(false));
+        assert!(s["totals"]["rx_bps"].as_f64().is_some());
+        assert_eq!(s["totals"]["traffic_partial"], json!(false));
+
+        // Router aktif kedua belum punya catatan/laaju terukur:
+        // total gabungan null + partial, bukan jumlah router pertama.
+        let mut input2 = input.clone();
+        input2.name = "Periode Kedua".into();
+        input2.host = "10.0.0.51".into();
+        let r2 = db.create_mikrotik(&input2).unwrap();
+        db.record_mikrotik_poll(r2.id, &snap(1_000_000, now_ms())).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert!(s["totals"]["usage"]["today"]["rx_bytes"].is_null(), "{}", s["totals"]);
+        assert_eq!(s["totals"]["usage"]["today"]["partial"], json!(true));
+        assert_eq!(s["totals"]["usage"]["today"]["routers_reporting"], json!(1));
+        assert_eq!(s["totals"]["usage"]["today"]["routers_enabled"], json!(2));
+        assert!(s["totals"]["rx_bps"].is_null(),
+            "baseline router kedua bukan laju 0 terukur");
+        assert_eq!(s["totals"]["traffic_partial"], json!(true));
+        assert_eq!(s["totals"]["traffic_routers_reporting"], json!(1));
+
+        // Router pertama basi: total tercatatnya tetap ada, tetapi
+        // dilabeli partial/stale dan tidak ikut total sekarang.
+        { let conn=db.conn();
+          let old = OffsetDateTime::from_unix_timestamp(now_ts()-3600).unwrap()
+              .format(&Rfc3339).unwrap();
+          conn.execute("UPDATE mikrotiks SET last_seen_at=?1 WHERE id=?2",
+              params![old, r.id]).unwrap(); }
+        let s = db.mikrotik_summary(true).unwrap();
+        let first = s["routers"].as_array().unwrap().iter()
+            .find(|v| v["id"] == json!(r.id)).unwrap();
+        assert_eq!(first["usage"]["today"]["rx_bytes"], json!(100));
+        assert_eq!(first["usage"]["today"]["partial"], json!(true));
+        assert_eq!(first["usage"]["today"]["stale"], json!(true));
+        assert!(first["rx_bps"].is_null());
+        assert!(first["cpu_load"].is_null() || first["telemetry_stale"] == json!(true));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_top_alias_sesi_mulai_hari_ini_dan_status_isolir_nama() {
+        let (db, path) = temp_db("top-alias-isolir-status");
+        let input = MikrotikInput { name:"Top Alias".into(), host:"10.0.0.52".into(), port:8728,
+            username:"acs".into(), password:Some("x".into()), enabled:true,
+            selected_interfaces:vec!["ether1".into()], backup_time:"03:00".into(),
+            ..Default::default() };
+        let r = db.create_mikrotik(&input).unwrap();
+        let user = |kind:&str, name:&str, rx:i64, uptime:&str| UserSnapshot {
+            kind:kind.into(), username:name.into(), uptime:uptime.into(),
+            rx_bytes:Some(rx), tx_bytes:Some(rx/10), ..Default::default() };
+        let base = now_ms() - 10_000;
+        let snap = |ms:i64, users:Vec<UserSnapshot>| PollSnapshot {
+            uptime:"2d".into(), counter_read_at_ms:ms,
+            interfaces:vec![InterfaceSnapshot{name:"ether1".into(),kind:"ether".into(),
+                running:true,rx_bytes:1_000_000 + (ms-base)/10,tx_bytes:500_000,
+                ..Default::default()}],
+            ppp_active:Some(3), ppp_total:Some(5), ppp_checked_at_ms:now_ms(),
+            hotspot_active:Some(1), hotspot_total:Some(4),
+            hotspot_checked_at_ms:now_ms(),
+            ppp_isolir:Some(2),
+            ppp_isolir_users:vec!["budi".into(), "eka".into()],
+            ppp_isolir_active:Some(1),
+            ppp_isolir_active_users:vec!["budi".into()],
+            ppp_isolir_offline_users:vec!["eka".into()],
+            hotspot_isolir:Some(1),
+            hotspot_isolir_users:vec!["dodi".into()],
+            hotspot_isolir_active:Some(1),
+            hotspot_isolir_active_users:vec!["dodi".into()],
+            top_users:users, ..Default::default() };
+        db.record_mikrotik_poll(r.id, &snap(base, vec![
+            user("", "budi", 100, "1s"),
+            user("pppoe", "budi@gobes", 100, "1s"),
+            user("hotspot", "dodi", 200, "1s"),
+            user("voucher", "dodi", 200, "1s"),
+            user("pppoe", "eka", 50, "2d"),
+        ])).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        let router = &s["routers"][0];
+        let session = router["top_users"].as_array().unwrap();
+        assert_eq!(session.len(), 3, "{session:?}");
+        assert_eq!(session.iter().find(|u| u["username"]=="budi").unwrap()["rx_bytes"],
+            json!(100), "alias kosong/pppoe bukan dua sesi");
+        assert_eq!(session.iter().find(|u| u["username"]=="dodi").unwrap()["rx_bytes"],
+            json!(200), "alias hotspot/voucher bukan dua sesi");
+        let today_top = router["top_users_today"].as_array().unwrap();
+        assert_eq!(today_top.iter().find(|u| u["username"]=="budi").unwrap()["rx_bytes"],
+            json!(100), "sesi mulai hari ini counternya pemakaian hari ini");
+        assert_eq!(today_top.iter().find(|u| u["username"]=="dodi").unwrap()["rx_bytes"],
+            json!(200));
+        assert!(!today_top.iter().any(|u| u["username"]=="eka"),
+            "sesi lama pertama terlihat hanya baseline");
+        assert_eq!(router["ppp_isolir_active_users"], json!(["budi"]));
+        assert_eq!(router["ppp_isolir_offline_users"], json!(["eka"]));
+        assert_eq!(router["hotspot_isolir_active_users"], json!(["dodi"]));
+        assert_eq!(router["hotspot_isolir_offline_users"], json!([]));
+
+        // Poll berikutnya sesi yang sama hanya delta, bukan counter
+        // penuh lagi; sesi lama mulai terhitung dari baseline.
+        db.record_mikrotik_poll(r.id, &snap(base + 10_000, vec![
+            user("pppoe", "budi", 150, "11s"),
+            user("voucher", "dodi", 260, "11s"),
+            user("pppoe", "eka", 80, "2d10s"),
+        ])).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        let today_top = s["routers"][0]["top_users_today"].as_array().unwrap();
+        assert_eq!(today_top.iter().find(|u| u["username"]=="budi").unwrap()["rx_bytes"],
+            json!(150));
+        assert_eq!(today_top.iter().find(|u| u["username"]=="dodi").unwrap()["rx_bytes"],
+            json!(260));
+        assert_eq!(today_top.iter().find(|u| u["username"]=="eka").unwrap()["rx_bytes"],
+            json!(30));
+
+        // Cap isolir basi: nama/status lama tidak tampil pasti.
+        { let conn=db.conn();
+          conn.execute("UPDATE mikrotiks SET ppp_isolir_checked_at=?1 WHERE id=?2",
+              params![now_ts()-3600, r.id]).unwrap(); }
+        let s = db.mikrotik_summary(true).unwrap();
+        assert!(s["routers"][0]["ppp_isolir"].is_null());
+        assert!(s["routers"][0]["ppp_isolir_active_users"].is_null());
+        assert!(s["routers"][0]["ppp_isolir_offline_users"].is_null());
+        assert!(s["totals"]["ppp_isolir"].is_null());
+        let _ = std::fs::remove_file(&path);
+    }
+
 }

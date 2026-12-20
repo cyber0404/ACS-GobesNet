@@ -1,10 +1,10 @@
-import { esc } from '../../../core/utils.js?v=0.3.13';
-import { icon } from '../../../core/icons.js?v=0.3.13';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.13';
+import { esc } from '../../../core/utils.js?v=0.3.14';
+import { icon } from '../../../core/icons.js?v=0.3.14';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.14';
 
 export function renderHealthAlarmSection(settings, healthResp) {
   const h = healthResp?.health || {};
-  const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round((n || 0) / 1024) + ' KB';
+  const fmtBytes = (n) => n >= 1048576 ? formatNumber(n / 1048576, 1) + ' MB' : formatNumber(Math.round((n || 0) / 1024)) + ' KB';
   const uptime = healthResp?.uptime_secs || 0;
   const uptimeText = uptime >= 86400 ? `${Math.floor(uptime / 86400)} hari ${Math.floor(uptime % 86400 / 3600)} jam`
     : uptime >= 3600 ? `${Math.floor(uptime / 3600)} jam ${Math.floor(uptime % 3600 / 60)} menit` : `${Math.floor(uptime / 60)} menit`;

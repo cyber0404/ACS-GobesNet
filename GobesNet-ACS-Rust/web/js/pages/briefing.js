@@ -1,8 +1,8 @@
-import { api, toast } from '../core/api.js?v=0.3.13';
-import { icon } from '../core/icons.js?v=0.3.13';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { esc } from '../core/utils.js?v=0.3.13';
+import { api, toast } from '../core/api.js?v=0.3.14';
+import { icon } from '../core/icons.js?v=0.3.14';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { esc } from '../core/utils.js?v=0.3.14';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -211,9 +211,86 @@ function historyRows(history) {
     </div>`;
 }
 
+// Tambahan MikroTik untuk pratinjau briefing, hanya bila datanya
+// benar-benar tersedia (dari /api/briefing atau /api/insights) dan
+// belum termasuk di teks pratinjau server. Angka total hanya dari
+// totals backend: null = belum diketahui/basi, tidak dijumlah sendiri
+// dari router yang masih segar. Isolir selalu dilabeli belum
+// terverifikasi Billing.
+function briefingNum(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+function briefingPair(active, total) {
+  const a = briefingNum(active); const tot = briefingNum(total);
+  if (a === null) return t('belum diketahui');
+  return tot === null ? formatNumber(a) : `${formatNumber(a)} / ${formatNumber(tot)}`;
+}
+export function briefingMikrotikHtml(data, insights) {
+  const preview = String(data?.preview || '');
+  if (/mikrotik/i.test(preview)) return '';
+  const mt = data?.mikrotik || insights?.mikrotik || insights?.data?.mikrotik || null;
+  if (!mt || typeof mt !== 'object') return '';
+  const routers = Array.isArray(mt.routers) ? mt.routers : [];
+  const totals = mt.totals && typeof mt.totals === 'object' ? mt.totals : {};
+  if (!routers.length && !Object.keys(totals).length) return '';
+  const enabled = routers.filter((r) => r && r.enabled !== false);
+  const online = briefingNum(totals.online)
+    ?? (routers.length ? routers.filter((r) => r?.online).length : null);
+  const routerTotal = briefingNum(totals.routers) ?? (routers.length || null);
+  const isolir = briefingNum(totals.isolir_detected);
+  const isolirActive = briefingNum(totals.isolir_active);
+  const isolirOffline = briefingNum(totals.isolir_offline)
+    ?? (isolir !== null && isolirActive !== null ? isolir - isolirActive : null);
+  const pppIsolir = briefingNum(totals.ppp_isolir);
+  const hotspotIsolir = briefingNum(totals.hotspot_isolir);
+  const isolirText = isolir !== null
+    ? t('Isolir terdeteksi {n} (belum terverifikasi Billing){detail}', {
+      n: formatNumber(isolir),
+      detail: isolirActive !== null && isolirOffline !== null
+        ? t(': {a} aktif, {o} offline', { a: formatNumber(isolirActive), o: formatNumber(isolirOffline) })
+        : t('; aktif/offline belum diketahui'),
+    })
+    : (pppIsolir !== null || hotspotIsolir !== null)
+      ? t('Isolir terdeteksi sebagian (belum terverifikasi Billing): PPPoE {ppp}, voucher {voucher}; total gabungan belum diketahui', {
+        ppp: pppIsolir === null ? t('belum diketahui') : formatNumber(pppIsolir),
+        voucher: hotspotIsolir === null ? t('belum diketahui') : formatNumber(hotspotIsolir),
+      })
+      : t('Isolir terdeteksi belum diketahui (belum terverifikasi Billing)');
+  const staleNames = enabled
+    .filter((r) => r.ppp_fresh === false || r.hotspot_fresh === false
+      || r.ppp_isolir_fresh === false || r.hotspot_isolir_fresh === false)
+    .map((r) => String(r.name || 'MikroTik'));
+  const staleText = staleNames.length
+    ? t('Data MikroTik basi/belum segar: {names}. Total gabungan bisa belum diketahui.', {
+      names: staleNames.map((name) => (name.length > 42 ? `${name.slice(0, 41)}…` : name)).join(', '),
+    })
+    : enabled.length
+      ? t('Data MikroTik segar.')
+      : t('Kesegaran data MikroTik belum diketahui.');
+  const lines = [
+    online !== null && routerTotal !== null
+      ? t('MikroTik {online} dari {total} online', { online: formatNumber(online), total: formatNumber(routerTotal) })
+      : t('MikroTik belum diketahui statusnya'),
+    `PPPoE ${t('aktif')} ${briefingPair(totals.ppp_active, totals.ppp_total)}`,
+    `${t('Voucher aktif')} ${briefingPair(totals.hotspot_active, totals.hotspot_total)}`,
+    isolirText,
+    staleText,
+  ];
+  return `<div class="briefing-mikrotik">
+    <h3>${t('MikroTik & isolir saat ini')}</h3>
+    <ul>${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>
+    <p class="field-hint">${t('Bagian ini ditampilkan di panel dari data MikroTik terkini; isi pesan WhatsApp mengikuti pratinjau di atas.')}</p>
+  </div>`;
+}
+
 export async function renderBriefing(view) {
   stopBriefingPolling();
-  const data = await api('/api/briefing');
+  const [data, insights] = await Promise.all([
+    api('/api/briefing'),
+    api('/api/insights').catch(() => null),
+  ]);
 
   if (!data || data.ok === false) {
     view.innerHTML = `
@@ -336,6 +413,7 @@ export async function renderBriefing(view) {
           ${data.preview
             ? `<pre class="briefing-preview">${esc(data.preview)}</pre>`
             : `<p class="empty-state">${t('Pratinjau belum tersedia.')}</p>`}
+          ${briefingMikrotikHtml(data, insights)}
         </div>
       </section>
 

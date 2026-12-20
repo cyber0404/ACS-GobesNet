@@ -265,7 +265,9 @@ pub async fn test_mikrotik_form(
         ppp_active: None, ppp_total: None, ppp_isolir: None,
         hotspot_active: None, hotspot_total: None, hotspot_isolir: None,
         gateway: String::new(), ping_ms: None, ping_loss: None,
-        ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0, rx_bps: 0.0, tx_bps: 0.0,
+        ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0,
+        hotspot_checked_at: 0, ppp_secret_checked_at: 0,
+        hotspot_user_checked_at: 0, traffic_checked_at: 0, rx_bps: 0.0, tx_bps: 0.0,
         data_since: String::new(), created_at: String::new(), updated_at: String::new(),
     };
     let result = tokio::task::spawn_blocking(move || crate::mikrotik::fetch_snapshot(&probe, true)).await;
@@ -380,12 +382,35 @@ fn export_rows(summary: &serde_json::Value) -> Vec<Vec<String>> {
         "PPPoE aktif".into(), "PPPoE total".into(), "PPPoE offline".into(), "PPPoE isolir terdeteksi".into(),
         "Voucher aktif".into(), "Voucher total".into(), "Voucher offline".into(),
         "Ping ms".into(), "Ping hilang %".into(), "Terakhir terbaca".into(),
+        "Status total hari ini".into(), "Status total minggu ini".into(),
+        "Status total bulan ini".into(),
+        "PPPoE isolir aktif".into(), "PPPoE isolir offline".into(),
+        "Nama PPPoE isolir aktif".into(), "Nama PPPoE isolir offline".into(),
     ]];
     let fmt = |v: &serde_json::Value, digits: usize| -> String {
         v.as_f64().map(|n| format!("{n:.digits$}")).unwrap_or_else(|| "belum diketahui".into())
     };
     let gb = |v: &serde_json::Value| -> String {
         v.as_f64().map(|n| format!("{:.3}", n / 1e9)).unwrap_or_else(|| "belum diketahui".into())
+    };
+    let usage_status = |u: &serde_json::Value| -> String {
+        if u["rx_bytes"].is_null() || u["tx_bytes"].is_null() {
+            return "belum diketahui".into();
+        }
+        let mut parts = Vec::new();
+        if u["partial"].as_bool().unwrap_or(false) { parts.push("sebagian"); }
+        if u["stale"].as_bool().unwrap_or(false) { parts.push("basi"); }
+        if u["outlier_corrected"].as_bool().unwrap_or(false) {
+            parts.push("dikoreksi outlier");
+        }
+        if parts.is_empty() { "lengkap tercatat".into() } else { parts.join(", ") }
+    };
+    let names = |v: &serde_json::Value| -> String {
+        match v.as_array() {
+            Some(rows) => rows.iter().filter_map(|n| n.as_str())
+                .collect::<Vec<_>>().join("; "),
+            None => "belum diketahui".into(),
+        }
     };
     if let Some(routers) = summary["routers"].as_array() {
         for r in routers {
@@ -409,6 +434,13 @@ fn export_rows(summary: &serde_json::Value) -> Vec<Vec<String>> {
                 fmt(&r["hotspot_offline"], 0),
                 fmt(&r["ping_ms"], 1), fmt(&r["ping_loss"], 0),
                 r["last_seen_at"].as_str().unwrap_or("").into(),
+                usage_status(&r["usage"]["today"]),
+                usage_status(&r["usage"]["week"]),
+                usage_status(&r["usage"]["month"]),
+                fmt(&r["ppp_isolir_active"], 0),
+                fmt(&r["ppp_isolir_offline"], 0),
+                names(&r["ppp_isolir_active_users"]),
+                names(&r["ppp_isolir_offline_users"]),
             ]);
         }
     }

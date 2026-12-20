@@ -1,26 +1,26 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { refresh } from '../core/actions.js?v=0.3.13';
-import { t } from '../core/i18n.js?v=0.3.13';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { refresh } from '../core/actions.js?v=0.3.14';
+import { t } from '../core/i18n.js?v=0.3.14';
 
 let searchTimer;
 
 const SCRIPT_TEMPLATES = {
   vp_rx: [
     'RXPower',
-    'let d = declare("InternetGatewayDevice.WANDevice.*.X_CMCC_EponInterfaceConfig.RXPower", {value: 1});\nreturn {writable: false, value: [d.value[0], "xsd:string"]};',
+    'let d = declare("InternetGatewayDevice.WANDevice.*.X_CMCC_EponInterfaceConfig.RXPower", {value: 1});\nreturn {writable: false, value: [d.value ? d.value[0] : "", "xsd:string"]};',
   ],
   vp_temp: [
     'temp',
-    'let d = declare("InternetGatewayDevice.WANDevice.*.X_CMCC_EponInterfaceConfig.TransceiverTemperature", {value: 1});\nreturn {writable: false, value: [d.value[0], "xsd:string"]};',
+    'let d = declare("InternetGatewayDevice.WANDevice.*.X_CMCC_EponInterfaceConfig.TransceiverTemperature", {value: 1});\nreturn {writable: false, value: [d.value ? d.value[0] : "", "xsd:string"]};',
   ],
   vp_ssid: [
     'WlanSSID',
-    'let d = declare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", {value: 1});\nreturn {writable: true, value: [d.value[0], "xsd:string"]};',
+    'let d = declare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", {value: 1});\nreturn {writable: true, value: [d.value ? d.value[0] : "", "xsd:string"]};',
   ],
   vp_pppoe: [
     'pppoeUsername',
-    'let d = declare("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.*.WANPPPConnection.*.Username", {value: 1});\nreturn {writable: true, value: [d.value[0], "xsd:string"]};',
+    'let d = declare("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.*.WANPPPConnection.*.Username", {value: 1});\nreturn {writable: true, value: [d.value ? d.value[0] : "", "xsd:string"]};',
   ],
   // prov_inform dibuat dinamis dari jeda di Pengaturan (data-interval).
   prov_ref: [
@@ -175,6 +175,12 @@ export const acsActions = {
 
   'apply-preset-template': (el) => {
     const template = el.dataset.template;
+    // Template = preset baru: prasyarat/kanal/bobot sisa editan
+    // sebelumnya tidak boleh ikut, kecuali prasyarat template itu
+    // sendiri (Auto tag ZTE di bawah).
+    setFieldValue('#pr_pre', '');
+    setFieldValue('#pr_ch', '');
+    setFieldValue('#pr_w', '0');
 
     if (template === 'inform' || template === 'inform60') {
       const n = Number(el.dataset.interval);
@@ -196,6 +202,10 @@ export const acsActions = {
       setFieldValue('#pr_act_type', 'add_tag');
       setFieldValue('#pr_act_name', 'ZTE');
       setFieldValue('#pr_act_val', '');
+      // Wajib prasyarat pabrikan: tanpa ini SEMUA merek yang
+      // bootstrap ikut kena tag ZTE. Backend mencocokkan objek
+      // parameter->nilai ini ke parameter Inform modem.
+      setFieldValue('#pr_pre', '{"InternetGatewayDevice.DeviceInfo.Manufacturer":"ZTE"}');
     }
 
     syncPresetVisual();

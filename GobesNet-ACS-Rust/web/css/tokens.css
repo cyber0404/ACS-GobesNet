@@ -1,18 +1,27 @@
+/* Gobes Net ACS — tema emerald + emas gaya Admin Dashboard v40.
+   Tiga tema (Gelap/Redup/Terang) berbagi aksen yang sama:
+   emerald = aksi/status sehat, emas = aksen premium (garis, ikon aktif, fokus).
+   Semua permukaan memakai token ini; jangan hardcode warna di file lain. */
 :root {
   color-scheme: dark;
 
-  --bg: #0f141a;
-  --surface: #151c24;
-  --surface-2: #1c2530;
-  --border: #29343f;
-  --border-strong: #3b4a5a;
+  --bg: #0b1210;
+  --surface: #121c18;
+  --surface-2: #18241f;
+  --border: #24352d;
+  --border-strong: #355046;
 
-  --text: #e8eef4;
-  --muted: #93a1b1;
+  --text: #e9f2ec;
+  --muted: #9db3a8;
 
-  --accent: #2bbf9a;
-  --accent-contrast: #05221b;
-  --accent-soft: rgba(43, 191, 154, 0.14);
+  --accent: #2fd39b;
+  --accent-contrast: #04241a;
+  --accent-soft: rgba(47, 211, 155, 0.14);
+
+  --gold: #e0b354;
+  --gold-bright: #f0c96e;
+  --gold-contrast: #2a1e05;
+  --gold-soft: rgba(224, 179, 84, 0.14);
 
   --danger: #f06a82;
   --danger-soft: rgba(240, 106, 130, 0.14);
@@ -21,10 +30,23 @@
   --info: #5aa9e6;
   --info-soft: rgba(90, 169, 230, 0.15);
 
-  --radius-sm: 6px;
-  --radius: 8px;
-  --radius-lg: 10px;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  /* Bento: sudut lebih besar, bayangan berlapis lembut */
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 24px rgba(0, 0, 0, 0.18);
+
+  /* Kaca ringan sidebar/topbar/saran pencarian (blur kecil, lihat layout.css) */
+  --glass: color-mix(in srgb, var(--surface) 80%, transparent);
+  --glass-border: color-mix(in srgb, var(--gold) 24%, var(--border));
+
+  /* Permukaan kartu bento: gradasi sangat tipis, statis */
+  --card-bg: linear-gradient(180deg,
+    color-mix(in srgb, var(--surface) 96%, var(--accent) 4%),
+    var(--surface));
+  --card-border: color-mix(in srgb, var(--gold) 16%, var(--border));
+
+  --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
 
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -33,28 +55,62 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Warm paper surfaces + coffee accent */
-  --bg: #f4efe8;
-  --surface: #fffdfa;
-  --surface-2: #f2ebe1;
-  --border: #ded3c5;
-  --border-strong: #c2b19e;
+  /* Gading hangat + emerald/emas; tidak putih menyilaukan */
+  --bg: #f2efe4;
+  --surface: #fffdf5;
+  --surface-2: #f0ead9;
+  --border: #ddd3ba;
+  --border-strong: #bfae87;
 
-  --text: #2b2119;
-  --muted: #746455;
+  --text: #22302a;
+  --muted: #5a6b5f;
 
-  --accent: #8b5e3c;
-  --accent-contrast: #fffaf4;
-  --accent-soft: #f0e3d6;
+  --accent: #0a7a5b;
+  --accent-contrast: #f4fff9;
+  --accent-soft: #dcf0e6;
+
+  --gold: #85600d;
+  --gold-bright: #c99a2e;
+  --gold-contrast: #fff8e6;
+  --gold-soft: #f3e7c8;
 
   --danger: #b4433b;
   --danger-soft: #f8e5e2;
-  --warn: #986414;
+  --warn: #8a5c10;
   --warn-soft: #f7ecd7;
-  --info: #456b7c;
-  --info-soft: #e7eff2;
+  --info: #2f6690;
+  --info-soft: #e3eef5;
 
-  --shadow: 0 1px 2px rgba(43, 33, 25, 0.07);
+  --shadow: 0 1px 2px rgba(58, 48, 20, 0.08), 0 8px 24px rgba(58, 48, 20, 0.08);
 }
 
-:root[data-theme="dim"]{color-scheme:dark;--bg:#1b2027;--surface:#232a33;--surface-2:#2b333e;--border:#3a4552;--border-strong:#526173;--text:#dfe7ee;--muted:#a7b4c2;--accent:#35c9a7;--accent-contrast:#06231c;--accent-soft:rgba(53,201,167,.16);--danger:#f08aa0;--danger-soft:rgba(240,138,160,.16);--warn:#eebd63;--warn-soft:rgba(238,189,99,.16);--info:#79bde9;--info-soft:rgba(121,189,233,.16)}
+:root[data-theme="dim"] {
+  color-scheme: dark;
+
+  --bg: #161d1a;
+  --surface: #1e2823;
+  --surface-2: #27332d;
+  --border: #35463d;
+  --border-strong: #4a5f54;
+
+  --text: #e2ece5;
+  --muted: #a9bcb1;
+
+  --accent: #3ecfa5;
+  --accent-contrast: #05231b;
+  --accent-soft: rgba(62, 207, 165, 0.16);
+
+  --gold: #e6bc63;
+  --gold-bright: #f2d07e;
+  --gold-contrast: #2a1e05;
+  --gold-soft: rgba(230, 188, 99, 0.16);
+
+  --danger: #f08aa0;
+  --danger-soft: rgba(240, 138, 160, 0.16);
+  --warn: #eebd63;
+  --warn-soft: rgba(238, 189, 99, 0.16);
+  --info: #79bde9;
+  --info-soft: rgba(121, 189, 233, 0.16);
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 8px 24px rgba(0, 0, 0, 0.16);
+}

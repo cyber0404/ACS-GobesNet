@@ -1,4 +1,7 @@
 export const en = {
+  '{count} titik · skala {min} s/d {max} dBm · terakhir {last} dBm': '{count} points · scale {min} to {max} dBm · latest {last} dBm',
+  '1 titik · {value} dBm': '1 point · {value} dBm',
+  'Grafik histori RX': 'RX history chart',
   // Device detail modules
   '8.8.8.8 atau IP gateway': '8.8.8.8 or gateway IP',
   'Admin Enable (Tenda)': 'Admin Enable (Tenda)',

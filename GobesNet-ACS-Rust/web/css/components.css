@@ -601,3 +601,65 @@ details[open] summary {
 .narrow-card {
   max-width: 640px;
 }
+
+/* ===== v40 emerald + emas: kartu bento =====
+   Sudut besar, gradasi permukaan tipis, tepi beraksen emas sangat halus.
+   Tanpa animasi; angkat halus hanya untuk kartu perangkat di mouse. */
+.grid { gap: 16px; }
+.card {
+  padding: 18px;
+  background: var(--card-bg);
+  border-color: var(--card-border);
+  box-shadow: var(--shadow);
+}
+.card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.card-title::before {
+  content: "";
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--gold-bright), var(--accent));
+}
+.metric-label { color: var(--muted); }
+.metric-value { color: var(--text); }
+.text-accent { color: var(--accent); }
+
+.device-card {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+  box-shadow: var(--shadow);
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.device-card:hover { border-color: color-mix(in srgb, var(--gold) 55%, var(--border)); }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .device-card:hover { transform: translateY(-2px); }
+}
+.device-meta-item { border-color: var(--card-border); }
+
+.subpanel, .profile-item, .bind-group {
+  border-color: var(--card-border);
+}
+.subpanel { background: color-mix(in srgb, var(--surface-2) 88%, var(--accent) 3%); }
+
+.tab.active {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow: inset 0 -2px 0 var(--gold-bright);
+}
+.bar-fill, .rx-fill {
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--gold-bright)));
+}
+.rx-meter.warning .rx-fill { background: var(--warn); }
+.rx-meter.critical .rx-fill { background: var(--danger); }
+.legend-dot { border-radius: 3px; }
+.empty-state.good { color: var(--accent); }
+
+/* HP: bento tetap rapi tapi lebih ringkas, tanpa angkat/efek */
+@media (max-width: 640px) {
+  .grid { gap: 12px; }
+  .card { padding: 14px; }
+  .device-card { transition: none; }
+}

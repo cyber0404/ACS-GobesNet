@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.13';
-import { icon } from '../core/icons.js?v=0.3.13';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
-import { renderPagination } from '../core/pagination.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.13';
+import { api } from '../core/api.js?v=0.3.14';
+import { icon } from '../core/icons.js?v=0.3.14';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.14';
+import { renderPagination } from '../core/pagination.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.14';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -13,6 +13,25 @@ function informIntervalOf(settings) {
   const valid = raw !== undefined && raw !== null && String(raw).trim() !== ''
     && Number.isInteger(n) && n >= 30 && n <= 86400;
   return { seconds: valid ? n : 60, known: valid };
+}
+
+// Cuplikan daftar script hanya ringkasan: path TR-069 penuh dipendekkan
+// jadi daunnya, writable true/false mentah dan nilai sensitif
+// (password/secret/token/community) disensor. Script utuh tetap ada
+// di editor saat tombol Edit diklik; data tersimpan tidak diubah.
+const SENSITIVE_RE = /pass(word|phrase)?|presharedkey|wpa.?key|secret|community|token/i;
+function scriptPreview(script) {
+  const raw = String(script || '');
+  const masked = raw
+    .replace(/declare\(\s*(["'])([^"']+)\1/g, (m, quote, path) => {
+      const leaf = path.split('.').filter(Boolean).pop() || path;
+      return `declare(${quote}…/${leaf}${quote}`;
+    })
+    .replace(/\bwritable\s*:\s*(true|false)\b/gi, 'writable: ••••••')
+    .replace(/((?:pass(?:word|phrase)?|presharedkey|wpa.?key|secret|community|token)\w*\s*[:=]\s*)(["'`])[^"'`]*\2/gi, '$1"••••••"')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return masked.length > 110 ? `${masked.slice(0, 110)}…` : masked;
 }
 
 function renderScriptManager(items, tab, inform = { seconds: 60, known: false }) {
@@ -122,7 +141,7 @@ function renderScriptManager(items, tab, inform = { seconds: 60, known: false })
                         </div>
                       </td>
                       <td class="mono"><strong>${esc(item._id)}</strong></td>
-                      <td><code class="script-preview">${esc((item.script || '').slice(0, 110))}</code></td>
+                      <td><code class="script-preview">${esc(scriptPreview(item.script))}</code></td>
                     </tr>`).join('')}
             </tbody>
           </table>
@@ -153,19 +172,24 @@ function presetActionsLabel(configurations) {
     if (!c || typeof c !== 'object') return String(c);
     const type = String(c.type || '');
     if (type === 'value') {
-      const sensitive = /pass(word|phrase)?|presharedkey|wpakey|secret/i.test(String(c.name || ''));
+      const target = c.name || c.path || c.parameter || '';
+      const sensitive = SENSITIVE_RE.test(String(target));
       const shown = sensitive ? '••••••'
         : c.value === true || c.value === 'true' ? t('Aktif')
         : c.value === false || c.value === 'false' ? t('Nonaktif')
         : c.value == null ? '-'
         : typeof c.value === 'object' ? t('nilai terstruktur (lihat Detail teknis)')
         : c.value;
-      return `Set ${c.name || 'parameter'} = ${shown}`;
+      return `Set ${target || 'parameter'} = ${shown}`;
     }
     if (type === 'provision') return `Jalankan provision ${c.name || ''}`;
     if (type === 'add_tag') return `Tambah tag ${c.tag || c.name || ''}`;
     if (type === 'delete_tag') return `Hapus tag ${c.tag || c.name || ''}`;
-    return [type, c.name, c.value === true || c.value === 'true' ? t('Aktif') : c.value === false || c.value === 'false' ? t('Nonaktif') : c.value]
+    const target = c.name || c.path || c.parameter || '';
+    const shownValue = SENSITIVE_RE.test(String(target)) ? '••••••'
+      : c.value === true || c.value === 'true' ? t('Aktif')
+      : c.value === false || c.value === 'false' ? t('Nonaktif') : c.value;
+    return [type, target, shownValue]
       .filter((x) => x !== undefined && x !== null && x !== '').join(' ') || t('Aksi tidak dikenal');
   }).join('; ');
 }
@@ -173,10 +197,10 @@ function presetActionsLabel(configurations) {
 function redactSensitiveJson(value, keyHint = '') {
   if (Array.isArray(value)) return value.map((item) => redactSensitiveJson(item, keyHint));
   if (value && typeof value === 'object') {
-    const sensitiveName = /pass(word|phrase)?|presharedkey|wpakey|secret/i.test(String(value.name || ''));
+    const sensitiveName = SENSITIVE_RE.test(String(value.name || value.path || value.parameter || ''));
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [
       key,
-      (key === 'value' && sensitiveName) || /pass(word|phrase)?|secret/i.test(key)
+      (key === 'value' && sensitiveName) || SENSITIVE_RE.test(key)
         ? '••••••'
         : redactSensitiveJson(item, key),
     ]));
@@ -185,6 +209,27 @@ function redactSensitiveJson(value, keyHint = '') {
   // true/false mentah.
   if (typeof value === 'boolean') return value ? t('Aktif') : t('Nonaktif');
   return value;
+}
+
+// Prasyarat preset ditampilkan ringkas (daun parameter = nilai) agar
+// jelas preset hanya jalan untuk modem yang cocok, mis. Auto tag ZTE
+// hanya untuk Manufacturer = ZTE, bukan semua merek.
+function presetPreconditionLabel(precondition) {
+  const raw = String(precondition || '').trim();
+  if (!raw || raw === 'null' || raw === '{}') return '';
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return t('Prasyarat tidak dikenal');
+    const parts = Object.entries(parsed).map(([key, value]) => {
+      const leaf = key.split('.').filter(Boolean).pop() || key;
+      const shown = SENSITIVE_RE.test(key) ? '••••••'
+        : value === true ? t('Aktif') : value === false ? t('Nonaktif') : String(value);
+      return `${leaf} = ${shown}`;
+    });
+    return parts.length ? `${t('Prasyarat')}: ${parts.join(', ')}` : '';
+  } catch (_) {
+    return t('Prasyarat tidak dikenal');
+  }
 }
 
 function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
@@ -214,9 +259,9 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
       <td class="mono"><strong>${esc(preset._id)}</strong></td>
       <td class="mono">${preset.weight == null ? '-' : esc(preset.weight)}</td>
       <td>${esc(presetEventsLabel(preset.events))}</td>
-      <td>${esc(presetActionsLabel(preset.configurations))}
+      <td>${esc(presetActionsLabel(preset.configurations))}${presetPreconditionLabel(preset.precondition) ? `<br><small class="muted">${esc(presetPreconditionLabel(preset.precondition))}</small>` : ''}
         <details class="advanced-box"><summary>${t('Detail teknis')}</summary>
-        <pre class="mono fs-11">${esc(JSON.stringify(redactSensitiveJson({ events: preset.events, configurations: preset.configurations }), null, 2))}</pre></details></td>
+        <pre class="mono fs-11">${esc(JSON.stringify(redactSensitiveJson({ precondition: preset.precondition || '', events: preset.events, configurations: preset.configurations }), null, 2))}</pre></details></td>
     </tr>`).join('');
 
   return `

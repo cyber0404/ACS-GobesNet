@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.13';
-import { refresh } from '../core/actions.js?v=0.3.13';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
-import { esc } from '../core/utils.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
+import { $, api, toast } from '../core/api.js?v=0.3.14';
+import { refresh } from '../core/actions.js?v=0.3.14';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.14';
+import { esc } from '../core/utils.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -151,7 +151,11 @@ function sparkline(history, key, label) {
   const min = Math.min(...values); const max = Math.max(...values);
   const span = Math.max(max - min, 0.5);
   const points = values.map((v, i) => `${(i / (values.length - 1)) * 100},${30 - ((v - min) / span) * 26}`).join(' ');
-  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-label="${esc(label)}" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${label} ${values.length} ${t('titik')} · ${min.toFixed(1)} s/d ${max.toFixed(1)} dBm</span></span>`;
+  const scaleText = t('{count} titik · skala {min} s/d {max} dBm · terakhir {last} dBm', {
+    count: values.length, min: formatNumber(min, 1), max: formatNumber(max, 1),
+    last: formatNumber(values[values.length - 1], 1),
+  });
+  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="${esc(label)}: ${esc(scaleText)}" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${esc(label)} ${esc(scaleText)}</span></span>`;
 }
 
 async function detail(idx, oltId) {
@@ -166,14 +170,14 @@ async function detail(idx, oltId) {
   body.innerHTML = `
     <div class="row-wrap"><h2>${esc(o.name || 'ONU')}</h2>
       <span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>
-      ${r.weak ? `<span class="tag tag-off">${t('RX lemah')} (≤ ${esc(r.weak_threshold)} dBm)</span>` : ''}
+      ${r.weak ? `<span class="tag tag-off">${t('RX lemah')} (≤ ${esc(formatNumber(r.weak_threshold))} dBm)</span>` : ''}
       <button type="button" class="btn btn-ghost btn-sm" data-action="olt-detail-close">${t('Tutup')}</button></div>
     <div class="health-grid mb-12">
       <span>OLT <strong>${esc(olt.name || o.olt_name || '-')}</strong>${olt.host ? ` <span class="mono">${esc(olt.host)}:${esc(olt.port)}</span>` : ''}</span>
       <span>SN / MAC <strong class="mono">${esc(o.mac || '-')}</strong></span>
       <span>PON <strong>${o.pon_port || '-'}</strong></span>
-      <span>RX <strong>${o.rx_power == null ? 'N/A' : Number(o.rx_power).toFixed(2) + ' dBm'}</strong></span>
-      <span>TX <strong>${o.tx_power == null ? 'N/A' : Number(o.tx_power).toFixed(2) + ' dBm'}</strong></span>
+      <span>RX <strong>${o.rx_power == null ? 'N/A' : formatNumber(o.rx_power, 2) + ' dBm'}</strong></span>
+      <span>TX <strong>${o.tx_power == null ? 'N/A' : formatNumber(o.tx_power, 2) + ' dBm'}</strong></span>
       <span>${t('Jarak OLT')} <strong>${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</strong></span>
       <span>${t('Terakhir terlihat')} <strong>${o.last_seen ? esc(formatDateTime(o.last_seen)) : '-'}</strong></span>
     </div>
@@ -197,8 +201,8 @@ async function detail(idx, oltId) {
     <div class="row-wrap">${sparkline(r.history || [], 'rx_power', 'RX OLT')}${sparkline(r.history || [], 'tx_power', 'TX OLT')}</div>
     ${(r.history || []).length ? `<div class="table-wrap mt-12"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th></tr></thead>
       <tbody>${r.history.slice(0, 20).map((h) => `<tr><td class="mono">${esc(formatDateTime(h.created_at))}</td><td>${esc(h.status || '-')}</td>
-        <td class="mono">${h.rx_power == null ? 'N/A' : Number(h.rx_power).toFixed(2) + ' dBm'}</td>
-        <td class="mono">${h.tx_power == null ? 'N/A' : Number(h.tx_power).toFixed(2) + ' dBm'}</td>
+        <td class="mono">${h.rx_power == null ? 'N/A' : formatNumber(h.rx_power, 2) + ' dBm'}</td>
+        <td class="mono">${h.tx_power == null ? 'N/A' : formatNumber(h.tx_power, 2) + ' dBm'}</td>
         <td class="mono">${h.distance_m == null ? '-' : esc(h.distance_m) + ' m'}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted mt-12">${t('Belum ada riwayat RX/TX/jarak untuk ONU ini. Riwayat tercatat sesudah polling berikutnya.')}</p>`}`;
 }
 

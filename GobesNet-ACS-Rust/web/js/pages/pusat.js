@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.13';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { esc } from '../core/utils.js?v=0.3.13';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.14';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { esc } from '../core/utils.js?v=0.3.14';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -432,8 +432,17 @@ function deviceButton(row) {
 
 function truncatedNote(shown, total) {
   return total > shown
-    ? `<p class="pusat-note">${esc(t('Menampilkan {shown} pertama dari {total}.', { shown, total }))}</p>`
+    ? `<p class="pusat-note">${esc(t('Menampilkan {shown} pertama dari {total}…', { shown, total }))}</p>`
     : '';
+}
+
+// Nama panjang (terutama daftar isolir) dipotong dengan elipsis agar
+// baris tidak mendorong status keluar layar; nama penuh tetap ada di
+// title untuk dicek, data aslinya tidak diubah.
+function ellipsisNameHtml(name, max = 42) {
+  const full = String(name ?? '');
+  if (full.length <= max) return `<strong>${esc(full)}</strong>`;
+  return `<strong title="${esc(full)}">${esc(full.slice(0, max - 1))}…</strong>`;
 }
 
 // Daftar panjang: tampil sebagian dulu, tombol "Lihat semua" membuka
@@ -868,7 +877,10 @@ function signalChartHtml(points, days) {
   if (series.every((v) => v === null)) {
     return emptyNote(t('Grafik sinyal belum ada datanya. Data harian akan muncul setelah server mencatat riwayat sinyal.'));
   }
-  const W = 640; const H = 230; const padL = 52; const padR = 14; const padT = 30; const padB = 34;
+  const W = 640; const H = 230; const padL = 52; const padT = 30; const padB = 34;
+  // Ruang kanan hanya bila batang lemah digambar: sumbu kanan
+  // 0..weakMax benar-benar tampil, bukan cuma disebut di legenda.
+  const padR = hasRx && hasWeak ? 48 : 14;
   const nums = series.filter((v) => v !== null);
   let min = Math.min(...nums); let max = Math.max(...nums);
   // Rentang sempit (mis. -22,1..-22,0) tidak boleh membuat sumbu
@@ -878,6 +890,8 @@ function signalChartHtml(points, days) {
   if (max - min < minSpan) { const midV = (min + max) / 2; min = midV - minSpan / 2; max = midV + minSpan / 2; }
   const span = max - min;
   min -= span * 0.18; max += span * 0.18;
+  // Seri jumlah modem berskala dari 0, tidak negatif/melayang.
+  if (!hasRx) min = 0;
   const x = (i) => padL + (slots.length === 1 ? (W - padL - padR) / 2 : (i / (slots.length - 1)) * (W - padL - padR));
   const y = (v) => Math.max(padT + 4, Math.min(H - padB - 4, padT + (1 - (v - min) / (max - min)) * (H - padT - padB)));
   // Garis putus di hari kosong, tidak menyambung seolah data ada.
@@ -900,9 +914,9 @@ function signalChartHtml(points, days) {
     const barX = Math.max(padL, Math.min(W - padR - barW, x(i) - barW / 2));
     const labelX = Math.max(padL + 8, Math.min(W - padR - 8, x(i)));
     let labelY = Math.max(14, Math.min(H - padB - 4, H - padB - h - 5)); const lineY = values[i] === null ? null : y(values[i]); if (lineY !== null && Math.abs(labelY - lineY) < 16) labelY = Math.max(14, Math.min(lineY - 16, H - padB - 4));
-    barLabels.push(`<text class="pusat-chart-bar-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle">${esc(fmtNum(v))}</text>`); return `<rect class="pusat-chart-bar" x="${barX.toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${v} ${esc(t('sinyal lemah'))}</title></rect>`;
+    barLabels.push(`<text class="pusat-chart-bar-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle">${esc(fmtNum(v))}</text>`); return `<rect class="pusat-chart-bar" x="${barX.toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${esc(fmtNum(v))} ${esc(t('sinyal lemah'))}</title></rect>`;
   }).join('') : '';
-  const dots = series.map((v, i) => (v === null ? '' : `<circle class="pusat-chart-dot" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${hasRx ? esc(fmtRx(v)) : `${v} ${esc(t('sinyal lemah'))}`}</title></circle>`)).join('');
+  const dots = series.map((v, i) => (v === null ? '' : `<circle class="pusat-chart-dot" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${hasRx ? esc(fmtRx(v)) : `${esc(fmtNum(v))} ${esc(t('sinyal lemah'))}`}</title></circle>`)).join('');
   const fmtAxis = (v) => (hasRx ? fmtNum(v, 2) : fmtNum(Math.round(v)));
   const latest = [...series].reverse().find((v) => v !== null);
   const latestText = hasRx
@@ -912,13 +926,26 @@ function signalChartHtml(points, days) {
     ? ` ${t('Baru ada data {n} hari dari {days} hari; hari kosong berarti belum ada catatan.', { n: dataDays, days })}`
     : '';
   const mid = slots[Math.floor((slots.length - 1) / 2)];
-  return `<p class="pusat-note">${esc(t('Legenda: garis = rata-rata RX (dBm); batang kuning = jumlah modem yang sampel terakhir hari itu sinyalnya lemah. Sumbu kanan batang: 0–{n} modem.', {n:weakMax}))}</p><div class="pusat-chart" role="img" aria-label="${esc(t('Grafik sinyal {days} hari', { days }))}">
+  const showBars = hasRx && hasWeak;
+  const barTopY = H - padB - (H - padT - padB) * 0.45;
+  const legend = showBars
+    ? t('Legenda: garis = rata-rata RX (dBm, sumbu kiri); batang kuning = jumlah modem yang sampel terakhir hari itu sinyalnya lemah (sumbu kanan 0–{n} modem).', { n: fmtNum(weakMax) })
+    : hasRx
+      ? t('Legenda: garis = rata-rata RX (dBm, sumbu kiri).')
+      : t('Legenda: garis = jumlah modem sinyal lemah per hari (sumbu kiri).');
+  return `<p class="pusat-note">${esc(legend)}</p><div class="pusat-chart" role="img" aria-label="${esc(t('Grafik sinyal {days} hari', { days }))}">
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       <line class="pusat-chart-axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}"></line>
       <line class="pusat-chart-axis" x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}"></line>
+      <line class="pusat-chart-axis" x1="${padL}" y1="${((padT + H - padB) / 2).toFixed(1)}" x2="${W - padR}" y2="${((padT + H - padB) / 2).toFixed(1)}" stroke-dasharray="3 4" opacity="0.45"></line>
       <text class="pusat-chart-label" x="${padL - 6}" y="${padT + 4}" text-anchor="end">${esc(fmtAxis(max))}</text>
+      <text class="pusat-chart-label" x="${padL - 6}" y="${((padT + H - padB) / 2 + 4).toFixed(1)}" text-anchor="end">${esc(fmtAxis((min + max) / 2))}</text>
       <text class="pusat-chart-label" x="${padL - 6}" y="${H - padB}" text-anchor="end">${esc(fmtAxis(min))}</text>
-      ${hasRx ? `<text class="pusat-chart-label" x="${padL - 6}" y="${padT - 10}" text-anchor="end">dBm</text>` : ''}
+      <text class="pusat-chart-label" x="${padL - 6}" y="${padT - 10}" text-anchor="end">${hasRx ? 'dBm' : esc(t('modem'))}</text>
+      ${showBars ? `<line class="pusat-chart-axis" x1="${W - padR}" y1="${barTopY.toFixed(1)}" x2="${W - padR}" y2="${H - padB}"></line>
+      <text class="pusat-chart-label" x="${W - padR + 6}" y="${(barTopY + 4).toFixed(1)}">${esc(fmtNum(weakMax))}</text>
+      <text class="pusat-chart-label" x="${W - padR + 6}" y="${H - padB}">0</text>
+      <text class="pusat-chart-label" x="${W - padR + 6}" y="${padT - 10}">${esc(t('modem'))}</text>` : ''}
       ${bars}
       ${segments.map((pts) => `<polyline class="pusat-chart-line" points="${pts.join(' ')}"></polyline>`).join('')}
       ${dots}${barLabels.join('')}
@@ -926,9 +953,11 @@ function signalChartHtml(points, days) {
       <text class="pusat-chart-label" x="${(W / 2).toFixed(0)}" y="${H - 10}" text-anchor="middle">${esc(shortDate(mid.key))}</text>
       <text class="pusat-chart-label" x="${W - padR}" y="${H - 10}" text-anchor="end">${esc(shortDate(slots[slots.length - 1].key))}</text>
     </svg></div>
-    <p class="pusat-note">${esc(latestText)}${esc(daysText)} ${hasRx
+    <p class="pusat-note">${esc(latestText)}${esc(daysText)} ${showBars
       ? esc(t('Garis: rata-rata sinyal masuk (RX) dalam dBm, makin dekat ke 0 makin bagus. Batang kuning: jumlah modem yang sampel terakhir hari itu lemah menurut ambang sekarang; hari ini masih berjalan dan bisa berubah, jadi bisa beda sesaat dari angka live.'))
-      : esc(t('Garis: jumlah modem sinyal lemah per hari.'))}</p>`;
+      : hasRx
+        ? esc(t('Garis: rata-rata sinyal masuk (RX) dalam dBm, makin dekat ke 0 makin bagus.'))
+        : esc(t('Garis: jumlah modem sinyal lemah per hari.'))}</p>`;
 }
 
 function ponHtml(d, limit = Infinity) {
@@ -1084,7 +1113,7 @@ function isolatedHtml(d) {
     mtHtml = `<p class="pusat-note">${esc(head)}</p>`
       + (shown.length
         ? `<ol class="pusat-list">${shown.map((x) => `<li>
-            <div class="pusat-row-main"><strong>${esc(x.name)}</strong>
+            <div class="pusat-row-main">${ellipsisNameHtml(x.name)}
             <small>${esc(x.kind)} · ${esc(x.router)} · ${esc(t('terdeteksi MikroTik, belum terverifikasi Billing'))}${x.fresh ? '' : ` · ${esc(t('data MikroTik belum segar'))}`}</small></div>
             ${statusTag(x.status)}</li>`).join('')}</ol>`
           + truncatedNote(shown.length, entries.length)
@@ -1107,7 +1136,7 @@ function isolatedHtml(d) {
     const since = pick(row, ['since', 'isolated_at', 'at', 'created_at', 'sejak', 'time']);
     const reason = pickText(row, ['reason', 'alasan', 'detail', 'keterangan', 'note']);
     return `<li>
-      <div class="pusat-row-main"><strong>${esc(name)}</strong>
+      <div class="pusat-row-main">${ellipsisNameHtml(name)}
         <small>${esc(t('Sumber'))}: ${esc(source)}${since ? ` · ${esc(t('sejak'))} ${esc(fmtWhen(since))}` : ''}</small>
         ${reason ? `<small>${esc(reason)}</small>` : ''}
       </div>
@@ -1301,7 +1330,8 @@ function auditHtml(d) {
 function fmtMbpsPusat(bps) {
   if (bps == null || !Number.isFinite(Number(bps)) || Number(bps) < 0) return t('belum diketahui');
   const mbps = Number(bps) / 1e6;
-  return mbps >= 10 ? `${mbps.toFixed(1)} Mbps` : mbps >= 1 ? `${mbps.toFixed(2)} Mbps` : `${(Number(bps) / 1e3).toFixed(0)} Kbps`;
+  if (mbps >= 1000) return `${fmtNum(mbps / 1000, 2)} Gbps`;
+  return mbps >= 10 ? `${fmtNum(mbps, 1)} Mbps` : mbps >= 1 ? `${fmtNum(mbps, 2)} Mbps` : `${fmtNum(Number(bps) / 1e3, 0)} Kbps`;
 }
 // Rekonsiliasi populasi: ONU (OLT), modem (ACS), dan sesi PPPoE
 // (MikroTik) menghitung hal yang berbeda, jadi angkanya wajar beda.
@@ -1392,11 +1422,11 @@ function mikrotikHtml(d, { tv = false } = {}) {
     return `<li>
     <div class="pusat-row-main"><strong>${esc(text(r.name) || 'MikroTik')}</strong>
       <small>↓ ${esc(fmtMbpsPusat(r.rx_bps))} · ↑ ${esc(fmtMbpsPusat(r.tx_bps))}
-      · CPU ${r.cpu_load == null ? esc(t('belum diketahui')) : `${esc(text(r.cpu_load))}%`}
-      · RAM ${r.ram_pct == null ? esc(t('belum diketahui')) : `${esc(text(r.ram_pct))}%`}
+      · CPU ${r.cpu_load == null ? esc(t('belum diketahui')) : `${esc(fmtNum(r.cpu_load))}%`}
+      · RAM ${r.ram_pct == null ? esc(t('belum diketahui')) : `${esc(fmtNum(r.ram_pct))}%`}
       · PPPoE ${r.ppp_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.ppp_active))}
       · ${esc(t('voucher'))} ${r.hotspot_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.hotspot_active))}
-      ${r.ping_ms != null && Number.isFinite(Number(r.ping_ms)) ? `· ping ${esc(Number(r.ping_ms).toFixed(1))} ms` : ''}
+      ${r.ping_ms != null && Number.isFinite(Number(r.ping_ms)) ? `· ping ${esc(fmtNum(r.ping_ms, 1))} ms` : ''}
       ${isolirParts ? `· ${esc(isolirParts)} (${esc(t('belum terverifikasi Billing'))})` : ''}
       ${stale ? `· ${esc(t('data MikroTik belum segar, total gabungan bisa belum diketahui'))}` : ''}</small></div>
     <span class="tag ${!r.enabled ? 'tag-warn' : r.online ? 'tag-on' : 'tag-off'}">${!r.enabled ? esc(t('Nonaktif')) : r.online ? 'Online' : 'Offline'}</span>

@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.3.13';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.14';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -263,7 +263,7 @@ export function formatDbm(value, signed = false) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
   const numeric = Number(value);
   const prefix = signed && numeric > 0 ? '+' : '';
-  return `${prefix}${numeric.toFixed(2)} dBm`;
+  return `${prefix}${formatNumber(numeric, 2)} dBm`;
 }
 
 export function getWlanBand(leaves, idx) {
@@ -309,7 +309,7 @@ export function formatClientRate(raw) {
   if (numeric === null || numeric <= 0) return raw ? String(raw) : '-';
   if (numeric >= 1000) {
     const mbps = numeric / 1000;
-    return `${Number.isInteger(mbps) ? mbps : mbps.toFixed(1)} Mbps`;
+    return `${Number.isInteger(mbps) ? formatNumber(mbps) : formatNumber(mbps, 1)} Mbps`;
   }
   return `${numeric} Mbps`;
 }

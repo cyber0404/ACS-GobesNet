@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.13';
-import { refresh } from '../core/actions.js?v=0.3.13';
-import { t } from '../core/i18n.js?v=0.3.13';
-import { esc } from '../core/utils.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.13';
+import { $, api, toast } from '../core/api.js?v=0.3.14';
+import { refresh } from '../core/actions.js?v=0.3.14';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.14';
+import { esc } from '../core/utils.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.14';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -137,7 +137,7 @@ export const mikrotikActions = {
     }
     const keep = selectedInterfaces();
     $('#mtFormInterfaces').innerHTML = mtInterfaceCheckboxes(r.interfaces, keep);
-    setResult(`${t('Terhubung')}: ${r.identity || '-'} · ${r.board || '-'} · RouterOS ${r.version || '-'} · uptime ${r.uptime || '-'} · CPU ${r.cpu_load ?? '-'}% · PPPoE aktif ${r.ppp_active ?? t('belum diketahui')} · voucher aktif ${r.hotspot_active ?? t('belum diketahui')}. ${t('Centang interface WAN/uplink, lalu Simpan.')}`);
+    setResult(`${t('Terhubung')}: ${r.identity || '-'} · ${r.board || '-'} · RouterOS ${r.version || '-'} · uptime ${r.uptime || '-'} · CPU ${r.cpu_load == null ? '-' : formatNumber(r.cpu_load)}% · PPPoE aktif ${r.ppp_active == null ? t('belum diketahui') : formatNumber(r.ppp_active)} · voucher aktif ${r.hotspot_active == null ? t('belum diketahui') : formatNumber(r.hotspot_active)}. ${t('Centang interface WAN/uplink, lalu Simpan.')}`);
     toast(t('MikroTik terhubung'));
   },
   'mt-save': async () => {
@@ -295,8 +295,8 @@ export const mikrotikActions = {
       <td>${esc(fmtMbps(r.rx_bps))}</td><td>${esc(fmtMbps(r.tx_bps))}</td>
       <td>${t('Download')} ${esc(fmtBytes(r.usage?.today?.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(r.usage?.today?.tx_bytes))} · Total ${esc(fmtTotalBytes(r.usage?.today?.rx_bytes, r.usage?.today?.tx_bytes))}</td>
       <td>${t('Download')} ${esc(fmtBytes(r.usage?.month?.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(r.usage?.month?.tx_bytes))} · Total ${esc(fmtTotalBytes(r.usage?.month?.rx_bytes, r.usage?.month?.tx_bytes))}</td>
-      <td>${r.ppp_active ?? t('belum diketahui')}</td><td>${r.hotspot_active ?? t('belum diketahui')}</td>
-      <td>${r.cpu_load ?? '-'}%</td><td>${r.ram_pct ?? '-'}%</td></tr>`).join('');
+      <td>${r.ppp_active == null ? t('belum diketahui') : esc(formatNumber(r.ppp_active))}</td><td>${r.hotspot_active == null ? t('belum diketahui') : esc(formatNumber(r.hotspot_active))}</td>
+      <td>${r.cpu_load == null ? '-' : esc(formatNumber(r.cpu_load))}%</td><td>${r.ram_pct == null ? '-' : esc(formatNumber(r.ram_pct))}%</td></tr>`).join('');
     const w = window.open('', '_blank');
     if (!w) { window.print(); return; }
     w.document.write(`<!doctype html><title>${t('Laporan MikroTik Gobes Net')}</title>

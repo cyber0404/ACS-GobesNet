@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.13';
-import { icon } from '../core/icons.js?v=0.3.13';
-import { t } from '../core/i18n.js?v=0.3.13';
-import { renderPagination } from '../core/pagination.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.13';
+import { api } from '../core/api.js?v=0.3.14';
+import { icon } from '../core/icons.js?v=0.3.14';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.14';
+import { renderPagination } from '../core/pagination.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.14';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -65,7 +65,7 @@ function renderCards(devices, thresholds) {
             <div class="device-card-signal">
               ${rxMeter(device.rx_power, thresholds)}
               <div class="device-card-facts">
-                <span>${icon('therm', 'icon-sm')} ${device.temperature != null ? esc(device.temperature) + '°C' : '-'}</span>
+                <span>${icon('therm', 'icon-sm')} ${device.temperature != null ? esc(formatNumber(device.temperature)) + '°C' : '-'}</span>
                 <span>${icon('users', 'icon-sm')} ${t('{count} perangkat terhubung', { count: esc(device.active_devices || 0) })}</span>
               </div>
             </div>
@@ -178,7 +178,7 @@ function renderTable(devices, thresholds) {
                   <span class="device-cell-sub">${t('{count} perangkat terhubung', { count: esc(device.active_devices || 0) })}</span>
                 </div>
               </td>
-              <td data-label="${t('Suhu')}" class="mono nowrap">${device.temperature != null ? esc(device.temperature) + ' °C' : '-'}</td>
+              <td data-label="${t('Suhu')}" class="mono nowrap">${device.temperature != null ? esc(formatNumber(device.temperature)) + ' °C' : '-'}</td>
               <td data-label="${t('Aksi')}" class="cell-actions">
                 <div class="row row-actions">
                   <button type="button" class="btn btn-ghost btn-sm" title="${t('Detail')}" data-action="open-device" data-id="${esc(device.id)}">

@@ -231,7 +231,7 @@ fn truthy(row: &Row, key: &str) -> bool {
 /// "isolir-selesai", "unsuspended") bukan. Negasi sesudah kata
 /// isolir hanya kata penutup (selesai/batal/off/...), jadi
 /// "isolir-tidak-bayar" tetap isolir.
-fn isolir_like(v: &str) -> bool {
+pub(crate) fn isolir_like(v: &str) -> bool {
     let low = v.to_lowercase();
     let tokens: Vec<&str> = low.split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty()).collect();
@@ -441,6 +441,7 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             .filter(|r| matches!(r.get("service").map(|s| s.as_str()), Some("pppoe") | Some("any") | None))
             .collect();
         snap.ppp_total = Some(pppoe.len() as i64);
+        snap.ppp_secret_checked_at_ms = now_ms();
         ppp_secret_readable = true;
         // remote-address IP tetap memetakan address-list host ke
         // pemiliknya walau sesi sedang offline. Nama pool bukan IP
@@ -485,6 +486,7 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
         // Baris "default-trial"/profil bawaan tetap pengguna voucher nyata
         // bila ada; hitung apa adanya dari router.
         snap.hotspot_total = Some(rows.len() as i64);
+        snap.hotspot_user_checked_at_ms = now_ms();
         hotspot_user_readable = true;
         snap.hotspot_isolir_users = rows.iter()
             .filter(|r| !truthy(r,"disabled") && isolir_like(r.get("profile").map(|s| s.as_str()).unwrap_or("")))
@@ -512,19 +514,35 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
     dedup_users(&mut snap.hotspot_isolir_users);
     if ppp_secret_readable && address_list_readable {
         snap.ppp_isolir = Some(snap.ppp_isolir_users.len() as i64);
-        // Total isolir terbaca dari secret+list, tetapi berapa yang
-        // sedang aktif hanya diketahui bila sesi PPPoE terbaca.
-        snap.ppp_isolir_active = ppp_active_readable.then(|| {
-            snap.ppp_isolir_users.iter()
-                .filter(|u| active_ppp_names.contains(&norm_user(u))).count() as i64
-        });
+        // Total isolir terbaca dari secret+list, tetapi status per
+        // nama hanya diketahui bila sesi PPPoE terbaca. Sesi gagal
+        // dibaca = daftar aktif/offline kosong + active None
+        // (belum diketahui), bukan semua offline.
+        if ppp_active_readable {
+            for user in &snap.ppp_isolir_users {
+                if active_ppp_names.contains(&norm_user(user)) {
+                    snap.ppp_isolir_active_users.push(user.clone());
+                } else {
+                    snap.ppp_isolir_offline_users.push(user.clone());
+                }
+            }
+            snap.ppp_isolir_active =
+                Some(snap.ppp_isolir_active_users.len() as i64);
+        }
     } else { snap.ppp_isolir = None; snap.ppp_isolir_active = None; }
     if hotspot_user_readable {
         snap.hotspot_isolir = Some(snap.hotspot_isolir_users.len() as i64);
-        snap.hotspot_isolir_active = hotspot_active_readable.then(|| {
-            snap.hotspot_isolir_users.iter()
-                .filter(|u| active_hotspot.contains(&norm_user(u))).count() as i64
-        });
+        if hotspot_active_readable {
+            for user in &snap.hotspot_isolir_users {
+                if active_hotspot.contains(&norm_user(user)) {
+                    snap.hotspot_isolir_active_users.push(user.clone());
+                } else {
+                    snap.hotspot_isolir_offline_users.push(user.clone());
+                }
+            }
+            snap.hotspot_isolir_active =
+                Some(snap.hotspot_isolir_active_users.len() as i64);
+        }
     } else { snap.hotspot_isolir = None; snap.hotspot_isolir_active = None; }
     // Counter PPPoE: /ppp/active di sebagian RouterOS tidak membawa
     // bytes-in/out. Sumber nyatanya interface dinamis
@@ -931,6 +949,7 @@ mod tests {
         hotspot_active: None, hotspot_total: None, hotspot_isolir: None,
         gateway: String::new(), ping_ms: None, ping_loss: None,
         ping_target_used: String::new(), last_ping_at: 0, last_ping_attempt_at: 0, ppp_checked_at: 0,
+        hotspot_checked_at: 0, ppp_secret_checked_at: 0, hotspot_user_checked_at: 0, traffic_checked_at: 0,
         rx_bps: 0.0, tx_bps: 0.0, data_since: String::new(),
             created_at: String::new(), updated_at: String::new(),
         }
@@ -1139,9 +1158,15 @@ mod tests {
         assert_eq!(snap.ppp_isolir_users, vec!["eka", "gita", "pelanggan1"]);
         assert_eq!(snap.ppp_isolir, Some(3));
         assert_eq!(snap.ppp_isolir_active, Some(1), "hanya pelanggan1 aktif");
+        assert_eq!(snap.ppp_isolir_active_users, vec!["pelanggan1"]);
+        assert_eq!(snap.ppp_isolir_offline_users, vec!["eka", "gita"]);
+        assert!(snap.ppp_secret_checked_at_ms > 0);
         assert_eq!(snap.hotspot_isolir_users, vec!["voucher1"]);
         assert_eq!(snap.hotspot_isolir, Some(1));
         assert_eq!(snap.hotspot_isolir_active, Some(1));
+        assert_eq!(snap.hotspot_isolir_active_users, vec!["voucher1"]);
+        assert!(snap.hotspot_isolir_offline_users.is_empty());
+        assert!(snap.hotspot_user_checked_at_ms > 0);
     }
 
     #[test]
@@ -1234,6 +1259,9 @@ mod tests {
         let snap = fetch_snapshot(&fake_record(port), false).unwrap();
         assert_eq!(snap.ppp_isolir, Some(1));
         assert_eq!(snap.ppp_isolir_active, None, "sesi PPPoE tak terbaca");
+        assert!(snap.ppp_isolir_active_users.is_empty());
+        assert!(snap.ppp_isolir_offline_users.is_empty(),
+            "sesi tak terbaca bukan berarti semua offline");
         assert_eq!(snap.hotspot_isolir, Some(1));
         assert_eq!(snap.hotspot_isolir_active, None, "sesi hotspot tak terbaca");
         assert!(snap.top_users.is_empty(),

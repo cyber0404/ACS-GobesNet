@@ -962,7 +962,8 @@ impl Db {
         let merge_isolated = |isolated: &mut Vec<Value>,
                                   index: &mut HashMap<(String, String), usize>,
                                   kind: &str, username: &str, source: &str,
-                                  device: Option<&DevRow>| {
+                                  device: Option<&DevRow>,
+                                  session_active: Option<bool>| {
             let key = (kind.to_string(), isolir_user_key(username));
             if key.1.is_empty() {
                 return;
@@ -977,6 +978,20 @@ impl Db {
                 row["source"] = json!(row["sources"].as_array()
                     .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; "))
                     .unwrap_or_default());
+                match (row["session_active"].as_bool(), session_active) {
+                    (None, Some(active)) => {
+                        row["session_active"] = json!(active);
+                        row["session_status"] =
+                            json!(if active { "aktif" } else { "offline" });
+                    }
+                    (Some(old), Some(active)) if old != active => {
+                        // Sumber berbeda bertentangan: status sesi
+                        // belum diketahui, jangan pilih salah satu.
+                        row["session_active"] = Value::Null;
+                        row["session_status"] = Value::Null;
+                    }
+                    _ => {}
+                }
                 if row["device_id"].is_null() {
                     if let Some(d) = device {
                         row["device_id"] = json!(d.id);
@@ -999,6 +1014,9 @@ impl Db {
                 "kind": kind,
                 "odp_name": device.map(|d| d.odp_name.trim().to_string()).unwrap_or_default(),
                 "online": device.map(|d| json!(d.online)).unwrap_or(Value::Null),
+                "session_active": session_active,
+                "session_status": session_active.map(|active|
+                    if active { "aktif" } else { "offline" }),
                 "source": source,
                 "sources": [source],
                 "since": Value::Null,
@@ -1007,18 +1025,18 @@ impl Db {
             }));
         };
         for d in &devices {
-            let Some(tag) = d.tags.iter().find(|t| {
-                let low = t.to_lowercase();
-                low.contains("isolir") || low.contains("isolat") || low.contains("suspend")
-            }) else { continue };
+            let Some(tag) = d.tags.iter()
+                .find(|t| crate::mikrotik::isolir_like(t)) else { continue };
             isolated_manual += 1;
             let username = if d.pppoe.trim().is_empty() { d.label() } else { d.pppoe.clone() };
             merge_isolated(&mut isolated, &mut isolated_index, "PPPoE", &username,
-                &format!("Tag modem di ACS: {tag}"), Some(d));
+                &format!("Tag modem di ACS: {tag}"), Some(d), None);
         }
-        for (kind, total_known, users_key) in [
-            ("PPPoE", ppp_isolir_total.is_some(), "ppp_isolir_users"),
-            ("Voucher", hotspot_isolir_total.is_some(), "hotspot_isolir_users"),
+        for (kind, total_known, users_key, active_key, offline_key) in [
+            ("PPPoE", ppp_isolir_total.is_some(), "ppp_isolir_users",
+             "ppp_isolir_active_users", "ppp_isolir_offline_users"),
+            ("Voucher", hotspot_isolir_total.is_some(), "hotspot_isolir_users",
+             "hotspot_isolir_active_users", "hotspot_isolir_offline_users"),
         ] {
             if !total_known {
                 continue;
@@ -1027,13 +1045,30 @@ impl Db {
                 let router_name = r["name"].as_str().unwrap_or("MikroTik");
                 let source = format!(
                     "Terdeteksi MikroTik {router_name} (profil/address-list), belum terverifikasi Billing");
+                let status_keys = |key: &str| -> Option<std::collections::HashSet<String>> {
+                    r[key].as_array().map(|rows| rows.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(isolir_user_key).collect())
+                };
+                let active_keys = status_keys(active_key);
+                let offline_keys = status_keys(offline_key);
                 if let Some(users) = r[users_key].as_array() {
                     for user in users.iter().filter_map(|v| v.as_str()) {
                         let device = if kind == "PPPoE" {
                             device_by_pppoe_key.get(&isolir_user_key(user)).copied().flatten()
                         } else { None };
+                        let key = isolir_user_key(user);
+                        let session_active = match (&active_keys, &offline_keys) {
+                            (Some(active), _) if active.contains(&key) => Some(true),
+                            (_, Some(offline)) if offline.contains(&key) => Some(false),
+                            // Daftar aktif lengkap: nama lain offline.
+                            (Some(_), _) => Some(false),
+                            // Daftar offline lengkap: nama lain aktif.
+                            (_, Some(_)) => Some(true),
+                            _ => None,
+                        };
                         merge_isolated(&mut isolated, &mut isolated_index,
-                            kind, user, &source, device);
+                            kind, user, &source, device, session_active);
                     }
                 }
             }
@@ -2618,9 +2653,12 @@ mod tests {
             ppp_active: Some(2), ppp_total: Some(5), ppp_isolir: Some(2),
             ppp_isolir_users: vec!["JOKO@gobes".into(), "siti".into(), "joko".into()],
             ppp_isolir_active: Some(1),
+            ppp_isolir_active_users: vec!["joko".into()],
+            ppp_isolir_offline_users: vec!["siti".into()],
             hotspot_active: Some(3), hotspot_total: Some(10), hotspot_isolir: Some(1),
             hotspot_isolir_users: vec!["voucher1".into(), "VOUCHER1@wifi".into()],
             hotspot_isolir_active: Some(1),
+            hotspot_isolir_active_users: vec!["voucher1".into()],
             ..Default::default()
         });
         let v = db.insights("admin", None).unwrap();
@@ -2646,6 +2684,18 @@ mod tests {
         let list = v["isolated"].as_array().unwrap();
         assert_eq!(list.len(), 3, "{list:?}");
         assert_eq!(v["summary"]["isolated_list_count"], 3);
+        let status_of = |name: &str| list.iter()
+            .find(|row| row["username"].as_str()
+                .is_some_and(|u| u.eq_ignore_ascii_case(name)
+                    || u.to_lowercase().starts_with(&format!("{}@", name.to_lowercase()))))
+            .map(|row| row["session_status"].clone());
+        assert_eq!(status_of("joko"), Some(json!("aktif")));
+        assert_eq!(status_of("siti"), Some(json!("offline")));
+        assert_eq!(status_of("voucher1"), Some(json!("aktif")));
+        assert_eq!(v["mikrotik"]["routers"][0]["ppp_isolir_active_users"],
+            json!(["JOKO@gobes"]));
+        assert_eq!(v["mikrotik"]["routers"][0]["ppp_isolir_offline_users"],
+            json!(["siti"]));
         let joko_rows: Vec<&Value> = list.iter()
             .filter(|r| r["name"] == "joko").collect();
         assert_eq!(joko_rows.len(), 1);

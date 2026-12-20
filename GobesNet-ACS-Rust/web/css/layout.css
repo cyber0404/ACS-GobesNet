@@ -496,3 +496,112 @@ body.auth-locked .app-shell {
 }
 .current-user[hidden]{display:none}
 @media (max-width:640px){.current-user{max-width:130px;font-size:11px;padding:4px 8px}}
+
+/* ===== v40 emerald + emas: sidebar kaca ringan & topbar =====
+   Kaca = permukaan tembus tipis + blur kecil (10px) saja, bukan efek berat.
+   Tanpa dukungan backdrop-filter / mode transparansi dikurangi / HP:
+   kembali ke permukaan solid agar tetap ringan dan terbaca. */
+.sidebar, .topbar {
+  background: var(--glass);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+}
+.sidebar { border-right-color: var(--glass-border); }
+.topbar { border-bottom-color: var(--glass-border); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sidebar, .topbar { background: var(--surface); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar, .topbar { background: var(--surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+
+.brand-mark {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--gold-bright)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold-bright) 55%, transparent);
+  border-radius: 9px;
+}
+.brand-text strong { letter-spacing: 0.02em; }
+.sidebar-section-label { color: var(--gold); }
+
+.nav-item { border-radius: var(--radius); }
+.nav-item:hover { background: color-mix(in srgb, var(--surface-2) 75%, transparent); }
+.nav-item.active {
+  color: var(--accent);
+  background: linear-gradient(90deg, var(--accent-soft), transparent 130%);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: inset 3px 0 0 var(--gold-bright);
+}
+.nav-item.active .icon { color: var(--gold); }
+.sidebar-foot { border-top-color: var(--glass-border); }
+.endpoint-row strong { color: var(--gold); }
+
+.status-pill, .current-user {
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  border-color: var(--glass-border);
+}
+.status-dot { box-shadow: 0 0 0 3px var(--accent-soft); }
+.lang-pill:hover, .login-lang-btn:hover { border-color: var(--gold); }
+.footer { border-top-color: var(--glass-border); }
+.footer em { color: var(--gold); }
+
+/* Pencarian global gaya palet perintah: cincin fokus emerald+emas,
+   petunjuk kbd Ctrl K di kanan (visual; disembunyikan saat mengetik/HP). */
+.global-search-wrap .global-search { padding-right: 64px; }
+.global-search-wrap:focus-within .global-search {
+  border-color: var(--accent);
+  box-shadow: var(--ring), inset 0 -2px 0 var(--gold-bright);
+}
+.search-kbd {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--gold);
+  background: var(--gold-soft);
+  border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--border));
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.global-search-wrap:has(.global-search:not(:placeholder-shown)) .search-kbd { display: none; }
+@media (max-width: 760px) {
+  .search-kbd { display: none; }
+  .global-search-wrap .global-search { padding-right: 11px; }
+}
+
+/* Login: kartu bento dengan garis emas di atas */
+.login-overlay {
+  background:
+    radial-gradient(640px 400px at 15% 0%, var(--accent-soft), transparent 65%),
+    radial-gradient(560px 360px at 90% 0%, var(--gold-soft), transparent 65%),
+    var(--bg);
+}
+.login-card {
+  background: var(--card-bg);
+  border-color: var(--glass-border);
+  box-shadow: var(--shadow), inset 0 3px 0 var(--gold-bright);
+}
+
+/* HP simpel: drawer & menu bawah solid (tanpa blur), target sentuh tetap besar */
+@media (max-width: 960px) {
+  .sidebar { background: var(--surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+@media (max-width: 760px) {
+  .topbar { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .bottom-nav {
+    background: var(--surface);
+    border-top: 1px solid var(--glass-border);
+  }
+  .bottom-nav-item.active {
+    color: var(--accent);
+    box-shadow: inset 0 3px 0 var(--gold-bright);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn, .chip, .tab { transition: none !important; }
+}

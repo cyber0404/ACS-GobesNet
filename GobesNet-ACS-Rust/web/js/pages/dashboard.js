@@ -1,17 +1,17 @@
-import { api } from '../core/api.js?v=0.3.13';
-import { icon } from '../core/icons.js?v=0.3.13';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.13';
+import { api } from '../core/api.js?v=0.3.14';
+import { icon } from '../core/icons.js?v=0.3.14';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.14';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
   const health = healthResp?.health || {};
-  const fmtBytes = (n) => n >= 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.round((n||0)/1024)+' KB';
+  const fmtBytes = (n) => n >= 1048576 ? formatNumber(n/1048576, 1)+' MB' : formatNumber(Math.round((n||0)/1024))+' KB';
   const fmtUptime = (sec) => { sec = sec||0; const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60); return d?`${d} hari ${h} jam`:h?`${h} jam ${m} menit`:`${m} menit`; };
 
   const total = Math.max(1, stats.total_devices || 0);
-  const percent = (count) => ((count / total) * 100).toFixed(2);
+  const percent = (count) => ((count / total) * 100).toFixed(2); // lebar CSS saja: titik desimal wajib, bukan teks
   const vendors = stats.vendors || [];
   const criticalDevices = stats.critical_devices || [];
   const vendorCount = vendors.length;
@@ -40,7 +40,7 @@ export async function renderDashboard(view) {
     running: stats.running_tasks ?? health.running_tasks ?? 0,
     failed: stats.failed_tasks ?? health.failed_tasks ?? 0,
   };
-  const thr = (value) => (value === null ? t('belum terbaca') : Number(value).toFixed(1));
+  const thr = (value) => (value === null ? t('belum terbaca') : formatNumber(value, 1));
 
   view.innerHTML = `
     <div class="page dashboard-page">

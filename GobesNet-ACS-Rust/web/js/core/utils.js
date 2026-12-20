@@ -1,4 +1,4 @@
-import { parseServerDate, t } from './i18n.js?v=0.3.13';
+import { formatNumber, parseServerDate, t } from './i18n.js?v=0.3.14';
 
 export function esc(value) {
   return String(value ?? '')
@@ -51,7 +51,7 @@ export function rxMeter(rx, thresholds = null) {
 
   return `
     <div class="rx-meter ${level}">
-      <div class="rx-top">${Number(rx).toFixed(2)} dBm</div>
+      <div class="rx-top">${formatNumber(rx, 2)} dBm</div>
       <div class="rx-track">
         <div class="rx-fill" style="width:${percent}%"></div>
       </div>

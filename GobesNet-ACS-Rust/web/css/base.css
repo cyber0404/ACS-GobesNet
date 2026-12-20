@@ -530,3 +530,86 @@ td.wrap {
 .w-210 { width: 210px; }
 .w-220 { width: 220px; }
 .wrap-anywhere { overflow-wrap: anywhere; }
+
+/* ===== v40 emerald + emas: latar statis & kontrol dasar =====
+   Latar hanya dua semburat warna diam (tanpa animasi/langit bergerak),
+   cukup memberi kedalaman di balik sidebar kaca. HP: satu semburat saja. */
+body {
+  background-image:
+    radial-gradient(720px 420px at 0% 0%, var(--accent-soft), transparent 65%),
+    radial-gradient(640px 380px at 100% 0%, var(--gold-soft), transparent 65%);
+  background-repeat: no-repeat;
+}
+@media (max-width: 760px) {
+  body {
+    background-image:
+      radial-gradient(480px 300px at 0% 0%, var(--accent-soft), transparent 65%);
+  }
+}
+
+::selection {
+  background: var(--gold-soft);
+}
+
+/* Tombol utama: emerald bergradasi halus + garis emas tipis di bawah */
+.btn {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent) 88%, #fff 12%), var(--accent));
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--gold-bright) 65%, transparent);
+}
+.btn:hover { opacity: 1; filter: brightness(1.06); }
+.btn:disabled, .btn:disabled:hover {
+  background: var(--surface-2);
+  box-shadow: none;
+  filter: none;
+}
+.btn-danger {
+  background: var(--danger);
+  box-shadow: none;
+}
+.btn-ghost { box-shadow: none; }
+.btn-ghost:hover { border-color: var(--gold); }
+
+/* Fokus keyboard jelas: cincin emerald + garis emas */
+:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+  box-shadow: var(--ring);
+}
+input:focus, select:focus, textarea:focus {
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+.chip.active {
+  border-color: var(--gold);
+  box-shadow: inset 0 -2px 0 var(--gold-bright);
+}
+.tag-on { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+
+.table-wrap {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+  box-shadow: var(--shadow);
+}
+thead th {
+  background: color-mix(in srgb, var(--surface-2) 82%, var(--accent) 6%);
+  border-bottom: 2px solid color-mix(in srgb, var(--gold) 45%, var(--border));
+}
+tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+}
+
+.tag-dialog {
+  background: var(--card-bg);
+  border-color: var(--glass-border);
+}
+.toast {
+  background: var(--glass);
+  border-color: var(--glass-border);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+@media (max-width: 760px) {
+  .toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface); }
+}

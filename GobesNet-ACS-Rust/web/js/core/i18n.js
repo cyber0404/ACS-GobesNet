@@ -1,9 +1,9 @@
-import { en as commonEn } from './locales/common.js?v=0.3.13';
-import { en as pagesEn } from './locales/pages.js?v=0.3.13';
-import { en as deviceEn } from './locales/device.js?v=0.3.13';
-import { en as settingsEn } from './locales/settings.js?v=0.3.13';
-import { en as actionsEn } from './locales/actions.js?v=0.3.13';
-import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.3.13';
+import { en as commonEn } from './locales/common.js?v=0.3.14';
+import { en as pagesEn } from './locales/pages.js?v=0.3.14';
+import { en as deviceEn } from './locales/device.js?v=0.3.14';
+import { en as settingsEn } from './locales/settings.js?v=0.3.14';
+import { en as actionsEn } from './locales/actions.js?v=0.3.14';
+import { en as serverEn, patterns as serverPatterns } from './locales/server.js?v=0.3.14';
 
 export const SUPPORTED_LANGUAGES = ['id', 'en'];
 export const LANGUAGE_STORAGE_KEY = 'rust_acs_lang';
@@ -31,6 +31,19 @@ export function getLanguage() {
   return currentLanguage;
 }
 
+// Satu-satunya pemformat angka tampilan: Indonesia memakai titik
+// ribuan + koma desimal (1.234,56), Inggris sebaliknya. Nilai yang
+// dikirim ke server / isi input TIDAK lewat sini, jadi format data
+// tidak berubah. digits terisi = desimal tetap sebanyak itu.
+export function formatNumber(value, digits) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '-';
+  const fixed = Number.isInteger(digits) && digits >= 0;
+  return n.toLocaleString(localeCode(), fixed
+    ? { minimumFractionDigits: digits, maximumFractionDigits: digits }
+    : { maximumFractionDigits: Number.isInteger(n) ? 0 : 3 });
+}
+
 function interpolate(template, vars) {
   if (!vars) return template;
   return String(template).replace(/\{(\w+)\}/g, (match, name) => {
@@ -39,6 +52,9 @@ function interpolate(template, vars) {
     if (value === null || value === undefined) return '-';
     if (value === true) return t('Aktif');
     if (value === false) return t('Nonaktif');
+    // Angka tampilan selalu format lokal; string (versi, IP, ID,
+    // angka yang sudah diformat pemanggil) tampil apa adanya.
+    if (typeof value === 'number' && Number.isFinite(value)) return formatNumber(value);
     return String(value);
   });
 }

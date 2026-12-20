@@ -1,18 +1,18 @@
-import { api } from '../../core/api.js?v=0.3.13';
-import { icon } from '../../core/icons.js?v=0.3.13';
-import { state } from '../../core/state.js?v=0.3.13';
-import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.3.13';
-import { t } from '../../core/i18n.js?v=0.3.13';
-import { createDeviceContext } from './context.js?v=0.3.13';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.13';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.13';
-import { renderWanTab } from './tabs/wan.js?v=0.3.13';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.13';
-import { renderLanTab } from './tabs/lan.js?v=0.3.13';
-import { renderUserTab } from './tabs/user.js?v=0.3.13';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.13';
-import { renderParamsTab } from './tabs/params.js?v=0.3.13';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.13';
+import { api } from '../../core/api.js?v=0.3.14';
+import { icon } from '../../core/icons.js?v=0.3.14';
+import { state } from '../../core/state.js?v=0.3.14';
+import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.3.14';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.14';
+import { createDeviceContext } from './context.js?v=0.3.14';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.14';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.14';
+import { renderWanTab } from './tabs/wan.js?v=0.3.14';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.14';
+import { renderLanTab } from './tabs/lan.js?v=0.3.14';
+import { renderUserTab } from './tabs/user.js?v=0.3.14';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.14';
+import { renderParamsTab } from './tabs/params.js?v=0.3.14';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.14';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -182,11 +182,11 @@ export async function renderDeviceDetail(view) {
             ${icon('therm', 'icon-sm')}
           </div>
           <div class="detail-metric-value">
-            ${optical.temperature != null ? `${esc(Number(optical.temperature).toFixed(1))} °C` : '-'}
+            ${optical.temperature != null ? `${esc(formatNumber(optical.temperature, 1))} °C` : '-'}
           </div>
           <div class="detail-metric-note">
             ${optical.biasCurrent != null
-              ? t('Arus laser modul (bias) {value} mA', { value: esc(Number(optical.biasCurrent).toFixed(2)) })
+              ? t('Arus laser modul (bias) {value} mA', { value: esc(formatNumber(optical.biasCurrent, 2)) })
               : t('Arus laser modul (bias) -')}
           </div>
         </article>

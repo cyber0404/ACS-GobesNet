@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.13';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
-import { syncUrlFromState } from '../core/router.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { esc } from '../core/utils.js?v=0.3.13';
+import { api } from '../core/api.js?v=0.3.14';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.14';
+import { syncUrlFromState } from '../core/router.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { esc } from '../core/utils.js?v=0.3.14';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -63,20 +63,20 @@ export function mtDeleteConfirmHtml(router) {
 export function fmtMbps(bps) {
   if (bps == null || !Number.isFinite(Number(bps))) return t('belum diketahui');
   const mbps = Number(bps) / 1e6;
-  if (mbps >= 1000) return `${(mbps/1000).toFixed(2)} Gbps`;
-  if (mbps >= 100) return `${mbps.toFixed(0)} Mbps`;
-  if (mbps >= 10) return `${mbps.toFixed(1)} Mbps`;
-  if (mbps >= 1) return `${mbps.toFixed(2)} Mbps`;
-  return `${(Number(bps) / 1e3).toFixed(0)} Kbps`;
+  if (mbps >= 1000) return `${formatNumber(mbps / 1000, 2)} Gbps`;
+  if (mbps >= 100) return `${formatNumber(mbps, 0)} Mbps`;
+  if (mbps >= 10) return `${formatNumber(mbps, 1)} Mbps`;
+  if (mbps >= 1) return `${formatNumber(mbps, 2)} Mbps`;
+  return `${formatNumber(Number(bps) / 1e3, 0)} Kbps`;
 }
 export function fmtBytes(bytes) {
   if (bytes == null || !Number.isFinite(Number(bytes))) return t('belum diketahui');
   const n = Number(bytes);
-  if (n >= 1e12) return `${(n / 1e12).toFixed(2)} TB`;
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(0)} KB`;
-  return `${n} B`;
+  if (n >= 1e12) return `${formatNumber(n / 1e12, 2)} TB`;
+  if (n >= 1e9) return `${formatNumber(n / 1e9, 2)} GB`;
+  if (n >= 1e6) return `${formatNumber(n / 1e6, 1)} MB`;
+  if (n >= 1e3) return `${formatNumber(n / 1e3, 0)} KB`;
+  return `${formatNumber(n)} B`;
 }
 // last_ping_at dari server = unix DETIK (0 = belum pernah dicek).
 // formatDateTime menerima milidetik; tanpa x1000 tanggalnya jatuh ke
@@ -102,7 +102,7 @@ function usageBreakdown(u) {
   return `${t('Download')} ${esc(fmtBytes(u?.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(u?.tx_bytes))} · Total ${esc(fmtTotalBytes(u?.rx_bytes, u?.tx_bytes))}`;
 }
 function fmtNumOrUnknown(v, suffix = '') {
-  return v == null ? t('belum diketahui') : `${esc(v)}${suffix}`;
+  return v == null ? t('belum diketahui') : `${esc(formatNumber(v))}${suffix}`;
 }
 function timeLabel(ts, range) {
   const d = new Date(ts * 1000);
@@ -147,6 +147,19 @@ function inDomain(rows, domain) {
   const slack = chartBucketSecs(domain.rangeSecs);
   return rows.filter((p) => Number(p.ts) >= domain.start - slack && Number(p.ts) <= domain.end);
 }
+// Skala sumbu Y yang sama untuk grafik utama & banding: batas atas
+// dibulatkan ke 1/2/2,5/5/10 x pangkat 10 Mbps, label sumbu format
+// Indonesia dan beralih ke Gbps mulai 1.000 Mbps. Tanpa ini label
+// banding bisa dobel/terpotong (mis. 0, 0, 1) dan tetap Mbps di Gbps.
+function niceScaleMbps(maxMbpsRaw) {
+  const raw = Math.max(1, Number(maxMbpsRaw) || 1);
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  return [1, 2, 2.5, 5, 10].map((m) => m * pow).find((v) => v >= raw) || raw;
+}
+function axisUnit(maxMbps) { return maxMbps >= 1000 ? 'Gbps' : 'Mbps'; }
+function axisLabel(mbps, maxMbps) {
+  return formatNumber(maxMbps >= 1000 ? mbps / 1000 : mbps);
+}
 // Pecah deret jadi segmen; segmen 1 titik tetap dikembalikan agar
 // digambar sebagai titik, bukan hilang.
 function pointSegments(rows, range, valueOf) {
@@ -172,9 +185,7 @@ export function trafficChartHtml(points, range, title) {
   const W = 720; const H = 280; const padL = 58; const padR = 16; const padT = 18; const padB = 36;
   const maxBps = Math.max(1e6, ...rows.flatMap((p) => [Number(p.rx_bps) || 0, Number(p.tx_bps) || 0]));
   // Sumbu atas dibulatkan ke angka enak (1/2/5 x pangkat 10 Mbps).
-  const maxMbpsRaw = maxBps / 1e6 * 1.15;
-  const pow = Math.pow(10, Math.floor(Math.log10(maxMbpsRaw)));
-  const maxMbps = [1, 2, 2.5, 5, 10].map((m) => m * pow).find((v) => v >= maxMbpsRaw) || maxMbpsRaw;
+  const maxMbps = niceScaleMbps(maxBps / 1e6 * 1.15);
   const { start: t0, end: t1 } = domain;
   const x = (ts) => padL + Math.min(1, Math.max(0, (ts - t0) / (t1 - t0))) * (W - padL - padR);
   const y = (bps) => padT + (1 - (Number(bps) || 0) / 1e6 / maxMbps) * (H - padT - padB);
@@ -185,9 +196,7 @@ export function trafficChartHtml(points, range, title) {
     .join('');
   const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
     const gy = padT + (1 - f) * (H - padT - padB);
-    const label = maxMbps * f;
-    const shown = maxMbps >= 1000 ? label / 1000 : label;
-    return `<line class="mt-chart-grid" x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}"></line><text class="mt-chart-label" x="${padL - 7}" y="${(gy + 4).toFixed(1)}" text-anchor="end">${shown >= 10 ? shown.toFixed(0) : shown.toFixed(1)}</text>`;
+    return `<line class="mt-chart-grid" x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}"></line><text class="mt-chart-label" x="${padL - 7}" y="${(gy + 4).toFixed(1)}" text-anchor="end">${esc(axisLabel(maxMbps * f, maxMbps))}</text>`;
   }).join('');
   const last = rows[rows.length - 1];
   const midTs = (t0 + t1) / 2;
@@ -196,7 +205,7 @@ export function trafficChartHtml(points, range, title) {
       ${grid}
       <line class="mt-chart-axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}"></line>
       <line class="mt-chart-axis" x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}"></line>
-      <text class="mt-chart-label" x="${padL - 7}" y="${padT - 5}" text-anchor="end">${maxMbps >= 1000 ? 'Gbps' : 'Mbps'}</text>
+      <text class="mt-chart-label" x="${padL - 7}" y="${padT - 5}" text-anchor="end">${axisUnit(maxMbps)}</text>
       ${seriesSvg('rx_bps', 'mt-line-rx', 'mt-dot-rx')}
       ${seriesSvg('tx_bps', 'mt-line-tx', 'mt-dot-tx')}
       <circle class="mt-dot-rx" cx="${x(last.ts).toFixed(1)}" cy="${y(last.rx_bps).toFixed(1)}" r="4"></circle>
@@ -208,6 +217,7 @@ export function trafficChartHtml(points, range, title) {
     <div class="mt-legend">
       <span><span class="mt-key mt-key-rx"></span>${t('Download (RX)')} <strong class="mt-rx">${esc(fmtMbps(last.rx_bps))}</strong></span>
       <span><span class="mt-key mt-key-tx"></span>${t('Upload (TX)')} <strong class="mt-tx">${esc(fmtMbps(last.tx_bps))}</strong></span>
+      <span class="muted">${esc(t('Skala 0–{max} {unit}', { max: axisLabel(maxMbps, maxMbps), unit: axisUnit(maxMbps) }))}</span>
       <span class="muted"><span class="mt-live-dot"></span>${Date.now() / 1000 - last.ts > 30 ? t('Data terakhir, belum ada sampel baru') : t('Live, diperbarui tiap 5 detik')} · ${esc(timeLabel(last.ts, domain.rangeSecs))} WIB</span>
     </div>`;
 }
@@ -227,7 +237,7 @@ function compareChartHtml(compare, range) {
   if (!series.length) return `<p class="empty-state">${t('Banding antar MikroTik belum ada datanya pada rentang ini.')}</p>`;
   const W = 720; const H = 240; const padL = 58; const padR = 16; const padT = 16; const padB = 34;
   const all = series.flatMap((s) => s.points);
-  const maxMbps = Math.max(1, ...all.map((p) => p.total / 1e6)) * 1.15;
+  const maxMbps = niceScaleMbps(Math.max(1, ...all.map((p) => p.total / 1e6)) * 1.15);
   const { start: t0, end: t1 } = domain;
   const x = (ts) => padL + Math.min(1, Math.max(0, (ts - t0) / (t1 - t0))) * (W - padL - padR);
   const y = (bps) => padT + (1 - bps / 1e6 / maxMbps) * (H - padT - padB);
@@ -238,16 +248,16 @@ function compareChartHtml(compare, range) {
       ? `<polyline fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linejoin="round" points="${seg.map((pt) => `${x(pt.ts).toFixed(1)},${y(pt.value).toFixed(1)}`).join(' ')}"></polyline>`
       : `<circle fill="${s.color}" cx="${x(seg[0].ts).toFixed(1)}" cy="${y(seg[0].value).toFixed(1)}" r="3.5"></circle>`)
     .join('');
-  return `<div class="mt-chart-wrap"><svg class="mt-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-    ${[0, 0.5, 1].map((f) => `<line class="mt-chart-grid" x1="${padL}" y1="${(padT + (1 - f) * (H - padT - padB)).toFixed(1)}" x2="${W - padR}" y2="${(padT + (1 - f) * (H - padT - padB)).toFixed(1)}"></line>
-      <text class="mt-chart-label" x="${padL - 7}" y="${(padT + (1 - f) * (H - padT - padB) + 4).toFixed(1)}" text-anchor="end">${(maxMbps * f).toFixed(maxMbps >= 10 ? 0 : 1)}</text>`).join('')}
-    <text class="mt-chart-label" x="${padL - 7}" y="${padT - 4}" text-anchor="end">Mbps</text>
+  return `<div class="mt-chart-wrap" role="img" aria-label="${esc(t('Grafik banding antar MikroTik'))}"><svg class="mt-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    ${[0, 0.25, 0.5, 0.75, 1].map((f) => `<line class="mt-chart-grid" x1="${padL}" y1="${(padT + (1 - f) * (H - padT - padB)).toFixed(1)}" x2="${W - padR}" y2="${(padT + (1 - f) * (H - padT - padB)).toFixed(1)}"></line>
+      <text class="mt-chart-label" x="${padL - 7}" y="${(padT + (1 - f) * (H - padT - padB) + 4).toFixed(1)}" text-anchor="end">${esc(axisLabel(maxMbps * f, maxMbps))}</text>`).join('')}
+    <text class="mt-chart-label" x="${padL - 7}" y="${padT - 4}" text-anchor="end">${axisUnit(maxMbps)}</text>
     ${series.map(seriesSvg).join('')}
     <text class="mt-chart-label" x="${padL}" y="${H - 10}">${esc(timeLabel(t0, domain.rangeSecs))}</text>
     <text class="mt-chart-label" x="${(W / 2).toFixed(0)}" y="${H - 10}" text-anchor="middle">${esc(timeLabel((t0 + t1) / 2, domain.rangeSecs))}</text>
     <text class="mt-chart-label" x="${W - padR}" y="${H - 10}" text-anchor="end">${esc(timeLabel(t1, domain.rangeSecs))}</text>
   </svg></div>
-  <div class="mt-legend">${series.map((s) => `<span><span class="mt-key" style="background:${s.color}"></span>${esc(s.name)} (${t('Total Download+Upload')})</span>`).join('')}</div>`;
+  <div class="mt-legend">${series.map((s) => `<span><span class="mt-key" style="background:${s.color}"></span>${esc(s.name)} (${t('Total Download+Upload')}) <strong>${esc(fmtMbps(s.points[s.points.length - 1].total))}</strong></span>`).join('')}<span class="muted">${esc(t('Skala 0–{max} {unit}', { max: axisLabel(maxMbps, maxMbps), unit: axisUnit(maxMbps) }))}</span></div>`;
 }
 
 function statusTag(r) {
@@ -383,10 +393,10 @@ function liveHtml(d) {
             : `${t('sejak')} ${esc(usage.today.since)}`))}
       ${stat(t('Pemakaian minggu ini'), usageBreakdown(usage.week), usage.week?.since ? `${t('sejak')} ${esc(usage.week.since)}` : t('belum ada data tercatat'))}
       ${stat(t('Pemakaian bulan ini'), usageBreakdown(usage.month), usage.month?.since ? `${t('sejak')} ${esc(usage.month.since)}` : t('belum ada data tercatat'))}
-      ${stat('CPU / RAM', `${selected.cpu_load == null ? t('belum diketahui') : esc(selected.cpu_load) + '%'} / ${selected.ram_pct == null ? t('belum diketahui') : esc(selected.ram_pct) + '%'}`,
-        `${t('suhu')} ${selected.temperature == null ? t('belum terbaca') : esc(selected.temperature) + ' °C'} · uptime ${esc(selected.uptime || '-')}`)}
-      ${stat(t('Ping gateway/target'), selected.ping_ms == null ? t('belum diketahui') : `${esc(Number(selected.ping_ms).toFixed(1))} ms`,
-        `${t('hilang')} ${selected.ping_loss == null ? t('belum diketahui') : esc(selected.ping_loss) + '%'} · ${esc(selected.ping_target_used || selected.gateway || t('target belum terbaca'))}`)}
+      ${stat('CPU / RAM', `${selected.cpu_load == null ? t('belum diketahui') : esc(formatNumber(selected.cpu_load)) + '%'} / ${selected.ram_pct == null ? t('belum diketahui') : esc(formatNumber(selected.ram_pct)) + '%'}`,
+        `${t('suhu')} ${selected.temperature == null ? t('belum terbaca') : esc(formatNumber(selected.temperature)) + ' °C'} · uptime ${esc(selected.uptime || '-')}`)}
+      ${stat(t('Ping gateway/target'), selected.ping_ms == null ? t('belum diketahui') : `${esc(formatNumber(selected.ping_ms, 1))} ms`,
+        `${t('hilang')} ${selected.ping_loss == null ? t('belum diketahui') : esc(formatNumber(selected.ping_loss)) + '%'} · ${esc(selected.ping_target_used || selected.gateway || t('target belum terbaca'))}`)}
     </div>
     <p class="muted">${t('Pemakaian dihitung dari counter byte interface terpilih yang disimpan berkala di server ACS (selisih antar sampel, tahan counter reset/reboot). Download = RX masuk router, Upload = TX keluar router, Total = Download+Upload; bila salah satu belum terbaca, Total tampil belum diketahui, bukan nol. Bila data baru mulai hari ini, hari/minggu/bulan bisa sama. Jangan pilih interface fisik+VLAN+PPPoE yang membawa trafik sama sekaligus, nanti terhitung ganda.')}</p>` : ''}
   </div></section>
@@ -404,13 +414,13 @@ function liveHtml(d) {
     <td data-label="Status">${statusTag(r)}<small class="muted" style="display:block">${r.last_seen_at ? esc(formatDateTime(r.last_seen_at)) : t('belum pernah terbaca')}</small></td>
     <td data-label="${t('Download')}" class="mt-rx"><strong>${esc(fmtMbps(r.rx_bps))}</strong></td>
     <td data-label="${t('Upload')}" class="mt-tx"><strong>${esc(fmtMbps(r.tx_bps))}</strong></td>
-    <td data-label="CPU">${r.cpu_load == null ? t('belum diketahui') : esc(r.cpu_load) + '%'}</td>
-    <td data-label="RAM">${r.ram_pct == null ? t('belum diketahui') : esc(r.ram_pct) + '%'}</td>
+    <td data-label="CPU">${r.cpu_load == null ? t('belum diketahui') : esc(formatNumber(r.cpu_load)) + '%'}</td>
+    <td data-label="RAM">${r.ram_pct == null ? t('belum diketahui') : esc(formatNumber(r.ram_pct)) + '%'}</td>
     <td data-label="Uptime">${esc(r.uptime || '-')}</td>
-    <td data-label="${t('Suhu')}">${r.temperature == null ? t('belum terbaca') : esc(r.temperature) + ' °C'}</td>
-    <td data-label="PPPoE">${fmtNumOrUnknown(r.ppp_active)}${r.ppp_total == null ? '' : ` / ${esc(r.ppp_total)}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.ppp_offline)} · isolir ${r.ppp_isolir == null ? t('belum diketahui') : esc(r.ppp_isolir)}</small></td>
-    <td data-label="Voucher">${fmtNumOrUnknown(r.hotspot_active)}${r.hotspot_total == null ? '' : ` / ${esc(r.hotspot_total)}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.hotspot_offline)} · isolir ${r.hotspot_isolir == null ? t('belum diketahui') : esc(r.hotspot_isolir)}</small></td>
-    <td data-label="Ping">${r.ping_ms == null ? t('belum diketahui') : esc(Number(r.ping_ms).toFixed(1)) + ' ms'}<small class="muted" style="display:block">${t('hilang')} ${r.ping_loss == null ? t('belum diketahui') : esc(r.ping_loss) + '%'}</small></td>
+    <td data-label="${t('Suhu')}">${r.temperature == null ? t('belum terbaca') : esc(formatNumber(r.temperature)) + ' °C'}</td>
+    <td data-label="PPPoE">${fmtNumOrUnknown(r.ppp_active)}${r.ppp_total == null ? '' : ` / ${esc(formatNumber(r.ppp_total))}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.ppp_offline)} · isolir ${r.ppp_isolir == null ? t('belum diketahui') : esc(formatNumber(r.ppp_isolir))}</small></td>
+    <td data-label="Voucher">${fmtNumOrUnknown(r.hotspot_active)}${r.hotspot_total == null ? '' : ` / ${esc(formatNumber(r.hotspot_total))}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.hotspot_offline)} · isolir ${r.hotspot_isolir == null ? t('belum diketahui') : esc(formatNumber(r.hotspot_isolir))}</small></td>
+    <td data-label="Ping">${r.ping_ms == null ? t('belum diketahui') : esc(formatNumber(r.ping_ms, 1)) + ' ms'}<small class="muted" style="display:block">${t('hilang')} ${r.ping_loss == null ? t('belum diketahui') : esc(formatNumber(r.ping_loss)) + '%'}</small></td>
     <td data-label="${t('Pemakaian hari ini')}">${t('Download')} ${esc(fmtBytes(r.usage?.today?.rx_bytes))}<small class="muted" style="display:block">${t('Upload')} ${esc(fmtBytes(r.usage?.today?.tx_bytes))}</small><small class="muted" style="display:block">Total ${esc(fmtTotalBytes(r.usage?.today?.rx_bytes, r.usage?.today?.tx_bytes))}</small></td>
     <td data-label="" class="mt-no-print mt-action-cell"><div class="mt-actions">
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-select" data-id="${r.id}">${t('Grafik')}</button>
@@ -457,11 +467,11 @@ function liveHtml(d) {
       ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat, jadi puncak jam sibuk dan prediksi kapasitas belum diketahui.')}</p>`
         : `${peak.peak_hour && Number.isFinite(Number(peak.peak_hour.hour_wib)) ? `<p>${t('Jam tersibuk (rata-rata jam yang sama selama 7 hari terakhir):')} <strong>${esc(String(Number(peak.peak_hour.hour_wib)).padStart(2, '0'))}.00–${esc(String((Number(peak.peak_hour.hour_wib) + 1) % 24).padStart(2, '0'))}.00 WIB</strong> · ${t('Download')} ${esc(fmtMbps(peak.peak_hour.rx_bps))} · ${t('Upload')} ${esc(fmtMbps(peak.peak_hour.tx_bps))}</p>`
         : `<p class="muted">${t('Puncak jam sibuk belum diketahui: riwayat trafik belum cukup.')}</p>`}
-      ${pred.known ? `<p>${t('Puncak harian sekarang sekitar')} <strong>${esc(pred.peak_mbps_now)} Mbps</strong>,
-        ${t('tren')} ${esc(pred.growth_mbps_per_day)} Mbps/${t('hari')} (${esc(pred.days_of_data)} ${t('hari data')}).</p>
-        ${pred.capacity_mbps > 0 ? `<p>${t('Kapasitas uplink')} ${esc(pred.capacity_mbps)} Mbps · ${t('terpakai')} ${esc(pred.capacity_used_pct)}%
-          ${pred.eta_80pct_days != null ? (pred.eta_80pct_days <= 0 ? `· ${t('sudah mencapai 80% kapasitas')}` : `· ${t('perkiraan 80% dalam')} ${esc(pred.eta_80pct_days)} ${t('hari')}`) : ''}
-          ${pred.eta_100pct_days != null ? (pred.eta_100pct_days <= 0 ? `· ${t('sudah mencapai kapasitas penuh')}` : `· ${t('perkiraan penuh dalam')} ${esc(pred.eta_100pct_days)} ${t('hari')}`) : ''}</p>` : ''}`
+      ${pred.known ? `<p>${t('Puncak harian sekarang sekitar')} <strong>${esc(formatNumber(pred.peak_mbps_now))} Mbps</strong>,
+        ${t('tren')} ${esc(formatNumber(pred.growth_mbps_per_day))} Mbps/${t('hari')} (${esc(formatNumber(pred.days_of_data))} ${t('hari data')}).</p>
+        ${pred.capacity_mbps > 0 ? `<p>${t('Kapasitas uplink')} ${esc(formatNumber(pred.capacity_mbps))} Mbps · ${t('terpakai')} ${esc(formatNumber(pred.capacity_used_pct))}%
+          ${pred.eta_80pct_days != null ? (pred.eta_80pct_days <= 0 ? `· ${t('sudah mencapai 80% kapasitas')}` : `· ${t('perkiraan 80% dalam')} ${esc(formatNumber(pred.eta_80pct_days))} ${t('hari')}`) : ''}
+          ${pred.eta_100pct_days != null ? (pred.eta_100pct_days <= 0 ? `· ${t('sudah mencapai kapasitas penuh')}` : `· ${t('perkiraan penuh dalam')} ${esc(formatNumber(pred.eta_100pct_days))} ${t('hari')}`) : ''}</p>` : ''}`
         : `<p class="muted">${esc(pred.note || t('Prediksi belum bisa dihitung.'))}</p>`}
       ${pred.known && pred.note ? `<p class="muted">${esc(pred.note)}</p>` : ''}`}
       <h3>${t('Riwayat offline')}${selected ? ` · ${esc(selected.name)}` : ''}</h3>
@@ -494,14 +504,14 @@ function liveHtml(d) {
       <h2>${t('Ping gateway/target')}${selected ? ` · ${esc(selected.name)}` : ''}</h2>
       ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat, jadi ping gateway/target belum diketahui.')}</p>`
         : `<div class="mt-stat-grid">
-        ${stat(t('Ping sekarang'), selected.ping_ms == null ? t('belum diketahui') : `${esc(Number(selected.ping_ms).toFixed(1))} ms`,
+        ${stat(t('Ping sekarang'), selected.ping_ms == null ? t('belum diketahui') : `${esc(formatNumber(selected.ping_ms, 1))} ms`,
           `${t('target')} ${esc(selected.ping_target_used || selected.gateway || t('belum terbaca'))}`)}
         ${stat(t('Paket hilang'), selected.ping_loss == null ? t('belum diketahui') : `${esc(selected.ping_loss)}%`,
           esc(fmtPingChecked(selected.last_ping_at)))}
-        ${stat('PPPoE', `${fmtNumOrUnknown(selected.ppp_active)}${selected.ppp_total == null ? '' : ` / ${esc(selected.ppp_total)}`}`,
-          `offline ${fmtNumOrUnknown(selected.ppp_offline)} · isolir ${selected.ppp_isolir == null ? t('belum diketahui') : esc(selected.ppp_isolir)}`)}
-        ${stat('Voucher', `${fmtNumOrUnknown(selected.hotspot_active)}${selected.hotspot_total == null ? '' : ` / ${esc(selected.hotspot_total)}`}`,
-          `offline ${fmtNumOrUnknown(selected.hotspot_offline)} · isolir ${selected.hotspot_isolir == null ? t('belum diketahui') : esc(selected.hotspot_isolir)}`)}
+        ${stat('PPPoE', `${fmtNumOrUnknown(selected.ppp_active)}${selected.ppp_total == null ? '' : ` / ${esc(formatNumber(selected.ppp_total))}`}`,
+          `offline ${fmtNumOrUnknown(selected.ppp_offline)} · isolir ${selected.ppp_isolir == null ? t('belum diketahui') : esc(formatNumber(selected.ppp_isolir))}`)}
+        ${stat('Voucher', `${fmtNumOrUnknown(selected.hotspot_active)}${selected.hotspot_total == null ? '' : ` / ${esc(formatNumber(selected.hotspot_total))}`}`,
+          `offline ${fmtNumOrUnknown(selected.hotspot_offline)} · isolir ${selected.hotspot_isolir == null ? t('belum diketahui') : esc(formatNumber(selected.hotspot_isolir))}`)}
       </div>
       <p class="muted">${t('PPPoE dan voucher router ini dihitung terpisah (ppp active / hotspot active); isolir hanya bila profil atau address-list isolir terbaca di router.')}</p>`}
     </div></section>
@@ -559,8 +569,8 @@ function mapHtml(d, isAdmin) {
   ${nodes.length ? `<svg class="mt-map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${t('Peta MikroTik OLT ODP')}">
     ${positions.map(({ n, x, y }) => `<g>
       <rect class="mt-map-node ${esc(n.status || '')}" x="${(x - 52).toFixed(0)}" y="${(y - 24).toFixed(0)}" width="104" height="48" rx="10"></rect>
-      <text class="mt-map-label" x="${x.toFixed(0)}" y="${(y - 2).toFixed(0)}" text-anchor="middle">${esc(String(n.name).slice(0, 16))}</text>
-      <text class="mt-map-sub" x="${x.toFixed(0)}" y="${(y + 14).toFixed(0)}" text-anchor="middle">${esc(kindLabel[n.kind] || n.kind)}${n.devices ? ` · ${esc(n.devices)} modem` : ''}${n.location ? ` · ${esc(String(n.location).slice(0, 18))}` : ''}</text>
+      <text class="mt-map-label" x="${x.toFixed(0)}" y="${(y - 2).toFixed(0)}" text-anchor="middle">${esc(String(n.name).length > 16 ? `${String(n.name).slice(0, 15)}…` : String(n.name))}</text>
+      <text class="mt-map-sub" x="${x.toFixed(0)}" y="${(y + 14).toFixed(0)}" text-anchor="middle">${esc(kindLabel[n.kind] || n.kind)}${n.devices ? ` · ${esc(formatNumber(n.devices))} modem` : ''}${n.location ? ` · ${esc(String(n.location).length > 18 ? `${String(n.location).slice(0, 17)}…` : String(n.location))}` : ''}</text>
     </g>`).join('')}
   </svg>
   <div class="mt-legend">${nodes.map((n) => `<span><strong>${esc(n.name)}</strong> (${esc(kindLabel[n.kind] || n.kind)})${n.location ? ` · ${esc(n.location)}` : ''}${n.latitude != null ? ` · ${esc(n.latitude)}, ${esc(n.longitude)}` : ` · ${t('koordinat belum diisi')}`}</span>`).join('')}</div>`

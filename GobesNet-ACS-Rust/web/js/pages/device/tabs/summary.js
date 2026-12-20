@@ -1,7 +1,7 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.3.13';
-import { icon } from '../../../core/icons.js?v=0.3.13';
-import { state } from '../../../core/state.js?v=0.3.13';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.13';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.3.14';
+import { icon } from '../../../core/icons.js?v=0.3.14';
+import { state } from '../../../core/state.js?v=0.3.14';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.14';
 import {
   bandBreakdownHtml,
   formatDbm,
@@ -9,11 +9,11 @@ import {
   rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.13';
+} from '../derive.js?v=0.3.14';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
-  return `${Number(value).toFixed(digits)} ${unit}`;
+  return `${formatNumber(value, digits)} ${unit}`;
 }
 
 function infoRow(label, valueHtml, valueClass = '') {
@@ -192,7 +192,7 @@ export function renderSummaryTab({
         ${infoRow('OLT', esc(olt.olt_name || '-'))}
         ${infoRow(t('Status OLT'), esc(olt.status || '-'))}
         ${infoRow(t('PON OLT'), esc(olt.pon_port ? 'PON ' + olt.pon_port : '-'))}
-        ${infoRow('RX / TX OLT', `<span class="mono">${olt.rx_power == null ? 'N/A' : Number(olt.rx_power).toFixed(2) + ' dBm'} / ${olt.tx_power == null ? 'N/A' : Number(olt.tx_power).toFixed(2) + ' dBm'}</span>`)}
+        ${infoRow('RX / TX OLT', `<span class="mono">${olt.rx_power == null ? 'N/A' : formatNumber(olt.rx_power, 2) + ' dBm'} / ${olt.tx_power == null ? 'N/A' : formatNumber(olt.tx_power, 2) + ' dBm'}</span>`)}
         ${infoRow(t('Jarak dari OLT'), `<span class="mono">${olt.distance_m == null ? '-' : esc(olt.distance_m) + ' m'}</span>`)}
         ${infoRow(t('Nama / MAC OLT'), esc((olt.name || '-') + ' · ' + (olt.mac || '-')))}
         ${olt.name_mismatch || olt.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(olt.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: olt.name || '-', pppoe: device.pppoe_username || '-' }))}</p>` : ''}
@@ -266,8 +266,12 @@ function maskConnectionRequestUrl(raw) {
 function rxHistoryHtml(items) {
   const values = (items || []).map((x) => Number(x.rx_power)).filter(Number.isFinite);
   if (values.length === 0) return `<span class="muted">${t('Belum ada data histori RX (laporan modem)')}</span>`;
-  if (values.length === 1) return `<span class="rx-history"><svg viewBox="0 0 100 32" aria-label="Grafik histori RX" style="width:220px;height:40px;vertical-align:middle"><circle cx="50" cy="16" r="3" fill="currentColor"/></svg> <span class="mono">1 titik · ${values[0].toFixed(1)} dBm</span></span>`;
+  if (values.length === 1) return `<span class="rx-history"><svg viewBox="0 0 100 32" role="img" aria-label="${esc(t('Grafik histori RX'))}" style="width:220px;height:40px;vertical-align:middle"><circle cx="50" cy="16" r="3" fill="currentColor"/></svg> <span class="mono">${esc(t('1 titik · {value} dBm', { value: formatNumber(values[0], 1) }))}</span></span>`;
   const min = Math.min(...values), max = Math.max(...values), span = Math.max(1, max - min);
   const points = values.map((v, i) => `${(i / (values.length - 1) * 100).toFixed(1)},${(28 - ((v - min) / span * 24)).toFixed(1)}`).join(' ');
-  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-label="Grafik histori RX" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${values.length} titik · ${min.toFixed(1)} s/d ${max.toFixed(1)} dBm</span></span>`;
+  const scaleText = t('{count} titik · skala {min} s/d {max} dBm · terakhir {last} dBm', {
+    count: values.length, min: formatNumber(min, 1), max: formatNumber(max, 1),
+    last: formatNumber(values[values.length - 1], 1),
+  });
+  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="${esc(t('Grafik histori RX'))}: ${esc(scaleText)}" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${esc(scaleText)}</span></span>`;
 }

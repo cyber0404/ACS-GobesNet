@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.13';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.13';
-import { state } from '../core/state.js?v=0.3.13';
-import { esc } from '../core/utils.js?v=0.3.13';
+import { api } from '../core/api.js?v=0.3.14';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.14';
+import { state } from '../core/state.js?v=0.3.14';
+import { esc } from '../core/utils.js?v=0.3.14';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -97,12 +97,12 @@ function ponCard(p) {
   const capacityPct = Math.round((p.total / capacity) * 100);
   const capacityLabel = p.total >= capacity ? t('Penuh') : p.total * 100 >= capacity * 90 ? t('Hampir penuh') : '';
   return `<div class="pon-card ${p.offline || capacityLabel ? 'pon-warn' : ''}">
-    <div class="pon-card-head"><strong>PON ${p.port}</strong><span>${p.online}/${p.total} online${p.weak ? ` · ${p.weak} ${t('lemah')}` : ''}</span></div>
-    <div class="pon-card-row"><span>${t('Kondisi jalur (PON)')}</span><strong title="${esc(t(PON_SCORE_HELP))}">${p.health_score == null ? t('belum terbaca') : esc(p.health_score) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
-    <div class="pon-card-row"><span>${t('Kapasitas jalur (PON)')}</span><strong>${p.total}/${capacity} ONU · ${capacityPct}%${capacityLabel ? ` · ${capacityLabel}` : ''}</strong></div>
-    <div class="pon-card-row"><span>${t('Rata-rata sinyal (RX)')}</span><strong>${p.avg_rx == null ? t('belum terbaca') : Number(p.avg_rx).toFixed(2) + ' dBm'}</strong></div>
-    <div class="pon-card-row"><span>${t('Sinyal terlemah')}</span><strong>${p.weakest_rx == null ? t('belum terbaca') : `${esc(p.weakest_name || '-')} ${Number(p.weakest_rx).toFixed(2)} dBm`}</strong></div>
-    <div class="pon-card-row"><span>${t('Jarak terjauh')}</span><strong>${p.farthest_distance_m == null ? '-' : `${esc(p.farthest_name || '-')} ${esc(p.farthest_distance_m)} m`}</strong></div>
+    <div class="pon-card-head"><strong>PON ${p.port}</strong><span>${esc(formatNumber(p.online))}/${esc(formatNumber(p.total))} online${p.weak ? ` · ${esc(formatNumber(p.weak))} ${t('lemah')}` : ''}</span></div>
+    <div class="pon-card-row"><span>${t('Kondisi jalur (PON)')}</span><strong title="${esc(t(PON_SCORE_HELP))}">${p.health_score == null ? t('belum terbaca') : esc(formatNumber(p.health_score)) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
+    <div class="pon-card-row"><span>${t('Kapasitas jalur (PON)')}</span><strong>${esc(formatNumber(p.total))}/${esc(formatNumber(capacity))} ONU · ${esc(formatNumber(capacityPct))}%${capacityLabel ? ` · ${capacityLabel}` : ''}</strong></div>
+    <div class="pon-card-row"><span>${t('Rata-rata sinyal (RX)')}</span><strong>${p.avg_rx == null ? t('belum terbaca') : formatNumber(p.avg_rx, 2) + ' dBm'}</strong></div>
+    <div class="pon-card-row"><span>${t('Sinyal terlemah')}</span><strong>${p.weakest_rx == null ? t('belum terbaca') : `${esc(p.weakest_name || '-')} ${formatNumber(p.weakest_rx, 2)} dBm`}</strong></div>
+    <div class="pon-card-row"><span>${t('Jarak terjauh')}</span><strong>${p.farthest_distance_m == null ? '-' : `${esc(p.farthest_name || '-')} ${esc(formatNumber(p.farthest_distance_m))} m`}</strong></div>
   </div>`;
 }
 
@@ -203,9 +203,9 @@ export async function renderOlt(view) {
       <td data-label="SN / MAC" class="mono olt-cell-mac">${esc(o.mac || '-')}</td>
       <td data-label="${t('Jalur (PON)')}" class="olt-cell-nowrap">PON ${o.pon_port || '-'}</td>
       <td data-label="Status"><span class="olt-status-tags"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak ? `<span class="tag tag-off" title="${t('Sinyal lemah (RX)')}">${t('Lemah')}</span>` : ''}</span></td>
-      <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap olt-cell-rx">${o.rx_power == null ? t('belum terbaca') : Number(o.rx_power).toFixed(2) + ' dBm'}</td>
-      <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : Number(o.tx_power).toFixed(2) + ' dBm'}</td>
-      <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</td>
+      <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap olt-cell-rx">${o.rx_power == null ? t('belum terbaca') : formatNumber(o.rx_power, 2) + ' dBm'}</td>
+      <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : formatNumber(o.tx_power, 2) + ' dBm'}</td>
+      <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? '-' : esc(formatNumber(o.distance_m)) + ' m'}</td>
       <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>${o.name_mismatch ? ` <span class="tag tag-warn" title="${esc(o.name_warning || t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: o.pppoe_username || '-' }))}">${t('nama beda')}</span>` : ''}` : `<span class="muted">${t('belum cocok')}</span>`}</td>
       <td data-label="ODP" class="olt-cell-wrap">${o.odp_name ? `${esc(o.odp_name)}${o.odp_distance_m != null ? ` · ${esc(o.odp_distance_m)} m` : ''}` : o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}" title="${t('Isi nama/jarak ODP di detail modem')}">${t('belum diisi')}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
       <td data-label="" class="olt-cell-action"><button type="button" class="btn btn-ghost btn-sm" data-action="olt-detail" data-idx="${esc(o.idx)}" data-olt-id="${o.olt_id}">${t('Detail')}</button></td>
