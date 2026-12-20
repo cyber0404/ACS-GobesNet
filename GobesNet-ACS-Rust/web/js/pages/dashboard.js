@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.7';
-import { icon } from '../core/icons.js?v=0.3.7';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.7';
+import { api } from '../core/api.js?v=0.3.8';
+import { icon } from '../core/icons.js?v=0.3.8';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.8';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -24,6 +24,14 @@ export async function renderDashboard(view) {
     return base;
   })();
   const thresholds = stats.rx_thresholds || { optimal: -20, good: -24, alarm: -27 };
+  // Antrean satu sumber dari /api/stats (definisi server yang sama
+  // dengan Pusat/TV/ACS/Pengaturan/Briefing); health hanya cadangan
+  // bila stats lama belum memuat rinciannya.
+  const queue = {
+    pending: stats.pending_tasks ?? health.pending_tasks ?? 0,
+    running: stats.running_tasks ?? health.running_tasks ?? 0,
+    failed: stats.failed_tasks ?? health.failed_tasks ?? 0,
+  };
   const thr = (value) => Number(value).toFixed(1);
 
   view.innerHTML = `
@@ -70,8 +78,8 @@ export async function renderDashboard(view) {
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Antrean tugas (menunggu + berjalan)')}</span>
-          <strong class="overview-value">${esc((health.pending_tasks ?? stats.pending_tasks ?? 0) + (health.running_tasks || 0))}</strong>
-          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(health.pending_tasks ?? stats.pending_tasks ?? 0), running: esc(health.running_tasks || 0), failed: esc(health.failed_tasks || 0) })}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
+          <strong class="overview-value">${esc(queue.pending + queue.running)}</strong>
+          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(queue.pending), running: esc(queue.running), failed: esc(queue.failed) })}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
         </div>
       </section>
 
@@ -152,7 +160,7 @@ export async function renderDashboard(view) {
           <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' })}</p></div>${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a>` : ''}</div>
           <div class="panel-body"><div class="health-grid">
             <span>DB <strong>${fmtBytes(health.db_bytes)}</strong></span><span>WAL <strong>${fmtBytes(health.wal_bytes)}</strong></span>
-            <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${health.pending_tasks||0}/${health.running_tasks||0}/${health.failed_tasks||0}</strong></span>
+            <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${queue.pending}/${queue.running}/${queue.failed}</strong></span>
             <span>${t('Fault CWMP (total riwayat, bukan tugas gagal)')} <strong>${health.total_faults||0}</strong></span>
             <span>${t('Modem baru 24 jam')} <strong>${health.new_devices_24h||0}</strong></span>
             <span>${t('Nomor seri dobel')} <strong>${health.duplicate_serial_groups||0}</strong></span>

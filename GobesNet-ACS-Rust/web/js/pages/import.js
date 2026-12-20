@@ -1,5 +1,5 @@
-import { icon } from '../core/icons.js?v=0.3.7';
-import { t } from '../core/i18n.js?v=0.3.7';
+import { icon } from '../core/icons.js?v=0.3.8';
+import { t } from '../core/i18n.js?v=0.3.8';
 
 export function renderImport(view) {
   view.innerHTML = `
@@ -22,13 +22,15 @@ export function renderImport(view) {
           </div>
           <div class="panel-body">
             <div class="field">
-              <label for="imp_url">${t('Alamat NBI GenieACS lama')}</label>
-              <input id="imp_url" class="mono" value="" placeholder="http://host:7557">
+              <label for="imp_url">${t('Alamat jalur data (NBI) GenieACS lama')}</label>
+              <input id="imp_url" class="mono" type="url" inputmode="url" autocomplete="off" spellcheck="false" value="" placeholder="${t('Contoh')}: http://192.168.1.10:7557" data-input="sync-import-buttons" aria-describedby="imp_url_hint imp_url_error">
+              <p class="field-hint" id="imp_url_hint">${t('Contoh di atas hanya contoh, bukan alamat server Anda. Ganti dengan alamat server GenieACS lama Anda.')}</p>
+              <p class="field-hint text-danger" id="imp_url_error" role="alert" hidden></p>
             </div>
             <p class="field-hint">${t('Prosesnya bisa beberapa menit, tergantung jumlah modem di server lama. Jangan tutup halaman ini selama berjalan.')}</p>
             <div class="import-actions">
-              <button type="button" class="btn btn-ghost" data-action="preview-import">${t('Lihat dulu (pratinjau)')}</button>
-              <button type="button" class="btn" data-action="do-import">
+              <button type="button" class="btn btn-ghost" data-action="preview-import" data-import-btn disabled>${t('Lihat dulu (pratinjau)')}</button>
+              <button type="button" class="btn" data-action="do-import" data-import-btn disabled>
                 ${icon('upload', 'icon-sm')} ${t('Mulai impor')}
               </button>
             </div>

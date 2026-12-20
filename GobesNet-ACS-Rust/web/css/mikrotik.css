@@ -26,8 +26,16 @@
 .mt-iface-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;max-height:300px;overflow:auto;padding:4px}
 .mt-iface-item{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--border);border-radius:var(--radius);padding:9px;background:var(--surface-2);cursor:pointer}
 .mt-iface-item input{margin-top:3px;width:18px;height:18px}
+.mt-table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable}
 .mt-table{width:100%;border-collapse:collapse;font-size:13px}
 .mt-table th,.mt-table td{padding:8px 9px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+.mt-table td{white-space:normal;overflow-wrap:anywhere}
+/* Kolom aksi menempel di kanan agar tombol (termasuk konfirmasi
+   hapus dua langkah) selalu terlihat walau tabel digeser. */
+.mt-table .mt-action-head,.mt-table .mt-action-cell{position:sticky;right:0;z-index:2;min-width:196px;background:var(--surface);box-shadow:-10px 0 12px -10px rgba(0,0,0,.45)}
+.mt-actions{display:flex;flex-wrap:wrap;gap:6px}
+.mt-actions .btn{flex:1 1 auto;white-space:normal;text-align:center}
+.mt-actions .mt-delete-btn[data-confirm="1"]{flex:1 1 100%;font-weight:700}
 .mt-table th{white-space:nowrap;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
 .mt-map{width:100%;height:auto;display:block;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg)}
 .mt-map-node{fill:var(--surface);stroke:var(--border-strong)}
@@ -43,6 +51,9 @@
   .mt-table td{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:5px 0;border:none;text-align:right;min-width:0;overflow-wrap:anywhere}
   .mt-table td::before{content:attr(data-label);flex:0 0 104px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;text-align:left;color:var(--muted);padding-top:2px}
   .mt-table td[data-label=""]::before{display:none}
+  .mt-table .mt-action-cell{position:static;min-width:0;box-shadow:none}
+  .mt-actions{width:100%}
+  .mt-actions .btn{flex:1 1 30%}
   .mt-stat strong{font-size:17px}
   .mt-chart-label{font-size:13px}
 }

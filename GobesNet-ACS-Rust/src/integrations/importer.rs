@@ -40,18 +40,18 @@ fn flatten_genie_params(prefix: &str, val: &Value, out: &mut HashMap<String, (St
 fn validate_nbi_url(nbi_url: &str) -> Result<String, String> {
     let base = nbi_url.trim().trim_end_matches('/');
     if base.is_empty() {
-        return Err("URL NBI GenieACS wajib diisi, contoh http://192.168.1.10:7557".into());
+        return Err("Alamat jalur data (NBI) GenieACS lama wajib diisi. Contoh: http://192.168.1.10:7557".into());
     }
     let parsed = reqwest::Url::parse(base)
-        .map_err(|_| "URL NBI GenieACS tidak valid, contoh http://192.168.1.10:7557".to_string())?;
+        .map_err(|_| "Alamat jalur data (NBI) GenieACS lama tidak valid. Contoh: http://192.168.1.10:7557".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err("URL NBI GenieACS harus http/https dengan host yang jelas".into());
+        return Err("Alamat jalur data (NBI) harus diawali http:// atau https:// dan memuat alamat server yang jelas".into());
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err("URL NBI GenieACS tidak boleh memuat query/fragment".into());
+        return Err("Alamat jalur data (NBI) tidak boleh memuat tanda tanya (?) atau pagar (#)".into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("URL NBI GenieACS tidak boleh memuat username/password".into());
+        return Err("Alamat jalur data (NBI) tidak boleh memuat nama pengguna/kata sandi".into());
     }
     Ok(base.to_string())
 }
@@ -386,6 +386,9 @@ mod tests {
         assert!(validate_nbi_url("").is_err());
         assert!(validate_nbi_url("192.168.1.10:7557").is_err());
         assert!(validate_nbi_url("ftp://192.168.1.10:7557").is_err());
+        assert!(validate_nbi_url("http://user:pass@192.168.1.10:7557").is_err());
+        assert!(validate_nbi_url("http://192.168.1.10:7557/?x=1").is_err());
+        assert!(validate_nbi_url("http://192.168.1.10:7557/#frag").is_err());
         assert_eq!(
             validate_nbi_url(" http://192.168.1.10:7557/ ").unwrap(),
             "http://192.168.1.10:7557"

@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.7';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
-import { esc } from '../core/utils.js?v=0.3.7';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.8';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
+import { esc } from '../core/utils.js?v=0.3.8';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -433,6 +433,48 @@ function expandButton(key, total, shown) {
     ${open ? '' : truncatedNote(shown, total)}`;
 }
 
+function relativeAgeText(ageSecs) {
+  const age = num(ageSecs);
+  if (age === null || age < 0) return '';
+  const secs = Math.floor(age);
+  if (secs < 60) return t('{n} detik lalu', { n: fmtNum(secs) });
+  if (secs < 3600) {
+    const m = Math.floor(secs / 60); const rest = secs % 60;
+    return rest ? t('{m} menit {s} detik lalu', { m: fmtNum(m), s: fmtNum(rest) }) : t('{m} menit lalu', { m: fmtNum(m) });
+  }
+  if (secs < 86400) {
+    const h = Math.floor(secs / 3600); const m = Math.floor((secs % 3600) / 60);
+    return m ? t('{h} jam {m} menit lalu', { h: fmtNum(h), m: fmtNum(m) }) : t('{h} jam lalu', { h: fmtNum(h) });
+  }
+  const days = Math.floor(secs / 86400); const h = Math.floor((secs % 86400) / 3600);
+  return h ? t('{d} hari {h} jam lalu', { d: fmtNum(days), h: fmtNum(h) }) : t('{d} hari lalu', { d: fmtNum(days) });
+}
+
+function ageSecsOf(row) {
+  const at = pick(row, ['last_success_at', 'olt_last_success_at', 'last_success']);
+  if (at) {
+    const ms = new Date(at).getTime();
+    if (Number.isFinite(ms)) return Math.max(0, (Date.now() - ms) / 1000);
+  }
+  return num(pick(row, ['cache_age_secs', 'age_secs', 'umur_detik']));
+}
+
+function queueCounts(d) {
+  const pending = countOf(d.summary, ['pending_tasks', 'task_pending', 'pending']);
+  const running = countOf(d.summary, ['running_tasks', 'task_running', 'running']);
+  const failed = countOf(d.summary, ['failed_tasks', 'task_failed', 'failed']);
+  const queue = countOf(d.summary, ['queue_tasks', 'task_queue', 'queue'])
+    ?? (pending !== null || running !== null ? (pending || 0) + (running || 0) : null);
+  return { pending, running, failed, queue };
+}
+
+function queueNote(q) {
+  if (q.pending === null && q.running === null && q.failed === null) return t('antrean belum terbaca');
+  return t('{pending} menunggu · {running} berjalan · {failed} gagal', {
+    pending: fmtNum(q.pending || 0), running: fmtNum(q.running || 0), failed: fmtNum(q.failed || 0),
+  });
+}
+
 function summaryCounts(d) {
   const s = d.summary;
   let online = countOf(s, ['online', 'online_devices', 'modem_online', 'total_online']);
@@ -456,11 +498,12 @@ function summaryCounts(d) {
     : countOf(s, ['priorities_total', 'priorities']);
   const mapping = d.available ? d.mapping.length
     : countOf(s, ['mapping_suggestions_total', 'mapping_suggestions']);
-  return { online, offline, total, weak, isolated, priorities, mapping };
+  const queue = queueCounts(d);
+  return { online, offline, total, weak, isolated, priorities, mapping, queue };
 }
 
 function summaryCards(d) {
-  const { online, offline, total, weak, isolated, priorities, mapping } = summaryCounts(d);
+  const { online, offline, total, weak, isolated, priorities, mapping, queue } = summaryCounts(d);
   const critical = countOf(d.summary, ['rx_critical']);
   const unmatched = countOf(d.summary, ['onu_unmatched']);
   const cards = [
@@ -477,6 +520,7 @@ function summaryCards(d) {
       isolated === null
         ? t('data isolir ada di Billing, belum terhubung ke ACS')
         : t('lihat sumber isolir di bawah')],
+    [t('Antrean tugas (menunggu + berjalan)'), queue.queue, queueNote(queue)],
     [t('Saran cocokkan'), mapping,
       unmatched !== null
         ? t('dari {n} ONU yang belum cocok ke modem', { n: fmtNum(unmatched) })
@@ -759,9 +803,18 @@ function ponHtml(d, limit = Infinity) {
     const ponLabel = !port ? 'PON -' : /^pon\b/i.test(port) ? port : `PON ${port}`;
     const label = `${olt ? `${olt} · ` : ''}${ponLabel}`;
     const statusText = pct === null ? '' : pct >= 100 ? t('Penuh') : pct >= 90 ? t('Hampir penuh') : '';
+    const ageSecs = ageSecsOf(row);
+    const pollSecs = num(pick(row, ['poll_secs', 'polling_secs', 'interval_secs']));
+    const staleRaw = pick(row, ['cache_stale', 'stale', 'basi']);
+    const stale = staleRaw !== undefined ? truthy(staleRaw)
+      : ageSecs === null ? true : pollSecs !== null && ageSecs > pollSecs;
+    const freshness = ageSecs === null
+      ? t('data OLT belum pernah terbaca')
+      : `${t('data OLT')} ${relativeAgeText(ageSecs)}${pollSecs !== null ? ` · ${t('cek tiap {n} detik', { n: fmtNum(pollSecs) })}` : ''} · ${stale ? t('BASI, cek lagi') : t('segar')}`;
     return `<div class="pusat-bar-row">
       <div class="pusat-bar-head"><strong>${esc(label)}${statusText ? ` <span class="tag ${pct >= 100 ? 'tag-off' : 'tag-warn'}">${esc(statusText)}</span>` : ''}</strong>
         <span>${used === null ? '-' : esc(fmtNum(used))}${capacity !== null ? ` / ${esc(fmtNum(capacity))}` : ''} ONU${free !== null ? ` · ${esc(t('sisa {n}', { n: fmtNum(free) }))}` : ''}${pct !== null ? ` · ${esc(fmtNum(pct))}%` : ''}</span></div>
+      <small class="pusat-note">${esc(freshness)}${stale ? ` <span class="tag tag-warn">${esc(t('basi'))}</span>` : ''}</small>
       <div class="pusat-bar-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct === null ? 0 : Math.round(pct)}">
         <div class="pusat-bar-fill ${pct !== null && pct >= 100 ? 'is-danger' : pct !== null && pct >= 90 ? 'is-warn' : ''}" style="width:${pct === null ? 0 : pct.toFixed(1)}%"></div>
       </div>
@@ -785,6 +838,8 @@ function mappingHtml(d) {
       : Math.max(0, Math.min(100, confidenceRaw < 1 ? confidenceRaw * 100 : confidenceRaw));
     const confText = confidence === null ? '' : `${fmtNum(confidence, 1)}%`;
     const reason = pickText(row, ['reason', 'alasan', 'detail', 'keterangan', 'note']);
+    const nameWarning = pickText(row, ['name_warning', 'peringatan_nama']);
+    const nameMismatch = truthy(row.name_mismatch) || Boolean(nameWarning);
     const pon = pickText(row, ['pon', 'pon_port']);
     const meta = [
       pickText(row, ['mac', 'serial_number', 'sn']),
@@ -793,12 +848,13 @@ function mappingHtml(d) {
     ].filter((part) => part && part !== onu && part !== target).join(' · ');
     return `<li${hiddenAttr}>
       <div class="pusat-row-main">
-        <strong>${t('ONU (nama OLT)')}: ${esc(onu)}${target ? ` → ${t('modem (PPPoE)')}: ${esc(target)}` : ''}</strong>${row.name_mismatch ? ` <span class="tag tag-warn">${t('nama beda')}</span>` : ''}
-        ${reason ? `<small>${esc(reason)}</small>` : ''}
+        <strong>${t('ONU (nama OLT)')}: ${esc(onu)}${target ? ` → ${t('modem (PPPoE)')}: ${esc(target)}` : ''}</strong>${nameMismatch ? ` <span class="tag tag-warn">${t('nama beda')}</span>` : ''}
+        ${nameMismatch ? `<small class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(nameWarning || t('Nama OLT tidak sama dengan PPPoE; ini hanya saran kemiripan nama, bukan bukti pelanggan yang sama. Periksa MAC/serial sebelum cocokkan manual.'))}</small>` : ''}
+        ${reason && reason !== nameWarning ? `<small>${esc(reason)}</small>` : ''}
         ${meta ? `<small class="pusat-meta">${esc(meta)}</small>` : ''}
       </div>
       <div class="pusat-row-side">
-        ${confText ? `<span class="tag ${confidence !== null && confidence >= 80 ? 'tag-on' : 'tag-warn'}">${esc(t('yakin {n}', { n: confText }))}</span>` : ''}
+        ${confText ? `<span class="tag ${!nameMismatch && confidence !== null && confidence >= 80 ? 'tag-on' : 'tag-warn'}">${esc(nameMismatch ? t('kemiripan nama {n} — nama beda', { n: confText }) : t('yakin {n}', { n: confText }))}</span>` : ''}
         ${deviceButton(row)}
       </div>
     </li>`;
@@ -1269,21 +1325,35 @@ function tvClockText() {
   }) + ' WIB';
 }
 
-export async function renderTv(view) {
-  const generation = ++tvGeneration;
-  if (tvTimer) { clearInterval(tvTimer); tvTimer = null; }
-  const raw = await api('/api/insights').catch(() => null);
-  if (generation !== tvGeneration || state.page !== 'tv') return;
-  const unavailable = !raw || raw.ok === false;
-  const d = normalize(unavailable ? {} : raw, !unavailable);
-  const { online, offline, weak, isolated: isolatedCount, priorities: prioritiesCount } = summaryCounts(d);
+function tvSkeletonHtml() {
+  const stat = (label) => `<div class="tv-stat is-info"><span>${esc(label)}</span><strong class="tv-stat-text">${esc(t('Memuat…'))}</strong></div>`;
+  const panelBox = (title, span = '') => `<section class="panel tv-panel ${span}"><div class="panel-head"><div><h2>${esc(title)}</h2></div></div><div class="panel-body"><p class="pusat-note">${esc(t('Memuat data…'))}</p></div></section>`;
+  return `<div class="tv-page" data-tv-loading="true" aria-busy="true">
+    <header class="tv-head"><div><h1>Gobes Net · NOC</h1>
+      <p><span data-tv-clock>${esc(tvClockText())}</span> · v${esc(APP_VERSION)}</p></div>
+      <div class="tv-actions"><span class="tv-updated">${esc(t('Memuat data… mencoba lagi otomatis tiap 30 detik'))}</span>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="pusat">${esc(t('Keluar TV'))}</button></div>
+    </header>
+    <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
+      ${[t('Online'), t('Offline'), t('Sinyal lemah (laporan modem)'), t('Prioritas'), t('Antrean tugas (menunggu + berjalan)'), t('Terisolir')].map(stat).join('')}
+    </section>
+    <div class="tv-grid">
+      ${panelBox(t('Prioritas'))}${panelBox(t('Trafik MikroTik'), 'tv-span-2')}
+      ${panelBox(t('Kapasitas PON'))}${panelBox(t('ODP bermasalah'))}
+      ${panelBox(t('Sinyal 7 hari'))}${panelBox(t('Riwayat modem terakhir'), 'tv-span-2')}
+    </div>
+  </div>`;
+}
+
+function paintTv(view, d, unavailable) {
+  const { online, offline, weak, isolated: isolatedCount, priorities: prioritiesCount, queue } = summaryCounts(d);
   const problemOdpAll = d.odp
     .map((row, i) => ({ row, i, st: odpStats(row) }))
     .filter(({ st }) => st.offline > 0 || st.weak > 0)
     .sort((a, b) => (b.st.offline - a.st.offline) || (b.st.weak - a.st.weak));
   const problemOdp = problemOdpAll.slice(0, 6);
 
-  view.innerHTML = `<div class="tv-page">
+  view.innerHTML = `<div class="tv-page" data-tv-ready="true">
     <header class="tv-head">
       <div>
         <h1>Gobes Net · NOC</h1>
@@ -1306,6 +1376,7 @@ export async function renderTv(view) {
         [t('Sinyal lemah (laporan modem)'), weak, weak ? 'warn' : 'ok',
           t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm', { good: fmtNum(d.thresholds.good), alarm: fmtNum(d.thresholds.alarm) })],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
+        [t('Antrean tugas (menunggu + berjalan)'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
         [t('Terisolir'), isolatedCount, 'info',
           isolatedCount === null ? t('Belum diketahui — data isolir ada di Billing, belum terhubung ke ACS') : ''],
       ].map(([label, value, kind, note]) => `<div class="tv-stat is-${kind}">
@@ -1368,6 +1439,15 @@ export async function renderTv(view) {
     } catch (_) { /* TV/browser lama tanpa fullscreen: tampilan besar tetap jalan */ }
   });
 
+}
+
+export async function renderTv(view) {
+  const generation = ++tvGeneration;
+  if (tvTimer) { clearInterval(tvTimer); tvTimer = null; }
+  // Kerangka langsung tampil (data lama dipertahankan saat muat ulang),
+  // dan timer coba-lagi dipasang SEBELUM data diminta: bila permintaan
+  // gagal/menggantung, TV tetap mencoba lagi tiap 30 detik sejak awal.
+  if (!view.querySelector('[data-tv-ready]')) view.innerHTML = tvSkeletonHtml();
   let seconds = 0;
   tvTimer = setInterval(() => {
     if (generation !== tvGeneration || state.page !== 'tv' || !view.isConnected) {
@@ -1378,9 +1458,16 @@ export async function renderTv(view) {
     const clock = view.querySelector('[data-tv-clock]');
     if (clock) clock.textContent = tvClockText();
     seconds += 1;
-    if (seconds >= 30 && view.getAttribute('aria-busy') !== 'true') {
+    if (seconds >= 30) {
       seconds = 0;
       renderTv(view).catch(() => {});
     }
   }, 1000);
+  const raw = await api('/api/insights').catch(() => null);
+  if (generation !== tvGeneration || state.page !== 'tv') return;
+  const unavailable = !raw || raw.ok === false;
+  // Gagal sesudah pernah berhasil: data lama tetap tampil, banner tidak
+  // menimpa; timer di atas yang mencoba lagi.
+  if (unavailable && view.querySelector('[data-tv-ready]')) return;
+  paintTv(view, normalize(unavailable ? {} : raw, !unavailable), unavailable);
 }

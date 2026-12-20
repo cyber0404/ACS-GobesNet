@@ -1,7 +1,7 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.3.7';
-import { icon } from '../../../core/icons.js?v=0.3.7';
-import { state } from '../../../core/state.js?v=0.3.7';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.7';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.3.8';
+import { icon } from '../../../core/icons.js?v=0.3.8';
+import { state } from '../../../core/state.js?v=0.3.8';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.8';
 import {
   bandBreakdownHtml,
   formatDbm,
@@ -9,7 +9,7 @@ import {
   rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.7';
+} from '../derive.js?v=0.3.8';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -135,7 +135,9 @@ export function renderSummaryTab({
     ${infoRow(t('TR-069 IP'), `<span class="mono">${esc(device.ip_address || '-')}</span>`)}
     ${infoRow(t('Mode PON'), `<strong>${esc(formatPonMode(device.pon_mode, device.data_model))}</strong>`)}
     ${infoRow(t('VLAN Aktif'), vlanValue)}
-    ${infoRow(t('Interval inform berkala'), `${editCell(informPath, pmap[informPath] || '60')} <span class="detail-inline-note">${t('detik')}</span>`)}
+    ${infoRow(t('Jeda laporan berkala modem'), pmap[informPath]
+      ? `${editCell(informPath, pmap[informPath])} <span class="detail-inline-note">${t('detik')}</span>`
+      : `<span class="muted">${t('belum terbaca dari modem')}</span>`)}
     ${infoRow(t('Port forwarding aktif'), esc(mappingSummary))}
     ${infoRow(t('Web GUI ONT'), webIp
       ? `<a class="detail-link" href="http://${esc(webIp)}" target="_blank" rel="noopener">${icon('ext', 'icon-sm')} ${esc(webIp)}</a>`
@@ -193,7 +195,7 @@ export function renderSummaryTab({
         ${infoRow('RX / TX OLT', `<span class="mono">${olt.rx_power == null ? 'N/A' : Number(olt.rx_power).toFixed(2) + ' dBm'} / ${olt.tx_power == null ? 'N/A' : Number(olt.tx_power).toFixed(2) + ' dBm'}</span>`)}
         ${infoRow(t('Jarak dari OLT'), `<span class="mono">${olt.distance_m == null ? '-' : esc(olt.distance_m) + ' m'}</span>`)}
         ${infoRow(t('Nama / MAC OLT'), esc((olt.name || '-') + ' · ' + (olt.mac || '-')))}
-        ${olt.name_mismatch ? `<p class="text-danger">${esc(t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: olt.name || '-', pppoe: device.pppoe_username || '-' }))}</p>` : ''}
+        ${olt.name_mismatch || olt.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(olt.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: olt.name || '-', pppoe: device.pppoe_username || '-' }))}</p>` : ''}
       ` : `<p class="muted">${t('Belum cocok dengan cache SmartOLT. Polling OLT dulu atau periksa MAC/serial modem.')}</p>`}
       ${infoRow(t('Nama ODP'), odp.odp_name ? esc(odp.odp_name) : `<span class="muted">${t(t('belum diisi'))}</span>`)}
       ${infoRow(t('Jarak dari ODP'), `<span class="mono">${odp.odp_distance_m == null ? t('belum diisi') : esc(odp.odp_distance_m) + ' m'}</span>`)}

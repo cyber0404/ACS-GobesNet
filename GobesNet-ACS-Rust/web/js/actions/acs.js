@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
-import { refresh } from '../core/actions.js?v=0.3.7';
-import { t } from '../core/i18n.js?v=0.3.7';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
+import { refresh } from '../core/actions.js?v=0.3.8';
+import { t } from '../core/i18n.js?v=0.3.8';
 
 let searchTimer;
 
@@ -22,10 +22,7 @@ const SCRIPT_TEMPLATES = {
     'pppoeUsername',
     'let d = declare("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.*.WANPPPConnection.*.Username", {value: 1});\nreturn {writable: true, value: [d.value[0], "xsd:string"]};',
   ],
-  prov_60s: [
-    'inform-60s',
-    'declare("InternetGatewayDevice.ManagementServer.PeriodicInformEnable", null, {value: true});\ndeclare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", null, {value: 60});',
-  ],
+  // prov_inform dibuat dinamis dari jeda di Pengaturan (data-interval).
   prov_ref: [
     'auto-refresh',
     'const now = Date.now();\ndeclare("InternetGatewayDevice.WANDevice.1.*", {value: now});\ndeclare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.*", {value: now});',
@@ -94,7 +91,15 @@ export const acsActions = {
   },
 
   'apply-acs-template': (el) => {
-    const template = SCRIPT_TEMPLATES[el.dataset.template];
+    let template = SCRIPT_TEMPLATES[el.dataset.template];
+    if (el.dataset.template === 'prov_inform' || el.dataset.template === 'prov_60s') {
+      const n = Number(el.dataset.interval);
+      const seconds = Number.isInteger(n) && n >= 30 && n <= 86400 ? n : 60;
+      template = [
+        `inform-${seconds}s`,
+        `declare("InternetGatewayDevice.ManagementServer.PeriodicInformEnable", null, {value: true});\ndeclare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", null, {value: ${seconds}});`,
+      ];
+    }
     if (!template) return;
     setFieldValue('#acs_s_id', template[0]);
     setFieldValue('#acs_s_code', template[1]);
@@ -171,12 +176,14 @@ export const acsActions = {
   'apply-preset-template': (el) => {
     const template = el.dataset.template;
 
-    if (template === 'inform60') {
-      setFieldValue('#pr_id', 'inform-60s');
+    if (template === 'inform' || template === 'inform60') {
+      const n = Number(el.dataset.interval);
+      const seconds = Number.isInteger(n) && n >= 30 && n <= 86400 ? n : 60;
+      setFieldValue('#pr_id', `inform-${seconds}s`);
       setFieldValue('#pr_ev_sel', '{"2 PERIODIC":true}');
       setFieldValue('#pr_act_type', 'value');
       setFieldValue('#pr_act_name', 'InternetGatewayDevice.ManagementServer.PeriodicInformInterval');
-      setFieldValue('#pr_act_val', '60');
+      setFieldValue('#pr_act_val', String(seconds));
     } else if (template === 'bootstrap') {
       setFieldValue('#pr_id', 'bootstrap');
       setFieldValue('#pr_ev_sel', '{"0 BOOTSTRAP":true}');

@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS mikrotik_hourly (
     mikrotik_id INTEGER NOT NULL, hour_ts INTEGER NOT NULL,
     rx_bps_sum REAL NOT NULL DEFAULT 0, tx_bps_sum REAL NOT NULL DEFAULT 0,
     rx_bps_max REAL NOT NULL DEFAULT 0, tx_bps_max REAL NOT NULL DEFAULT 0,
+    total_bps_max REAL NOT NULL DEFAULT 0,
     samples INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (mikrotik_id, hour_ts)
 );
@@ -180,6 +181,10 @@ impl MikrotikRecord {
                 (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }));
             o.insert("hotspot_offline".into(), json!(match (self.hotspot_total, self.hotspot_active) {
                 (Some(t), Some(a)) => Some((t - a).max(0)), _ => None }));
+            // last_ping_at = unix detik; 0 = belum pernah dicek, kirim
+            // null agar UI tidak menampilkannya sebagai tanggal epoch.
+            o.insert("last_ping_at".into(),
+                if self.last_ping_at > 0 { json!(self.last_ping_at) } else { Value::Null });
         }
         v
     }
@@ -314,10 +319,55 @@ fn delta_bytes(cur: i64, prev: i64) -> i64 {
     if cur >= prev { cur - prev } else { cur.max(0) }
 }
 
+pub fn normalize_mt_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+pub fn normalize_mt_host(host: &str) -> String {
+    host.trim().trim_end_matches('.').to_lowercase()
+}
+/// DB lama belum punya total_bps_max (puncak RX+TX pada poll yang
+/// sama; menjumlah rx_bps_max+tx_bps_max bisa menggabungkan dua
+/// waktu berbeda sehingga puncak/prediksi kegedean).
+fn ensure_mt_hourly_total(conn: &Connection) {
+    let has: bool = conn.prepare("PRAGMA table_info(mikrotik_hourly)")
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            let mut found = false;
+            for row in rows { if row? == "total_bps_max" { found = true; } }
+            Ok(found)
+        }).unwrap_or(false);
+    if !has {
+        let _ = conn.execute(
+            "ALTER TABLE mikrotik_hourly ADD COLUMN total_bps_max REAL NOT NULL DEFAULT 0", []);
+    }
+}
+
 impl Db {
+    /// Pesan duplikat yang jelas bila nama sama (tidak peka huruf/
+    /// spasi) atau host+port sama dengan router lain.
+    pub fn mikrotik_duplicate_message(&self, input: &MikrotikInput, exclude_id: Option<i64>)
+        -> Result<Option<String>> {
+        let name = normalize_mt_name(&input.name);
+        let host = normalize_mt_host(&input.host);
+        for other in self.list_mikrotiks()? {
+            if Some(other.id) == exclude_id { continue; }
+            if normalize_mt_name(&other.name) == name {
+                return Ok(Some(format!(
+                    "MikroTik duplikat: nama \"{}\" sudah dipakai MikroTik lain. Ganti nama agar mudah dibedakan.",
+                    other.name)));
+            }
+            if normalize_mt_host(&other.host) == host && other.port == input.port {
+                return Ok(Some(format!(
+                    "MikroTik duplikat: alamat {}:{} sudah tercatat sebagai \"{}\". Router yang sama tidak perlu ditambah lagi; edit yang sudah ada bila perlu.",
+                    other.host, other.port, other.name)));
+            }
+        }
+        Ok(None)
+    }
     pub fn list_mikrotiks(&self) -> Result<Vec<MikrotikRecord>> {
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
+        ensure_mt_hourly_total(&conn);
         let mut stmt = conn.prepare(&format!("SELECT {MT_COLUMNS} FROM mikrotiks ORDER BY id"))?;
         let rows = stmt.query_map([], map_mt_row)?;
         let mut out = Vec::new();
@@ -334,6 +384,9 @@ impl Db {
         }
     }
     pub fn create_mikrotik(&self, input: &MikrotikInput) -> Result<MikrotikRecord> {
+        if let Some(msg) = self.mikrotik_duplicate_message(input, None)? {
+            anyhow::bail!(msg);
+        }
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
         let now = now_rfc3339();
@@ -351,6 +404,9 @@ impl Db {
     }
     /// Kata sandi kosong/None saat edit = pertahankan yang tersimpan.
     pub fn update_mikrotik(&self, id: i64, input: &MikrotikInput) -> Result<Option<MikrotikRecord>> {
+        if let Some(msg) = self.mikrotik_duplicate_message(input, Some(id))? {
+            anyhow::bail!(msg);
+        }
         let conn = self.conn();
         conn.execute_batch(MIKROTIK_TABLES_SQL)?;
         let changed = conn.execute(
@@ -410,9 +466,14 @@ impl Db {
                 r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
             for row in rows { let (n, rx, txb, t) = row?; prev.insert(n, (rx, txb, t)); }
         }
+        ensure_mt_hourly_total(&conn);
         let mut ifaces = snap.interfaces.clone();
         let (mut total_rx_bps, mut total_tx_bps) = (0f64, 0f64);
         let (mut usage_rx, mut usage_tx) = (0i64, 0i64);
+        // Interval yang benar-benar terhitung: interface terpilih ada
+        // dan counter sebelumnya valid. Poll pertama (baseline) atau
+        // poll tanpa interface terpilih bukan awal pencatatan total.
+        let mut counted_selected = false;
         let tx = conn.transaction()?;
         for iface in ifaces.iter_mut() {
             let (rx_bps, tx_bps, d_rx, d_tx) = match prev.get(&iface.name) {
@@ -446,9 +507,15 @@ impl Db {
                 total_tx_bps += tx_bps;
                 usage_rx += d_rx;
                 usage_tx += d_tx;
+                if prev.get(&iface.name)
+                    .map(|&(_, _, pts)| ts > pts && ts - pts <= 3600).unwrap_or(false) {
+                    counted_selected = true;
+                }
             }
         }
-        if !selected.is_empty() && (usage_rx > 0 || usage_tx > 0) {
+        // Catat baris hari juga saat delta 0 asal interval terhitung,
+        // agar "sejak" jujur dan hari sepi tidak dianggap belum ada data.
+        if counted_selected {
             tx.execute(
                 "INSERT INTO mikrotik_usage_day(mikrotik_id,day,rx_bytes,tx_bytes) VALUES(?1,?2,?3,?4)
                  ON CONFLICT(mikrotik_id,day) DO UPDATE SET rx_bytes=rx_bytes+excluded.rx_bytes,
@@ -487,11 +554,12 @@ impl Db {
                     snap.ppp_active, snap.hotspot_active, snap.ping_ms, snap.ping_loss])?;
         let hour = ts - (ts % 3600);
         tx.execute(
-            "INSERT INTO mikrotik_hourly(mikrotik_id,hour_ts,rx_bps_sum,tx_bps_sum,rx_bps_max,tx_bps_max,samples)
-             VALUES(?1,?2,?3,?4,?3,?4,1)
+            "INSERT INTO mikrotik_hourly(mikrotik_id,hour_ts,rx_bps_sum,tx_bps_sum,rx_bps_max,tx_bps_max,total_bps_max,samples)
+             VALUES(?1,?2,?3,?4,?3,?4,?3+?4,1)
              ON CONFLICT(mikrotik_id,hour_ts) DO UPDATE SET
                rx_bps_sum=rx_bps_sum+excluded.rx_bps_sum, tx_bps_sum=tx_bps_sum+excluded.tx_bps_sum,
                rx_bps_max=MAX(rx_bps_max,excluded.rx_bps_max), tx_bps_max=MAX(tx_bps_max,excluded.tx_bps_max),
+               total_bps_max=MAX(total_bps_max,excluded.total_bps_max),
                samples=samples+1",
             params![id, hour, total_rx_bps, total_tx_bps])?;
         // Tutup kejadian offline yang terbuka.
@@ -508,7 +576,7 @@ impl Db {
              ping_target_used=CASE WHEN ?22 THEN ?23 ELSE ping_target_used END,
              last_ping_at=CASE WHEN ?22 THEN ?24 ELSE last_ping_at END,
              rx_bps=?25,tx_bps=?26,
-             data_since=CASE WHEN data_since='' THEN ?2 ELSE data_since END,updated_at=?2
+             data_since=CASE WHEN data_since='' AND ?27 THEN ?2 ELSE data_since END,updated_at=?2
              WHERE id=?1",
             params![id, now, snap.identity, snap.board, snap.version, snap.uptime,
                     snap.cpu_load, snap.ram_used, snap.ram_total, snap.temperature,
@@ -517,7 +585,8 @@ impl Db {
                     snap.ppp_active, snap.ppp_total, snap.ppp_isolir,
                     snap.hotspot_active, snap.hotspot_total, snap.hotspot_isolir,
                     snap.gateway, snap.ping_ms, snap.ping_loss, snap.ping_done as i64,
-                    snap.ping_target_used, ts, total_rx_bps, total_tx_bps])?;
+                    snap.ping_target_used, ts, total_rx_bps, total_tx_bps,
+                    counted_selected as i64])?;
         // Retensi: sampel mentah 48 jam, agregat jam/menit 35 hari.
         tx.execute("DELETE FROM mikrotik_samples WHERE ts < ?1", params![ts - 48 * 3600])?;
         tx.execute("DELETE FROM mikrotik_hourly WHERE hour_ts < ?1", params![ts - 35 * 86400])?;
@@ -559,13 +628,28 @@ impl Db {
                 params![id, from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
                 .unwrap_or((0, 0))
         };
+        // Hari pertama total benar-benar tercatat. data_since lama bisa
+        // lebih awal (poll sebelum interface dipilih), jadi jangan
+        // pakai itu untuk mengklaim cakupan total.
+        let first_day: Option<String> = conn.query_row(
+            "SELECT MIN(day) FROM mikrotik_usage_day WHERE mikrotik_id=?1",
+            params![id], |r| r.get::<_, Option<String>>(0)).ok().flatten();
+        // "Sejak" tiap periode = yang paling akhir antara awal periode
+        // dan hari pertama tercatat; belum ada catatan = null.
+        let since = |period_start: &str| -> Value {
+            match &first_day {
+                Some(first) => json!(if first.as_str() > period_start { first.clone() } else { period_start.to_string() }),
+                None => Value::Null,
+            }
+        };
         let (drx, dtx) = sum(&today);
         let (wrx, wtx) = sum(&week);
         let (mrx, mtx) = sum(&month);
         json!({
-            "today": {"rx_bytes": drx, "tx_bytes": dtx, "since": today},
-            "week": {"rx_bytes": wrx, "tx_bytes": wtx, "since": week},
-            "month": {"rx_bytes": mrx, "tx_bytes": mtx, "since": month},
+            "today": {"rx_bytes": drx, "tx_bytes": dtx, "since": since(&today)},
+            "week": {"rx_bytes": wrx, "tx_bytes": wtx, "since": since(&week)},
+            "month": {"rx_bytes": mrx, "tx_bytes": mtx, "since": since(&month)},
+            "data_since_day": first_day,
         })
     }
 
@@ -685,13 +769,17 @@ impl Db {
 
     fn mikrotik_peak_prediction(&self, conn: &Connection, m: &MikrotikRecord) -> Value {
         let ts = now_ts();
+        // Awal hari WIB hari ini; jendela 7/14 hari sejajar tanggal,
+        // bukan ts-7*86400 yang menyentuh 8/15 tanggal kalender.
+        let today_start = ((ts + 25200) / 86400) * 86400 - 25200;
         // Puncak jam sibuk: rata-rata per jam WIB dari agregat jam 7 hari.
+        // Pembagi = total sampel jam itu (rata-rata bps tertimbang).
         let mut by_hour: Vec<(i64, f64, f64)> = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT CAST(strftime('%H', hour_ts+25200, 'unixepoch') AS INTEGER) AS h,
                     SUM(rx_bps_sum)/MAX(SUM(samples),1), SUM(tx_bps_sum)/MAX(SUM(samples),1)
              FROM mikrotik_hourly WHERE mikrotik_id=?1 AND hour_ts>=?2 GROUP BY h ORDER BY h") {
-            if let Ok(rows) = stmt.query_map(params![m.id, ts - 7 * 86400],
+            if let Ok(rows) = stmt.query_map(params![m.id, today_start - 6 * 86400],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))) {
                 for row in rows.flatten() { by_hour.push(row); }
             }
@@ -700,14 +788,23 @@ impl Db {
             .max_by(|a, b| (a.1 + a.2).partial_cmp(&(b.1 + b.2)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(h, rx, txb)| json!({"hour_wib": h, "rx_bps": rx, "tx_bps": txb}));
         // Prediksi kapasitas: regresi linier puncak harian (Mbps) 14 hari.
+        // x = selisih hari kalender sebenarnya dari hari pertama data,
+        // BUKAN nomor urut baris: hari yang bolong tidak boleh membuat
+        // tren per hari terlihat lebih curam. Puncak = total_bps_max
+        // (RX+TX pada poll yang sama); baris lama tanpa kolom itu
+        // memakai rx_bps_max+tx_bps_max sebagai cadangan.
         let mut daily_peak: Vec<(f64, f64)> = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT date(hour_ts+25200,'unixepoch') AS d, MAX(rx_bps_max+tx_bps_max)
+            "SELECT CAST((hour_ts+25200)/86400 AS INTEGER) AS d,
+                    MAX(CASE WHEN total_bps_max>0 THEN total_bps_max
+                             ELSE rx_bps_max+tx_bps_max END)
              FROM mikrotik_hourly WHERE mikrotik_id=?1 AND hour_ts>=?2 GROUP BY d ORDER BY d") {
-            if let Ok(rows) = stmt.query_map(params![m.id, ts - 14 * 86400],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) {
-                for (i, row) in rows.flatten().enumerate() {
-                    daily_peak.push((i as f64, row.1 / 1e6));
+            if let Ok(rows) = stmt.query_map(params![m.id, today_start - 13 * 86400],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?))) {
+                let rows: Vec<(i64, f64)> = rows.flatten().collect();
+                if let Some(&(first_day, _)) = rows.first() {
+                    daily_peak = rows.iter()
+                        .map(|&(d, peak)| ((d - first_day) as f64, peak / 1e6)).collect();
                 }
             }
         }
@@ -722,9 +819,12 @@ impl Db {
             let denom = n * sxx - sx * sx;
             let slope = if denom.abs() > f64::EPSILON { (n * sxy - sx * sy) / denom } else { 0.0 };
             let intercept = (sy - slope * sx) / n;
-            let current_peak = intercept + slope * (n - 1.0);
+            let last_x = daily_peak.last().map(|p| p.0).unwrap_or(0.0);
+            let current_peak = (intercept + slope * last_x).max(0.0);
             let eta = |target: f64| -> Option<f64> {
-                if slope > 0.01 && current_peak < target {
+                if current_peak >= target {
+                    Some(0.0) // sudah mencapai/melewati ambang
+                } else if slope > 0.01 {
                     Some(((target - current_peak) / slope).ceil())
                 } else { None }
             };
@@ -816,6 +916,9 @@ impl Db {
             };
             let mut obj = m.to_api_json();
             obj["usage"] = self.mikrotik_usage(&conn, m.id);
+            // data_since tampil = hari pertama total tercatat (bisa
+            // kosong), bukan poll pertama sebelum interface dipilih.
+            obj["data_since"] = obj["usage"]["data_since_day"].clone();
             obj["alerts"] = json!(alerts);
             obj["events"] = json!(events);
             obj["backups"] = json!(backups);
@@ -1084,6 +1187,117 @@ mod tests {
         assert_eq!(s["routers"][0]["usage"]["today"]["rx_bytes"], json!(5_030_000),
             "delta reset = counter sekarang kedua interface");
         assert!(!s["alerts"].as_array().unwrap().iter().any(|a| a["kind"] == "interface_missing"));
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn mikrotik_duplikat_nama_dan_host_port_ditolak() {
+        let (db, path) = temp_db("dup");
+        let input = MikrotikInput {
+            name: "PPPoE Utama".into(), host: "192.168.4.1".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let created = db.create_mikrotik(&input).unwrap();
+        // Nama sama beda huruf/spasi, host beda -> ditolak jelas.
+        let mut dup_name = input.clone();
+        dup_name.name = "  pppoe   utama ".into();
+        dup_name.host = "192.168.4.2".into();
+        let err = db.create_mikrotik(&dup_name).unwrap_err().to_string();
+        assert!(err.contains("duplikat") && err.contains("nama"), "{err}");
+        // Host+port sama beda nama/huruf host -> ditolak jelas.
+        let mut dup_host = input.clone();
+        dup_host.name = "Voucher".into();
+        dup_host.host = "192.168.4.1.".into();
+        let err = db.create_mikrotik(&dup_host).unwrap_err().to_string();
+        assert!(err.contains("duplikat") && err.contains("192.168.4.1:8728"), "{err}");
+        // Host sama port beda boleh; edit diri sendiri boleh.
+        let mut other_port = input.clone();
+        other_port.name = "PPPoE API2".into();
+        other_port.port = 8729;
+        db.create_mikrotik(&other_port).unwrap();
+        db.update_mikrotik(created.id, &input).unwrap().unwrap();
+        // Edit router lain menjadi duplikat juga ditolak.
+        let others = db.list_mikrotiks().unwrap();
+        let second = others.iter().find(|r| r.id != created.id).unwrap();
+        assert!(db.update_mikrotik(second.id, &input).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_ping_epoch_dan_data_since_jujur() {
+        let (db, path) = temp_db("ping-since");
+        let input = MikrotikInput {
+            name: "Ping".into(), host: "10.0.0.9".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        // Belum pernah ping: null, bukan 0/epoch. Belum ada total: since null.
+        let s = db.mikrotik_summary(true).unwrap();
+        assert!(s["routers"][0]["last_ping_at"].is_null(), "{}", s["routers"][0]);
+        assert!(s["routers"][0]["data_since"].is_null());
+        assert!(s["routers"][0]["usage"]["today"]["since"].is_null());
+        let snap = |rx: i64, ping: bool| PollSnapshot {
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(), kind: "ether".into(),
+                running: true, rx_bytes: rx, tx_bytes: 0, ..Default::default() }],
+            ping_ms: if ping { Some(3.5) } else { None },
+            ping_loss: if ping { Some(0.0) } else { None },
+            ping_done: ping,
+            ..Default::default()
+        };
+        // Poll baseline: belum ada interval terhitung, data_since tetap kosong.
+        db.record_mikrotik_poll(r.id, &snap(1_000_000, false)).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        assert!(s["routers"][0]["data_since"].is_null(), "baseline bukan awal total: {}", s["routers"][0]["data_since"]);
+        assert!(s["routers"][0]["last_ping_at"].is_null());
+        // Interval terhitung + ping: data_since = hari ini WIB, ping detik unix.
+        {
+            let conn = db.conn();
+            conn.execute("UPDATE mikrotik_counters SET updated_ts=updated_ts-10", []).unwrap();
+        }
+        db.record_mikrotik_poll(r.id, &snap(2_000_000, true)).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        let today = wib_day(now_ts());
+        assert_eq!(s["routers"][0]["data_since"], json!(today));
+        assert_eq!(s["routers"][0]["usage"]["today"]["since"], json!(today));
+        assert_eq!(s["routers"][0]["usage"]["week"]["since"], json!(today),
+            "minggu ini sejak hari pertama tercatat, bukan Senin sebelum data ada");
+        let ping_at = s["routers"][0]["last_ping_at"].as_i64().unwrap();
+        assert!((now_ts() - ping_at).abs() <= 5, "last_ping_at detik unix: {ping_at}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mikrotik_prediksi_hari_bolong_pembagi_hari_sebenarnya() {
+        let (db, path) = temp_db("pred");
+        let input = MikrotikInput {
+            name: "Prediksi".into(), host: "10.0.0.10".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            capacity_mbps: 1000.0, backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        // Puncak hari -13: 100 Mbps, hari -6: 170, hari ini: 230.
+        // Tren benar 10 Mbps/hari; bila x=nomor urut hasilnya 65/hari.
+        let now = now_ts();
+        {
+            let conn = db.conn();
+            for (days_ago, peak_mbps) in [(13i64, 100.0f64), (6, 170.0), (0, 230.0)] {
+                let hour = now - days_ago * 86400;
+                let hour = hour - (hour % 3600);
+                conn.execute(
+                    "INSERT INTO mikrotik_hourly(mikrotik_id,hour_ts,rx_bps_sum,tx_bps_sum,rx_bps_max,tx_bps_max,total_bps_max,samples)
+                     VALUES(?1,?2,?3,0,?3,0,?3,1)",
+                    params![r.id, hour, peak_mbps * 1e6]).unwrap();
+            }
+        }
+        let s = db.mikrotik_summary(true).unwrap();
+        let pred = &s["routers"][0]["peak_prediction"]["prediction"];
+        assert_eq!(pred["known"], json!(true), "{pred}");
+        assert_eq!(pred["days_of_data"], json!(3));
+        assert_eq!(pred["growth_mbps_per_day"], json!(10.0), "{pred}");
+        assert_eq!(pred["peak_mbps_now"], json!(230.0), "{pred}");
+        assert_eq!(pred["eta_100pct_days"], json!(77.0), "{pred}");
         let _ = std::fs::remove_file(&path);
     }
 }

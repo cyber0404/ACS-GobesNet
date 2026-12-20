@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.7';
-import { refresh } from '../core/actions.js?v=0.3.7';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
-import { esc } from '../core/utils.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
+import { $, api, toast } from '../core/api.js?v=0.3.8';
+import { refresh } from '../core/actions.js?v=0.3.8';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.8';
+import { esc } from '../core/utils.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -178,7 +178,7 @@ async function detail(idx, oltId) {
       <span>ACS <strong>${dev.online ? 'Online' : 'Offline'}</strong></span>
       <span>ODP <strong>${dev.odp_name ? esc(dev.odp_name) : `<a href="/devices/${encodeURIComponent(dev.id)}">${t('belum diisi — isi di detail modem')}</a>`}</strong></span>
       <span>${t('Jarak ODP')} <strong>${dev.odp_distance_m == null ? t('belum diisi') : esc(dev.odp_distance_m) + ' m'}</strong></span>
-    </div>${dev.name_mismatch ? `<p class="text-danger">${esc(t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
+    </div>${dev.name_mismatch || dev.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(dev.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
     <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
       <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : ''}
         <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">

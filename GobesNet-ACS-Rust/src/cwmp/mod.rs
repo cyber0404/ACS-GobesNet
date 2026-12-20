@@ -735,7 +735,13 @@ pub async fn cwmp_handler(
             let auto_cr_sync = settings.get("auto_cr_sync_enabled").map(|v| v != "false").unwrap_or(true);
             let cr_user = settings.get("cr_username").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "acs".into());
             let cr_pass = settings.get("cr_password").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "acs123".into());
-            let inform_int = settings.get("periodic_inform_interval").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "60".into());
+            // Fallback jujur: nilai kosong/tidak valid di pengaturan tidak
+            // dikirim apa adanya ke modem; dipakai bawaan 60 detik.
+            let inform_int = settings.get("periodic_inform_interval")
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .filter(|n| (30..=86400).contains(n))
+                .unwrap_or(60)
+                .to_string();
             let prefix = if data_model == "TR-181" { "Device.ManagementServer" } else { "InternetGatewayDevice.ManagementServer" };
 
             let existing_dev = state.db.get_device(&device_id).ok().flatten();

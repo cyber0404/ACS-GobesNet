@@ -540,6 +540,14 @@ impl Db {
             .max()
             .unwrap_or("")
             .to_string();
+        // Kesegaran per OLT: basi bila umur melewati jeda cek OLT itu.
+        let olt_freshness: Vec<(i64, Option<i64>, bool)> = olts.iter().map(|o| {
+            let age = rfc3339_age_secs(&o.last_success_at);
+            (o.id, age, olt_cache_stale(age, o.poll_secs))
+        }).collect();
+        let olts_stale = olt_freshness.iter().filter(|(_, _, stale)| *stale).count() as i64;
+        let olts_fresh = olt_freshness.len() as i64 - olts_stale;
+        let olt_oldest_age_secs = olt_freshness.iter().filter_map(|(_, age, _)| *age).max();
 
         // Saran cocokkan: nama ONU mirip nama PPPoE modem yang belum
         // terpakai ONU lain. Hanya saran, tidak mengubah mapping.
@@ -587,8 +595,9 @@ impl Db {
             // Jujur: saran ini dari kemiripan, nama TIDAK sama persis
             // (mis. MDM6-UKUN-AP vs MDM1-UKUN-AP) — jangan dikarang sama.
             let mismatch = onu_name_mismatch(&cand.onu.name, &cand.device.pppoe, &cand.device.serial, &cand.device.wan_mac, &cand.onu.mac);
+            let name_warning = onu_name_warning(&cand.onu.name, &cand.device.pppoe, mismatch);
             let mut reason = if mismatch {
-                format!("Peringatan: nama OLT {} tidak sama dengan PPPoE {}; hanya mirip, periksa MAC/serial sebelum cocokkan manual", cand.onu.name.trim(), cand.device.pppoe.trim())
+                format!("Peringatan: {name_warning}. Ini hanya saran kemiripan nama, bukan bukti pelanggan yang sama")
             } else {
                 "Nama ONU mirip nama PPPoE modem ini".to_string()
             };
@@ -609,7 +618,7 @@ impl Db {
                 "odp_name": cand.device.odp_name.trim(),
                 "confidence": confidence,
                 "name_mismatch": mismatch,
-                "name_warning": onu_name_warning(&cand.onu.name, &cand.device.pppoe, mismatch),
+                "name_warning": name_warning,
                 "reason": reason,
             }));
         }
@@ -642,11 +651,11 @@ impl Db {
                     .iter()
                     .filter(|o| o.rx.map(|rx| rx <= o.weak_threshold).unwrap_or(false))
                     .count() as i64;
-                let olt_name = olts
-                    .iter()
-                    .find(|o| o.id == *olt_id)
-                    .map(|o| o.name.clone())
-                    .unwrap_or_default();
+                let olt = olts.iter().find(|o| o.id == *olt_id);
+                let olt_name = olt.map(|o| o.name.clone()).unwrap_or_default();
+                let cache_age_secs = olt.and_then(|o| rfc3339_age_secs(&o.last_success_at));
+                let poll_secs = olt.map(|o| o.poll_secs.clamp(60, 86400)).unwrap_or(300);
+                let cache_stale = olt_cache_stale(cache_age_secs, poll_secs);
                 json!({
                     "olt_id": olt_id,
                     "olt_name": olt_name,
@@ -661,6 +670,11 @@ impl Db {
                     "status": if used >= PON_CAPACITY_EPON { "penuh" }
                               else if used * 100 >= PON_CAPACITY_EPON * 90 { "hampir_penuh" }
                               else { "cukup" },
+                    "last_success_at": olt.map(|o| o.last_success_at.clone()).unwrap_or_default(),
+                    "cache_age_secs": cache_age_secs,
+                    "poll_secs": poll_secs,
+                    "polling_enabled": olt.map(|o| o.polling_enabled).unwrap_or(false),
+                    "cache_stale": cache_stale,
                     "capacity_note": "Patokan EPON 1:64; kapasitas nyata tergantung splitter dan lisensi OLT",
                 })
             })
@@ -771,15 +785,16 @@ impl Db {
         });
 
         // ---- Hitungan fault/task ----
-        let (faults_total, faults_24h, pending_tasks, failed_tasks_24h, stale_pending): (i64, i64, i64, i64, i64) =
+        // Antrean satu sumber yang sama dengan Dasbor/ACS/Pengaturan/Briefing.
+        let queue = task_queue_counts_conn(&conn)?;
+        let (faults_total, faults_24h, failed_tasks_24h, stale_pending): (i64, i64, i64, i64) =
             conn.query_row(
                 "SELECT (SELECT COUNT(*) FROM faults), \
                         (SELECT COUNT(*) FROM faults WHERE julianday(created_at) >= julianday('now','-1 day')), \
-                        (SELECT COUNT(*) FROM tasks WHERE status='pending'), \
                         (SELECT COUNT(*) FROM tasks WHERE status='failed' AND julianday(updated_at) >= julianday('now','-1 day')), \
                         (SELECT COUNT(*) FROM tasks WHERE status='pending' AND julianday(created_at) < julianday('now','-1 hour'))",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
 
         // ---- Cadangan (info aman, tanpa path server) ----
@@ -1209,24 +1224,27 @@ impl Db {
                     }),
                 ));
             }
-            for olt in &olts {
-                if olt.polling_enabled && !is_recent_rfc3339(&olt.last_success_at, 3600) {
-                    priorities.push((
-                        62,
-                        json!({
-                            "kind": "olt_stale",
-                            "level": "sedang",
-                            "title": format!("Data SmartOLT {} sudah basi", olt.name),
-                            "detail": if olt.last_success_at.is_empty() {
-                                "Polling aktif tetapi belum pernah berhasil membaca OLT".to_string()
-                            } else if olt.last_error.is_empty() {
-                                format!("Terakhir berhasil dibaca {}", olt.last_success_at)
-                            } else {
-                                format!("Terakhir berhasil {}; error terakhir: {}", olt.last_success_at, olt.last_error)
-                            },
-                        }),
-                    ));
-                }
+        }
+        // Basi dinilai dari jeda cek tiap OLT, juga bila cache ONU masih
+        // kosong (OLT belum pernah terbaca tetap perlu terlihat).
+        for olt in &olts {
+            let age = rfc3339_age_secs(&olt.last_success_at);
+            if olt.polling_enabled && olt_cache_stale(age, olt.poll_secs) {
+                let age_text = age.map(|a| format!("umur data {}", fmt_duration(a)))
+                    .unwrap_or_else(|| "belum pernah berhasil dibaca".to_string());
+                priorities.push((
+                    62,
+                    json!({
+                        "kind": "olt_stale",
+                        "level": "sedang",
+                        "title": format!("Data SmartOLT {} sudah basi", olt.name),
+                        "detail": if olt.last_error.is_empty() {
+                            format!("{age_text}; jeda cek berkala {} detik", olt.poll_secs.clamp(60, 86400))
+                        } else {
+                            format!("{age_text}; jeda cek berkala {} detik; error terakhir: {}", olt.poll_secs.clamp(60, 86400), olt.last_error)
+                        },
+                    }),
+                ));
             }
         }
         if faults_24h > 0 {
@@ -1680,9 +1698,15 @@ impl Db {
                 "firmware_old_devices": firmware_old_devices,
                 "faults_total": faults_total,
                 "faults_24h": faults_24h,
-                "pending_tasks": pending_tasks,
+                "pending_tasks": queue.pending_tasks,
+                "running_tasks": queue.running_tasks,
+                "failed_tasks": queue.failed_tasks,
+                "queue_tasks": queue.queue_tasks(),
                 "last_inform": last_inform,
                 "olt_last_success_at": olt_last_success,
+                "olt_oldest_age_secs": olt_oldest_age_secs,
+                "olts_fresh": olts_fresh,
+                "olts_stale": olts_stale,
                 "weak_definition": format!("Sinyal lemah: RX <= {:.0} dBm; kritis: RX <= {:.0} dBm", thresholds.good, thresholds.alarm),
                 "rx_thresholds": {
                     "optimal": thresholds.optimal,
@@ -1876,6 +1900,17 @@ mod tests {
             ]}),
         )
         .unwrap();
+        // Antrean: 1 menunggu + 1 berjalan + 1 gagal, satu sumber di
+        // insights/stats/health/briefing/daftar tugas.
+        db.enqueue_task("dev-budi", "get_params", &json!({"paths":["InternetGatewayDevice."]})).unwrap();
+        {
+            let conn = db.conn();
+            conn.execute("UPDATE tasks SET status='running' WHERE task_type='set_params'", []).unwrap();
+            conn.execute("UPDATE tasks SET status='failed' WHERE task_type='get_params'", []).unwrap();
+            // OLT basi menurut jeda ceknya sendiri: umur 301 dtk > 300 dtk.
+            let old = (OffsetDateTime::now_utc() - time::Duration::seconds(301)).format(&Rfc3339).unwrap();
+            conn.execute("UPDATE olts SET polling_enabled=1, poll_secs=300, last_success_at=?1 WHERE id=?2", params![old, olt_id]).unwrap();
+        }
         db.add_audit_log_role("admin", "admin", "login_failed", "panel", "Login gagal dari 10.0.0.9")
             .unwrap();
         // Berkas cadangan otomatis di samping DB.
@@ -1894,6 +1929,17 @@ mod tests {
         assert_eq!(admin["summary"]["rx_critical"], 1);
         assert_eq!(admin["summary"]["onu_total"], 3);
         assert_eq!(admin["summary"]["onu_unmatched"], 2);
+        assert_eq!(admin["summary"]["pending_tasks"], 1);
+        assert_eq!(admin["summary"]["running_tasks"], 1);
+        assert_eq!(admin["summary"]["failed_tasks"], 1);
+        assert_eq!(admin["summary"]["queue_tasks"], 2);
+        assert_eq!(admin["summary"]["olts_stale"], 1);
+        let stats = db.stats().unwrap();
+        let health = db.system_health().unwrap();
+        let briefing = db.briefing_snapshot().unwrap();
+        assert_eq!((stats.pending_tasks, stats.running_tasks, stats.failed_tasks), (1, 1, 1));
+        assert_eq!((health.pending_tasks, health.running_tasks, health.failed_tasks), (1, 1, 1));
+        assert_eq!((briefing.pending_tasks, briefing.running_tasks, briefing.failed_tasks), (1, 1, 1));
         // ODP + modem per ODP.
         let odp = &admin["odp"][0];
         assert_eq!(odp["name"], "ODP-1");
@@ -1906,6 +1952,9 @@ mod tests {
         assert_eq!(sugg[0]["onu_name"], "SitiAminaha");
         assert_eq!(sugg[0]["suggested_pppoe"], "siti.aminah");
         assert!(sugg[0]["confidence"].as_f64().unwrap() >= 80.0);
+        assert_eq!(sugg[0]["name_mismatch"], true);
+        assert!(sugg[0]["name_warning"].as_str().unwrap().contains("tidak sama"));
+        assert!(sugg[0]["reason"].as_str().unwrap().contains("bukan bukti pelanggan yang sama"));
         assert_eq!(admin["summary"]["mapping_suggestions"], sugg.len() as i64);
         assert_eq!(
             admin["summary"]["priorities"],
@@ -1920,6 +1969,7 @@ mod tests {
             .collect();
         assert!(kinds.contains(&"device_offline"), "{kinds:?}");
         assert!(kinds.contains(&"rx_critical"), "{kinds:?}");
+        assert!(kinds.contains(&"olt_stale"), "{kinds:?}");
         // Kapasitas PON dari cache nyata.
         let pon1 = admin["pon_capacity"]
             .as_array()
@@ -1930,6 +1980,9 @@ mod tests {
         assert_eq!(pon1["used"], 2);
         assert_eq!(pon1["capacity"], 64);
         assert_eq!(pon1["free"], 62);
+        assert_eq!(pon1["poll_secs"], 300);
+        assert_eq!(pon1["cache_stale"], true);
+        assert!(pon1["cache_age_secs"].as_i64().unwrap() >= 301);
         // Firmware lama V1.0.9 vs terbaru V1.0.10 model sama.
         let fw = admin["old_firmware"].as_array().unwrap();
         assert!(fw.iter().any(|r| r["firmware"] == "V1.0.9" && r["latest"] == "V1.0.10" && r["count"] == 1));

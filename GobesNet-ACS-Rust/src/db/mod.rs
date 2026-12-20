@@ -157,6 +157,33 @@ pub fn rfc3339_age_secs(ts: &str) -> Option<i64> {
         .map(|dt| (OffsetDateTime::now_utc() - dt).whole_seconds().max(0))
 }
 
+/// Data OLT basi bila belum pernah berhasil dibaca atau umurnya sudah
+/// melewati jeda cek berkala OLT itu sendiri (bukan patokan 1 jam tetap).
+pub fn olt_cache_stale(age_secs: Option<i64>, poll_secs: i64) -> bool {
+    age_secs.map(|age| age > poll_secs.clamp(60, 86400)).unwrap_or(true)
+}
+
+/// Satu-satunya definisi antrean tugas untuk Dasbor, Pusat/TV, ACS,
+/// Pengaturan, dan Briefing: menunggu + berjalan adalah antrean aktif,
+/// gagal adalah riwayat gagal (bukan ikut antrean aktif).
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct TaskQueueCounts {
+    pub pending_tasks: i64,
+    pub running_tasks: i64,
+    pub failed_tasks: i64,
+}
+
+impl TaskQueueCounts {
+    pub fn queue_tasks(&self) -> i64 { self.pending_tasks + self.running_tasks }
+}
+
+pub fn task_queue_counts_conn(conn: &Connection) -> Result<TaskQueueCounts> {
+    let (pending_tasks, running_tasks, failed_tasks): (i64, i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(status='pending'),0), COALESCE(SUM(status='running'),0), COALESCE(SUM(status='failed'),0) FROM tasks",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(TaskQueueCounts { pending_tasks, running_tasks, failed_tasks })
+}
+
 pub fn is_recent_rfc3339(ts: &str, max_age_seconds: i64) -> bool {
     OffsetDateTime::parse(ts, &Rfc3339)
         .ok()
@@ -345,6 +372,8 @@ pub struct DashboardStats {
     pub high_rx_devices: i64,
     pub total_faults: i64,
     pub pending_tasks: i64,
+    pub running_tasks: i64,
+    pub failed_tasks: i64,
     pub rx_excellent: i64,
     pub rx_good: i64,
     pub rx_warning: i64,
@@ -668,7 +697,7 @@ pub struct BriefingSnapshot {
     pub rx_weak_count: i64, pub rx_critical_count: i64,
     pub rx_list: Vec<(String, f64)>,
     pub onu: Option<BriefingOnuSummary>,
-    pub total_faults: i64, pub pending_tasks: i64, pub running_tasks: i64,
+    pub total_faults: i64, pub pending_tasks: i64, pub running_tasks: i64, pub failed_tasks: i64,
 }
 fn map_olt_row(r: &rusqlite::Row) -> rusqlite::Result<OltRecord> {
     Ok(OltRecord { id: r.get(0)?, name: r.get(1)?, host: r.get(2)?, port: r.get(3)?,
@@ -1576,10 +1605,10 @@ impl Db {
         let mut paged = Paged::new(items, total, page, limit);
         // Antrean dihitung dari tabel yang sama dengan daftar ini, satu
         // sumber, supaya header tidak beda angka dari daftar tugas.
-        let (pending, running, failed): (i64, i64, i64) = conn.query_row(
-            "SELECT COALESCE(SUM(status='pending'),0), COALESCE(SUM(status='running'),0), COALESCE(SUM(status='failed'),0) FROM tasks",
-            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        paged.pending_tasks = pending; paged.running_tasks = running; paged.failed_tasks = failed;
+        let queue = task_queue_counts_conn(&conn)?;
+        paged.pending_tasks = queue.pending_tasks;
+        paged.running_tasks = queue.running_tasks;
+        paged.failed_tasks = queue.failed_tasks;
         Ok(paged)
     }
 
@@ -1679,9 +1708,10 @@ impl Db {
     pub fn system_health(&self) -> Result<SystemHealth> {
         let stats = self.stats()?;
         let conn = self.conn();
-        let (running_tasks, failed_tasks, last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h): (i64, i64, String, i64, i64, i64) = conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM tasks WHERE status='running'), (SELECT COUNT(*) FROM tasks WHERE status='failed'), COALESCE((SELECT MAX(last_inform) FROM devices WHERE last_inform != ''), ''),              (SELECT COUNT(*) FROM (SELECT lower(serial_number) sn FROM devices WHERE trim(serial_number) != '' GROUP BY sn HAVING COUNT(*) > 1)),              (SELECT COUNT(*) FROM devices WHERE julianday(created_at) >= julianday('now','-1 day') AND julianday(created_at) >= julianday(COALESCE((SELECT value FROM settings WHERE key='devices_baseline_at'),''))),              (SELECT COUNT(*) FROM (SELECT device_id, MIN(rx_power) mn, MAX(rx_power) mx FROM rx_history WHERE julianday(created_at) >= julianday('now','-1 day') GROUP BY device_id HAVING mx - mn >= 2.0 AND (SELECT rx_power FROM rx_history h2 WHERE h2.device_id = rx_history.device_id ORDER BY h2.id DESC LIMIT 1) <= mn + 0.5))",
-            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        let queue = task_queue_counts_conn(&conn)?;
+        let (last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h): (String, i64, i64, i64) = conn.query_row(
+            "SELECT COALESCE((SELECT MAX(last_inform) FROM devices WHERE last_inform != ''), ''),              (SELECT COUNT(*) FROM (SELECT lower(serial_number) sn FROM devices WHERE trim(serial_number) != '' GROUP BY sn HAVING COUNT(*) > 1)),              (SELECT COUNT(*) FROM devices WHERE julianday(created_at) >= julianday('now','-1 day') AND julianday(created_at) >= julianday(COALESCE((SELECT value FROM settings WHERE key='devices_baseline_at'),''))),              (SELECT COUNT(*) FROM (SELECT device_id, MIN(rx_power) mn, MAX(rx_power) mx FROM rx_history WHERE julianday(created_at) >= julianday('now','-1 day') GROUP BY device_id HAVING mx - mn >= 2.0 AND (SELECT rx_power FROM rx_history h2 WHERE h2.device_id = rx_history.device_id ORDER BY h2.id DESC LIMIT 1) <= mn + 0.5))",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         let mut firmware_inventory = Vec::new();
         {
             let mut stmt = conn.prepare("SELECT CASE WHEN trim(software_version)='' THEN 'Belum terbaca' ELSE software_version END v, COUNT(*) c FROM devices GROUP BY v ORDER BY c DESC, v ASC LIMIT 12")?;
@@ -1693,7 +1723,7 @@ impl Db {
             db_bytes: size(""), wal_bytes: size("-wal"), shm_bytes: size("-shm"),
             total_devices: stats.total_devices, online_devices: stats.online_devices,
             offline_devices: stats.offline_devices, critical_devices: stats.high_rx_devices,
-            pending_tasks: stats.pending_tasks, running_tasks, failed_tasks,
+            pending_tasks: queue.pending_tasks, running_tasks: queue.running_tasks, failed_tasks: queue.failed_tasks,
             total_faults: stats.total_faults, last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h, firmware_inventory,
         })
     }
@@ -1721,7 +1751,7 @@ impl Db {
         }
         // Alarm SmartOLT per OLT gabung webhook yang sama: ONU offline /
         // RX lemah (ambang milik OLT asal), hanya bila polling OLT itu
-        // aktif dan cache-nya segar (<=1 jam) agar cache basi tidak
+        // aktif dan cache-nya segar (umur <= jeda cek OLT itu) agar cache basi tidak
         // mengalarmkan terus. Kunci cooldown memuat olt_id supaya idx
         // sama di OLT berbeda tidak saling menahan alarm.
         {
@@ -1730,7 +1760,7 @@ impl Db {
                 let rows = stmt.query_map([], map_olt_row)?;
                 rows.collect::<std::result::Result<Vec<_>,_>>()?
             };
-            for olt in olts.iter().filter(|o| o.polling_enabled && is_recent_rfc3339(&o.last_success_at, 3600)) {
+            for olt in olts.iter().filter(|o| o.polling_enabled && !olt_cache_stale(rfc3339_age_secs(&o.last_success_at), o.poll_secs)) {
                 let onus: Vec<OltOnuRecord> = {
                     let mut stmt = conn.prepare(
                         "SELECT olt_id,idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen
@@ -2518,7 +2548,7 @@ impl Db {
         let esc=|v:&str|format!("\"{}\"",v.replace('"',"\"\""));
         let rows=[("tanggal_utc",now_rfc3339()),("total_perangkat",h.total_devices.to_string()),("online",h.online_devices.to_string()),
         ("offline",h.offline_devices.to_string()),("rx_kritis",h.critical_devices.to_string()),("task_pending",h.pending_tasks.to_string()),
-        ("task_gagal",h.failed_tasks.to_string()),("fault",h.total_faults.to_string()),("inform_terakhir",h.last_inform)];
+        ("task_berjalan",h.running_tasks.to_string()),("task_gagal",h.failed_tasks.to_string()),("fault",h.total_faults.to_string()),("inform_terakhir",h.last_inform)];
         let mut csv=String::from("metrik,nilai\r\n");
         for (k,v) in rows{csv.push_str(&format!("{},{}\r\n",esc(k),esc(&v)));}
         let stamp=now_rfc3339().replace(':',"").replace('-',"");
@@ -2664,16 +2694,13 @@ impl Db {
                 offline: (onu_row.0 - onu_row.1).max(0), rx_weak: onu_row.2,
             })
         } else { None };
-        let (total_faults, pending_tasks, running_tasks): (i64, i64, i64) = conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM faults), \
-                    (SELECT COUNT(*) FROM tasks WHERE status = 'pending'), \
-                    (SELECT COUNT(*) FROM tasks WHERE status = 'running')",
-            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let total_faults: i64 = conn.query_row("SELECT COUNT(*) FROM faults", [], |r| r.get(0))?;
+        let queue = task_queue_counts_conn(&conn)?;
         Ok(BriefingSnapshot {
             total_devices, online_devices, offline_names,
             rx_weak_count, rx_critical_count, rx_list, onu,
-            total_faults, pending_tasks, running_tasks,
+            total_faults, pending_tasks: queue.pending_tasks,
+            running_tasks: queue.running_tasks, failed_tasks: queue.failed_tasks,
         })
     }
 
@@ -2722,8 +2749,7 @@ impl Db {
         }
 
         let total_faults: i64 = conn.query_row("SELECT COUNT(*) FROM faults", [], |r| r.get(0))?;
-        let pending_tasks: i64 =
-            conn.query_row("SELECT COUNT(*) FROM tasks WHERE status = 'pending'", [], |r| r.get(0))?;
+        let queue = task_queue_counts_conn(&conn)?;
 
         Ok(DashboardStats {
             total_devices,
@@ -2731,7 +2757,9 @@ impl Db {
             offline_devices: (total_devices - online_devices).max(0),
             high_rx_devices,
             total_faults,
-            pending_tasks,
+            pending_tasks: queue.pending_tasks,
+            running_tasks: queue.running_tasks,
+            failed_tasks: queue.failed_tasks,
             rx_excellent,
             rx_good,
             rx_warning,

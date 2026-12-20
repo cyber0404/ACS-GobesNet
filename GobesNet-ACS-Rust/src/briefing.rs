@@ -201,8 +201,8 @@ pub fn compose_message(data: &BriefingSnapshot, now: &WibNow) -> String {
     }
 
     msg.push_str(&format!(
-        "\n\n*Gangguan & antrean*\nFault aktif: {}\nAntrean perintah: {} menunggu, {} berjalan",
-        data.total_faults, data.pending_tasks, data.running_tasks
+        "\n\n*Gangguan & antrean*\nFault aktif: {}\nAntrean perintah: {} menunggu, {} berjalan, {} gagal",
+        data.total_faults, data.pending_tasks, data.running_tasks, data.failed_tasks
     ));
     msg.push_str("\n\nSemangat bertugas!");
     msg
@@ -640,6 +640,7 @@ mod tests {
             total_faults: 2,
             pending_tasks: 1,
             running_tasks: 0,
+            failed_tasks: 3,
         }
     }
 
@@ -655,7 +656,7 @@ mod tests {
         assert!(msg.contains("- sari@pppoe: -28,5 dBm"), "{msg}");
         assert!(msg.contains("Total 229 • Online 227 • Offline 2 • RX lemah 1"), "{msg}");
         assert!(msg.contains("Fault aktif: 2"), "{msg}");
-        assert!(msg.contains("1 menunggu, 0 berjalan"), "{msg}");
+        assert!(msg.contains("1 menunggu, 0 berjalan, 3 gagal"), "{msg}");
 
         // Tanpa cache SmartOLT bagian ONU tidak ditampilkan; semua sehat
         // dinyatakan jujur.
@@ -670,6 +671,7 @@ mod tests {
             total_faults: 0,
             pending_tasks: 0,
             running_tasks: 0,
+            failed_tasks: 0,
         };
         let msg = compose_message(&sehat, &now);
         assert!(msg.contains("Semua modem online."), "{msg}");

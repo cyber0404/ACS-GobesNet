@@ -1,13 +1,75 @@
-import { api } from '../core/api.js?v=0.3.7';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
-import { esc } from '../core/utils.js?v=0.3.7';
+import { api } from '../core/api.js?v=0.3.8';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
+import { esc } from '../core/utils.js?v=0.3.8';
 
-function cacheAge(olt) {
-  if (olt.cache_age_secs == null) return t('data OLT belum pernah terbaca');
-  const s = Number(olt.cache_age_secs);
-  const label = s < 60 ? `${s} dtk` : s < 3600 ? `${Math.floor(s / 60)} mnt` : `${(s / 3600).toFixed(1)} jam`;
-  return `${t('kesegaran data')}: ${label} ${t('lalu')} · ${t('cek tiap')} ${esc(olt.poll_secs ?? '-')} ${t('dtk')}${olt.cache_stale ? ` · ${t('BASI, cek lagi')}` : ` · ${t('segar')}`}`;
+// Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
+// jam sekarang (bukan angka diam dari server), dan basi bila umur
+// melewati jeda cek berkala OLT itu sendiri.
+function oltAgeSecs(olt, now = Date.now()) {
+  if (olt.last_success_at) {
+    const ms = new Date(olt.last_success_at).getTime();
+    if (Number.isFinite(ms)) return Math.max(0, Math.floor((now - ms) / 1000));
+  }
+  return olt.cache_age_secs == null ? null : Math.max(0, Math.floor(Number(olt.cache_age_secs)));
+}
+
+function relativeAge(secs) {
+  if (secs < 60) return t('{n} detik lalu', { n: secs });
+  if (secs < 3600) {
+    const m = Math.floor(secs / 60); const rest = secs % 60;
+    return rest ? t('{m} menit {s} detik lalu', { m, s: rest }) : t('{m} menit lalu', { m });
+  }
+  if (secs < 86400) {
+    const h = Math.floor(secs / 3600); const m = Math.floor((secs % 3600) / 60);
+    return m ? t('{h} jam {m} menit lalu', { h, m }) : t('{h} jam lalu', { h });
+  }
+  const d = Math.floor(secs / 86400); const h = Math.floor((secs % 86400) / 3600);
+  return h ? t('{d} hari {h} jam lalu', { d, h }) : t('{d} hari lalu', { d });
+}
+
+function oltStale(olt, now = Date.now()) {
+  const age = oltAgeSecs(olt, now);
+  const poll = Math.min(86400, Math.max(60, Number(olt.poll_secs) || 300));
+  return age === null || age > poll;
+}
+
+function cacheAge(olt, now = Date.now()) {
+  const age = oltAgeSecs(olt, now);
+  if (age === null) return `${t('kesegaran data')}: ${t('data OLT belum pernah terbaca')} · ${t('BASI, cek lagi')}`;
+  const poll = Math.min(86400, Math.max(60, Number(olt.poll_secs) || 300));
+  return `${t('kesegaran data')}: ${relativeAge(age)} · ${t('cek tiap {n} detik', { n: poll })} · ${oltStale(olt, now) ? t('BASI, cek lagi') : t('segar')}`;
+}
+
+function headerFreshness(olts, now = Date.now()) {
+  if (!olts.length) return t('belum ada OLT');
+  const stale = olts.filter((o) => oltStale(o, now));
+  const ages = olts.map((o) => oltAgeSecs(o, now)).filter((a) => a !== null);
+  const oldest = ages.length ? Math.max(...ages) : null;
+  const base = oldest === null
+    ? t('data OLT belum pernah terbaca')
+    : t('data OLT tertua {age}', { age: relativeAge(oldest) });
+  return stale.length
+    ? `${base} · ${t('{n} dari {total} OLT basi', { n: stale.length, total: olts.length })}`
+    : `${base} · ${t('semua OLT segar')}`;
+}
+
+let oltFreshnessTimer = null;
+function bindOltFreshness(view, olts) {
+  if (oltFreshnessTimer) clearInterval(oltFreshnessTimer);
+  const tick = () => {
+    if (!view.isConnected || state.page !== 'olt') {
+      clearInterval(oltFreshnessTimer); oltFreshnessTimer = null; return;
+    }
+    const now = Date.now();
+    view.querySelectorAll('[data-olt-freshness]').forEach((el) => {
+      const olt = olts.find((o) => String(o.id) === el.dataset.oltFreshness);
+      if (olt) el.textContent = cacheAge(olt, now);
+    });
+    const head = view.querySelector('[data-olt-header-freshness]');
+    if (head) head.textContent = headerFreshness(olts, now);
+  };
+  oltFreshnessTimer = setInterval(tick, 1000);
 }
 
 function ponCard(p) {
@@ -39,10 +101,10 @@ function oltCard(olt, canPoll, isAdmin) {
       ${ponCards ? `<div class="pon-grid mb-12">${ponCards}</div>` : `<p class="muted mb-12">${t('Ringkasan per jalur (PON) belum terbaca. Klik Cek ulang untuk membaca lagi dari OLT.')}</p>`}
       <div class="health-grid mb-12">
         <span>${t('Kunci baca OLT (community)')} <strong>${olt.community_set ? t('tersimpan (tersamar)') : t('belum diisi')}</strong></span>
-        <span>${t('Interval')} <strong>${esc(olt.poll_secs)} dtk</strong></span>
+        <span>${t('Jeda cek berkala')} <strong>${esc(olt.poll_secs)} ${t('detik')}</strong></span>
         <span>${t('Terakhir dicek')} <strong>${olt.last_poll_at ? esc(formatDateTime(olt.last_poll_at)) : t('belum pernah')}</strong></span>
         <span>${t('Sukses terakhir')} <strong>${olt.last_success_at ? esc(formatDateTime(olt.last_success_at)) : t('belum pernah')}</strong></span>
-        <span>${esc(cacheAge(olt))}</span>
+        <span data-olt-freshness="${olt.id}">${esc(cacheAge(olt))}</span>
       </div>
       ${olt.last_error ? `<p class="text-danger">${t('Kesalahan cek terakhir')}: ${esc(olt.last_error)}</p>` : ''}
       ${!olt.community_set ? `<p class="muted">${t('Kunci baca OLT belum diisi. Klik Edit (admin), isi kuncinya, lalu Tes koneksi.')}</p>` : ''}
@@ -120,7 +182,7 @@ export async function renderOlt(view) {
       <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap olt-cell-rx">${o.rx_power == null ? t('belum terbaca') : Number(o.rx_power).toFixed(2) + ' dBm'}</td>
       <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : Number(o.tx_power).toFixed(2) + ' dBm'}</td>
       <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</td>
-      <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>${o.name_mismatch ? ` <span class="tag tag-warn" title="${esc(t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: o.pppoe_username || '-' }))}">${t('nama beda')}</span>` : ''}` : `<span class="muted">${t('belum cocok')}</span>`}</td>
+      <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>${o.name_mismatch ? ` <span class="tag tag-warn" title="${esc(o.name_warning || t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: o.pppoe_username || '-' }))}">${t('nama beda')}</span>` : ''}` : `<span class="muted">${t('belum cocok')}</span>`}</td>
       <td data-label="ODP" class="olt-cell-wrap">${o.odp_name ? `${esc(o.odp_name)}${o.odp_distance_m != null ? ` · ${esc(o.odp_distance_m)} m` : ''}` : o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}" title="${t('Isi nama/jarak ODP di detail modem')}">${t('belum diisi')}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
       <td data-label="" class="olt-cell-action"><button type="button" class="btn btn-ghost btn-sm" data-action="olt-detail" data-idx="${esc(o.idx)}" data-olt-id="${o.olt_id}">${t('Detail')}</button></td>
     </tr>`).join('');
@@ -130,7 +192,8 @@ export async function renderOlt(view) {
       <h1>SmartOLT</h1>
       <p>${olts.length} OLT · ${t('gabungan semua OLT')}: ${t('Total modem (ONU)')} ${d.total || 0} · Online ${d.online || 0}
       · Offline ${d.offline || 0} · ${t('Sinyal lemah (bacaan OLT)')} ${d.weak || 0} (${t('bisa beda dari Dasbor yang memakai laporan modem')})
-      · ${t('sukses terakhir')} ${d.last_success_at ? esc(formatDateTime(d.last_success_at)) : t('belum pernah')}</p>
+      · ${t('sukses terakhir')} ${d.last_success_at ? esc(formatDateTime(d.last_success_at)) : t('belum pernah')}
+      · <span data-olt-header-freshness>${esc(headerFreshness(olts))}</span></p>
     </div>
     <div class="row-wrap">
       ${canPoll && olts.length ? `<button type="button" class="btn btn-sm" data-action="olt-poll-all" data-olt-poll-btn>${t('Cek ulang semua OLT')}</button>` : ''}
@@ -211,6 +274,7 @@ export async function renderOlt(view) {
     }).observe(detailOverlay, { attributes: true, attributeFilter: ['hidden'] });
   }
   bindOltDetailEscape();
+  bindOltFreshness(view, olts);
   // Urutan bawaan RX terlemah langsung diterapkan.
   document.querySelector('#oltSort')?.dispatchEvent(new Event('change', { bubbles: true }));
 }

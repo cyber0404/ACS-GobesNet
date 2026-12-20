@@ -1,11 +1,21 @@
-import { api } from '../core/api.js?v=0.3.7';
-import { icon } from '../core/icons.js?v=0.3.7';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
-import { renderPagination } from '../core/pagination.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
-import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.7';
+import { api } from '../core/api.js?v=0.3.8';
+import { icon } from '../core/icons.js?v=0.3.8';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.8';
+import { renderPagination } from '../core/pagination.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
+import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.8';
 
-function renderScriptManager(items, tab) {
+// Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
+// 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
+function informIntervalOf(settings) {
+  const raw = settings?.periodic_inform_interval;
+  const n = Number(raw);
+  const valid = raw !== undefined && raw !== null && String(raw).trim() !== ''
+    && Number.isInteger(n) && n >= 30 && n <= 86400;
+  return { seconds: valid ? n : 60, known: valid };
+}
+
+function renderScriptManager(items, tab, inform = { seconds: 60, known: false }) {
   const isVp = tab === 'vparams';
   const label = isVp ? t('Virtual Parameter') : t('Provision');
   const filtered = items.filter((item) => {
@@ -20,7 +30,7 @@ function renderScriptManager(items, tab) {
       <button type="button" class="template-chip" data-action="apply-acs-template" data-template="vp_ssid">${t('WiFi SSID 1')}</button>
       <button type="button" class="template-chip" data-action="apply-acs-template" data-template="vp_pppoe">${t('PPPoE username')}</button>`
     : `
-      <button type="button" class="template-chip" data-action="apply-acs-template" data-template="prov_60s">${t('Set inform 60 detik')}</button>
+      <button type="button" class="template-chip" data-action="apply-acs-template" data-template="prov_inform" data-interval="${inform.seconds}">${t('Atur laporan berkala {n} detik', { n: inform.seconds })}${inform.known ? '' : ` (${t('bawaan')})`}</button>
       <button type="button" class="template-chip" data-action="apply-acs-template" data-template="prov_ref">${t('Auto refresh RX &amp; SSID')}</button>`;
 
   return `
@@ -177,7 +187,7 @@ function redactSensitiveJson(value, keyHint = '') {
   return value;
 }
 
-function renderPresetsManager(presets) {
+function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
   const rows = presets.map((preset, index) => `
     <tr>
       <td>
@@ -222,7 +232,7 @@ function renderPresetsManager(presets) {
           <div class="template-group">
             <span class="section-label">${t('Template cepat')}</span>
             <div class="template-list">
-              <button type="button" class="template-chip" data-action="apply-preset-template" data-template="inform60">${t('Inform 60 detik')}</button>
+              <button type="button" class="template-chip" data-action="apply-preset-template" data-template="inform" data-interval="${inform.seconds}">${t('Laporan berkala {n} detik', { n: inform.seconds })}${inform.known ? '' : ` (${t('bawaan')})`}</button>
               <button type="button" class="template-chip" data-action="apply-preset-template" data-template="bootstrap">${t('Bootstrap awal')}</button>
               <button type="button" class="template-chip" data-action="apply-preset-template" data-template="tag_zte">${t('Auto tag ZTE')}</button>
             </div>
@@ -231,7 +241,7 @@ function renderPresetsManager(presets) {
           <div class="form-grid">
             <div class="field">
               <label for="pr_id">${t('Nama preset (_id)')}</label>
-              <input id="pr_id" class="mono" placeholder="inform-60s">
+              <input id="pr_id" class="mono" placeholder="${t('mis.')} inform-${inform.seconds}s">
             </div>
             <div class="field">
               <label for="pr_ev_sel">${t('Event pemicu')}</label>
@@ -261,7 +271,7 @@ function renderPresetsManager(presets) {
             </div>
             <div class="field">
               <label for="pr_act_val">${t('Nilai (khusus set parameter)')}</label>
-              <input id="pr_act_val" class="mono" value="60" data-input="sync-preset-visual">
+              <input id="pr_act_val" class="mono" value="${inform.seconds}" data-input="sync-preset-visual">
             </div>
             <div class="field">
               <label for="pr_w">${t('Bobot / prioritas')}</label>
@@ -283,7 +293,7 @@ function renderPresetsManager(presets) {
               <!-- JSON mentah tidak ditampilkan ke UI (true/false dll);
                    nilai tetap disinkronkan dari form visual di atas. -->
               <input id="pr_ev" type="hidden" value='{"2 PERIODIC":true}'>
-              <input id="pr_cfg" type="hidden" value='[{"type":"value","name":"InternetGatewayDevice.ManagementServer.PeriodicInformInterval","value":"60"}]'>
+              <input id="pr_cfg" type="hidden" value='[{"type":"value","name":"InternetGatewayDevice.ManagementServer.PeriodicInformInterval","value":"${inform.seconds}"}]'>
             </div>
           </details>
 
@@ -372,7 +382,7 @@ function renderFiles(files) {
     </div>`;
 }
 
-function renderTasks(tasksPage, health = {}) {
+function renderTasks(tasksPage) {
   const tasks = tasksPage.items || [];
   const total = tasksPage.total || 0;
   const pagination = renderPagination({
@@ -391,7 +401,7 @@ function renderTasks(tasksPage, health = {}) {
           <h2>${t('Riwayat perintah ke modem')}</h2>
           <p>${t('Semua tugas yang pernah dijadwalkan/diproses ACS. Antrean aktif hanya yang menunggu + berjalan.')}</p>
         </div>
-        <span class="page-count">${t('Antrean (menunggu + berjalan): {queue} · Riwayat total: {total}', { queue: (tasksPage.pending_tasks ?? health.pending_tasks ?? 0) + (tasksPage.running_tasks ?? health.running_tasks ?? 0), total })}</span>
+        <span class="page-count">${t('Antrean (menunggu + berjalan): {queue} · {pending} menunggu · {running} berjalan · {failed} gagal · Riwayat total: {total}', { queue: (tasksPage.pending_tasks || 0) + (tasksPage.running_tasks || 0), pending: tasksPage.pending_tasks || 0, running: tasksPage.running_tasks || 0, failed: tasksPage.failed_tasks || 0, total })}</span>
       </div>
       <div class="table-wrap tasks-table-wrap">
         <table class="tasks-table">
@@ -424,15 +434,15 @@ function renderTasks(tasksPage, health = {}) {
 }
 
 export async function renderAcs(view) {
-  const [presets, provisions, vparams, files, tasksPage, healthResp] = await Promise.all([
+  const [presets, provisions, vparams, files, tasksPage, settings] = await Promise.all([
     api('/api/acs/presets'),
     api('/api/acs/provisions'),
     api('/api/acs/virtual_parameters'),
     api('/api/acs/files'),
     api(`/api/tasks?page=${state.acsTaskPage}&limit=${state.acsTaskLimit}`),
-    api('/api/system-health').catch(() => null),
+    api('/api/settings').catch(() => null),
   ]);
-  const health = healthResp?.health || {};
+  const inform = informIntervalOf(settings);
 
   state.acsPresets = presets;
   state.acsProvisions = provisions;
@@ -448,11 +458,11 @@ export async function renderAcs(view) {
   ];
 
   let body = '';
-  if (state.acsTab === 'vparams') body = renderScriptManager(vparams, 'vparams');
-  else if (state.acsTab === 'provisions') body = renderScriptManager(provisions, 'provisions');
-  else if (state.acsTab === 'presets') body = renderPresetsManager(presets);
+  if (state.acsTab === 'vparams') body = renderScriptManager(vparams, 'vparams', inform);
+  else if (state.acsTab === 'provisions') body = renderScriptManager(provisions, 'provisions', inform);
+  else if (state.acsTab === 'presets') body = renderPresetsManager(presets, inform);
   else if (state.acsTab === 'files') body = renderFiles(files);
-  else body = renderTasks(tasksPage, health);
+  else body = renderTasks(tasksPage);
 
   view.innerHTML = `
     <div class="page acs-page">

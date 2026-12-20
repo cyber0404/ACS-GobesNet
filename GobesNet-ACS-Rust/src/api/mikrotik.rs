@@ -160,6 +160,9 @@ pub async fn create_mikrotik(
         return err_json(StatusCode::BAD_REQUEST,
             "Kata sandi MikroTik wajib diisi untuk router baru (tersamar, tidak pernah ditampilkan lagi)");
     }
+    if let Ok(Some(msg)) = st.db.mikrotik_duplicate_message(&input, None) {
+        return err_json(StatusCode::CONFLICT, &msg);
+    }
     let db = st.db.clone();
     let name = input.name.clone();
     match run_blocking(move || db.create_mikrotik(&input)).await {
@@ -173,6 +176,7 @@ pub async fn create_mikrotik(
             let fresh = st.db.get_mikrotik(m.id).ok().flatten().unwrap_or(m);
             (StatusCode::OK, Json(serde_json::json!({ "ok": true, "router": fresh.to_api_json() }))).into_response()
         }
+        Err(e) if e.contains("duplikat") => err_json(StatusCode::CONFLICT, &e),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
 }
@@ -186,6 +190,9 @@ pub async fn update_mikrotik(
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, &e),
     };
+    if let Ok(Some(msg)) = st.db.mikrotik_duplicate_message(&input, Some(id)) {
+        return err_json(StatusCode::CONFLICT, &msg);
+    }
     let db = st.db.clone();
     let name = input.name.clone();
     match run_blocking(move || db.update_mikrotik(id, &input)).await {
@@ -198,6 +205,7 @@ pub async fn update_mikrotik(
             (StatusCode::OK, Json(serde_json::json!({ "ok": true, "router": fresh.to_api_json() }))).into_response()
         }
         Ok(None) => err_json(StatusCode::NOT_FOUND, "MikroTik tidak ditemukan"),
+        Err(e) if e.contains("duplikat") => err_json(StatusCode::CONFLICT, &e),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
 }

@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.7';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
-import { syncUrlFromState } from '../core/router.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
-import { esc } from '../core/utils.js?v=0.3.7';
+import { api } from '../core/api.js?v=0.3.8';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.8';
+import { syncUrlFromState } from '../core/router.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
+import { esc } from '../core/utils.js?v=0.3.8';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -30,6 +30,14 @@ export function fmtBytes(bytes) {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(0)} KB`;
   return `${n} B`;
+}
+// last_ping_at dari server = unix DETIK (0 = belum pernah dicek).
+// formatDateTime menerima milidetik; tanpa x1000 tanggalnya jatuh ke
+// epoch 1970, dan 0 tidak boleh tampil sebagai tanggal epoch.
+export function fmtPingChecked(lastPingAt) {
+  const ts = Number(lastPingAt);
+  if (!Number.isFinite(ts) || ts <= 0) return t('belum pernah dicek');
+  return `${t('dicek')} ${formatDateTime(ts * 1000)}`;
 }
 function fmtNumOrUnknown(v, suffix = '') {
   return v == null ? t('belum diketahui') : `${esc(v)}${suffix}`;
@@ -130,9 +138,11 @@ function routerForm(isAdmin) {
     <input id="mtFormId" type="hidden" value="">
     <div class="form-grid">
       <div class="field"><label for="mtFormName">${t('Nama MikroTik (bebas)')}</label>
-        <input id="mtFormName" maxlength="80" placeholder="${t('mis. PPPoE Utama / Voucher / Cabang')}"></div>
+        <input id="mtFormName" maxlength="80" placeholder="${t('mis. PPPoE Utama / Voucher / Cabang')}">
+        <p class="field-hint">${t('Nama harus unik: tidak boleh sama dengan MikroTik lain.')}</p></div>
       <div class="field"><label for="mtFormHost">${t('Alamat IP / host')}</label>
-        <input id="mtFormHost" class="mono" placeholder="192.168.4.1"></div>
+        <input id="mtFormHost" class="mono" placeholder="192.168.4.1">
+        <p class="field-hint">${t('Alamat + port harus unik: router yang sama tidak bisa ditambah dua kali.')}</p></div>
       <div class="field"><label for="mtFormPort">${t('Port API (biasanya 8728)')}</label>
         <input id="mtFormPort" class="mono" type="number" min="1" max="65535" value="8728">
         <p class="field-hint">${t('Aktifkan IP > Services > api di MikroTik, batasi Available From ke IP ACS. RouterOS 6 dan 7 sama-sama bisa.')}</p></div>
@@ -238,9 +248,15 @@ function liveHtml(d) {
     ${trafficChartHtml(d.series?.points, range, selected ? `${t('Grafik trafik')} ${selected.name}` : '')}
     ${selected ? `<div class="mt-stat-grid mt-12">
       ${stat(t('Total hari ini'), `${esc(fmtBytes(usage.today?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.today?.tx_bytes))} ↑`,
-        selected.data_since ? `${t('data dicatat sejak')} ${esc(formatDateTime(selected.data_since))}` : t('data baru mulai dicatat'))}
-      ${stat(t('Total minggu ini'), `${esc(fmtBytes(usage.week?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.week?.tx_bytes))} ↑`, `${t('sejak')} ${esc(usage.week?.since || '-')}`)}
-      ${stat(t('Total bulan ini'), `${esc(fmtBytes(usage.month?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.month?.tx_bytes))} ↑`, `${t('sejak')} ${esc(usage.month?.since || '-')}`)}
+        // data_since = hari pertama total benar-benar tercatat. Bila
+        // itu sebelum hari ini, total hari ini tetap "sejak hari ini",
+        // bukan sejak tanggal lama itu.
+        !usage.today?.since ? t('belum ada data tercatat')
+          : (selected.data_since && String(selected.data_since).slice(0, 10) >= usage.today.since
+            ? `${t('data tercatat sejak')} ${esc(String(selected.data_since).slice(0, 10))}`
+            : `${t('sejak')} ${esc(usage.today.since)}`))}
+      ${stat(t('Total minggu ini'), `${esc(fmtBytes(usage.week?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.week?.tx_bytes))} ↑`, usage.week?.since ? `${t('sejak')} ${esc(usage.week.since)}` : t('belum ada data tercatat'))}
+      ${stat(t('Total bulan ini'), `${esc(fmtBytes(usage.month?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.month?.tx_bytes))} ↑`, usage.month?.since ? `${t('sejak')} ${esc(usage.month.since)}` : t('belum ada data tercatat'))}
       ${stat('CPU / RAM', `${selected.cpu_load == null ? t('belum diketahui') : esc(selected.cpu_load) + '%'} / ${selected.ram_pct == null ? t('belum diketahui') : esc(selected.ram_pct) + '%'}`,
         `${t('suhu')} ${selected.temperature == null ? t('belum terbaca') : esc(selected.temperature) + ' °C'} · uptime ${esc(selected.uptime || '-')}`)}
       ${stat(t('Ping gateway/target'), selected.ping_ms == null ? t('belum diketahui') : `${esc(Number(selected.ping_ms).toFixed(1))} ms`,
@@ -252,9 +268,9 @@ function liveHtml(d) {
   <section class="panel mb-12"><div class="panel-head"><div><h2>${t('Semua MikroTik')}</h2>
     <p>${t('Ringkasan tiap router: status, trafik sekarang, CPU, RAM, uptime, suhu, PPPoE, voucher, ping.')}</p></div></div>
   <div class="panel-body">
-  ${routers.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr>
+  ${routers.length ? `<div class="table-wrap mt-table-wrap"><table class="mt-table"><thead><tr>
     <th>${t('Nama')}</th><th>Status</th><th>${t('Download')}</th><th>${t('Upload')}</th><th>CPU</th><th>RAM</th>
-    <th>Uptime</th><th>${t('Suhu')}</th><th>PPPoE</th><th>Voucher</th><th>Ping</th><th>${t('Hari ini')}</th><th></th>
+    <th>Uptime</th><th>${t('Suhu')}</th><th>PPPoE</th><th>Voucher</th><th>Ping</th><th>${t('Hari ini')}</th><th class="mt-action-head mt-no-print">${t('Aksi')}</th>
   </tr></thead><tbody>
   ${routers.map((r) => `<tr>
     <td data-label="${t('Nama')}"><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(r.host)}:${esc(r.port)} · ${esc(r.board || '-')} · ${esc(r.version || '-')}</small>
@@ -270,13 +286,13 @@ function liveHtml(d) {
     <td data-label="Voucher">${fmtNumOrUnknown(r.hotspot_active)}${r.hotspot_total == null ? '' : ` / ${esc(r.hotspot_total)}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.hotspot_offline)} · isolir ${r.hotspot_isolir == null ? t('belum diketahui') : esc(r.hotspot_isolir)}</small></td>
     <td data-label="Ping">${r.ping_ms == null ? t('belum diketahui') : esc(Number(r.ping_ms).toFixed(1)) + ' ms'}<small class="muted" style="display:block">${t('hilang')} ${r.ping_loss == null ? t('belum diketahui') : esc(r.ping_loss) + '%'}</small></td>
     <td data-label="${t('Hari ini')}">${esc(fmtBytes(r.usage?.today?.rx_bytes))} ↓<small class="muted" style="display:block">${esc(fmtBytes(r.usage?.today?.tx_bytes))} ↑</small></td>
-    <td data-label="" class="mt-no-print"><div class="row-wrap">
+    <td data-label="" class="mt-no-print mt-action-cell"><div class="mt-actions">
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-select" data-id="${r.id}">${t('Grafik')}</button>
       ${isAdmin ? `<button type="button" class="btn btn-ghost btn-sm" data-action="mt-edit" data-id="${r.id}">${t('Edit')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-toggle" data-id="${r.id}">${r.enabled ? t('Nonaktifkan') : t('Aktifkan')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-poll" data-id="${r.id}">${t('Cek sekarang')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-backup" data-id="${r.id}">${t('Backup config')}</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>` : ''}
+      <button type="button" class="btn btn-ghost btn-sm mt-delete-btn" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>` : ''}
     </div></td>
   </tr>`).join('')}
   </tbody></table></div>` : `<p class="empty-state">${isAdmin
@@ -317,10 +333,10 @@ function liveHtml(d) {
       ${pred.known ? `<p>${t('Puncak harian sekarang sekitar')} <strong>${esc(pred.peak_mbps_now)} Mbps</strong>,
         ${t('tren')} ${esc(pred.growth_mbps_per_day)} Mbps/${t('hari')} (${esc(pred.days_of_data)} ${t('hari data')}).</p>
         ${pred.capacity_mbps > 0 ? `<p>${t('Kapasitas uplink')} ${esc(pred.capacity_mbps)} Mbps · ${t('terpakai')} ${esc(pred.capacity_used_pct)}%
-          ${pred.eta_80pct_days != null ? `· ${t('perkiraan 80% dalam')} ${esc(pred.eta_80pct_days)} ${t('hari')}` : ''}
-          ${pred.eta_100pct_days != null ? `· ${t('perkiraan penuh dalam')} ${esc(pred.eta_100pct_days)} ${t('hari')}` : ''}</p>` : ''}`
+          ${pred.eta_80pct_days != null ? (pred.eta_80pct_days <= 0 ? `· ${t('sudah mencapai 80% kapasitas')}` : `· ${t('perkiraan 80% dalam')} ${esc(pred.eta_80pct_days)} ${t('hari')}`) : ''}
+          ${pred.eta_100pct_days != null ? (pred.eta_100pct_days <= 0 ? `· ${t('sudah mencapai kapasitas penuh')}` : `· ${t('perkiraan penuh dalam')} ${esc(pred.eta_100pct_days)} ${t('hari')}`) : ''}</p>` : ''}`
         : `<p class="muted">${esc(pred.note || t('Prediksi belum bisa dihitung.'))}</p>`}
-      <p class="muted">${esc(pred.note || '')}</p>`}
+      ${pred.known && pred.note ? `<p class="muted">${esc(pred.note)}</p>` : ''}`}
       <h3>${t('Riwayat offline')}${selected ? ` · ${esc(selected.name)}` : ''}</h3>
       ${!selected ? `<p class="muted">${t('Belum diketahui: belum ada MikroTik tercatat.')}</p>`
         : (selected.events || []).length ? `<ol>${selected.events.slice(0, 10).map((e) => `<li>
@@ -353,7 +369,7 @@ function liveHtml(d) {
         ${stat(t('Ping sekarang'), selected.ping_ms == null ? t('belum diketahui') : `${esc(Number(selected.ping_ms).toFixed(1))} ms`,
           `${t('target')} ${esc(selected.ping_target_used || selected.gateway || t('belum terbaca'))}`)}
         ${stat(t('Paket hilang'), selected.ping_loss == null ? t('belum diketahui') : `${esc(selected.ping_loss)}%`,
-          selected.last_ping_at ? `${t('dicek')} ${esc(formatDateTime(selected.last_ping_at))}` : t('belum pernah dicek'))}
+          esc(fmtPingChecked(selected.last_ping_at)))}
         ${stat('PPPoE', `${fmtNumOrUnknown(selected.ppp_active)}${selected.ppp_total == null ? '' : ` / ${esc(selected.ppp_total)}`}`,
           `offline ${fmtNumOrUnknown(selected.ppp_offline)} · isolir ${selected.ppp_isolir == null ? t('belum diketahui') : esc(selected.ppp_isolir)}`)}
         ${stat('Voucher', `${fmtNumOrUnknown(selected.hotspot_active)}${selected.hotspot_total == null ? '' : ` / ${esc(selected.hotspot_total)}`}`,
@@ -505,8 +521,52 @@ function pageShell(isAdmin, liveInner) {
   </div>`;
 }
 
+// Ganti isi #mtLive tanpa menggeser halaman/tabel dan tanpa
+// menghilangkan konfirmasi hapus yang menunggu klik kedua. Dulu
+// innerHTML langsung mereset scroll horizontal tabel (kolom aksi di
+// kanan hilang dari pandangan) dan membuang tombol konfirmasi.
+function replaceLive(live, html) {
+  const scroller = document.scrollingElement;
+  const pageX = scroller ? scroller.scrollLeft : window.scrollX;
+  const pageY = scroller ? scroller.scrollTop : window.scrollY;
+  const wrapScroll = [...live.querySelectorAll('.table-wrap')]
+    .map((el) => [el.scrollLeft, el.scrollTop]);
+  const confirmBtn = live.querySelector('[data-action="mt-delete"][data-confirm="1"]');
+  const confirmUntil = Number(confirmBtn?.dataset.confirmUntil || 0);
+  const pending = confirmBtn && confirmUntil > Date.now()
+    ? { id: confirmBtn.dataset.id, until: confirmUntil, focused: document.activeElement === confirmBtn }
+    : null;
+  live.innerHTML = html;
+  [...live.querySelectorAll('.table-wrap')].forEach((el, i) => {
+    if (wrapScroll[i]) { el.scrollLeft = wrapScroll[i][0]; el.scrollTop = wrapScroll[i][1]; }
+  });
+  if (scroller) { scroller.scrollLeft = pageX; scroller.scrollTop = pageY; }
+  else window.scrollTo(pageX, pageY);
+  if (pending) {
+    const btn = live.querySelector(`[data-action="mt-delete"][data-id="${CSS.escape(String(pending.id))}"]`);
+    if (btn) {
+      btn.dataset.confirm = '1';
+      btn.dataset.confirmUntil = String(pending.until);
+      btn.textContent = t('Yakin hapus? Klik lagi');
+      btn.classList.add('btn-danger');
+      setTimeout(() => {
+        if (btn.isConnected && btn.dataset.confirmUntil === String(pending.until)) {
+          btn.dataset.confirm = ''; btn.dataset.confirmUntil = '';
+          btn.textContent = t('Hapus'); btn.classList.remove('btn-danger');
+        }
+      }, Math.max(0, pending.until - Date.now()));
+      if (pending.focused) btn.focus({ preventScroll: true });
+    }
+  }
+}
+
 export async function renderMikrotik(view) {
   const isAdmin = state.role === 'admin';
+  // Render ulang halaman yang sama (sesudah simpan/hapus/toggle)
+  // tidak boleh melompat ke atas; render pertama tetap dari atas.
+  const prevLive = view.querySelector?.('#mtLive');
+  const scroller = typeof document !== 'undefined' ? document.scrollingElement : null;
+  const keepScroll = prevLive && scroller ? [scroller.scrollLeft, scroller.scrollTop] : null;
   let d;
   try {
     d = await fetchData();
@@ -522,11 +582,13 @@ export async function renderMikrotik(view) {
       <p class="muted">${t('Bagian analitik (pengguna terbesar, puncak, prediksi, banding, per interface, PPPoE/voucher, ping, riwayat offline, peta) belum bisa ditampilkan karena data dari server belum terbaca, bukan karena datanya kosong. Halaman mencoba lagi otomatis tiap 5 detik.')}</p>
       <button type="button" class="btn btn-sm" data-action="reload-page">${t('Coba lagi sekarang')}</button>
     </div></section>`);
+    if (keepScroll && scroller) { scroller.scrollLeft = keepScroll[0]; scroller.scrollTop = keepScroll[1]; }
     startLiveTimer(view);
     return;
   }
   lastData = d;
   view.innerHTML = pageShell(isAdmin, liveHtml(d));
+  if (keepScroll && scroller) { scroller.scrollLeft = keepScroll[0]; scroller.scrollTop = keepScroll[1]; }
   syncUrlFromState({ replace: true });
   startLiveTimer(view);
 }
@@ -542,13 +604,16 @@ function startLiveTimer(view) {
       return;
     }
     const live = view.querySelector('#mtLive');
-    // Jangan ganti DOM saat konfirmasi hapus menunggu klik kedua.
-    if (!live || document.hidden || live.querySelector('[data-confirm="1"]')) return;
+    if (!live || document.hidden) return;
+    // Jangan tutup dropdown/input yang sedang dipakai di dalam live;
+    // konfirmasi hapus aman karena replaceLive memulihkannya.
+    const active = document.activeElement;
+    if (active && live.contains(active) && /^(SELECT|INPUT|TEXTAREA)$/.test(active.tagName)) return;
     try {
       const fresh = await fetchData();
       if (state.page !== 'mikrotik' || !view.isConnected) return;
       lastData = fresh;
-      live.innerHTML = liveHtml(fresh);
+      replaceLive(live, liveHtml(fresh));
       setLiveError('');
     } catch (error) {
       // Jangan diam: data lama (bila ada) tetap tampil, tetapi beri
@@ -566,7 +631,7 @@ export async function refreshMtLive() {
   try {
     const fresh = await fetchData();
     lastData = fresh;
-    live.innerHTML = liveHtml(fresh);
+    replaceLive(live, liveHtml(fresh));
     setLiveError('');
     // Pilihan router/interface/rentang ikut alamat halaman, jadi
     // reload menampilkan analitik yang sama, tidak reset ke awal.

@@ -379,7 +379,7 @@ Dibangun dengan ⚡ <b>Rust + Tokio + Axum + SQLite</b> &nbsp;·&nbsp; UI <b>Van
 
 *Created by Cyber004*
 
-## 0.3.7
+## 0.3.8
 
 - Versi footer/login/Mode TV disamakan dengan versi aplikasi (tes
   konsistensi), label RX menyebut sumbernya (laporan modem vs bacaan

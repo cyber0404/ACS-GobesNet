@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.7';
-import { checkAuth } from '../core/auth.js?v=0.3.7';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.7';
-import { refresh } from '../core/actions.js?v=0.3.7';
-import { t } from '../core/i18n.js?v=0.3.7';
-import { esc } from '../core/utils.js?v=0.3.7';
+import { $, api, toast } from '../core/api.js?v=0.3.8';
+import { checkAuth } from '../core/auth.js?v=0.3.8';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.8';
+import { refresh } from '../core/actions.js?v=0.3.8';
+import { t } from '../core/i18n.js?v=0.3.8';
+import { esc } from '../core/utils.js?v=0.3.8';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.7';
+} from '../core/vendor-ui.js?v=0.3.8';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -20,9 +20,13 @@ function isChecked(selector) {
   return el ? Boolean(el.checked) : false;
 }
 
+// Jeda laporan berkala harus bilangan bulat 30-86400 detik; nilai lain
+// ditolak jujur, tidak diam-diam diubah/dibulatkan.
 function normalizeInterval(rawValue) {
-  const parsed = parseInt(rawValue || '60', 10);
-  return Number.isFinite(parsed) ? Math.max(30, parsed) : 60;
+  const raw = String(rawValue ?? '').trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return parsed >= 30 && parsed <= 86400 ? parsed : null;
 }
 
 const LOGO_MAX_DIMENSION = 256;
@@ -75,6 +79,10 @@ async function optimizeLogoFile(file) {
 
 export async function saveSettings() {
   const interval = normalizeInterval(fieldValue('#s_inform_int', '60'));
+  if (interval === null) {
+    toast(t('Jeda laporan berkala modem harus bilangan bulat 30-86400 detik'), 'error');
+    return { ok: false, error: t('Jeda laporan berkala tidak valid') };
+  }
   const rxOptimal = Number(fieldValue('#s_rx_optimal', '-20').trim() || '-20');
   const rxGood = Number(fieldValue('#s_rx_good', '-24').trim() || '-24');
   const rxAlarm = Number(fieldValue('#s_rx_alarm', '-27').trim() || '-27');
@@ -562,11 +570,15 @@ export const settingsActions = {
   'apply-inform-interval-all': async (el) => {
     const target = el.dataset.target || 'online';
     const seconds = normalizeInterval($('#s_inform_int')?.value);
-    const targetLabel = target === 'online' ? t('semua ONT online') : t('semua ONT terdaftar');
-    if (!confirm(t('Terapkan PeriodicInformInterval = {seconds} detik ke {target} sekarang?', { seconds, target: targetLabel }))) return;
+    if (seconds === null) {
+      toast(t('Jeda laporan berkala modem harus bilangan bulat 30-86400 detik'), 'error');
+      return;
+    }
+    const targetLabel = target === 'online' ? t('semua modem online') : t('semua modem terdaftar');
+    if (!confirm(t('Terapkan jeda laporan berkala {seconds} detik ke {target} sekarang?', { seconds, target: targetLabel }))) return;
 
     { const saved = await saveSettings(); if (!saved?.ok) return; }
-    setBulkResult('#informBulkRes', t('Mengirim pengaturan interval ke ONT...'));
+    setBulkResult('#informBulkRes', t('Mengirim jeda laporan berkala ke modem...'));
 
     const result = await api('/api/devices/bulk-inform-interval', {
       method: 'POST',
@@ -574,10 +586,10 @@ export const settingsActions = {
     });
 
     if (result.ok) {
-      toast(result.message || t('Interval Inform diantrekan'));
-      setBulkResult('#informBulkRes', result.message || t('Interval Inform diantrekan'));
+      toast(result.message || t('Jeda laporan berkala diantrekan'));
+      setBulkResult('#informBulkRes', result.message || t('Jeda laporan berkala diantrekan'));
     } else {
-      const message = result.error || t('Gagal mengirim interval');
+      const message = result.error || t('Gagal mengirim jeda laporan berkala');
       toast(message, 'error');
       setBulkResult('#informBulkRes', message, 'error');
     }

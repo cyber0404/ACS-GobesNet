@@ -1,7 +1,7 @@
-import { t, translateServerText } from './i18n.js?v=0.3.7';
+import { t, translateServerText } from './i18n.js?v=0.3.8';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.7';
+export const APP_VERSION = '0.3.8';
 let versionReloading = false;
 
 // SPA yang sudah terbuka sebelum deploy tidak memuat modul baru hanya

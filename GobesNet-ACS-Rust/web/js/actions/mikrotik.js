@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.7';
-import { refresh } from '../core/actions.js?v=0.3.7';
-import { t } from '../core/i18n.js?v=0.3.7';
-import { esc } from '../core/utils.js?v=0.3.7';
-import { state } from '../core/state.js?v=0.3.7';
-import { fmtBytes, fmtMbps, getMtData, mtInterfaceCheckboxes, refreshMtLive } from '../pages/mikrotik.js?v=0.3.7';
+import { $, api, toast } from '../core/api.js?v=0.3.8';
+import { refresh } from '../core/actions.js?v=0.3.8';
+import { t } from '../core/i18n.js?v=0.3.8';
+import { esc } from '../core/utils.js?v=0.3.8';
+import { state } from '../core/state.js?v=0.3.8';
+import { fmtBytes, fmtMbps, getMtData, mtInterfaceCheckboxes, refreshMtLive } from '../pages/mikrotik.js?v=0.3.8';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -13,6 +13,20 @@ function setResult(text, isError = false) {
   }
 }
 function formValue(id) { return document.getElementById(id)?.value ?? ''; }
+// Samakan normalisasi dengan backend: nama tidak peka huruf besar/
+// spasi berlebih, host tidak peka huruf besar dan titik di akhir.
+function normMtName(v) { return String(v || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+function normMtHost(v) { return String(v || '').trim().toLowerCase().replace(/\.+$/, ''); }
+export function mtDuplicateMessage(payload, routers) {
+  const others = (routers || []).filter((r) => String(r.id) !== String(payload.id ?? ''));
+  const byName = others.find((r) => normMtName(r.name) === normMtName(payload.name));
+  if (byName) return t('MikroTik duplikat: nama "{name}" sudah dipakai MikroTik lain. Ganti nama agar mudah dibedakan.', { name: byName.name });
+  const byHost = others.find((r) => normMtHost(r.host) === normMtHost(payload.host)
+    && Number(r.port) === Number(payload.port));
+  if (byHost) return t('MikroTik duplikat: alamat {host}:{port} sudah tercatat sebagai "{name}". Router yang sama tidak perlu ditambah lagi; edit yang sudah ada bila perlu.', {
+    host: byHost.host, port: byHost.port, name: byHost.name });
+  return '';
+}
 function selectedInterfaces() {
   return [...document.querySelectorAll('[data-mt-iface]:checked')].map((el) => el.value);
 }
@@ -89,6 +103,8 @@ export const mikrotikActions = {
   },
   'mt-save': async () => {
     const payload = formPayload();
+    const duplicate = mtDuplicateMessage(payload, getMtData()?.routers || []);
+    if (duplicate) { setResult(duplicate, true); toast(duplicate, 'error'); return; }
     if (!payload.selected_interfaces.length
       && !confirm(t('Interface uplink belum dicentang. Grafik dan total trafik belum bisa dihitung. Tetap simpan?'))) return;
     const isEdit = Boolean(payload.id);
@@ -114,16 +130,28 @@ export const mikrotikActions = {
     // dengan nama router, klik kedua benar-benar menghapus.
     if (el.dataset.confirm !== '1') {
       el.dataset.confirm = '1';
-      el.textContent = t('Yakin hapus {name}? Klik lagi', { name: el.dataset.name || '' });
+      el.dataset.confirmUntil = String(Date.now() + 10000);
+      // Teks pendek agar muat di kolom aksi; nama lengkap ada di toast.
+      el.textContent = t('Yakin hapus? Klik lagi');
       el.classList.add('btn-danger');
       toast(t('Hapus MikroTik {name}? Data trafik, riwayat, dan backup config router ini ikut terhapus dari ACS. Routernya sendiri tidak diubah. Klik tombol yang sama sekali lagi untuk menghapus.', { name: el.dataset.name || '' }));
-      setTimeout(() => { if (el.isConnected) { el.dataset.confirm = ''; el.textContent = t('Hapus'); el.classList.remove('btn-danger'); } }, 10000);
+      // Kolom aksi bisa di luar pandangan (tabel lebar): bawa tombol
+      // konfirmasi ke layar, jangan biarkan klik pertama "tidak tampil".
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      el.focus({ preventScroll: true });
+      const until = el.dataset.confirmUntil;
+      setTimeout(() => {
+        if (el.isConnected && el.dataset.confirmUntil === until) {
+          el.dataset.confirm = ''; el.dataset.confirmUntil = '';
+          el.textContent = t('Hapus'); el.classList.remove('btn-danger');
+        }
+      }, 10000);
       return;
     }
     el.disabled = true;
     el.textContent = t('Menghapus…');
     const r = await api(`/api/mikrotiks/${encodeURIComponent(el.dataset.id)}/delete`, { method: 'POST' });
-    if (!r.ok) { el.disabled = false; el.dataset.confirm = ''; el.textContent = t('Hapus'); toast(r.error || t('Hapus MikroTik gagal'), 'error'); return; }
+    if (!r.ok) { el.disabled = false; el.dataset.confirm = ''; el.dataset.confirmUntil = ''; el.textContent = t('Hapus'); el.classList.remove('btn-danger'); toast(r.error || t('Hapus MikroTik gagal'), 'error'); return; }
     if (String(state.mtRouter) === String(el.dataset.id)) {
       state.mtRouter = null;
       state.mtInterface = '';

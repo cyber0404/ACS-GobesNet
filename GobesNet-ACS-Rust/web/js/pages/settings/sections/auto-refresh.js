@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.7';
-import { icon } from '../../../core/icons.js?v=0.3.7';
-import { t } from '../../../core/i18n.js?v=0.3.7';
+import { esc } from '../../../core/utils.js?v=0.3.8';
+import { icon } from '../../../core/icons.js?v=0.3.8';
+import { t } from '../../../core/i18n.js?v=0.3.8';
 
 const REFRESH_MODULES = [
   ['wan', t('<strong>WAN & optik</strong> (RX/TX, suhu, PPPoE, IP)')],
@@ -12,10 +12,10 @@ const REFRESH_MODULES = [
 ];
 
 const INTERVAL_PRESETS = [
-  [60, t('1m')],
-  [180, t('3m')],
-  [300, t('5m')],
-  [600, t('10m')],
+  [60, t('1 menit')],
+  [180, t('3 menit')],
+  [300, t('5 menit')],
+  [600, t('10 menit')],
 ];
 
 export function renderAutoRefreshSection(settings) {
@@ -26,30 +26,36 @@ export function renderAutoRefreshSection(settings) {
       .filter(Boolean)
   );
   const autoRefreshOn = settings.auto_refresh_enabled !== 'false';
+  const rawInterval = settings.periodic_inform_interval;
+  const parsedInterval = Number(rawInterval);
+  const intervalKnown = rawInterval !== undefined && rawInterval !== null
+    && String(rawInterval).trim() !== '' && Number.isInteger(parsedInterval)
+    && parsedInterval >= 30 && parsedInterval <= 86400;
+  const intervalValue = intervalKnown ? parsedInterval : 60;
 
   return `
     <section class="panel settings-span-7">
       <div class="panel-head">
         <div>
-          <h2>${t('Refresh otomatis & periodic Inform')}</h2>
-          <p>${t('Atur data yang ditarik setiap perangkat mengirim Inform berkala.')}</p>
+          <h2>${t('Cek ulang otomatis & laporan berkala modem')}</h2>
+          <p>${t('Atur data yang ditarik setiap modem melapor berkala ke ACS.')}</p>
         </div>
         <span class="tag ${autoRefreshOn ? 'tag-on' : 'tag-warn'}">
-          ${autoRefreshOn ? t('Auto-refresh aktif') : t('Auto-refresh nonaktif')}
+          ${autoRefreshOn ? t('Cek ulang otomatis aktif') : t('Cek ulang otomatis nonaktif')}
         </span>
       </div>
 
       <div class="panel-body">
         <div class="form-grid mb-12">
           <div class="field">
-            <label for="s_ar_enabled">${t('Status auto-refresh saat Inform')}</label>
+            <label for="s_ar_enabled">${t('Status cek ulang otomatis saat modem melapor')}</label>
             <select id="s_ar_enabled">
               <option value="true" ${autoRefreshOn ? 'selected' : ''}>${t('Aktif (tarik data otomatis)')}</option>
               <option value="false" ${!autoRefreshOn ? 'selected' : ''}>${t('Nonaktif (hanya manual refresh)')}</option>
             </select>
           </div>
           <div class="field">
-            <label for="s_inform_int">${t('Default Periodic Inform Interval (detik)')}</label>
+            <label for="s_inform_int">${t('Jeda laporan berkala modem (detik)')}</label>
             <div class="row-wrap">
               <input
                 id="s_inform_int"
@@ -57,7 +63,7 @@ export function renderAutoRefreshSection(settings) {
                 type="number"
                 min="30"
                 max="86400"
-                value="${esc(settings.periodic_inform_interval || '60')}">
+                value="${intervalValue}">
               ${INTERVAL_PRESETS.map(([seconds, label]) => `
                 <button
                   type="button"
@@ -68,6 +74,9 @@ export function renderAutoRefreshSection(settings) {
           </div>
         </div>
 
+        <p class="field-hint">${intervalKnown
+          ? t('Modem melapor tiap {n} detik. Template laporan berkala di menu ACS mengikuti angka ini.', { n: intervalValue })
+          : t('Nilai tersimpan kosong/tidak valid, jadi ditampilkan bawaan 60 detik. Klik Simpan untuk menetapkannya; template ACS memakai 60 detik sampai tersimpan.')}</p>
         <div class="form-grid mb-12"><div class="field">
           <label for="s_refresh_jitter">${t('Jitter refresh terjadwal (detik)')}</label>
           <input id="s_refresh_jitter" class="mono" type="number" min="0" max="900" value="${esc(settings.refresh_jitter_secs || '120')}">
@@ -119,13 +128,13 @@ export function renderAutoRefreshSection(settings) {
         <div class="settings-actions">
           <div class="row-wrap">
             <button type="button" class="btn btn-sm" data-action="save-settings">
-              ${icon('save', 'icon-sm')} ${t('Simpan pengaturan auto-refresh')}
+              ${icon('save', 'icon-sm')} ${t('Simpan pengaturan cek ulang otomatis')}
             </button>
             <button type="button" class="btn btn-ghost btn-sm" data-action="apply-inform-interval-all" data-target="online">
-              ${t('Terapkan interval ke ONT online')}
+              ${t('Terapkan jeda laporan ke modem online')}
             </button>
             <button type="button" class="btn btn-ghost btn-sm" data-action="apply-inform-interval-all" data-target="all">
-              ${t('Terapkan ke semua ONT')}
+              ${t('Terapkan ke semua modem')}
             </button>
           </div>
         </div>

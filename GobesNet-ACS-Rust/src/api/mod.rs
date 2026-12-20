@@ -1167,7 +1167,7 @@ fn olt_json(olt: &OltRecord, onus: &[OltOnuRecord]) -> serde_json::Value {
         "last_poll_at": olt.last_poll_at, "last_success_at": olt.last_success_at,
         "last_error": olt.last_error, "created_at": olt.created_at, "updated_at": olt.updated_at,
         "cache_age_secs": cache_age_secs,
-        "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
+        "cache_stale": crate::db::olt_cache_stale(cache_age_secs, olt.poll_secs),
         "polling_now": crate::olt::is_polling(olt.id),
         "total": mine.len(),
         "online": mine.iter().filter(|o| o.status == "online").count(),
@@ -1406,7 +1406,13 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         let acs_total = db.list_devices(None)?.len();
         let first = olts.first();
         let last_success = olts.iter().map(|o| o.last_success_at.clone()).max().unwrap_or_default();
-        let cache_age_secs = crate::db::rfc3339_age_secs(&last_success);
+        // Kesegaran gabungan mengikuti OLT paling lama belum berhasil
+        // dibaca, supaya satu OLT segar tidak menutupi OLT lain yang basi.
+        let oldest_success = olts.iter().map(|o| o.last_success_at.clone()).min().unwrap_or_default();
+        let cache_age_secs = crate::db::rfc3339_age_secs(&oldest_success);
+        let cache_stale = olts.is_empty() || olts.iter().any(|o| {
+            crate::db::olt_cache_stale(crate::db::rfc3339_age_secs(&o.last_success_at), o.poll_secs)
+        });
         Ok(Some(serde_json::json!({
             "ok": true,
             "olts": olts.iter().map(|o| olt_json(o, &onus)).collect::<Vec<_>>(),
@@ -1423,7 +1429,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             "last_error": first.map(|o| o.last_error.clone()).unwrap_or_default(),
             "last_success_at": last_success,
             "cache_age_secs": cache_age_secs,
-            "cache_stale": cache_age_secs.map(|a| a > 3600).unwrap_or(true),
+            "cache_stale": cache_stale,
             "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-24.0),
             "acs_total": acs_total, "matched_onu": matched_onu,
             "unmatched_onu": onus.len().saturating_sub(matched_onu),
@@ -1663,7 +1669,7 @@ async fn daily_report_csv(State(st): State<ApiState>) -> impl IntoResponse {
                 ("tanggal_utc", crate::db::now_rfc3339()), ("versi", env!("CARGO_PKG_VERSION").into()),
                 ("total_perangkat", h.total_devices.to_string()), ("online", h.online_devices.to_string()),
                 ("offline", h.offline_devices.to_string()), ("rx_kritis", h.critical_devices.to_string()),
-                ("task_pending", h.pending_tasks.to_string()), ("task_gagal", h.failed_tasks.to_string()),
+                ("task_pending", h.pending_tasks.to_string()), ("task_berjalan", h.running_tasks.to_string()), ("task_gagal", h.failed_tasks.to_string()),
                 ("fault", h.total_faults.to_string()), ("modem_baru_24h", h.new_devices_24h.to_string()),
                 ("serial_duplikat", h.duplicate_serial_groups.to_string()), ("rx_memburuk_24h", h.rx_worsening_24h.to_string()),
                 ("inform_terakhir", h.last_inform), ("db_byte", h.db_bytes.to_string()), ("wal_byte", h.wal_bytes.to_string()),
@@ -2220,7 +2226,10 @@ async fn bulk_set_inform_interval(
     State(st): State<ApiState>,
     Json(req): Json<BulkInformReq>,
 ) -> impl IntoResponse {
-    let sec = req.interval.clamp(30, 86400);
+    if !(30..=86400).contains(&req.interval) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Jeda laporan berkala modem harus 30-86400 detik" })));
+    }
+    let sec = req.interval;
     let target = if req.target.trim().is_empty() {
         "online"
     } else {
