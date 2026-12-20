@@ -1,36 +1,37 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.3.18';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.18';
-import { checkAuth, login } from './core/auth.js?v=0.3.18';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.3.18';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.18';
-import { pageTitles, state } from './core/state.js?v=0.3.18';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.18';
-import { esc } from './core/utils.js?v=0.3.18';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.18';
+import { $, setPageLoading, toast } from './core/api.js?v=0.3.19';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.19';
+import { checkAuth, login } from './core/auth.js?v=0.3.19';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.3.19';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.19';
+import { pageTitles, state } from './core/state.js?v=0.3.19';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.19';
+import { esc } from './core/utils.js?v=0.3.19';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.19';
+import { handleUiEscape, initUiPrefs, openPalette, syncUiPrefsAfterAuth, uiActions } from './core/ui-prefs.js?v=0.3.19';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.3.18';
-import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.18';
-import { renderDevices } from './pages/devices.js?v=0.3.18';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.3.18';
-import { renderAcs } from './pages/acs.js?v=0.3.18';
-import { renderFaults } from './pages/faults.js?v=0.3.18';
-import { renderOlt } from './pages/olt.js?v=0.3.18';
-import { renderMikrotik } from './pages/mikrotik.js?v=0.3.18';
-import { renderBriefing } from './pages/briefing.js?v=0.3.18';
-import { renderSettings } from './pages/settings/index.js?v=0.3.18';
-import { renderImport } from './pages/import.js?v=0.3.18';
-import { renderProfiles } from './pages/profiles.js?v=0.3.18';
+import { renderDashboard } from './pages/dashboard.js?v=0.3.19';
+import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.19';
+import { renderDevices } from './pages/devices.js?v=0.3.19';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.3.19';
+import { renderAcs } from './pages/acs.js?v=0.3.19';
+import { renderFaults } from './pages/faults.js?v=0.3.19';
+import { renderOlt } from './pages/olt.js?v=0.3.19';
+import { renderMikrotik } from './pages/mikrotik.js?v=0.3.19';
+import { renderBriefing } from './pages/briefing.js?v=0.3.19';
+import { renderSettings } from './pages/settings/index.js?v=0.3.19';
+import { renderImport } from './pages/import.js?v=0.3.19';
+import { renderProfiles } from './pages/profiles.js?v=0.3.19';
 
-import { acsActions } from './actions/acs.js?v=0.3.18';
-import { appActions } from './actions/app.js?v=0.3.18';
-import { deviceActions } from './actions/devices.js?v=0.3.18';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.3.18';
-import { faultsActions, importActions } from './actions/misc.js?v=0.3.18';
-import { settingsActions } from './actions/settings.js?v=0.3.18';
-import { oltActions } from './actions/olt.js?v=0.3.18';
-import { mikrotikActions } from './actions/mikrotik.js?v=0.3.18';
-import { briefingActions } from './actions/briefing.js?v=0.3.18';
-import { initCindy } from './cindy.js?v=0.3.18';
+import { acsActions } from './actions/acs.js?v=0.3.19';
+import { appActions } from './actions/app.js?v=0.3.19';
+import { deviceActions } from './actions/devices.js?v=0.3.19';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.3.19';
+import { faultsActions, importActions } from './actions/misc.js?v=0.3.19';
+import { settingsActions } from './actions/settings.js?v=0.3.19';
+import { oltActions } from './actions/olt.js?v=0.3.19';
+import { mikrotikActions } from './actions/mikrotik.js?v=0.3.19';
+import { briefingActions } from './actions/briefing.js?v=0.3.19';
+import { initCindy } from './cindy.js?v=0.3.19';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -213,15 +214,13 @@ function bindEvents() {
     // ditimpa ketikan baru. Saat layar login terkunci tidak jalan.
     if ((event.ctrlKey || event.metaKey) && !event.altKey
         && String(event.key || '').toLowerCase() === 'k'
-        && !document.body.classList.contains('auth-locked')) {
-      const search = $('#globalSearch');
-      if (search && !search.disabled && search.offsetParent !== null) {
-        event.preventDefault();
-        search.focus();
-        search.select();
-        return;
-      }
+        && !document.body.classList.contains('auth-locked')
+        && !document.body.classList.contains('auth-pending')) {
+      event.preventDefault();
+      openPalette();
+      return;
     }
+    if (event.key === 'Escape' && handleUiEscape()) return;
     if (event.key === 'Escape') {
       const suggest = document.querySelector('#globalSearchSuggest');
       if (suggest && !suggest.hidden) { if (window.__hideGlobalSuggest) window.__hideGlobalSuggest(); else { suggest.hidden = true; suggest.innerHTML = ''; } return; }
@@ -280,6 +279,7 @@ function bindEvents() {
       try {
         const result = await login($('#lg_user').value, $('#lg_pass').value);
         if (result.ok) {
+          syncUiPrefsAfterAuth();
           syncUrlFromState({ replace: true });
           await syncBranding();
           await renderPage({ skeleton: true });
@@ -295,6 +295,7 @@ function bindEvents() {
 
 function startClock() {
   const update = () => {
+    if (state.dataSaver && new Date().getSeconds() % 30 !== 0 && $('#clock')?.textContent) return;
     const clock = $('#clock');
     if (clock) clock.textContent = new Date().toLocaleString(localeCode(), { timeZone: 'Asia/Jakarta', hour12: false }) + ' WIB';
   };
@@ -317,9 +318,11 @@ async function initApp() {
     ...oltActions,
     ...mikrotikActions,
     ...briefingActions,
+    ...uiActions,
   });
 
   bindEvents();
+  initUiPrefs();
   initCindy(); // Cindy: status nyata + navigasi/refresh, aksi berisiko wajib konfirmasi server
   startClock();
   startAutoPoll();
@@ -336,6 +339,7 @@ async function initApp() {
     updateAutoPollUi();
     return;
   }
+  syncUiPrefsAfterAuth();
 
   if ((window.location.pathname.replace(/\/+$/, '') || '/') === '/login') {
     state.page = 'dashboard';

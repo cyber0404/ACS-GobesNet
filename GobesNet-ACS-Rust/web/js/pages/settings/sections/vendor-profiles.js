@@ -1,10 +1,10 @@
-import { icon } from '../../../core/icons.js?v=0.3.18';
-import { esc } from '../../../core/utils.js?v=0.3.18';
-import { t } from '../../../core/i18n.js?v=0.3.18';
+import { icon } from '../../../core/icons.js?v=0.3.19';
+import { esc } from '../../../core/utils.js?v=0.3.19';
+import { t } from '../../../core/i18n.js?v=0.3.19';
 import {
   renderVendorDialog,
   setVendorProfilesCache,
-} from '../../../core/vendor-ui.js?v=0.3.18';
+} from '../../../core/vendor-ui.js?v=0.3.19';
 
 function renderVendorProfileItem(profile) {
   const rxPaths = Array.isArray(profile.rx_power_paths) ? profile.rx_power_paths : [];

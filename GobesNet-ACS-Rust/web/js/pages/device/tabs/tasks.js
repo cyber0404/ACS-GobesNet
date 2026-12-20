@@ -1,5 +1,5 @@
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.18';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.18';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.19';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.19';
 
 const TASK_ROW_LIMIT = 50;
 

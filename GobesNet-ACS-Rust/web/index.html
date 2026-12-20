@@ -5,86 +5,100 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>Gobes Net ACS</title>
-  <link rel="stylesheet" href="/css/tokens.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/base.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/layout.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/components.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/detail.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/pages.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/pusat.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/mikrotik.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/cindy.css?v=0.3.18">
-  <link rel="stylesheet" href="/css/v40.css?v=0.3.18">
+  <link rel="stylesheet" href="/css/tokens.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/base.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/layout.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/components.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/detail.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/pages.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/pusat.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/mikrotik.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/cindy.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/v40.css?v=0.3.19">
+  <link rel="stylesheet" href="/css/ui-prefs.css?v=0.3.19">
   <script>
     try {
       const theme = localStorage.getItem('rust_acs_theme');
       if (theme === 'light' || theme === 'dark' || theme === 'dim') document.documentElement.dataset.theme = theme;
+      if (localStorage.getItem('rust_acs_theme_clock') === 'true') {
+        const hour = parseInt(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: 'numeric', hour12: false }).format(new Date()), 10) % 24;
+        document.documentElement.dataset.theme = hour >= 6 && hour < 17 ? 'light' : hour >= 17 && hour < 19 ? 'dim' : 'dark';
+      }
     } catch (_) {}
   </script>
   <!-- Cepat muat awal: semua modul yang diimpor app.js (transitif)
        diunduh paralel, bukan waterfall import bertingkat. Bila modul
        ditambah/dihapus, perbarui daftar ini; ?v= wajib sama persis
        dengan import agar tidak unduh dobel. -->
-  <link rel="modulepreload" href="/js/actions/acs.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/app.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/briefing.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/device-detail.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/devices.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/mikrotik.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/misc.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/olt.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/actions/settings.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/cindy.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/actions.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/api.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/auth.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/branding.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/i18n.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/icons.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/locales/actions.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/locales/common.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/locales/device.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/locales/pages.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/locales/server.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/locales/settings.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/pagination.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/router.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/state.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/status.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/utils.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/core/vendor-ui.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/acs.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/briefing.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/dashboard.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/context.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/derive.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/index.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/diag.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/lan.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/params.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/summary.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/tasks.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/user.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/wan.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/device/tabs/wlan.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/devices.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/faults.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/import.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/mikrotik.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/olt.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/profiles.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/pusat.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/index.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/auto-refresh.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/branding.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/bulk-account.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/bulk-acs.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/health-alarm.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/optical-thresholds.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/security-auth.js?v=0.3.18">
-  <link rel="modulepreload" href="/js/pages/settings/sections/vendor-profiles.js?v=0.3.18">
+  <link rel="modulepreload" href="/js/actions/acs.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/app.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/briefing.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/device-detail.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/devices.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/mikrotik.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/misc.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/olt.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/actions/settings.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/cindy.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/actions.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/api.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/auth.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/branding.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/i18n.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/icons.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/locales/actions.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/locales/common.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/locales/device.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/locales/pages.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/locales/server.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/locales/settings.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/pagination.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/router.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/state.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/status.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/ui-prefs.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/utils.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/core/vendor-ui.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/acs.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/briefing.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/dashboard.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/context.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/derive.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/index.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/diag.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/lan.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/params.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/summary.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/tasks.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/user.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/wan.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/device/tabs/wlan.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/devices.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/faults.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/import.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/mikrotik.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/olt.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/profiles.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/pusat.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/index.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/auto-refresh.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/branding.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/bulk-account.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/bulk-acs.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/health-alarm.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/optical-thresholds.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/security-auth.js?v=0.3.19">
+  <link rel="modulepreload" href="/js/pages/settings/sections/vendor-profiles.js?v=0.3.19">
 </head>
 <body class="auth-pending">
+  <script>
+    // Lipat sidebar + hemat data sejak paint pertama (tanpa kedip).
+    try {
+      if (localStorage.getItem('rust_acs_sidebar_collapsed') === 'true') document.body.classList.add('sidebar-collapsed');
+      const saver = localStorage.getItem('rust_acs_data_saver');
+      if (saver === 'true' || (saver === null && navigator.connection && navigator.connection.saveData)) document.body.classList.add('data-saver');
+    } catch (_) {}
+  </script>
   <div class="app-shell">
     <aside class="sidebar" id="sidebar" aria-label="Navigasi aplikasi" data-i18n-aria-label="Navigasi aplikasi">
       <div class="sidebar-head">
@@ -97,52 +111,89 @@
             <small id="brandSubtitle" data-i18n="Panel pengelola modem pelanggan">Panel pengelola modem pelanggan</small>
           </span>
         </button>
+        <button type="button" class="sidebar-collapse-btn" id="sidebarCollapseBtn" data-action="toggle-sidebar-collapse" aria-expanded="true" title="Lipat sidebar" aria-label="Lipat sidebar" data-i18n-title="Lipat sidebar" data-i18n-aria-label="Lipat sidebar">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg>
+        </button>
       </div>
 
       <nav class="sidebar-nav" id="nav" aria-label="Navigasi utama" data-i18n-aria-label="Navigasi utama">
+        <div id="favNav" hidden>
+          <div class="sidebar-section-label" data-i18n="Favorit">Favorit</div>
+          <div id="favNavList"></div>
+        </div>
         <div class="sidebar-section-label" data-i18n="Pemantauan">Pemantauan</div>
+        <div class="nav-row">
         <button type="button" class="nav-item active" data-action="go" data-page="dashboard" title="Ringkasan jaringan: modem online dan sinyal lemah" data-i18n-title="Ringkasan jaringan: modem online dan sinyal lemah">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
           <span data-i18n="Dasbor">Dasbor</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="dashboard" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="pusat" title="ODP, sinyal, PON, isolir, keamanan, riwayat modem" data-i18n-title="ODP, sinyal, PON, isolir, keamanan, riwayat modem">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
           <span data-i18n="Pusat Kendali">Pusat Kendali</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="pusat" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="devices" title="Daftar modem pelanggan" data-i18n-title="Daftar modem pelanggan">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 18h.01M10 18h.01M15 10v4M17.84 7.17a4 4 0 0 0-5.66 0M20.66 4.34a8 8 0 0 0-11.31 0"/></svg>
           <span data-i18n="Perangkat">Perangkat</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="devices" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="faults" title="Catatan perintah yang gagal diterima modem" data-i18n-title="Catatan perintah yang gagal diterima modem">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
           <span data-i18n="Gangguan">Gangguan</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="faults" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
         <div class="sidebar-section-label" data-i18n="Jaringan">Jaringan</div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="olt" title="Lihat OLT dan sinyal modem pelanggan" data-i18n-title="Lihat OLT dan sinyal modem pelanggan">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><circle cx="12" cy="17" r="1"/></svg>
           <span>SmartOLT</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="olt" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="mikrotik" title="Trafik live, PPPoE, voucher, backup config MikroTik" data-i18n-title="Trafik live, PPPoE, voucher, backup config MikroTik">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/><path d="M3 21h18"/></svg>
           <span>MikroTik</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="mikrotik" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="briefing" title="Briefing harian ke WhatsApp teknisi" data-i18n-title="Briefing harian ke WhatsApp teknisi">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
           <span data-i18n="Briefing Harian">Briefing Harian</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="briefing" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
         <div class="sidebar-section-label" data-i18n="Sistem">Sistem</div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="acs" title="Aturan otomatis modem, jarang diubah" data-i18n-title="Aturan otomatis modem, jarang diubah">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>
           <span>ACS</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="acs" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="settings" title="Pengaturan panel" data-i18n-title="Pengaturan panel">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
           <span data-i18n="Pengaturan">Pengaturan</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="settings" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
+        <div class="nav-row">
         <button type="button" class="nav-item" data-action="go" data-page="import" title="Pindah data dari GenieACS lama" data-i18n-title="Pindah data dari GenieACS lama">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span data-i18n="Impor">Impor</span>
         </button>
+          <button type="button" class="nav-fav" data-action="toggle-fav" data-fav-page="import" aria-pressed="false" title="Jadikan favorit" aria-label="Jadikan favorit"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.85 6.15 6.65.95-4.8 4.65 1.15 6.6L12 17.7l-5.85 3.15 1.15-6.6L2.5 9.6l6.65-.95z"/></svg></button>
+        </div>
       </nav>
 
       <div class="sidebar-foot">
@@ -178,7 +229,7 @@
           </button>
           <span class="topbar-title" id="pageTitle">Dasbor</span>
           <span class="global-search-wrap">
-            <input id="globalSearch" class="input-search global-search" type="search" placeholder="Cari modem…" data-i18n-placeholder="Cari modem…" title="Cari modem: akun internet, nama WiFi, MAC…" data-i18n-title="Cari modem: akun internet, nama WiFi, MAC…" aria-label="Pencarian global" data-i18n-aria-label="Pencarian global" aria-expanded="false" aria-controls="globalSearchSuggest" aria-autocomplete="list" autocomplete="off" data-input="global-search-suggest" data-keydown="global-search">
+            <input id="globalSearch" class="input-search global-search" type="search" placeholder="Cari modem…" data-i18n-placeholder="Cari modem…" title="Cari modem: akun internet, nama WiFi, MAC… (Ctrl+K: palet halaman &amp; aksi)" data-i18n-title="Cari modem: akun internet, nama WiFi, MAC… (Ctrl+K: palet halaman & aksi)" aria-label="Pencarian global" data-i18n-aria-label="Pencarian global" aria-expanded="false" aria-controls="globalSearchSuggest" aria-autocomplete="list" autocomplete="off" data-input="global-search-suggest" data-keydown="global-search">
             <kbd class="search-kbd" aria-hidden="true">Ctrl K</kbd>
             <span id="globalSearchSuggest" class="global-search-suggest" role="listbox" hidden></span>
           </span>
@@ -186,6 +237,16 @@
 
         <div class="topbar-actions">
           <span class="current-user" id="currentUser" hidden></span>
+          <button type="button" class="icon-button topbar-icon-btn" id="anomalyBtn" data-action="toggle-anomaly" aria-expanded="false" title="Anomali jaringan (dari Pusat Kendali)" aria-label="Anomali jaringan (dari Pusat Kendali)" data-i18n-title="Anomali jaringan (dari Pusat Kendali)" data-i18n-aria-label="Anomali jaringan (dari Pusat Kendali)">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+            <span class="anomaly-badge" id="anomalyBadge" hidden></span>
+          </button>
+          <button type="button" class="icon-button topbar-icon-btn focus-topbar-btn" data-action="toggle-focus" title="Mode fokus: sembunyikan sidebar dan topbar" aria-label="Mode fokus: sembunyikan sidebar dan topbar" data-i18n-title="Mode fokus: sembunyikan sidebar dan topbar" data-i18n-aria-label="Mode fokus: sembunyikan sidebar dan topbar">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          </button>
+          <button type="button" class="icon-button topbar-icon-btn" id="tampilanBtn" data-action="toggle-tampilan" aria-expanded="false" title="Tampilan: tema ikut jam, hemat data, sidebar, fokus" aria-label="Tampilan: tema ikut jam, hemat data, sidebar, fokus" data-i18n-title="Tampilan: tema ikut jam, hemat data, sidebar, fokus" data-i18n-aria-label="Tampilan: tema ikut jam, hemat data, sidebar, fokus">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2.2"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="7" cy="17" r="2.2"/></svg>
+          </button>
           <button type="button" class="status-pill lang-pill" id="langToggle" data-action="toggle-language" title="Ganti bahasa / Change language" aria-label="Ganti bahasa / Change language">
             <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></svg>
             <span data-lang-label>ID</span>
@@ -217,7 +278,7 @@
       </nav>
       <footer class="footer">
         <span>
-          Gobes Net ACS v0.3.18 · <em>Created by Cyber004</em>
+          Gobes Net ACS v0.3.19 · <em>Created by Cyber004</em>
         </span>
         <span id="clock"></span>
       </footer>
@@ -245,7 +306,7 @@
       </div>
       <button type="submit" class="btn btn-block" data-i18n="Masuk">Masuk</button>
       <div class="form-error" id="lg_err" role="alert"></div>
-      <p class="login-credit">v0.3.18 · <em>Created by Cyber004</em></p>
+      <p class="login-credit">v0.3.19 · <em>Created by Cyber004</em></p>
     </form>
   </div>
 
@@ -273,8 +334,55 @@
     </div>
   </dialog>
 
+  <section class="ui-panel" id="tampilanPanel" aria-label="Pengaturan tampilan" data-i18n-aria-label="Pengaturan tampilan" hidden>
+    <h3 data-i18n="Tampilan">Tampilan</h3>
+    <p class="ui-panel-user" id="tampilanUser" hidden></p>
+    <label class="ui-pref-row">
+      <input type="checkbox" id="prefThemeClock">
+      <span><strong data-i18n="Tema ikut jam">Tema ikut jam</strong>
+      <small data-i18n="Terang siang (06.00–16.59), redup sore (17.00–18.59), gelap malam. Waktu WIB.">Terang siang (06.00–16.59), redup sore (17.00–18.59), gelap malam. Waktu WIB.</small></span>
+    </label>
+    <label class="ui-pref-row">
+      <input type="checkbox" id="prefDataSaver">
+      <span><strong data-i18n="Hemat data">Hemat data</strong>
+      <small data-i18n="Refresh otomatis paling cepat 1 menit dan berhenti saat tab disembunyikan; animasi dan efek kaca mati. Cocok untuk HP/kuota terbatas.">Refresh otomatis paling cepat 1 menit dan berhenti saat tab disembunyikan; animasi dan efek kaca mati. Cocok untuk HP/kuota terbatas.</small></span>
+    </label>
+    <label class="ui-pref-row">
+      <input type="checkbox" id="prefSidebarCollapsed">
+      <span><strong data-i18n="Sidebar dilipat (desktop)">Sidebar dilipat (desktop)</strong>
+      <small data-i18n="Sidebar jadi ikon saja di layar lebar. Pilihan diingat di perangkat ini.">Sidebar jadi ikon saja di layar lebar. Pilihan diingat di perangkat ini.</small></span>
+    </label>
+    <div class="ui-panel-actions">
+      <button type="button" class="btn btn-ghost btn-sm" id="prefFocusBtn" data-i18n="Mode fokus">Mode fokus</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="prefPaletteBtn">Ctrl+K</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="prefDashResetBtn" data-i18n="Atur ulang urutan kartu dasbor">Atur ulang urutan kartu dasbor</button>
+    </div>
+    <p class="ui-panel-note" data-i18n="Bintang di samping menu menjadikannya favorit di atas sidebar. Tombol ↑↓ di kartu dasbor mengatur urutannya. Semua pilihan tersimpan di perangkat ini.">Bintang di samping menu menjadikannya favorit di atas sidebar. Tombol ↑↓ di kartu dasbor mengatur urutannya. Semua pilihan tersimpan di perangkat ini.</p>
+  </section>
+
+  <section class="ui-panel" id="anomalyPanel" aria-label="Anomali jaringan" data-i18n-aria-label="Anomali jaringan" hidden>
+    <h3 data-i18n="Anomali jaringan">Anomali jaringan</h3>
+    <div id="anomalyPanelBody"></div>
+    <div class="ui-panel-actions">
+      <button type="button" class="btn btn-sm" data-action="go" data-page="pusat" data-i18n="Buka Pusat Kendali">Buka Pusat Kendali</button>
+    </div>
+  </section>
+
+  <dialog class="cmd-palette" id="cmdPalette" aria-label="Palet perintah" data-i18n-aria-label="Palet perintah">
+    <input id="cmdPaletteInput" type="search" autocomplete="off"
+      placeholder="Ketik nama halaman atau aksi… (mis. mikro, fokus, hemat)"
+      data-i18n-placeholder="Ketik nama halaman atau aksi… (mis. mikro, fokus, hemat)"
+      aria-label="Cari halaman atau aksi" data-i18n-aria-label="Cari halaman atau aksi">
+    <div class="cmd-list" id="cmdPaletteList" role="listbox" aria-label="Halaman dan aksi" data-i18n-aria-label="Halaman dan aksi"></div>
+    <p class="cmd-hint" data-i18n="↑↓ pilih · Enter buka · Esc tutup. Cari modem/ONU tetap bisa dari sini atau kotak cari di atas.">↑↓ pilih · Enter buka · Esc tutup. Cari modem/ONU tetap bisa dari sini atau kotak cari di atas.</p>
+  </dialog>
+
+  <button type="button" class="focus-exit-btn" id="focusExitBtn" data-action="exit-focus" hidden>
+    <span data-i18n="Keluar fokus (Esc)">Keluar fokus (Esc)</span>
+  </button>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=0.3.18"></script>
+  <script type="module" src="/js/app.js?v=0.3.19"></script>
 </body>
 </html>

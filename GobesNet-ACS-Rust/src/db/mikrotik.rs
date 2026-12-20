@@ -452,7 +452,7 @@ impl MikrotikRecord {
             // trafik; data terakhir ditahan + label basi/umur.
             let health = self.poll_health_at(now);
             o.insert("last_status".into(), json!(health.status));
-            o.insert("online".into(), json!(health.status == "online"));
+            o.insert("online".into(), json!(self.enabled && health.status == "online"));
             o.insert("poll_state".into(), json!(if !self.enabled {
                 "nonaktif"
             } else if health.offline {

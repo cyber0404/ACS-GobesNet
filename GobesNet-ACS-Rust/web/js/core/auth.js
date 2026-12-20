@@ -1,5 +1,5 @@
-import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.3.18';
-import { state } from './state.js?v=0.3.18';
+import { $, api, hideLoginOverlay, showLoginOverlay } from './api.js?v=0.3.19';
+import { state } from './state.js?v=0.3.19';
 
 export async function checkAuth() {
   const result = await api('/api/auth/me');
@@ -26,7 +26,12 @@ export async function checkAuth() {
     userChip.hidden = !name || shouldShowLogin;
   }
   document.querySelectorAll('#nav [data-page="settings"], #nav [data-page="import"], #nav [data-page="acs"], #nav [data-page="briefing"], .bottom-nav [data-page="briefing"]')
-    .forEach((el) => { el.hidden = state.role !== 'admin'; });
+    .forEach((el) => {
+      el.hidden = state.role !== 'admin';
+      // Baris menu (termasuk bintang favoritnya) ikut disembunyikan.
+      const row = el.closest('.nav-row');
+      if (row) row.hidden = state.role !== 'admin';
+    });
   if (logoutButton) {
     logoutButton.hidden = !(result.auth_enabled && result.authenticated);
   }

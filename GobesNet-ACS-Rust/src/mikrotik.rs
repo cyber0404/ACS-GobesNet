@@ -207,7 +207,7 @@ fn parse_row(words: &[String]) -> Row {
     row
 }
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 { return None; }
+    if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
     (0..s.len()).step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
         .collect()
@@ -429,6 +429,7 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
         "=.proplist=name,service,caller-id,address,uptime,bytes-in,bytes-out",
     ]) {
         ppp_active_readable = true;
+        let rows: Vec<Row> = rows.into_iter().filter(|r| matches!(r.get("service").map(|v| v.trim().to_lowercase()).as_deref(), Some("pppoe") | Some("any") | None | Some(""))).collect();
         snap.ppp_active = Some(rows.len() as i64);
         snap.ppp_checked_at_ms = now_ms();
         for r in &rows {

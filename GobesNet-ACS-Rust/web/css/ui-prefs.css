@@ -1,0 +1,204 @@
+/* =====================================================================
+   Preferensi tampilan: sidebar lipat, favorit, mode fokus NOC,
+   panel Tampilan/Anomali, palet perintah Ctrl+K, hemat data,
+   tombol urutan kartu dasbor. Dimuat sesudah v40.css; hanya tampilan.
+   ===================================================================== */
+
+/* ---- Baris menu + bintang favorit ---- */
+.nav-row { display: flex; align-items: stretch; gap: 2px; }
+.nav-row[hidden] { display: none; }
+.nav-row .nav-item { flex: 1; min-width: 0; }
+.nav-fav {
+  flex-shrink: 0; width: 34px; display: grid; place-items: center;
+  background: transparent; border: 1px solid transparent; border-radius: 14px;
+  color: var(--muted); opacity: 0.38; cursor: pointer;
+}
+.nav-fav .icon { width: 16px; height: 16px; fill: none; }
+.nav-fav:hover, .nav-fav:focus-visible { opacity: 1; color: var(--gold); border-color: var(--v40-edge); }
+.nav-fav.on { opacity: 1; color: var(--gold); }
+.nav-fav.on .icon { fill: var(--gold-bright); }
+#favNav[hidden] { display: none; }
+.fav-item { margin-bottom: 5px; }
+
+/* Tombol lipat di kepala sidebar (desktop saja) */
+.sidebar-collapse-btn { display: none; }
+@media (min-width: 961px) {
+  .sidebar-head { justify-content: space-between; gap: 8px; }
+  .sidebar-collapse-btn {
+    display: inline-grid; place-items: center; flex-shrink: 0;
+    width: 34px; height: 34px; border-radius: 999px; cursor: pointer;
+    background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+    border: 1px solid var(--v40-edge); color: var(--muted);
+  }
+  .sidebar-collapse-btn:hover { color: var(--gold); border-color: var(--gold); }
+  .sidebar-collapse-btn .icon { width: 16px; height: 16px; transition: transform 0.18s ease; }
+  body.sidebar-collapsed .sidebar-collapse-btn .icon { transform: rotate(180deg); }
+
+  /* Sidebar dilipat: ikon saja, label lewat tooltip title menu */
+  .sidebar { transition: width 0.18s ease; }
+  body.sidebar-collapsed .sidebar { width: 88px; }
+  body.sidebar-collapsed .brand-text,
+  body.sidebar-collapsed .sidebar-section-label,
+  body.sidebar-collapsed .nav-item span,
+  body.sidebar-collapsed .nav-fav,
+  body.sidebar-collapsed .sidebar-foot { display: none; }
+  body.sidebar-collapsed .sidebar-head { flex-direction: column; justify-content: center; padding: 14px 10px 8px; }
+  body.sidebar-collapsed .brand { justify-content: center; }
+  body.sidebar-collapsed .sidebar-nav { padding: 0 12px 14px; }
+  body.sidebar-collapsed .nav-item { justify-content: center; padding: 12px 0; }
+  body.sidebar-collapsed .nav-item:hover { transform: none; }
+}
+
+/* ---- Mode fokus NOC: tanpa sidebar/topbar/dock/footer/Cindy ---- */
+body.focus-mode .sidebar,
+body.focus-mode .topbar,
+body.focus-mode .bottom-nav,
+body.focus-mode .footer,
+body.focus-mode .sidebar-backdrop,
+body.focus-mode .cindy-root { display: none !important; }
+body.focus-mode .app-shell { gap: 0; padding: 14px; }
+body.focus-mode .app-main { min-height: calc(100vh - 28px); }
+body.focus-mode .content { padding: 6px 4px 20px; }
+.focus-exit-btn {
+  position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 14px; z-index: 600;
+  min-height: 42px; padding: 9px 16px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 750;
+  color: var(--accent-contrast); background: var(--v40-grad);
+  border: 1px solid color-mix(in srgb, var(--gold-bright) 65%, transparent);
+  box-shadow: var(--v40-shadow);
+  opacity: 0.88;
+}
+.focus-exit-btn:hover, .focus-exit-btn:focus-visible { opacity: 1; }
+.focus-exit-btn[hidden] { display: none; }
+body.auth-locked .focus-exit-btn, body.auth-pending .focus-exit-btn { display: none; }
+
+/* ---- Tombol topbar baru + lencana anomali ---- */
+.topbar-icon-btn { position: relative; cursor: pointer; }
+.anomaly-badge {
+  position: absolute; top: -5px; right: -5px; min-width: 19px; height: 19px;
+  padding: 0 5px; display: grid; place-items: center; border-radius: 999px;
+  background: var(--danger); color: #fff; font-size: 10.5px; font-weight: 800;
+  border: 2px solid var(--surface); pointer-events: none;
+}
+.anomaly-badge[hidden] { display: none; }
+
+/* ---- Panel kecil Tampilan / Anomali ---- */
+.ui-panel {
+  position: fixed; z-index: 650;
+  top: calc(92px + env(safe-area-inset-top)); right: 18px;
+  width: min(340px, calc(100vw - 24px)); max-height: min(72dvh, 560px); overflow-y: auto;
+  padding: 16px; border-radius: 22px;
+  background: var(--surface); border: 1px solid var(--v40-edge);
+  box-shadow: var(--v40-shadow);
+}
+.ui-panel[hidden] { display: none; }
+.ui-panel h3 { margin: 0 0 4px; font-size: 15px; font-weight: 800; }
+.ui-panel-note { margin: 8px 0 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.ui-panel-user { margin: 0 0 8px; font-size: 12.5px; font-weight: 700; overflow-wrap: anywhere; }
+.ui-pref-row {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 2px; border-top: 1px solid var(--border); cursor: pointer;
+}
+.ui-pref-row input[type="checkbox"] { width: 20px; height: 20px; margin-top: 1px; flex-shrink: 0; accent-color: var(--accent); }
+.ui-pref-row strong { display: block; font-size: 13.5px; }
+.ui-pref-row small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.ui-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.anomaly-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.anomaly-chip {
+  padding: 5px 10px; border-radius: 999px; font-size: 11.5px; color: var(--muted);
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent); border: 1px solid var(--v40-edge);
+}
+.anomaly-chip strong { color: var(--text); }
+.anomaly-list { margin: 8px 0 0; padding: 0; list-style: none; }
+.anomaly-list li { padding: 9px 2px; border-top: 1px solid var(--border); }
+.anomaly-list strong { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.anomaly-list small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* ---- Palet perintah Ctrl+K ---- */
+.cmd-palette {
+  width: min(560px, calc(100vw - 24px)); max-height: min(76dvh, 620px);
+  margin: 10dvh auto auto; padding: 10px; border-radius: 24px;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--v40-edge); box-shadow: var(--v40-shadow);
+}
+.cmd-palette::backdrop { background: rgba(8, 18, 14, 0.55); backdrop-filter: blur(3px); }
+.cmd-palette input {
+  width: 100%; height: 50px; padding: 0 16px; border-radius: 16px;
+  font-size: 15.5px; box-sizing: border-box;
+}
+.cmd-list { margin-top: 8px; max-height: min(54dvh, 440px); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.cmd-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px;
+  padding: 8px 12px; text-align: left; font: inherit; cursor: pointer;
+  background: transparent; border: 1px solid transparent; border-radius: 14px; color: var(--text);
+}
+.cmd-item.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.cmd-kind {
+  flex-shrink: 0; min-width: 58px; text-align: center; padding: 3px 8px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--gold); background: var(--gold-soft);
+  border: 1px solid color-mix(in srgb, var(--gold) 40%, var(--border));
+}
+.cmd-label { min-width: 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.cmd-label small { display: block; margin-top: 1px; font-size: 11.5px; font-weight: 500; color: var(--muted); overflow-wrap: anywhere; }
+.cmd-hint { margin: 8px 4px 2px; font-size: 11.5px; color: var(--muted); }
+
+/* ---- Tombol urutan kartu dasbor ---- */
+.dash-move { display: inline-flex; gap: 4px; margin-left: auto; }
+.panel-head .dash-move { margin-left: 0; }
+.dash-move-btn {
+  width: 34px; height: 34px; display: grid; place-items: center; border-radius: 999px;
+  font: inherit; font-size: 15px; font-weight: 800; cursor: pointer;
+  color: var(--muted); background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+  border: 1px solid var(--v40-edge);
+}
+.dash-move-btn:hover:not(:disabled) { color: var(--gold); border-color: var(--gold); }
+.dash-move-btn:disabled { opacity: 0.32; cursor: default; }
+
+/* ---- Hemat data: tanpa animasi, kaca, aurora, bayangan berat ---- */
+body.data-saver { background: var(--bg); background-attachment: scroll; }
+body.data-saver *, body.data-saver *::before, body.data-saver *::after {
+  animation: none !important;
+  transition: none !important;
+}
+body.data-saver .sidebar, body.data-saver .topbar, body.data-saver .login-card {
+  background: var(--surface);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+body.data-saver .card, body.data-saver .panel, body.data-saver .device-card,
+body.data-saver .pon-card, body.data-saver .tv-stat, body.data-saver .ui-panel,
+body.data-saver .cmd-palette { box-shadow: none; }
+body.data-saver .cmd-palette::backdrop { backdrop-filter: none; }
+body.data-saver .grid > .card:hover, body.data-saver .device-card:hover,
+body.data-saver .nav-item:hover { transform: none; }
+
+/* ---- HP: topbar tetap lega, target sentuh besar ---- */
+@media (max-width: 960px) {
+  .ui-panel { top: calc(84px + env(safe-area-inset-top)); right: 12px; }
+}
+@media (max-width: 760px) {
+  .focus-topbar-btn { display: none; }
+  .topbar { gap: 8px; }
+  .topbar-actions { gap: 5px; }
+  .topbar .icon-button { width: 38px; height: 38px; }
+  .global-search-wrap { min-width: 84px; }
+  .nav-fav { width: 44px; min-height: 48px; }
+  .dash-move-btn { width: 40px; height: 40px; }
+  .cmd-palette { margin-top: 6dvh; }
+  body.focus-mode .app-shell { padding: 10px; }
+  body.focus-mode .content { padding-bottom: 24px; }
+}
+@media (max-width: 560px) {
+  /* Bahasa + nama pengguna pindah ke panel Tampilan/palet di HP kecil
+     agar kotak cari dan lencana anomali tidak terjepit. */
+  .topbar .lang-pill, .topbar .current-user { display: none; }
+  .status-pill { padding: 5px 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar, .sidebar-collapse-btn .icon { transition: none !important; }
+}
+/* Audit 0.3.19: sentuh >=44px, login layar pendek, kontras terang */
+.login-overlay{overflow-y:auto;padding:16px}
+.login-card{max-height:calc(100dvh - 32px);overflow-y:auto}
+@media (max-width:760px){.topbar .icon-button{width:44px;height:44px}.dash-move-btn{width:44px;height:44px}.focus-exit-btn{min-height:44px}.mt-range button,.range-btn{min-height:44px}}
+html[data-theme="light"] .mt-rx{color:#92400e}html[data-theme="light"] .mt-tx{color:#075985}

@@ -1613,7 +1613,7 @@ impl Db {
     pub fn finish_task(&self, task_id: &str, status: &str, result: &str) -> Result<()> {
         let conn = self.conn();
         conn.execute(
-            "UPDATE tasks SET status = ?1, result = ?2, updated_at = ?3 WHERE id = ?4",
+            "UPDATE tasks SET status = ?1, result = ?2, updated_at = ?3 WHERE id = ?4 AND status IN ('pending','running')",
             params![status, result, now_rfc3339(), task_id],
         )?;
         // Auto-prune riwayat selesai, dipisah per kelas: spam

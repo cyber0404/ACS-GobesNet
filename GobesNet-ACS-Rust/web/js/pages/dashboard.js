@@ -1,8 +1,9 @@
-import { api } from '../core/api.js?v=0.3.18';
-import { icon } from '../core/icons.js?v=0.3.18';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.18';
-import { state } from '../core/state.js?v=0.3.18';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.18';
+import { api } from '../core/api.js?v=0.3.19';
+import { icon } from '../core/icons.js?v=0.3.19';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.19';
+import { state } from '../core/state.js?v=0.3.19';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.19';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.19';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -92,13 +93,14 @@ export async function renderDashboard(view) {
       </section>
 
       <div class="dashboard-layout">
-        <section class="panel dashboard-span-7">
+        <section class="panel dashboard-span-7" data-card-id="sinyal" style="${dashOrderStyle('sinyal')}">
           <div class="panel-head">
             <div>
               <h2>${t('Kekuatan sinyal modem (RX)')}</h2>
               <p>${t('RX adalah sinyal yang masuk ke modem. Makin dekat ke 0 makin bagus; makin negatif makin lemah.')}</p>
             </div>
             <span class="panel-unit">dBm</span>
+            ${dashMoveHtml('sinyal')}
           </div>
           <div class="panel-body">
             <div class="spectrum-bar" role="img" aria-label="${t('Kekuatan sinyal modem (RX)')}">
@@ -138,12 +140,13 @@ export async function renderDashboard(view) {
           </div>
         </section>
 
-        <section class="panel dashboard-span-5">
+        <section class="panel dashboard-span-5" data-card-id="merek" style="${dashOrderStyle('merek')}">
           <div class="panel-head">
             <div>
               <h2>${t('Merek modem')}</h2>
               <p>${t('Jumlah modem tiap merek, sama seperti saringan merek di halaman Perangkat')}</p>
             </div>
+            ${dashMoveHtml('merek')}
           </div>
           <div class="panel-body">
             ${vendors.length === 0
@@ -164,8 +167,8 @@ export async function renderDashboard(view) {
         </section>
 
 
-        <section class="panel dashboard-span-12">
-          <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' })}</p></div>${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a>` : ''}</div>
+        <section class="panel dashboard-span-12" data-card-id="kesehatan" style="${dashOrderStyle('kesehatan')}">
+          <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' })}</p></div>${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a>` : ''}${dashMoveHtml('kesehatan')}</div>
           <div class="panel-body"><div class="health-grid">
             <span>DB <strong>${fmtBytes(health.db_bytes)}</strong></span><span>WAL <strong>${fmtBytes(health.wal_bytes)}</strong></span>
             <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${queue.pending}/${queue.running}/${queue.failed}</strong></span>
@@ -176,13 +179,14 @@ export async function renderDashboard(view) {
             <span>${t('Versi pembaruan (firmware) terbanyak — semua modem, tanpa kelompok model')} <strong>${esc((health.firmware_inventory||[]).slice(0,3).map(f=>`${f.name || '-'} (${f.count || 0})`).join(' · ') || '-')}</strong></span>
           </div></div>
         </section>
-        <section class="panel dashboard-span-12">
+        <section class="panel dashboard-span-12" data-card-id="perhatian" style="${dashOrderStyle('perhatian')}">
           <div class="panel-head">
             <div>
               <h2>${t('Perangkat perlu perhatian')}</h2>
               <p>${t('Sinyal lemah: RX &le; {good} dBm (kritis &le; {alarm} dBm), perlu dicek kabel/ODP-nya', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)) })}</p>
             </div>
             <span class="tag tag-off">${t('{count} perangkat', { count: esc((stats.rx_warning || 0) + (stats.rx_critical || 0)) })}</span>
+            ${dashMoveHtml('perhatian')}
           </div>
           ${criticalDevices.length === 0
             ? `<div class="panel-body"><p class="empty-state good">${t('Bagus, tidak ada modem yang sinyalnya lemah (RX &le; {good} dBm).', { good: esc(thr(thresholds.good)) })}</p></div>`

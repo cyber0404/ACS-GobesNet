@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.18';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.18';
-import { state } from '../core/state.js?v=0.3.18';
-import { esc } from '../core/utils.js?v=0.3.18';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.19';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.19';
+import { state } from '../core/state.js?v=0.3.19';
+import { esc } from '../core/utils.js?v=0.3.19';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi

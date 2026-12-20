@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.3.18';
+import { t } from './i18n.js?v=0.3.19';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -25,6 +25,11 @@ const pollValues = AUTO_POLL_OPTIONS.map((option) => option.ms);
 const savedPollMs = parseInt(readLocalStorage('rust_acs_auto_poll_ms', '15000'), 10);
 const autoPollMs = pollValues.includes(savedPollMs) && savedPollMs > 0 ? savedPollMs : 15000;
 const autoPollOn = readLocalStorage('rust_acs_auto_poll_on', 'true') !== 'false';
+// Hemat data: pilihan tersimpan menang; belum pernah memilih mengikuti
+// sinyal Save-Data browser bila ada.
+const savedDataSaver = readLocalStorage('rust_acs_data_saver', '');
+const dataSaver = savedDataSaver === 'true'
+  || (savedDataSaver === '' && typeof navigator !== 'undefined' && Boolean(navigator.connection?.saveData));
 
 export const state = {
   page: 'dashboard',
@@ -33,6 +38,7 @@ export const state = {
   acsTab: 'vparams',
   autoPollOn,
   autoPollMs,
+  dataSaver,
   acsSearch: '',
   oltSearch: '', oltFilterOlt: '', oltPort: '', oltStatus: '', oltSort: 'rx_asc',
   devSort: readLocalStorage('dev_sort', 'pppoe_asc'),

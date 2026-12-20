@@ -1,9 +1,14 @@
-import { $ } from './api.js?v=0.3.18';
-import { refresh } from './actions.js?v=0.3.18';
-import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.18';
-import { t } from './i18n.js?v=0.3.18';
+import { $ } from './api.js?v=0.3.19';
+import { refresh } from './actions.js?v=0.3.19';
+import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.19';
+import { t } from './i18n.js?v=0.3.19';
 
 let autoPollTimer = null;
+
+// Hemat data: muat ulang otomatis paling cepat 1 menit.
+export function effectivePollMs() {
+  return state.dataSaver ? Math.max(60000, state.autoPollMs) : state.autoPollMs;
+}
 
 export function formatPollInterval(ms) {
   return ms >= 60000
@@ -22,7 +27,7 @@ export function updateAutoPollUi() {
   const button = $('#autoPollBtn');
   const label = $('#autoPollLabel');
   const select = $('#dashRefreshSelect');
-  const intervalLabel = formatPollInterval(state.autoPollMs);
+  const intervalLabel = formatPollInterval(effectivePollMs());
 
   if (button) {
     const held = state.page === 'devices' && state.selectedDeviceIds.size > 0;
@@ -53,7 +58,9 @@ export function updateAutoPollUi() {
   } else if (heldBySelection) {
     label.textContent = t('Dijeda ({count} dipilih)', { count: selectedCount });
   } else {
-    label.textContent = t('Auto {interval}', { interval: intervalLabel });
+    label.textContent = state.dataSaver
+      ? t('Auto {interval} · hemat', { interval: intervalLabel })
+      : t('Auto {interval}', { interval: intervalLabel });
   }
 }
 
@@ -61,15 +68,23 @@ export function startAutoPoll() {
   if (autoPollTimer) clearTimeout(autoPollTimer);
 
   const tick = async () => {
-    autoPollTimer = setTimeout(tick, state.autoPollMs);
+    autoPollTimer = setTimeout(tick, effectivePollMs());
     if (!state.autoPollOn) return;
+    // Hemat data: tab tersembunyi tidak mengambil data sama sekali.
+    if (state.dataSaver && document.hidden) return;
     if (state.page === 'devices' && state.selectedDeviceIds.size > 0) return;
     if (document.querySelector('#view')?.getAttribute('aria-busy') === 'true') return;
     if (state.page === 'dashboard' || state.page === 'devices' || state.page === 'pusat') await refresh();
   };
 
-  autoPollTimer = setTimeout(tick, state.autoPollMs);
+  autoPollTimer = setTimeout(tick, effectivePollMs());
 }
+
+// Pilihan hemat data berubah dari panel Tampilan/palet: jadwalkan ulang.
+window.addEventListener('ui-prefs-changed', () => {
+  startAutoPoll();
+  updateAutoPollUi();
+});
 
 export function setAutoPollEnabled(enabled) {
   state.autoPollOn = enabled;
