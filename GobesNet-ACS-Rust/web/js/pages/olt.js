@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.11';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.11';
-import { state } from '../core/state.js?v=0.3.11';
-import { esc } from '../core/utils.js?v=0.3.11';
+import { api } from '../core/api.js?v=0.3.12';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.12';
+import { state } from '../core/state.js?v=0.3.12';
+import { esc } from '../core/utils.js?v=0.3.12';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -37,11 +37,13 @@ function oltPollSecs(olt) {
 
 function oltStale(olt, now = Date.now()) {
   const age = oltAgeSecs(olt, now);
-  return age === null || age > oltPollSecs(olt);
+  return age === null || age >= oltPollSecs(olt);
 }
 
 function cacheAge(olt, now = Date.now()) {
   const age = oltAgeSecs(olt, now);
+  if (olt.last_success_at && new Date(olt.last_success_at).getTime() > now + 5000) return `${t('kesegaran data')}: ${t('waktu data di masa depan, cek jam')} · ${t('BASI, cek lagi')}`;
+  if (olt.polling_enabled === false) return `${t('kesegaran data')}: ${age===null?t('data OLT belum pernah terbaca'):relativeAge(age)} · ${t('cek berkala mati')}`;
   if (age === null) return `${t('kesegaran data')}: ${t('data OLT belum pernah terbaca')} · ${t('BASI, cek lagi')}`;
   return `${t('kesegaran data')}: ${relativeAge(age)} · ${t('cek tiap {n} detik', { n: oltPollSecs(olt) })} · ${oltStale(olt, now) ? t('BASI, cek lagi') : t('segar')}`;
 }
@@ -61,7 +63,7 @@ const PON_SCORE_HELP = 'Skor kondisi PON = 70% porsi modem online + 30% porsi mo
 
 function headerFreshness(olts, now = Date.now()) {
   if (!olts.length) return t('belum ada OLT');
-  const stale = olts.filter((o) => oltStale(o, now));
+  const stale = olts.filter((o) => o.polling_enabled !== false && oltStale(o, now));
   const ages = olts.map((o) => oltAgeSecs(o, now)).filter((a) => a !== null);
   const oldest = ages.length ? Math.max(...ages) : null;
   const base = oldest === null
@@ -69,7 +71,7 @@ function headerFreshness(olts, now = Date.now()) {
     : t('data OLT tertua {age}', { age: relativeAge(oldest) });
   return stale.length
     ? `${base} · ${t('{n} dari {total} OLT basi', { n: stale.length, total: olts.length })}`
-    : `${base} · ${t('semua OLT segar')}`;
+    : `${base} · ${t('semua OLT aktif segar')}`;
 }
 
 let oltFreshnessTimer = null;

@@ -167,7 +167,7 @@ pub fn normalize_olt_poll_secs(poll_secs: i64) -> i64 {
 /// Data OLT basi bila belum pernah berhasil dibaca atau umurnya sudah
 /// melewati jeda cek berkala OLT itu sendiri (bukan patokan 1 jam tetap).
 pub fn olt_cache_stale(age_secs: Option<i64>, poll_secs: i64) -> bool {
-    age_secs.map(|age| age > normalize_olt_poll_secs(poll_secs)).unwrap_or(true)
+    age_secs.map(|age| age >= normalize_olt_poll_secs(poll_secs)).unwrap_or(true)
 }
 
 /// Cek berkala OLT jatuh tempo tepat saat umur cek terakhir mencapai
@@ -3516,8 +3516,8 @@ mod tests {
         // Nilai lama di luar rentang ikut clamp yang sama.
         assert!(!olt_poll_due(&ago(59), 30));
         assert!(olt_poll_due(&ago(60), 30));
-        assert!(!olt_cache_stale(Some(60), 30));
-        assert!(olt_cache_stale(Some(61), 30));
+        assert!(!olt_cache_stale(Some(59), 30));
+        assert!(olt_cache_stale(Some(60), 30));
         assert!(olt_poll_due("", 300));
     }
 

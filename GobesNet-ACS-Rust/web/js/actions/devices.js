@@ -1,8 +1,8 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.11';
-import { state } from '../core/state.js?v=0.3.11';
-import { updateAutoPollUi } from '../core/status.js?v=0.3.11';
-import { refresh } from '../core/actions.js?v=0.3.11';
-import { t } from '../core/i18n.js?v=0.3.11';
+import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.12';
+import { state } from '../core/state.js?v=0.3.12';
+import { updateAutoPollUi } from '../core/status.js?v=0.3.12';
+import { refresh } from '../core/actions.js?v=0.3.12';
+import { t } from '../core/i18n.js?v=0.3.12';
 
 let searchTimer;
 

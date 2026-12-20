@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.11';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.11';
-import { state } from '../core/state.js?v=0.3.11';
-import { esc } from '../core/utils.js?v=0.3.11';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.12';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.12';
+import { state } from '../core/state.js?v=0.3.12';
+import { esc } from '../core/utils.js?v=0.3.12';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -499,6 +499,10 @@ function summaryCounts(d) {
   // Backend menyatakan isolir belum diketahui (data ada di Billing):
   // tampil "-", bukan 0 yang berarti tidak ada yang terisolir.
   const isolatedKnown = d.isolatedStatus?.known !== false;
+  const mtRouters = d.mikrotik?.routers || [];
+  const mtIsolirVals = mtRouters.flatMap(r=>[r.ppp_isolir,r.hotspot_isolir]).filter(v=>v!=null);
+  const mtIsolir = mtIsolirVals.length ? mtIsolirVals.reduce((a,b)=>a+Number(b),0) : null;
+  const mtIsolirActive = mtRouters.flatMap(r=>[r.ppp_isolir_active,r.hotspot_isolir_active]).filter(v=>v!=null).reduce((a,b)=>a+Number(b),0);
   const isolated = !isolatedKnown ? null
     : countOf(s, ['isolated_count', 'total_isolir', 'isolated', 'isolir'])
       ?? (d.available ? d.isolated.length : null);
@@ -509,11 +513,11 @@ function summaryCounts(d) {
   const mapping = d.available ? d.mapping.length
     : countOf(s, ['mapping_suggestions_total', 'mapping_suggestions']);
   const queue = queueCounts(d);
-  return { online, offline, total, weak, isolated, priorities, mapping, queue };
+  return { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, priorities, mapping, queue };
 }
 
 function summaryCards(d) {
-  const { online, offline, total, weak, isolated, priorities, mapping, queue } = summaryCounts(d);
+  const { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, priorities, mapping, queue } = summaryCounts(d);
   const critical = countOf(d.summary, ['rx_critical']);
   const unmatched = countOf(d.summary, ['onu_unmatched']);
   const cards = [
@@ -523,9 +527,9 @@ function summaryCards(d) {
 thresholdNote(d, critical === null ? '-' : fmtNum(critical))],
     // Nol yang benar-benar kosong tampil 0; belum diketahui tampil kata-katanya.
     [t('Perlu tindakan'), priorities, t('lihat daftar prioritas')],
-    [t('Terisolir'), isolated === null ? t('Belum diketahui') : isolated,
+    [t('Terisolir'), isolated === null ? (mtIsolir===null?t('Belum diketahui'):`${mtIsolir} ${t('terdeteksi')}`) : isolated,
       isolated === null
-        ? t('status isolir Billing belum terhubung; angka MikroTik di halaman MikroTik hanya deteksi profil/address-list router')
+        ? (mtIsolir===null ? t('status isolir Billing belum terhubung') : t('{n} terdeteksi profil/address-list MikroTik (belum terverifikasi Billing): {a} aktif, {o} offline', {n:mtIsolir,a:mtIsolirActive,o:Math.max(0,mtIsolir-mtIsolirActive)}))
         : t('lihat sumber isolir di bawah')],
     [t('Antrean tugas'), queue.queue, queueNote(queue)],
     [t('Saran cocokkan'), mapping,
@@ -766,7 +770,7 @@ function signalChartHtml(points, days) {
     ? ` ${t('Baru ada data {n} hari dari {days} hari; hari kosong berarti belum ada catatan.', { n: dataDays, days })}`
     : '';
   const mid = slots[Math.floor((slots.length - 1) / 2)];
-  return `<div class="pusat-chart" role="img" aria-label="${esc(t('Grafik sinyal {days} hari', { days }))}">
+  return `<p class="pusat-note">${esc(t('Legenda: garis = rata-rata RX (dBm); batang kuning = jumlah modem yang sampel terakhir hari itu sinyalnya lemah. Sumbu kanan batang: 0–{n} modem.', {n:weakMax}))}</p><div class="pusat-chart" role="img" aria-label="${esc(t('Grafik sinyal {days} hari', { days }))}">
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       <line class="pusat-chart-axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}"></line>
       <line class="pusat-chart-axis" x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}"></line>
@@ -781,7 +785,7 @@ function signalChartHtml(points, days) {
       <text class="pusat-chart-label" x="${W - padR}" y="${H - 10}" text-anchor="end">${esc(shortDate(slots[slots.length - 1].key))}</text>
     </svg></div>
     <p class="pusat-note">${esc(latestText)}${esc(daysText)} ${hasRx
-      ? esc(t('Garis: rata-rata sinyal masuk (RX) dalam dBm, makin dekat ke 0 makin bagus. Batang kuning: jumlah modem sinyal lemah catatan harian (snapshot), bisa beda dari angka live di atas karena modem berubah sesudah dicatat.'))
+      ? esc(t('Garis: rata-rata sinyal masuk (RX) dalam dBm, makin dekat ke 0 makin bagus. Batang kuning: jumlah modem yang sampel terakhir hari itu lemah menurut ambang sekarang; hari ini masih berjalan dan bisa berubah, jadi bisa beda sesaat dari angka live.'))
       : esc(t('Garis: jumlah modem sinyal lemah per hari.'))}</p>`;
 }
 
@@ -818,8 +822,7 @@ function ponHtml(d, limit = Infinity) {
     // Clamp jeda cek sama dengan server/SmartOLT (60-86400).
     const pollSecs = pollSecsRaw === null ? null : Math.min(86400, Math.max(60, Math.round(pollSecsRaw)));
     const staleRaw = pick(row, ['cache_stale', 'stale', 'basi']);
-    const stale = staleRaw !== undefined ? truthy(staleRaw)
-      : ageSecs === null ? true : pollSecs !== null && ageSecs > pollSecs;
+    const stale = ageSecs === null ? true : pollSecs !== null && ageSecs >= pollSecs;
     const freshness = ageSecs === null
       ? t('data OLT belum pernah terbaca')
       : `${t('data OLT')} ${relativeAgeText(ageSecs)}${pollSecs !== null ? ` · ${t('cek tiap {n} detik', { n: fmtNum(pollSecs) })}` : ''} · ${stale ? t('BASI, cek lagi') : t('segar')}`;
@@ -919,13 +922,16 @@ function securityHtml(d) {
 }
 
 function isolatedHtml(d) {
+  const mt = (d.mikrotik?.routers||[]).flatMap(r=>[...(r.ppp_isolir_users||[]).map(u=>({u,r,k:'PPPoE'})),...(r.hotspot_isolir_users||[]).map(u=>({u,r,k:'Voucher'}))]);
+  const mtHtml = mt.length ? `<p class="pusat-note">${esc(t('Terdeteksi di MikroTik (profil/address-list, belum terverifikasi Billing):'))}</p><ol class="pusat-list">${mt.slice(0,30).map(x=>`<li><div class="pusat-row-main"><strong>${esc(x.u)}</strong><small>${esc(x.k)} · ${esc(x.r.name||'MikroTik')}</small></div><span class="tag tag-warn">${esc(t('Terdeteksi'))}</span></li>`).join('')}</ol>` : '';
   if (!d.isolated.length) {
+    if (mtHtml) return mtHtml + emptyNote(t('Status isolir resmi Billing belum terhubung ke ACS, jadi daftar deteksi ini bisa belum lengkap dan sebagian bisa masih aktif.'));
     if (d.isolatedStatus?.known === false) {
       return emptyNote(t('Belum diketahui — status isolir Billing belum terhubung; angka MikroTik di halaman MikroTik hanya deteksi profil/address-list router. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
     }
     return emptyNote(t('Tidak ada pelanggan terisolir pada data terakhir.'));
   }
-  return `<ol class="pusat-list">${d.isolated.slice(0, 15).map((row) => {
+  return mtHtml + `<ol class="pusat-list">${d.isolated.slice(0, 15).map((row) => {
     if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
     const name = pickText(row, ['name', 'nama', 'pppoe_username', 'pppoe', 'username', 'device_name']) || t('Pelanggan');
     const source = pickText(row, ['source', 'sumber', 'origin', 'dari', 'via']) || t('sumber belum diketahui');
@@ -1390,7 +1396,7 @@ thresholdNote(d)],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
         [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
         [t('Terisolir'), isolatedCount, 'info',
-          isolatedCount === null ? t('Belum diketahui — status isolir Billing belum terhubung; angka MikroTik di halaman MikroTik hanya deteksi profil/address-list router') : ''],
+          isolatedCount === null ? (d.mikrotik?.routers?.some(r=>r.ppp_isolir!=null||r.hotspot_isolir!=null) ? t('terdeteksi MikroTik, belum terverifikasi Billing') : t('Belum diketahui — status isolir Billing belum terhubung')) : ''],
       ].map(([label, value, kind, note]) => `<div class="tv-stat is-${kind}">
         <span>${esc(label)}</span><strong class="${value === null ? 'tv-stat-text' : ''}">${value === null ? esc(t('Belum diketahui')) : esc(fmtNum(value))}</strong>${note ? `<small>${esc(note)}</small>` : ''}
       </div>`).join('')}

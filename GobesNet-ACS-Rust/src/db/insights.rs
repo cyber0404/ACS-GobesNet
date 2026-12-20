@@ -775,9 +775,9 @@ impl Db {
                 }))
             })
             .collect();
-        let isolated_known = !isolated.is_empty();
+        let isolated_known = false; // tag manual/MikroTik parsial, Billing belum terhubung
         let isolated_status = json!({
-            "known": isolated_known,
+            "known": isolated_known, "partial": true, "manual_count": isolated.len(),
             "source": if isolated_known { json!("Tag modem di ACS (manual)") } else { Value::Null },
             "note": if isolated_known {
                 "Daftar ini hanya modem bertanda tag isolir di ACS. Status isolir resmi ada di Billing dan belum terhubung ke ACS, jadi daftar bisa belum lengkap."
@@ -1138,19 +1138,19 @@ impl Db {
         // Sinyal kritis RX <= ambang alarm (online, masih bisa dicek jarak jauh).
         let mut critical_rx: Vec<&DevRow> = devices
             .iter()
-            .filter(|d| d.rx.map(|rx| rx <= thresholds.alarm).unwrap_or(false))
+            .filter(|d| d.online && d.rx.map(|rx| rx <= thresholds.alarm).unwrap_or(false))
             .collect();
         critical_rx.sort_by(|a, b| {
             a.rx.unwrap_or(0.0).partial_cmp(&b.rx.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
         });
-        for d in critical_rx.iter().take(8) {
+        for d in critical_rx.iter() {
             priorities.push((
                 85,
                 json!({
                     "kind": "rx_critical",
                     "level": "kritis",
                     "title": format!("Sinyal {} kritis", d.label()),
-                    "detail": format!("RX {:.2} dBm, di bawah ambang alarm {:.0} dBm; cek kabel, konektor, dan ODP",
+                    "detail": format!("RX {:.2} dBm, di bawah ambang alarm {:.1} dBm; cek kabel, konektor, dan ODP",
                         d.rx.unwrap_or(0.0), thresholds.alarm).replace('.', ","),
                     "device_id": d.id,
                     "pppoe_username": d.pppoe,
@@ -1169,14 +1169,14 @@ impl Db {
         warning_rx.sort_by(|a, b| {
             a.rx.unwrap_or(0.0).partial_cmp(&b.rx.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
         });
-        for d in warning_rx.iter().take(4) {
+        for d in warning_rx.iter() {
             priorities.push((
                 55,
                 json!({
                     "kind": "rx_weak",
                     "level": "sedang",
                     "title": format!("Sinyal {} lemah", d.label()),
-                    "detail": format!("RX {:.2} dBm (lemah bila <= {:.0} dBm, kritis bila <= {:.0} dBm); pantau dan jadwalkan cek kabel/ODP",
+                    "detail": format!("RX {:.2} dBm (lemah bila <= {:.1} dBm, kritis bila <= {:.1} dBm); pantau dan jadwalkan cek kabel/ODP",
                         d.rx.unwrap_or(0.0), thresholds.good, thresholds.alarm).replace('.', ","),
                     "device_id": d.id,
                     "pppoe_username": d.pppoe,
@@ -1624,11 +1624,12 @@ impl Db {
         let signal_days: Vec<Value> = {
             let mut stmt = conn.prepare(
                 "SELECT day, AVG(dev_avg), MIN(dev_avg), MAX(dev_avg), COUNT(*), \
-                        COALESCE(SUM(CASE WHEN dev_avg <= ?1 THEN 1 ELSE 0 END),0), \
-                        COALESCE(SUM(CASE WHEN dev_avg <= ?2 THEN 1 ELSE 0 END),0), \
+                        COALESCE(SUM(CASE WHEN dev_last <= ?1 THEN 1 ELSE 0 END),0), \
+                        COALESCE(SUM(CASE WHEN dev_last <= ?2 THEN 1 ELSE 0 END),0), \
                         SUM(samples) \
                  FROM (SELECT date(created_at, '+7 hours') AS day, device_id, \
-                              AVG(rx_power) AS dev_avg, COUNT(*) AS samples \
+                              AVG(rx_power) AS dev_avg, COUNT(*) AS samples, \
+                              (SELECT h2.rx_power FROM rx_history h2 WHERE h2.device_id=rx_history.device_id AND date(h2.created_at,'+7 hours')=date(rx_history.created_at,'+7 hours') ORDER BY h2.created_at DESC,h2.id DESC LIMIT 1) AS dev_last \
                        FROM rx_history \
                        WHERE date(created_at, '+7 hours') >= date('now', '+7 hours', '-29 days') \
                        GROUP BY day, device_id) \
@@ -1686,7 +1687,7 @@ impl Db {
                 "rx_critical": rx_critical,
                 "rx_unknown": rx_unknown,
                 "avg_rx": avg_rx,
-                "isolated": if isolated_known { json!(isolated.len()) } else { Value::Null },
+                "isolated": Value::Null, "isolated_manual": isolated.len(),
                 "priorities": priorities_total,
                 "odp_total": odp_total,
                 "devices_without_odp": without_odp,
@@ -1709,7 +1710,7 @@ impl Db {
                 "olt_oldest_age_secs": olt_oldest_age_secs,
                 "olts_fresh": olts_fresh,
                 "olts_stale": olts_stale,
-                "weak_definition": format!("Sinyal lemah: RX <= {:.0} dBm; kritis: RX <= {:.0} dBm", thresholds.good, thresholds.alarm),
+                "weak_definition": format!("Sinyal lemah: RX <= {:.1} dBm; kritis: RX <= {:.1} dBm", thresholds.good, thresholds.alarm),
                 "rx_thresholds": {
                     "optimal": thresholds.optimal,
                     "good": thresholds.good,
@@ -1737,7 +1738,7 @@ impl Db {
             "signal_trend": {
                 "days7": signal_7,
                 "days30": signal_days,
-                "note": "Rata-rata RX harian (WIB) dari riwayat sinyal modem ACS; hari tanpa data tidak digambar",
+                "note": "Garis rata-rata RX harian (WIB); batang jumlah modem yang sampel terakhir hari itu lemah menurut ambang sekarang; hari tanpa data kosong",
             },
         }))
     }
@@ -1962,7 +1963,7 @@ mod tests {
             admin["summary"]["priorities"],
             admin["priorities"].as_array().unwrap().len() as i64
         );
-        // Prioritas memuat offline + RX kritis.
+        // Modem offline kritis cukup satu prioritas offline, tidak dobel RX.
         let kinds: Vec<&str> = admin["priorities"]
             .as_array()
             .unwrap()
@@ -1970,7 +1971,7 @@ mod tests {
             .filter_map(|p| p["kind"].as_str())
             .collect();
         assert!(kinds.contains(&"device_offline"), "{kinds:?}");
-        assert!(kinds.contains(&"rx_critical"), "{kinds:?}");
+        assert!(!kinds.contains(&"rx_critical"), "offline tidak dobel kritis: {kinds:?}");
         assert!(kinds.contains(&"olt_stale"), "{kinds:?}");
         // Kapasitas PON dari cache nyata.
         let pon1 = admin["pon_capacity"]
@@ -1989,10 +1990,10 @@ mod tests {
         let fw = admin["old_firmware"].as_array().unwrap();
         assert!(fw.iter().any(|r| r["firmware"] == "V1.0.9" && r["latest"] == "V1.0.10" && r["count"] == 1));
         // Isolir dari tag manual, sumbernya jujur.
-        assert_eq!(admin["summary"]["isolated"], 1);
+        assert!(admin["summary"]["isolated"].is_null()); assert_eq!(admin["summary"]["isolated_manual"],1);
         assert_eq!(admin["isolated"][0]["name"], "joko");
         assert!(admin["isolated"][0]["source"].as_str().unwrap().contains("Tag"));
-        assert_eq!(admin["isolated_status"]["known"], true);
+        assert_eq!(admin["isolated_status"]["known"], false); assert_eq!(admin["isolated_status"]["partial"], true);
         // Keamanan admin: kata sandi bawaan terdeteksi, tanpa nilainya.
         let sec = admin["security"].as_array().unwrap();
         assert!(sec.iter().any(|r| r["key"] == "admin_password_changed" && r["status"] == "danger"));
