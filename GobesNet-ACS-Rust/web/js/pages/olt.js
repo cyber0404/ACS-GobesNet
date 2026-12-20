@@ -1,13 +1,13 @@
-import { api } from '../core/api.js?v=0.3.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
-import { state } from '../core/state.js?v=0.3.6';
-import { esc } from '../core/utils.js?v=0.3.6';
+import { api } from '../core/api.js?v=0.3.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
+import { state } from '../core/state.js?v=0.3.7';
+import { esc } from '../core/utils.js?v=0.3.7';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('data OLT belum pernah terbaca');
   const s = Number(olt.cache_age_secs);
   const label = s < 60 ? `${s} dtk` : s < 3600 ? `${Math.floor(s / 60)} mnt` : `${(s / 3600).toFixed(1)} jam`;
-  return `${t('data terakhir')} ${label}${olt.cache_stale ? ` · ${t('sudah lama, cek lagi')}` : ''}`;
+  return `${t('kesegaran data')}: ${label} ${t('lalu')} · ${t('cek tiap')} ${esc(olt.poll_secs ?? '-')} ${t('dtk')}${olt.cache_stale ? ` · ${t('BASI, cek lagi')}` : ` · ${t('segar')}`}`;
 }
 
 function ponCard(p) {

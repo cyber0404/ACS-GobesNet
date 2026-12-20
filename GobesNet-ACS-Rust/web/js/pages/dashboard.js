@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.6';
-import { icon } from '../core/icons.js?v=0.3.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
-import { state } from '../core/state.js?v=0.3.6';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.6';
+import { api } from '../core/api.js?v=0.3.7';
+import { icon } from '../core/icons.js?v=0.3.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
+import { state } from '../core/state.js?v=0.3.7';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.7';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -153,7 +153,7 @@ export async function renderDashboard(view) {
           <div class="panel-body"><div class="health-grid">
             <span>DB <strong>${fmtBytes(health.db_bytes)}</strong></span><span>WAL <strong>${fmtBytes(health.wal_bytes)}</strong></span>
             <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${health.pending_tasks||0}/${health.running_tasks||0}/${health.failed_tasks||0}</strong></span>
-            <span>${t('Gangguan')} <strong>${health.total_faults||0}</strong></span>
+            <span>${t('Fault CWMP (total riwayat, bukan tugas gagal)')} <strong>${health.total_faults||0}</strong></span>
             <span>${t('Modem baru 24 jam')} <strong>${health.new_devices_24h||0}</strong></span>
             <span>${t('Nomor seri dobel')} <strong>${health.duplicate_serial_groups||0}</strong></span>
             <span>${t('Sinyal (RX) memburuk 24 jam')} <strong>${health.rx_worsening_24h||0}</strong></span>

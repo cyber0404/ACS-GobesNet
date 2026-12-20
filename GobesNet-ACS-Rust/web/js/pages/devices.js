@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.6';
-import { icon } from '../core/icons.js?v=0.3.6';
-import { t } from '../core/i18n.js?v=0.3.6';
-import { renderPagination } from '../core/pagination.js?v=0.3.6';
-import { state } from '../core/state.js?v=0.3.6';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.6';
+import { api } from '../core/api.js?v=0.3.7';
+import { icon } from '../core/icons.js?v=0.3.7';
+import { t } from '../core/i18n.js?v=0.3.7';
+import { renderPagination } from '../core/pagination.js?v=0.3.7';
+import { state } from '../core/state.js?v=0.3.7';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.7';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -24,7 +24,7 @@ const SORTS = [
   ['pppoe_asc', t('Akun internet A-Z')],
   ['serial_asc', t('Nomor seri A-Z')],
   ['online_first', t('Online dulu')],
-  ['rx_worst', t('Sinyal terlemah (RX)')],
+  ['rx_worst', t('Sinyal terlemah RX (laporan modem)')],
   ['inform_desc', t('Terakhir melapor (Inform)')],
 ];
 
@@ -135,7 +135,7 @@ function renderTable(devices, thresholds) {
             <th>${t('Perangkat')}</th>
             <th>${t('Status')}</th>
             <th>${t('Akun internet (PPPoE)')}</th>
-            <th>${t('Sinyal masuk (RX)')}</th>
+            <th>${t('Sinyal masuk RX (laporan modem)')}</th>
             <th>${t('WiFi')}</th>
             <th>${t('Suhu')}</th>
             <th>${t('Aksi')}</th>
@@ -171,7 +171,7 @@ function renderTable(devices, thresholds) {
                   <span class="device-cell-sub mono nowrap">${esc(device.pppoe_ip || device.ip_address || '-')}${device.vlan_id ? ` · ${t('VLAN {vlan}', { vlan: esc(device.vlan_id) })}` : ''}</span>
                 </div>
               </td>
-              <td data-label="${t('Sinyal masuk (RX)')}">${rxMeter(device.rx_power, thresholds)}</td>
+              <td data-label="${t('Sinyal masuk RX (laporan modem)')}">${rxMeter(device.rx_power, thresholds)}</td>
               <td data-label="${t('WiFi')}">
                 <div class="device-cell">
                   <strong>${esc((device.wlan_ssids && device.wlan_ssids.length ? device.wlan_ssids.join(' • ') : device.wlan_ssid) || '-')}</strong>

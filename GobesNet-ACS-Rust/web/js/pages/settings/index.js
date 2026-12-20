@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.3.6';
-import { icon } from '../../core/icons.js?v=0.3.6';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.6';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.6';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.6';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.6';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.6';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.6';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.6';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.6';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.6';
-import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.6';
+import { api } from '../../core/api.js?v=0.3.7';
+import { icon } from '../../core/icons.js?v=0.3.7';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.7';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.7';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.7';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.7';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.7';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.7';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.7';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.7';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.7';
+import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.7';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],

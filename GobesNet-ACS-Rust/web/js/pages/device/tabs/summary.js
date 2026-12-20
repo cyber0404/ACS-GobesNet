@@ -1,7 +1,7 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.3.6';
-import { icon } from '../../../core/icons.js?v=0.3.6';
-import { state } from '../../../core/state.js?v=0.3.6';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.6';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.3.7';
+import { icon } from '../../../core/icons.js?v=0.3.7';
+import { state } from '../../../core/state.js?v=0.3.7';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.7';
 import {
   bandBreakdownHtml,
   formatDbm,
@@ -9,7 +9,7 @@ import {
   rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.6';
+} from '../derive.js?v=0.3.7';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -146,12 +146,12 @@ export function renderSummaryTab({
     ${infoRow(t('Status PON'), ponStatus
       ? `<span class="tag ${ponIsUp ? 'tag-on' : 'tag-warn'}">${esc(ponStatus)}</span>`
       : '-')}
-    ${infoRow(t('Daya RX'), rxValue, qualityTone)}
+    ${infoRow(t('Daya RX (laporan modem)'), rxValue, qualityTone)}
     ${infoRow(t('Daya TX'), `<span class="mono">${esc(formatDbm(optical.tx, true))}</span>`)}
     ${infoRow(t('Suhu'), `<span class="mono">${esc(formatMetric(optical.temperature, '°C', 1))}</span>`)}
     ${infoRow(t('Arus bias'), `<span class="mono">${esc(formatMetric(optical.biasCurrent, 'mA', 2))}</span>`)}
     ${infoRow(t('Tegangan suplai'), `<span class="mono">${esc(formatMetric(optical.supplyVoltage, 'V', 3))}</span>`)}
-    ${infoRow(t('Histori RX'), rxHistoryHtml(rxHistory))}
+    ${infoRow(t('Histori RX (laporan modem)'), rxHistoryHtml(rxHistory))}
     ${infoRow(t('FEC / HEC / Drop'), `<span class="mono">${esc(optical.fecError ?? '-')} / ${esc(optical.hecError ?? '-')} / ${esc(optical.dropPackets ?? '-')}</span>`)}`;
 
   const wifiBody = `
@@ -263,7 +263,7 @@ function maskConnectionRequestUrl(raw) {
 
 function rxHistoryHtml(items) {
   const values = (items || []).map((x) => Number(x.rx_power)).filter(Number.isFinite);
-  if (values.length === 0) return `<span class="muted">${t('Belum ada data histori RX')}</span>`;
+  if (values.length === 0) return `<span class="muted">${t('Belum ada data histori RX (laporan modem)')}</span>`;
   if (values.length === 1) return `<span class="rx-history"><svg viewBox="0 0 100 32" aria-label="Grafik histori RX" style="width:220px;height:40px;vertical-align:middle"><circle cx="50" cy="16" r="3" fill="currentColor"/></svg> <span class="mono">1 titik · ${values[0].toFixed(1)} dBm</span></span>`;
   const min = Math.min(...values), max = Math.max(...values), span = Math.max(1, max - min);
   const points = values.map((v, i) => `${(i / (values.length - 1) * 100).toFixed(1)},${(28 - ((v - min) / span * 24)).toFixed(1)}`).join(' ');

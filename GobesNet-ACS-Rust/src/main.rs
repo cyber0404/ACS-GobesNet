@@ -240,3 +240,13 @@ async fn main() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod version_consistency_tests {
+    #[test]
+    fn versi_ui_sama_dengan_cargo() {
+        let v = env!("CARGO_PKG_VERSION");
+        assert!(include_str!("../web/index.html").contains(&format!("v{v}")), "footer/login tertinggal");
+        assert!(include_str!("../web/js/core/api.js").contains(&format!("APP_VERSION = '{v}'")), "APP_VERSION/TV tertinggal");
+    }
+}

@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.6';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.6';
-import { state } from '../core/state.js?v=0.3.6';
-import { esc } from '../core/utils.js?v=0.3.6';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.7';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.7';
+import { state } from '../core/state.js?v=0.3.7';
+import { esc } from '../core/utils.js?v=0.3.7';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -466,7 +466,7 @@ function summaryCards(d) {
   const cards = [
     [t('Modem online'), online, total !== null ? t('dari {total} modem', { total: fmtNum(total) }) : t('sedang terhubung')],
     [t('Modem offline'), offline, t('tidak melapor ke ACS')],
-    [t('Sinyal lemah'), weak,
+    [t('Sinyal lemah (laporan modem)'), weak,
       t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm: {n}', {
         good: fmtNum(d.thresholds.good), alarm: fmtNum(d.thresholds.alarm),
         n: critical === null ? '-' : fmtNum(critical),
@@ -793,7 +793,7 @@ function mappingHtml(d) {
     ].filter((part) => part && part !== onu && part !== target).join(' · ');
     return `<li${hiddenAttr}>
       <div class="pusat-row-main">
-        <strong>${esc(onu)}${target ? ` → ${esc(target)}` : ''}</strong>
+        <strong>${t('ONU (nama OLT)')}: ${esc(onu)}${target ? ` → ${t('modem (PPPoE)')}: ${esc(target)}` : ''}</strong>${row.name_mismatch ? ` <span class="tag tag-warn">${t('nama beda')}</span>` : ''}
         ${reason ? `<small>${esc(reason)}</small>` : ''}
         ${meta ? `<small class="pusat-meta">${esc(meta)}</small>` : ''}
       </div>
@@ -1303,7 +1303,7 @@ export async function renderTv(view) {
       ${[
         [t('Online'), online, 'ok', ''],
         [t('Offline'), offline, offline ? 'danger' : 'ok', ''],
-        [t('Sinyal lemah'), weak, weak ? 'warn' : 'ok',
+        [t('Sinyal lemah (laporan modem)'), weak, weak ? 'warn' : 'ok',
           t('RX \u2264 {good} dBm; kritis \u2264 {alarm} dBm', { good: fmtNum(d.thresholds.good), alarm: fmtNum(d.thresholds.alarm) })],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
         [t('Terisolir'), isolatedCount, 'info',

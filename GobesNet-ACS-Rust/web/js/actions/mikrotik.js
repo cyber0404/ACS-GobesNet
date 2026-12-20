@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.6';
-import { refresh } from '../core/actions.js?v=0.3.6';
-import { t } from '../core/i18n.js?v=0.3.6';
-import { esc } from '../core/utils.js?v=0.3.6';
-import { state } from '../core/state.js?v=0.3.6';
-import { fmtBytes, fmtMbps, getMtData, mtInterfaceCheckboxes, refreshMtLive } from '../pages/mikrotik.js?v=0.3.6';
+import { $, api, toast } from '../core/api.js?v=0.3.7';
+import { refresh } from '../core/actions.js?v=0.3.7';
+import { t } from '../core/i18n.js?v=0.3.7';
+import { esc } from '../core/utils.js?v=0.3.7';
+import { state } from '../core/state.js?v=0.3.7';
+import { fmtBytes, fmtMbps, getMtData, mtInterfaceCheckboxes, refreshMtLive } from '../pages/mikrotik.js?v=0.3.7';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');

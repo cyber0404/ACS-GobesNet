@@ -413,6 +413,9 @@ pub struct Paged<T> {
     pub page: u32,
     pub limit: u32,
     pub total_pages: u32,
+    pub pending_tasks: i64,
+    pub running_tasks: i64,
+    pub failed_tasks: i64,
 }
 
 impl<T> Paged<T> {
@@ -433,6 +436,9 @@ impl<T> Paged<T> {
             page,
             limit,
             total_pages,
+            pending_tasks: 0,
+            running_tasks: 0,
+            failed_tasks: 0,
         }
     }
 }
@@ -1567,7 +1573,14 @@ impl Db {
                 items.push(row?);
             }
         }
-        Ok(Paged::new(items, total, page, limit))
+        let mut paged = Paged::new(items, total, page, limit);
+        // Antrean dihitung dari tabel yang sama dengan daftar ini, satu
+        // sumber, supaya header tidak beda angka dari daftar tugas.
+        let (pending, running, failed): (i64, i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(status='pending'),0), COALESCE(SUM(status='running'),0), COALESCE(SUM(status='failed'),0) FROM tasks",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        paged.pending_tasks = pending; paged.running_tasks = running; paged.failed_tasks = failed;
+        Ok(paged)
     }
 
     pub fn record_fault(&self, device_id: &str, channel: &str, code: &str, message: &str, detail: &str) -> Result<()> {
@@ -2255,7 +2268,7 @@ impl Db {
         for rec in &mut out {
             let start=OffsetDateTime::parse(&rec.started_at,&Rfc3339).ok();
             let end=if rec.ended_at.is_empty(){Some(now)}else{OffsetDateTime::parse(&rec.ended_at,&Rfc3339).ok()};
-            rec.duration_seconds=match(start,end){(Some(s),Some(e))=>(e-s).whole_seconds().max(0),_=>0};
+            rec.duration_seconds=match(start,end){(Some(s),Some(e))=>(((e-s).as_seconds_f64()).round() as i64).max(0),_=>0};
         }
         Ok(out)
     }

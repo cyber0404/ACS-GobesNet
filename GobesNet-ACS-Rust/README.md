@@ -379,6 +379,23 @@ Dibangun dengan ⚡ <b>Rust + Tokio + Axum + SQLite</b> &nbsp;·&nbsp; UI <b>Van
 
 *Created by Cyber004*
 
+## 0.3.7
+
+- Versi footer/login/Mode TV disamakan dengan versi aplikasi (tes
+  konsistensi), label RX menyebut sumbernya (laporan modem vs bacaan
+  OLT) di daftar/detail/histori/Pusat Kendali, saran mapping menyebut
+  sumber ONU (nama OLT) vs modem (PPPoE) + lencana nama beda, durasi
+  periode dibulatkan persis, kesegaran data SmartOLT + interval + label
+  BASI/segar, antrean header satu sumber dengan daftar tugas, fault CWMP
+  dibedakan dari tugas gagal, label ambang Lemah/Waspada diperjelas,
+  MikroTik kosong tampil belum diketahui bukan nol.
+
+## 0.3.6
+
+- Analitik MikroTik tetap tampil sesudah muat ulang, grafik sinyal,
+  label sumber RX, drawer ONU, durasi persis, log anti-ganda,
+  peringatan nama OLT vs PPPoE beda.
+
 ## 0.3.5
 
 - **Menu MikroTik**: tambah berapa pun router (nama bebas, IP/host, port

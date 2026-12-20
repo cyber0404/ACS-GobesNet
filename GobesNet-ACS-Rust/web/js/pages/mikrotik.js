@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
-import { syncUrlFromState } from '../core/router.js?v=0.3.6';
-import { state } from '../core/state.js?v=0.3.6';
-import { esc } from '../core/utils.js?v=0.3.6';
+import { api } from '../core/api.js?v=0.3.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
+import { syncUrlFromState } from '../core/router.js?v=0.3.7';
+import { state } from '../core/state.js?v=0.3.7';
+import { esc } from '../core/utils.js?v=0.3.7';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -207,9 +207,9 @@ function liveHtml(d) {
   </div></section>` : ''}
 
   <div class="mt-stat-grid">
-    ${stat(t('MikroTik online'), `${totals.online || 0} / ${totals.routers || 0}`, totals.offline ? `${totals.offline} offline` : t('semua yang aktif terhubung'))}
-    ${stat(t('Total Download sekarang'), esc(fmtMbps(totals.rx_bps)), t('gabungan semua MikroTik'), 'mt-rx')}
-    ${stat(t('Total Upload sekarang'), esc(fmtMbps(totals.tx_bps)), t('gabungan semua MikroTik'), 'mt-tx')}
+    ${stat(t('MikroTik online'), routers.length ? `${totals.online || 0} / ${totals.routers || 0}` : t('belum ada MikroTik'), routers.length ? (totals.offline ? `${totals.offline} offline` : t('semua yang aktif terhubung')) : t('tambah MikroTik dulu'))}
+    ${stat(t('Total Download sekarang'), routers.length ? esc(fmtMbps(totals.rx_bps)) : t('belum diketahui'), t('gabungan semua MikroTik'), 'mt-rx')}
+    ${stat(t('Total Upload sekarang'), routers.length ? esc(fmtMbps(totals.tx_bps)) : t('belum diketahui'), t('gabungan semua MikroTik'), 'mt-tx')}
     ${stat(t('PPPoE aktif'), fmtNumOrUnknown(totals.ppp_active),
       totals.ppp_total == null ? t('total pelanggan belum diketahui') : `${t('dari')} ${esc(totals.ppp_total)} · offline ${fmtNumOrUnknown(totals.ppp_offline)} · isolir ${totals.ppp_isolir == null ? t('belum diketahui') : esc(totals.ppp_isolir)}`)}
     ${stat(t('Voucher aktif'), fmtNumOrUnknown(totals.hotspot_active),

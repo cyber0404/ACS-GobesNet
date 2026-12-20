@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.6';
-import { icon } from '../core/icons.js?v=0.3.6';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.6';
-import { renderPagination } from '../core/pagination.js?v=0.3.6';
-import { state } from '../core/state.js?v=0.3.6';
-import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.6';
+import { api } from '../core/api.js?v=0.3.7';
+import { icon } from '../core/icons.js?v=0.3.7';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.7';
+import { renderPagination } from '../core/pagination.js?v=0.3.7';
+import { state } from '../core/state.js?v=0.3.7';
+import { cleanDisplayText, esc } from '../core/utils.js?v=0.3.7';
 
 function renderScriptManager(items, tab) {
   const isVp = tab === 'vparams';
@@ -391,7 +391,7 @@ function renderTasks(tasksPage, health = {}) {
           <h2>${t('Riwayat perintah ke modem')}</h2>
           <p>${t('Semua tugas yang pernah dijadwalkan/diproses ACS. Antrean aktif hanya yang menunggu + berjalan.')}</p>
         </div>
-        <span class="page-count">${t('Antrean (menunggu + berjalan): {queue} · Riwayat total: {total}', { queue: (health.pending_tasks || 0) + (health.running_tasks || 0), total })}</span>
+        <span class="page-count">${t('Antrean (menunggu + berjalan): {queue} · Riwayat total: {total}', { queue: (tasksPage.pending_tasks ?? health.pending_tasks ?? 0) + (tasksPage.running_tasks ?? health.running_tasks ?? 0), total })}</span>
       </div>
       <div class="table-wrap tasks-table-wrap">
         <table class="tasks-table">

@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.6';
-import { icon } from '../../../core/icons.js?v=0.3.6';
-import { t } from '../../../core/i18n.js?v=0.3.6';
+import { esc } from '../../../core/utils.js?v=0.3.7';
+import { icon } from '../../../core/icons.js?v=0.3.7';
+import { t } from '../../../core/i18n.js?v=0.3.7';
 
 export function renderOpticalThresholdsSection(settings) {
   const optimal = settings.rx_optimal_threshold || '-20.0';
@@ -25,9 +25,9 @@ export function renderOpticalThresholdsSection(settings) {
             <p class="field-hint">${t('Contoh: -20. Nilai RX > batas ini dihitung Optimal.')}</p>
           </div>
           <div class="field">
-            <label for="s_rx_good">${t('Batas Baik (lebih baik dari)')}</label>
+            <label for="s_rx_good">${t('Batas Lemah/Waspada (≤)')}</label>
             <input id="s_rx_good" class="mono" type="number" step="0.1" value="${esc(good)}">
-            <p class="field-hint">${t('Contoh: -24. Nilai antara batas optimal dan batas ini dihitung Baik.')}</p>
+            <p class="field-hint">${t('Contoh: -26. Pita Baik: ≤ batas Optimal dan > batas ini. Pita Lemah/Waspada: ≤ batas ini dan > ambang Kritis.')}</p>
           </div>
           <div class="field">
             <label for="s_rx_alarm">${t('Ambang Kritis (≤)')}</label>
@@ -36,7 +36,7 @@ export function renderOpticalThresholdsSection(settings) {
           </div>
         </div>
         <p class="field-hint">
-          ${t('Urutan harus: Optimal > Baik > Kritis, misalnya -20 > -24 > -27.')}
+          ${t('Urutan harus: Optimal > Lemah/Waspada > Kritis, misalnya -20 > -26 > -27.')}
         </p>
         <div class="settings-actions">
           <button type="button" class="btn btn-sm" data-action="save-settings">

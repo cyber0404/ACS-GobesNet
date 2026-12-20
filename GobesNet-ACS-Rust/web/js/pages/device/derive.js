@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.3.6';
+import { t } from '../../core/i18n.js?v=0.3.7';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
