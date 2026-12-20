@@ -94,3 +94,14 @@ body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:110
 .cindy-progress-cancel:focus-visible{outline:none;box-shadow:var(--ring)}
 .cindy-chip:disabled,.cindy-send:disabled{opacity:.45;cursor:not-allowed}
 @media(prefers-reduced-motion:reduce){.cindy-progress-fill{animation:none;width:100%}}
+
+/* Disclaimer pendek sekali sesi: lebih kecil/redup dari balasan biasa. */
+.cindy-msg.cindy-disclaimer{max-width:100%;background:var(--gold-soft);border-color:var(--gold)}
+.cindy-disclaimer .cindy-msg-text{font-size:12.5px;line-height:1.45}
+/* Bilah berhenti bicara: hanya selama TTS jalan (hidden diatur JS). */
+.cindy-speaking{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--border);background:var(--danger-soft)}
+.cindy-speaking[hidden]{display:none}
+.cindy-speaking-text{flex:1;min-width:0;color:var(--text);font-size:13px;font-weight:600}
+.cindy-stop-speak{min-height:40px;padding:7px 14px;border:1.5px solid var(--danger);border-radius:999px;background:var(--surface);color:var(--danger);font:inherit;font-size:13px;font-weight:800;cursor:pointer}
+.cindy-stop-speak:hover{background:var(--danger);color:var(--surface)}
+.cindy-stop-speak:focus-visible{outline:none;box-shadow:var(--ring)}

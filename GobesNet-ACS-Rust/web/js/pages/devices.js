@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.16';
-import { icon } from '../core/icons.js?v=0.3.16';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.16';
-import { renderPagination } from '../core/pagination.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.16';
+import { api } from '../core/api.js?v=0.3.17';
+import { icon } from '../core/icons.js?v=0.3.17';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.17';
+import { renderPagination } from '../core/pagination.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.17';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -78,7 +78,7 @@ function renderCards(devices, thresholds) {
             </div>
 
             <div class="device-card-signal">
-              ${rxMeter(device.rx_power, thresholds)}
+              ${rxMeter(device.rx_power, thresholds, device.id)}
               <div class="device-card-facts">
                 <span>${icon('therm', 'icon-sm')} ${device.temperature != null ? esc(formatNumber(device.temperature)) + '°C' : '-'}</span>
                 <span>${icon('users', 'icon-sm')} ${t('{count} perangkat terhubung', { count: esc(device.active_devices || 0) })}</span>
@@ -186,7 +186,7 @@ function renderTable(devices, thresholds) {
                   <span class="device-cell-sub mono nowrap">${esc(device.pppoe_ip || device.ip_address || '-')}${device.vlan_id ? ` · ${t('VLAN {vlan}', { vlan: esc(device.vlan_id) })}` : ''}</span>
                 </div>
               </td>
-              <td data-label="${t('Sinyal masuk RX (laporan modem)')}">${rxMeter(device.rx_power, thresholds)}</td>
+              <td data-label="${t('Sinyal masuk RX (laporan modem)')}">${rxMeter(device.rx_power, thresholds, device.id)}</td>
               <td data-label="${t('WiFi')}">
                 <div class="device-cell">
                   ${wifiSsidsHtml(device)}
@@ -290,7 +290,8 @@ export async function renderDevices(view) {
             id="devSearchInput"
             class="input-search"
             type="search"
-            placeholder="${t('Cari akun internet, nama WiFi, nomor seri, model, IP…')}"
+            placeholder="${t('Cari modem…')}"
+            title="${t('Cari akun internet, nama WiFi, nomor seri, model, IP…')}"
             aria-label="${t('Cari perangkat')}"
             value="${esc(state.devSearch)}"
             data-input="search-devices">

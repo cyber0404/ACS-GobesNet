@@ -129,8 +129,12 @@ textarea:focus {
 
 input::placeholder,
 textarea::placeholder {
+  /* Tanpa opacity tambahan: muted di atas surface-2 sudah paling
+     redup yang masih terbaca; placeholder panjang dipotong elipsis
+     rapi, teks lengkapnya ada di title/aria-label tiap kolom. */
   color: var(--muted);
-  opacity: 0.75;
+  opacity: 1;
+  text-overflow: ellipsis;
 }
 
 select {

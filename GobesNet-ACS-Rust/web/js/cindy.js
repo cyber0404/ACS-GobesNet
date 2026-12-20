@@ -19,12 +19,22 @@
 // - TTS hanya untuk balasan penting (field `speak` pendek dari
 //   server + prompt konfirmasi), bisa dimatikan, tidak menumpuk.
 
-import { api } from './core/api.js?v=0.3.16';
-import { refresh } from './core/actions.js?v=0.3.16';
-import { state } from './core/state.js?v=0.3.16';
+import { api } from './core/api.js?v=0.3.17';
+import { refresh } from './core/actions.js?v=0.3.17';
+import { state } from './core/state.js?v=0.3.17';
 
 const VOICE_KEY = 'rust_acs_cindy_voice';
 const WAKE_KEY = 'rust_acs_cindy_wake';
+const DISCLAIMER_KEY = 'rust_acs_cindy_disclaimer_shown';
+// Disclaimer pendek hanya sekali per sesi browser (sessionStorage):
+// buka-tutup panel / login ulang di sesi yang sama tidak mengulanginya,
+// sesi browser baru menampilkannya lagi sekali.
+let disclaimerShown = false;
+try { disclaimerShown = sessionStorage.getItem(DISCLAIMER_KEY) === '1'; } catch (_) {}
+function markDisclaimerShown() {
+  disclaimerShown = true;
+  try { sessionStorage.setItem(DISCLAIMER_KEY, '1'); } catch (_) {}
+}
 const PAGES = new Set([
   'dashboard', 'pusat', 'tv', 'devices', 'faults', 'olt', 'mikrotik',
   'briefing', 'acs', 'settings', 'import', 'profiles',
@@ -42,6 +52,9 @@ let fabBtn = null;
 let chipsEl = null;
 let sendBtn = null;
 let minimizeBtn = null;
+let speakingBar = null;
+let speaking = false;
+let speakToken = 0;
 let pending = null; // { token, label, risk, expiresAt, cardEl }
 let busy = false;
 let activeRequest = null; // { controller, reason } untuk batal/timeout jujur
@@ -75,11 +88,20 @@ function pickIndonesianVoice() {
   } catch (_) { return null; }
 }
 
+// Bilah "Cindy sedang bicara" + tombol Berhenti hanya tampil selama
+// suara benar-benar jalan, supaya pengguna bisa memotong ucapan
+// panjang tanpa mematikan suara Cindy seterusnya.
+function setSpeaking(on) {
+  speaking = on;
+  if (speakingBar) speakingBar.hidden = !on;
+}
+
 function speak(text) {
   if (!voiceOn || !window.speechSynthesis || !text) return;
   const clean = String(text).replace(/\s+/g, ' ').trim().slice(0, 240);
   if (!clean) return;
   try {
+    const token = ++speakToken;
     window.speechSynthesis.cancel(); // tidak antre/menumpuk
     const utter = new SpeechSynthesisUtterance(clean);
     utter.lang = 'id-ID';
@@ -87,16 +109,21 @@ function speak(text) {
     if (voice) utter.voice = voice;
     utter.rate = 1;
     utter.pitch = 1.05;
-    // Jangan sampai suara Cindy sendiri memicu wake word.
-    utter.onstart = () => pauseWakeForSpeech();
-    utter.onend = () => resumeWakeAfterSpeech();
-    utter.onerror = () => resumeWakeAfterSpeech();
+    // Jangan sampai suara Cindy sendiri memicu wake word. Token
+    // menjaga onend/onerror ucapan lama (akibat cancel) tidak
+    // menyembunyikan bilah Berhenti milik ucapan yang baru.
+    utter.onstart = () => { if (token === speakToken) { setSpeaking(true); pauseWakeForSpeech(); } };
+    utter.onend = () => { if (token === speakToken) { setSpeaking(false); resumeWakeAfterSpeech(); } };
+    utter.onerror = () => { if (token === speakToken) { setSpeaking(false); resumeWakeAfterSpeech(); } };
+    setSpeaking(true); // sebagian browser lambat memicu onstart
     window.speechSynthesis.speak(utter);
-  } catch (_) { /* tanpa TTS: teks tetap jalan */ }
+  } catch (_) { setSpeaking(false); /* tanpa TTS: teks tetap jalan */ }
 }
 
 function stopSpeaking() {
+  speakToken += 1; // abaikan onend/onerror susulan dari ucapan ini
   try { window.speechSynthesis?.cancel(); } catch (_) {}
+  setSpeaking(false);
   resumeWakeAfterSpeech();
 }
 
@@ -147,9 +174,7 @@ function setBusyUi(on) {
   if (micBtn && speechRecognitionCtor()) micBtn.disabled = on;
   chipsEl?.querySelectorAll('button').forEach((b) => { b.disabled = on; });
   if (inputEl) {
-    inputEl.placeholder = on
-      ? 'Menunggu jawaban Cindy…'
-      : 'Ketik/ucapkan… mis. trafik MikroTik';
+    inputEl.placeholder = on ? 'Menunggu jawaban…' : 'Ketik perintah…';
   }
 }
 
@@ -396,6 +421,12 @@ async function handleCommand(rawText) {
     postCindy({ confirm_token: token, confirmed: false }).catch(() => {});
   }
 
+  if (/^(berhenti bicara|stop bicara|diam|berhenti|stop)$/.test(normalized)) {
+    const wasSpeaking = speaking;
+    stopSpeaking();
+    addMessage('cindy', wasSpeaking ? 'Baik, saya berhenti bicara.' : 'Saya sedang tidak bicara.');
+    return;
+  }
   if (/^(tes|uji|cek) suara( cindy)?$/.test(normalized)) { testVoice(); return; }
   if (/^(ulangi|ulang|apa tadi|tadi apa|katakan lagi)$/.test(normalized)) {
     if (lastCommand) { await handleCommand(lastCommand); return; }
@@ -797,10 +828,22 @@ export function initCindy() {
       chipsEl.appendChild(chip);
     });
 
+  speakingBar = el('div', 'cindy-speaking');
+  speakingBar.hidden = true;
+  speakingBar.setAttribute('role', 'status');
+  const speakingText = el('span', 'cindy-speaking-text', 'Cindy sedang bicara…');
+  const stopSpeakBtn = el('button', 'cindy-stop-speak', 'Berhenti bicara');
+  stopSpeakBtn.type = 'button';
+  stopSpeakBtn.title = 'Potong suara Cindy sekarang (suara tetap aktif untuk balasan berikutnya)';
+  stopSpeakBtn.setAttribute('aria-label', 'Berhenti bicara');
+  stopSpeakBtn.addEventListener('click', () => stopSpeaking());
+  speakingBar.append(speakingText, stopSpeakBtn);
+
   const form = el('form', 'cindy-form');
   inputEl = el('input', 'cindy-input');
   inputEl.type = 'text';
-  inputEl.placeholder = 'Ketik/ucapkan… mis. trafik MikroTik';
+  inputEl.placeholder = 'Ketik perintah…';
+  inputEl.title = 'Ketik atau ucapkan perintah, mis. trafik MikroTik';
   inputEl.setAttribute('aria-label', 'Perintah untuk Cindy');
   inputEl.autocomplete = 'off';
   inputEl.maxLength = 200;
@@ -831,14 +874,20 @@ export function initCindy() {
     handleCommand(value);
   });
 
-  panelEl.append(head, logEl, chipsEl, form);
+  panelEl.append(head, logEl, chipsEl, speakingBar, form);
   root.append(fabBtn, panelEl);
   document.body.appendChild(root);
   updateVoiceButton();
   updateWakeUi();
   setMicUi();
 
-  addMessage('cindy', 'Halo, saya Cindy. Tanya status modem/OLT/MikroTik/trafik/isolir dari data nyata, atau perintah aman seperti "buka MikroTik" dan "refresh halaman". Aksi berisiko (refresh/reboot modem, poll OLT/MikroTik) hanya jalan sesudah konfirmasi eksplisit Anda.');
+  if (!disclaimerShown) {
+    markDisclaimerShown();
+    const note = addMessage('cindy', 'Halo, saya Cindy. Jawaban dari data panel nyata; aksi berisiko wajib konfirmasi Anda dulu.');
+    note.classList.add('cindy-disclaimer');
+  } else {
+    addMessage('cindy', 'Halo, saya Cindy. Tanya status atau beri perintah, mis. "ringkasan jaringan".');
+  }
   if (!speechRecognitionCtor()) {
     addMessage('cindy', 'Browser ini tidak mendukung perintah suara/wake "Halo Cindy" — chat ketik tetap bisa. Chrome di HP/laptop biasanya mendukung suara.');
   } else if (wakeOn) {

@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.16';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
-import { esc } from '../core/utils.js?v=0.3.16';
+import { api } from '../core/api.js?v=0.3.17';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
+import { esc } from '../core/utils.js?v=0.3.17';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -244,7 +244,7 @@ export async function renderOlt(view) {
           : t('Belum ada OLT. Minta admin menambahkan OLT di menu SmartOLT.')}</p></div></section>`}
     <section class="panel"><div class="panel-body">
       <div class="olt-filter-bar mb-12" id="oltFilterBar"><button type="button" class="btn btn-ghost btn-sm olt-filter-toggle" data-action="olt-filter-toggle" aria-expanded="false">${t('Filter')}</button>
-        <input id="oltSearch" class="input-search" type="search" aria-label="${t('Cari modem di SmartOLT')}" value="${esc(state.oltSearch)}" placeholder="${t('Cari nama modem / akun internet / MAC / ODP…')}" data-input="olt-filter">
+        <input id="oltSearch" class="input-search" type="search" aria-label="${t('Cari modem di SmartOLT')}" value="${esc(state.oltSearch)}" placeholder="${t('Cari ONU…')}" title="${t('Cari nama modem / akun internet / MAC / ODP…')}" data-input="olt-filter">
         <select id="oltFilterOlt" class="input-compact" aria-label="${t('Pilih OLT')}" data-change="olt-filter">
           <option value="">${t('Semua OLT')}</option>
           ${olts.map((olt) => `<option value="${olt.id}" ${String(state.oltFilterOlt) === String(olt.id) ? 'selected' : ''}>${esc(olt.name)}</option>`).join('')}
@@ -265,7 +265,15 @@ export async function renderOlt(view) {
         <button type="button" class="btn btn-ghost btn-sm" data-action="olt-filter-reset">${t('Hapus saringan')}</button>
         <span id="oltCount" class="muted olt-count">${items.length} ONU</span>
       </div>
-      ${items.length ? `<div class="table-wrap olt-table-wrap"><table class="olt-table"><thead><tr><th>OLT</th><th>${t('Nama')}</th><th>SN / MAC</th><th>${t('Jalur (PON)')}</th><th>Status</th><th>${t('Sinyal masuk (RX)')}</th><th>${t('Sinyal keluar (TX)')}</th><th>${t('Jarak OLT')}</th><th>${t('Akun modem di ACS')}</th><th>ODP</th><th></th></tr></thead><tbody id="oltRows">${rows}<tr id="oltEmptyRow" hidden><td colspan="11" class="empty-state">${t('Tidak ada modem yang cocok dengan saringan ini. Ubah pencarian atau klik Hapus saringan.')}</td></tr></tbody></table></div>`
+      ${items.length ? `<div class="table-wrap olt-table-wrap"><table class="olt-table"><thead><tr><th>OLT</th><th>${t('Nama')}</th><th>SN / MAC</th><th>${t('Jalur (PON)')}</th><th>Status</th><th>${t('Sinyal masuk (RX)')}</th><th>${t('Sinyal keluar (TX)')}</th><th>${t('Jarak OLT')}</th><th>${t('Akun modem di ACS')}</th><th>ODP</th><th></th></tr></thead><tbody id="oltRows">${rows}<tr id="oltEmptyRow" hidden><td colspan="11" class="empty-state">${t('Tidak ada modem yang cocok dengan saringan ini. Ubah pencarian atau klik Hapus saringan.')}</td></tr></tbody></table></div>
+      <div class="olt-pager row-between gap-top" id="oltPager" hidden>
+        <span class="muted fs-115" id="oltPagerInfo"></span>
+        <span class="row-wrap">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="olt-page" data-dir="-1" id="oltPagePrev">${t('Sebelumnya')}</button>
+          <span class="muted fs-115" id="oltPageInfo"></span>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="olt-page" data-dir="1" id="oltPageNext">${t('Berikutnya')}</button>
+        </span>
+      </div>`
         : `<p class="empty-state">${t('Data modem dari OLT belum terbaca. Isi kunci baca (community) tiap OLT, aktifkan cek berkala, lalu klik Cek ulang.')}</p>`}
     </div></section>
     <div id="oltDetail" class="olt-detail-overlay" hidden>

@@ -1,18 +1,18 @@
-import { api } from '../../core/api.js?v=0.3.16';
-import { icon } from '../../core/icons.js?v=0.3.16';
-import { state } from '../../core/state.js?v=0.3.16';
-import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.3.16';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.16';
-import { createDeviceContext } from './context.js?v=0.3.16';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.16';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.16';
-import { renderWanTab } from './tabs/wan.js?v=0.3.16';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.16';
-import { renderLanTab } from './tabs/lan.js?v=0.3.16';
-import { renderUserTab } from './tabs/user.js?v=0.3.16';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.16';
-import { renderParamsTab } from './tabs/params.js?v=0.3.16';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.16';
+import { api } from '../../core/api.js?v=0.3.17';
+import { icon } from '../../core/icons.js?v=0.3.17';
+import { state } from '../../core/state.js?v=0.3.17';
+import { esc, formatUptime, isOnline, rxLevel } from '../../core/utils.js?v=0.3.17';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.17';
+import { createDeviceContext } from './context.js?v=0.3.17';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.17';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.17';
+import { renderWanTab } from './tabs/wan.js?v=0.3.17';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.17';
+import { renderLanTab } from './tabs/lan.js?v=0.3.17';
+import { renderUserTab } from './tabs/user.js?v=0.3.17';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.17';
+import { renderParamsTab } from './tabs/params.js?v=0.3.17';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.17';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -98,13 +98,11 @@ export async function renderDeviceDetail(view) {
   const txPowerLabel = optical.tx != null
     ? t('Sinyal keluar (TX) {value}', { value: formatDbm(optical.tx, true) })
     : t('Sinyal keluar (TX) -');
-  const rxTone = optical.rx == null
-    ? ''
-    : optical.rx <= context.thresholds.alarm
-      ? 'text-danger'
-      : optical.rx <= context.thresholds.good
-        ? 'text-warn'
-        : 'text-accent';
+  // Warna mengikuti label RX (histeresis sama), bukan ambang mentah.
+  const heroRxLevel = rxLevel(optical.rx, context.thresholds, device.id);
+  const rxTone = heroRxLevel === 'critical' ? 'text-danger'
+    : heroRxLevel === 'warning' ? 'text-warn'
+    : heroRxLevel ? 'text-accent' : '';
   const ponLabel = ({'1':'EPON','2':'GPON','3':'XG-PON','4':'XPON'}[String(device.pon_mode||'').trim()] || device.pon_mode || device.data_model || '-');
 
   view.innerHTML = `

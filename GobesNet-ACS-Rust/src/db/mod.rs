@@ -1616,13 +1616,15 @@ impl Db {
             "UPDATE tasks SET status = ?1, result = ?2, updated_at = ?3 WHERE id = ?4",
             params![status, result, now_rfc3339(), task_id],
         )?;
-        // Auto-prune riwayat task selesai di luar 500 terbaru agar DB SQLite selalu ramping & cepat
-        let _ = conn.execute(
-            "DELETE FROM tasks WHERE status IN ('done','failed') AND id NOT IN (
-                SELECT id FROM tasks WHERE status IN ('done','failed') ORDER BY updated_at DESC LIMIT 500
-            )",
-            [],
-        );
+        // Auto-prune riwayat selesai, dipisah per kelas: spam
+        // get_params rutin tidak boleh menghapus riwayat perintah
+        // manual (reboot/set_params) dari 500 terbaru.
+        for class in ["task_type='get_params'", "task_type<>'get_params'"] {
+            let _ = conn.execute(&format!(
+                "DELETE FROM tasks WHERE status IN ('done','failed') AND {class} AND id NOT IN (
+                    SELECT id FROM tasks WHERE status IN ('done','failed') AND {class}
+                    ORDER BY updated_at DESC LIMIT 500)"), []);
+        }
         Ok(())
     }
 

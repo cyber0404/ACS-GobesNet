@@ -931,7 +931,9 @@ pub async fn cwmp_handler(
             // Throttle telemetri rutin: inform 60 detik tidak boleh mengantre
             // get_params subtree penuh tiap menit untuk semua modem sekaligus
             // (gelombang antrean + lonjakan RAM/CPU). Maksimal sekali per
-            // 5 menit per perangkat; full/boot/missing-RX tetap segera.
+            // 15 menit per perangkat (audit 0.3.16: 25 tugas/27 detik,
+            // 400-1.300 parameter per tugas pada jeda 5 menit);
+            // full/boot tetap segera, missing-RX ikut giliran rutin.
             // Jitter deterministik per modem: refresh rutin tersebar,
             // tidak menumpuk di detik yang sama untuk 228 modem.
             let jitter = settings.get("refresh_jitter_secs")
@@ -941,7 +943,7 @@ pub async fn cwmp_handler(
             } else { 0 };
             let recent_get = pending.iter().any(|t| {
                 t.task_type == "get_params"
-                    && crate::db::is_recent_rfc3339(&t.created_at, 300 + jitter_offset)
+                    && crate::db::is_recent_rfc3339(&t.created_at, 900 + jitter_offset)
             });
             if !has_pending_get && auto_refresh_on && (full_refresh || !recent_get) {
                 let subtrees = if full_refresh || missing_rx {
@@ -951,7 +953,7 @@ pub async fn cwmp_handler(
                         .get("auto_refresh_modules")
                         .map(|s| s.as_str())
                         .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("wan,wlan,lan,hosts");
+                        .unwrap_or("wan,wlan");
                     let mods: Vec<&str> = mods_csv.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
                     let mut list = Vec::new();
                     if data_model == "TR-181" {

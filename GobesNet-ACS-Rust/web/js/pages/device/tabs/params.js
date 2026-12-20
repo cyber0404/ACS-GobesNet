@@ -1,7 +1,7 @@
-import { esc } from '../../../core/utils.js?v=0.3.16';
-import { t } from '../../../core/i18n.js?v=0.3.16';
-import { state } from '../../../core/state.js?v=0.3.16';
-import { isSensitivePath } from '../context.js?v=0.3.16';
+import { esc } from '../../../core/utils.js?v=0.3.17';
+import { t } from '../../../core/i18n.js?v=0.3.17';
+import { state } from '../../../core/state.js?v=0.3.17';
+import { isSensitivePath } from '../context.js?v=0.3.17';
 
 export const PARAM_PAGE_SIZE = 100;
 
@@ -101,7 +101,8 @@ export function renderParamsTab({ device, params, editButton, secretRevealHtml }
       id="paramFilterInput"
       class="input-search gap-bottom"
       type="search"
-      placeholder="${t('Filter nama parameter TR-069...')}"
+      placeholder="${t('Filter parameter…')}"
+      title="${t('Filter nama parameter TR-069...')}"
       aria-label="${t('Filter parameter')}"
       value="${esc(state.paramFilter || '')}"
       data-input="filter-params">

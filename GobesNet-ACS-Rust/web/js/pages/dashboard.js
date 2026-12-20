@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.16';
-import { icon } from '../core/icons.js?v=0.3.16';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.16';
+import { api } from '../core/api.js?v=0.3.17';
+import { icon } from '../core/icons.js?v=0.3.17';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.17';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -210,7 +210,7 @@ export async function renderDashboard(view) {
                         <td><strong>${esc(device.model_name || '-')}</strong></td>
                         <td class="mono">${esc(device.serial_number || '-')}</td>
                         <td>${esc(device.pppoe_username || '-')}</td>
-                        <td>${rxMeter(device.rx_power, thresholdsKnown ? thresholds : null)}</td>
+                        <td>${rxMeter(device.rx_power, thresholdsKnown ? thresholds : null, device.id)}</td>
                         <td class="mono">${device.temperature != null ? esc(device.temperature) + '°C' : '-'}</td>
                         <td>${esc((device.wlan_ssids && device.wlan_ssids.length ? device.wlan_ssids.join(' • ') : device.wlan_ssid) || '-')}</td>
                       </tr>`).join('')}

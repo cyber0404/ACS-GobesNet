@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.16';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
-import { esc } from '../core/utils.js?v=0.3.16';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.17';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
+import { esc } from '../core/utils.js?v=0.3.17';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -1274,7 +1274,64 @@ function backupHtml(d) {
     <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="settings">${esc(t('Buka Pengaturan'))}</button></div>` : ''}`;
 }
 
-function eventRowHtml(row, { showKind = false, actions = true } = {}) {
+// Gabung riwayat massal (tampilan saja, data server tidak diubah):
+// kejadian berurutan yang sama jenis+judulnya dan berdekatan waktu
+// (selisih antar kejadian <= 10 menit, mis. aksi massal ke ratusan
+// modem atau modem offline serentak) ditampilkan satu baris ×N
+// dengan contoh nama, bukan memenuhi panel. Run 1-2 kejadian tetap
+// tampil sendiri-sendiri; tanpa waktu yang terbaca tidak digabung.
+const BULK_GROUP_GAP_MS = 10 * 60 * 1000;
+const BULK_GROUP_MIN = 3;
+
+function eventTimeMs(row) {
+  if (!isObj(row)) return null;
+  const value = pick(row, ['at', 'created_at', 'time', 'timestamp', 'waktu', 'occurred_at']);
+  if (typeof value === 'number' && value > 0) return value < 1e11 ? value * 1000 : value;
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  return null;
+}
+
+function groupBulkRows(rows, keyOf) {
+  const groups = [];
+  let run = [];
+  let runKey = null;
+  const flush = () => {
+    if (!run.length) return;
+    if (run.length >= BULK_GROUP_MIN) groups.push({ row: run[0], rows: run });
+    else run.forEach((row) => groups.push({ row, rows: [row] }));
+    run = [];
+    runKey = null;
+  };
+  for (const row of rows) {
+    const key = isObj(row) ? keyOf(row) : null;
+    const ms = eventTimeMs(row);
+    const prevMs = run.length ? eventTimeMs(run[run.length - 1]) : null;
+    const joins = key !== null && key === runKey && ms !== null && prevMs !== null
+      && Math.abs(ms - prevMs) <= BULK_GROUP_GAP_MS;
+    if (!joins) flush();
+    run.push(row);
+    runKey = key;
+  }
+  flush();
+  return groups;
+}
+
+function historyGroupKey(row) {
+  const title = pickText(row, ['title', 'judul', 'action', 'aksi', 'event', 'label'])
+    || historyLabel(historyKind(row));
+  return `${historyKind(row)}|${title.toLowerCase()}`;
+}
+
+function auditGroupKey(row) {
+  const actor = pickText(row, ['actor', 'oleh', 'name', 'nama']);
+  const action = pickText(row, ['action', 'aksi', 'title', 'judul', 'event', 'label']);
+  return action ? `${actor.toLowerCase()}|${action.toLowerCase()}` : null;
+}
+
+function eventRowHtml(row, { showKind = false, actions = true, group = null } = {}) {
   if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
   const kind = historyKind(row);
   const title = pickText(row, ['title', 'judul', 'action', 'aksi', 'event', 'label'])
@@ -1288,25 +1345,47 @@ function eventRowHtml(row, { showKind = false, actions = true } = {}) {
   const when = pick(row, ['at', 'created_at', 'time', 'timestamp', 'waktu', 'occurred_at']);
   // Audit wajib jelas siapa mengubah apa, tanpa mengulang aktor/peran
   // yang sudah terkandung di nama gabungan dari server.
+  const grouped = Array.isArray(group) && group.length >= BULK_GROUP_MIN;
   const metaParts = [];
   const addMeta = (part) => {
     if (part && part !== title && !metaParts.some((m) => m.includes(part))) metaParts.push(part);
   };
-  addMeta(who);
-  if (actor && !who.includes(actor)) addMeta(role ? `${actor} (${role})` : actor);
-  else if (role && !who.includes(role)) addMeta(role);
-  addMeta(target);
-  addMeta(odp);
-  if (when) metaParts.push(fmtWhen(when));
+  let shownDetail = detail;
+  if (grouped) {
+    // Detail hanya ditampilkan bila semua kejadian sama persis;
+    // detail pertama tidak boleh mewakili kejadian lain yang beda.
+    const details = [...new Set(group.map((r) => pickText(r, ['detail', 'description', 'keterangan', 'message', 'note'])))];
+    shownDetail = details.length === 1 ? details[0] : '';
+    const names = [...new Set(group.map((r) => pickText(r, ['name', 'nama', 'device_name', 'pppoe_username', 'pppoe', 'username', 'target', 'sasaran'])).filter(Boolean))];
+    if (names.length) {
+      addMeta(names.slice(0, 3).join(', ')
+        + (names.length > 3 ? t(', dan {n} lainnya', { n: names.length - 3 }) : ''));
+    }
+    if (actor) addMeta(role ? `${actor} (${role})` : actor);
+    const times = group.map(eventTimeMs).filter((ms) => ms !== null);
+    if (times.length) {
+      const first = fmtWhen(Math.min(...times));
+      const last = fmtWhen(Math.max(...times));
+      metaParts.push(first === last ? last : `${first} – ${last}`);
+    }
+    metaParts.push(t('digabung dari {n} kejadian serupa berurutan', { n: group.length }));
+  } else {
+    addMeta(who);
+    if (actor && !who.includes(actor)) addMeta(role ? `${actor} (${role})` : actor);
+    else if (role && !who.includes(role)) addMeta(role);
+    addMeta(target);
+    addMeta(odp);
+    if (when) metaParts.push(fmtWhen(when));
+  }
   const meta = metaParts.join(' · ');
   return `<li data-history-kind="${esc(kind)}">
-    <div class="pusat-row-main"><strong>${esc(title)}</strong>
-      ${detail && detail !== title ? `<small>${esc(detail)}</small>` : ''}
+    <div class="pusat-row-main"><strong>${esc(title)}${grouped ? ` <span class="tag tag-info">×${group.length}</span>` : ''}</strong>
+      ${shownDetail && shownDetail !== title ? `<small>${esc(shownDetail)}</small>` : ''}
       ${meta ? `<small class="pusat-meta">${esc(meta)}</small>` : ''}
     </div>
     <div class="pusat-row-side">
       ${showKind ? `<span class="tag ${kind === 'offline' ? 'tag-off' : kind === 'online' ? 'tag-on' : kind === 'wifi' ? 'tag-info' : 'tag-warn'}">${esc(historyLabel(kind))}</span>` : ''}
-      ${actions ? deviceButton(row) : ''}
+      ${actions && !grouped ? deviceButton(row) : ''}
     </div>
   </li>`;
 }
@@ -1338,18 +1417,23 @@ function historyHtml(d) {
     ['reboot', t('Reboot')],
     ['wifi', t('Ganti WiFi')],
   ].map(([key, label]) => [key, `${label} (${countKind(key)})`]);
-  const rows = d.history.slice(0, 30);
-  const anyVisible = rows.some((row) => historyRowVisible(isObj(row) ? historyKind(row) : 'lainnya', historyFilter));
+  const groups = groupBulkRows(d.history, historyGroupKey);
+  const shownGroups = groups.slice(0, 30);
+  const anyVisible = shownGroups.some(({ row }) => historyRowVisible(isObj(row) ? historyKind(row) : 'lainnya', historyFilter));
   return `<div class="pusat-filter" role="group" aria-label="${esc(t('Saring riwayat modem'))}">
       ${filters.map(([key, label]) => `<button type="button" class="btn btn-ghost btn-sm ${key === historyFilter ? 'is-active' : ''}" data-history-filter="${esc(key)}" aria-pressed="${key === historyFilter}">${esc(label)}</button>`).join('')}
     </div>
-    <ol class="pusat-list" data-history-list>${rows.map((row) => {
-      const html = eventRowHtml(row, { showKind: true });
+    <ol class="pusat-list" data-history-list>${shownGroups.map(({ row, rows }) => {
+      const html = eventRowHtml(row, { showKind: true, group: rows });
       const kind = isObj(row) ? historyKind(row) : 'lainnya';
       return historyRowVisible(kind, historyFilter) ? html : html.replace('<li', '<li hidden');
     }).join('')}</ol>
     <p class="pusat-empty" data-history-empty ${anyVisible ? 'hidden' : ''}>${esc(historyEmptyText(historyFilter))}</p>
-    ${truncatedNote(rows.length, d.history.length)}`;
+    ${groups.length > shownGroups.length
+      ? `<p class="pusat-note">${esc(t('Menampilkan {shown} kelompok pertama dari {total} kelompok ({events} kejadian; kejadian massal serupa digabung ×N).', { shown: shownGroups.length, total: groups.length, events: d.history.length }))}</p>`
+      : d.history.length > groups.length
+        ? `<p class="pusat-note">${esc(t('{events} kejadian ditampilkan sebagai {total} baris (kejadian massal serupa digabung ×N).', { events: d.history.length, total: groups.length }))}</p>`
+        : ''}`;
 }
 
 let auditSearch = '';
@@ -1361,38 +1445,28 @@ function auditHtml(d) {
     ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
       .filter(Boolean).join(' ').toLowerCase()
     : text(row).toLowerCase());
-  const rows = d.audit.map((row, idx) => {
-    const haystack = auditHaystack(row);
-    // Haystack yang sama disimpan di baris agar pencarian live dan
-    // render ulang (auto-poll) memberi hasil yang persis sama.
-    const html = eventRowHtml(row).replace('<li', `<li data-audit-search-text="${escClean(haystack)}"`);
+  // Aksi massal satu aktor yang sama berurutan digabung ×N; haystack
+  // pencarian memuat semua target/detail kelompok, jadi mencari nama
+  // modem di dalam kelompok tetap ketemu.
+  const groups = groupBulkRows(d.audit, auditGroupKey);
+  let visibleEvents = 0;
+  const rows = groups.map(({ row, rows: groupRows }, idx) => {
+    const haystack = groupRows.map(auditHaystack).join(' ');
+    const html = eventRowHtml(row, { group: groupRows })
+      .replace('<li', `<li data-audit-count="${groupRows.length}" data-audit-search-text="${escClean(haystack)}"`);
     const visible = q ? haystack.includes(q) : idx < 15;
+    if (visible) visibleEvents += groupRows.length;
     return visible ? html : html.replace('<li', '<li hidden');
   }).join('');
-  const anyVisible = d.audit.some((row, idx) => {
-    if (!q) return idx < 15;
-    const haystack = isObj(row)
-      ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
-        .filter(Boolean).join(' ').toLowerCase()
-      : text(row).toLowerCase();
-    return haystack.includes(q);
-  });
-  const visibleCount = d.audit.filter((row, idx) => {
-    if (!q) return idx < 15;
-    const haystack = isObj(row)
-      ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
-        .filter(Boolean).join(' ').toLowerCase()
-      : text(row).toLowerCase();
-    return haystack.includes(q);
-  }).length;
+  const anyVisible = visibleEvents > 0;
   const footer = q
-    ? t('Menampilkan {shown} hasil cocok dari {total} catatan audit.', { shown: visibleCount, total: d.audit.length })
-    : (d.audit.length > 15
-      ? t('Menampilkan {shown} pertama dari {total}.', { shown: 15, total: d.audit.length })
+    ? t('Menampilkan {shown} hasil cocok dari {total} catatan audit.', { shown: visibleEvents, total: d.audit.length })
+    : (visibleEvents < d.audit.length
+      ? t('Menampilkan {shown} pertama dari {total}.', { shown: visibleEvents, total: d.audit.length })
       : t('Menampilkan semua {total} catatan audit.', { total: d.audit.length }));
   return `<div class="pusat-filter">
       <input type="search" class="input-search" data-audit-search value="${esc(auditSearch)}"
-        placeholder="${esc(t('Cari audit: nama, aksi, modem…'))}" aria-label="${esc(t('Cari audit'))}">
+        placeholder="${esc(t('Cari audit…'))}" title="${esc(t('Cari audit: nama, aksi, modem…'))}" aria-label="${esc(t('Cari audit'))}">
     </div>
     <ol class="pusat-list" data-audit-list>${rows}</ol>
     <p class="pusat-empty" data-audit-empty ${anyVisible ? 'hidden' : ''}>${esc(t('Tidak ada catatan audit yang cocok dengan pencarian.'))}</p>
@@ -1859,7 +1933,8 @@ export async function renderPusat(view) {
       view.querySelectorAll('[data-audit-list] > li').forEach((row, idx) => {
         const show = q ? (row.dataset.auditSearchText || row.textContent.toLowerCase()).includes(q) : idx < 15;
         row.hidden = !show;
-        if (show) visible += 1;
+        // Baris gabungan ×N dihitung sebanyak kejadian di dalamnya.
+        if (show) visible += Number(row.dataset.auditCount || 1);
       });
       const empty = view.querySelector('[data-audit-empty]');
       if (empty) empty.hidden = visible > 0;
@@ -1870,8 +1945,8 @@ export async function renderPusat(view) {
         const total = Number(note.dataset.auditTotal || 0);
         note.textContent = q
           ? t('Menampilkan {shown} hasil cocok dari {total} catatan audit.', { shown: visible, total })
-          : (total > 15
-            ? t('Menampilkan {shown} pertama dari {total}.', { shown: 15, total })
+          : (visible < total
+            ? t('Menampilkan {shown} pertama dari {total}.', { shown: visible, total })
             : t('Menampilkan semua {total} catatan audit.', { total }));
       }
     });
@@ -2021,7 +2096,7 @@ thresholdNote(d)],
         <div class="panel-head"><div><h2>${esc(t('Riwayat modem terakhir'))}</h2>
         <p>${esc(t('Offline, reboot, dan ganti WiFi.'))}</p></div></div>
         <div class="panel-body">${d.history.length
-          ? `<ol class="pusat-list">${d.history.slice(0, 6).map((row) => eventRowHtml(row, { showKind: true, actions: false })).join('')}</ol>${d.history.length > 6 ? `<p class="pusat-note tv-truncated">${esc(t('Menampilkan 6 pertama dari {total}.', { total: d.history.length }))}</p>` : ''}`
+          ? (() => { const tvGroups = groupBulkRows(d.history, historyGroupKey); return `<ol class="pusat-list">${tvGroups.slice(0, 6).map(({ row, rows }) => eventRowHtml(row, { showKind: true, actions: false, group: rows })).join('')}</ol>${tvGroups.length > 6 ? `<p class="pusat-note tv-truncated">${esc(t('Menampilkan 6 pertama dari {total}.', { total: tvGroups.length }))}</p>` : ''}`; })()
           : emptyNote(t('Belum ada riwayat modem.'))}</div>
       </section>
     </div>

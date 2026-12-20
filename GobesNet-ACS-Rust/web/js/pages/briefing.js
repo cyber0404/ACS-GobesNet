@@ -1,8 +1,8 @@
-import { api, toast } from '../core/api.js?v=0.3.16';
-import { icon } from '../core/icons.js?v=0.3.16';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
-import { esc } from '../core/utils.js?v=0.3.16';
+import { api, toast } from '../core/api.js?v=0.3.17';
+import { icon } from '../core/icons.js?v=0.3.17';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
+import { esc } from '../core/utils.js?v=0.3.17';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -340,7 +340,7 @@ export async function renderBriefing(view) {
             </div>
             <div class="field">
               <label for="briefingTechRole">${t('Jabatan')}</label>
-              <input id="briefingTechRole" autocomplete="off" placeholder="${t('Teknisi / Koordinator / jabatan lain')}" data-keydown="briefing-add-technician">
+              <input id="briefingTechRole" autocomplete="off" placeholder="${t('mis. Teknisi')}" title="${t('Teknisi / Koordinator / jabatan lain')}" data-keydown="briefing-add-technician">
             </div>
             <div class="field">
               <label for="briefingTechPhone">${t('Nomor WhatsApp')}</label>

@@ -1,4 +1,4 @@
-import { formatNumber, parseServerDate, t } from './i18n.js?v=0.3.16';
+import { formatNumber, parseServerDate, t } from './i18n.js?v=0.3.17';
 
 export function esc(value) {
   return String(value ?? '')
@@ -41,13 +41,48 @@ export function formatUptime(seconds) {
   return t('{seconds} detik', { seconds: secs });
 }
 
-export function rxMeter(rx, thresholds = null) {
+// Histeresis label sinyal: RX yang berosilasi di sekitar ambang
+// (mis. -24,1 lalu -23,9 dBm tiap polling) tidak boleh membuat label
+// berkedip Baik/Waspada. Memburuk tetap seketika begitu ambang
+// dilewati (sinyal lemah tidak disembunyikan); membaik baru diakui
+// sesudah RX melewati ambang + 0,5 dB. Keadaan disimpan per modem
+// (kunci = id perangkat) hanya selama sesi halaman ini; tanpa kunci
+// hasilnya murni dari nilai sekarang. Ambang yang berubah di
+// Pengaturan membatalkan keadaan lama.
+const RX_HYSTERESIS_DB = 0.5;
+const rxLevelMemory = new Map(); // kunci -> { level, optimal, good, alarm }
+const RX_LEVELS = ['critical', 'warning', 'good', 'optimal']; // buruk -> baik
+
+export function rxLevel(rx, thresholds = null, key = '') {
+  if (rx == null || !Number.isFinite(Number(rx))) return null;
+  const value = Number(rx);
+  const optimal = thresholds?.optimal ?? -20;
+  const good = thresholds?.good ?? -24;
+  const alarm = thresholds?.alarm ?? -27;
+  const raw = value <= alarm ? 'critical'
+    : value <= good ? 'warning'
+    : value <= optimal ? 'good' : 'optimal';
+  if (!key) return raw;
+  const prev = rxLevelMemory.get(String(key));
+  let level = raw;
+  if (prev && prev.optimal === optimal && prev.good === good && prev.alarm === alarm
+      && RX_LEVELS.indexOf(raw) > RX_LEVELS.indexOf(prev.level)) {
+    // Naik kelas: wajib melewati ambang kelas lama + pita histeresis.
+    const boundary = prev.level === 'critical' ? alarm
+      : prev.level === 'warning' ? good : optimal;
+    if (value <= boundary + RX_HYSTERESIS_DB) level = prev.level;
+  }
+  if (rxLevelMemory.size > 2000) rxLevelMemory.clear();
+  rxLevelMemory.set(String(key), { level, optimal, good, alarm });
+  return level;
+}
+
+export function rxMeter(rx, thresholds = null, key = '') {
   if (rx == null) return `<span class="tag tag-warn">${t('N/A')}</span>`;
 
-  const alarm = thresholds?.alarm ?? -27;
-  const good = thresholds?.good ?? -24;
   const percent = Math.max(6, Math.min(100, Math.round(((rx + 33) / 21) * 100)));
-  const level = rx <= alarm ? 'critical' : rx <= good ? 'warning' : 'good';
+  const rawLevel = rxLevel(rx, thresholds, key);
+  const level = rawLevel === 'optimal' ? 'good' : rawLevel;
 
   return `
     <div class="rx-meter ${level}">

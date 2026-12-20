@@ -1639,8 +1639,16 @@ impl Db {
                     (Some(c), None) if prev_day.is_none()
                         && (session_started_today || session_restarted) =>
                         c.max(0),
-                    (Some(c), Some(_)) if session_restarted =>
+                    // Restart hanya menghitung counter penuh bila
+                    // counter arah itu benar-benar turun. Uptime
+                    // sesi ganda bisa bergantian terlihat mundur
+                    // tiap poll; tanpa syarat ini counter penuh
+                    // ditambah berulang (top voucher 56 GB vs sesi
+                    // 3,86 GB pada audit 0.3.16).
+                    (Some(c), Some(p)) if session_restarted && c < p =>
                         c.max(0),
+                    (Some(c), Some(p)) if session_restarted && c >= p =>
+                        ((c - p) as f64 * today_fraction).round() as i64,
                     // Counter turun tanpa bukti sesi baru, atau sesi
                     // lama baru pertama terlihat hari ini: jadikan
                     // baseline, jangan klaim seluruh counter sebagai
@@ -1986,7 +1994,13 @@ impl Db {
         // terakhir terlihat. Kelebihan adalah catatan rusak lama
         // (audit: 69,71 TB vs counter ether1 5,67 TB), dijepit dan
         // ditandai outlier_corrected, bukan ditampilkan pasti.
-        let period_bound = |period_start: i64| -> (Option<i64>, Option<i64>) {
+        // Batas dihitung dari awal cakupan tercatat, bukan awal
+        // periode kalender: bulan yang baru tercatat sejak tgl 20
+        // tidak boleh lolos batas counter hanya karena uptime
+        // router tidak menutupi sejak tgl 1 (audit 0.3.16: bulan
+        // 77 TB vs counter ether1 6,5 TB).
+        let period_bound = |period_start: i64, coverage_start: i64| -> (Option<i64>, Option<i64>) {
+            let period_start = period_start.max(coverage_start);
             let Some(reference) = reference.map(|seen| seen.min(ts)) else {
                 return (None, None);
             };
@@ -2032,8 +2046,25 @@ impl Db {
             }
             (bound_rx, bound_tx)
         };
-        let cap = |raw: (i64, i64), period_start: i64| -> (i64, i64, bool) {
-            let (bound_rx, bound_tx) = period_bound(period_start);
+        let cap = |raw: (i64, i64), period_start: i64, first: &Option<String>| -> (i64, i64, bool) {
+            let coverage_start = first.as_deref()
+                .and_then(|d| {
+                    // Hari WIB "YYYY-MM-DD" -> unix tengah malam WIB
+                    // (algoritma days-from-civil, tanpa kalender lokal).
+                    let y: i64 = d.get(0..4)?.parse().ok()?;
+                    let mo: i64 = d.get(5..7)?.parse().ok()?;
+                    let da: i64 = d.get(8..10)?.parse().ok()?;
+                    if !(1..=12).contains(&mo) || !(1..=31).contains(&da) { return None; }
+                    let yy = if mo <= 2 { y - 1 } else { y };
+                    let era = yy.div_euclid(400);
+                    let yoe = yy - era * 400;
+                    let mp = (mo + 9) % 12;
+                    let doy = (153 * mp + 2) / 5 + da - 1;
+                    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+                    let days = era * 146097 + doe - 719468;
+                    Some(days * 86400 - 25200)
+                }).unwrap_or(period_start);
+            let (bound_rx, bound_tx) = period_bound(period_start, coverage_start);
             let rx = bound_rx.map(|b| raw.0.min(b)).unwrap_or(raw.0);
             let txb = bound_tx.map(|b| raw.1.min(b)).unwrap_or(raw.1);
             (rx, txb, rx != raw.0 || txb != raw.1)
@@ -2061,13 +2092,13 @@ impl Db {
             agg
         };
         let today_agg = aggregate(&today, today_start);
-        let (today_rx, today_tx, today_corrected) = cap(today_agg.raw, today_start);
+        let (today_rx, today_tx, today_corrected) = cap(today_agg.raw, today_start, &today_agg.first);
         // Koreksi hari ini ikut mengoreksi minggu/bulan yang memuat
         // hari yang sama, lalu batas periode itu sendiri diterapkan.
         let corrected = |agg: &PeriodAgg, period_start: i64| -> (i64, i64, bool) {
             let adjusted = ((agg.raw.0 - today_agg.raw.0 + today_rx).max(0),
                             (agg.raw.1 - today_agg.raw.1 + today_tx).max(0));
-            let (rx, txb, capped) = cap(adjusted, period_start);
+            let (rx, txb, capped) = cap(adjusted, period_start, &agg.first);
             // Periode yang memuat hari ini tidak boleh lebih kecil
             // daripada komponen hari ini yang sudah dikoreksi.
             let rx = rx.max(today_rx);
@@ -2416,7 +2447,8 @@ impl Db {
                 }
                 v
             } else { Vec::new() };
-            let top_today: Vec<Value> = {
+            let usage_value = self.mikrotik_usage(&conn, m);
+            let (top_today, top_scaled): (Vec<Value>, bool) = {
                 // Hanya pengguna nyata dengan pemakaian tercatat >0:
                 // baris queue lama (agregat/tak cocok, mis. 363 GB)
                 // dan baris 0 B tidak masuk ranking. Duplikat
@@ -2455,11 +2487,37 @@ impl Db {
                 }
                 let mut v: Vec<Value> = best.into_values()
                     .filter(|u| u["total_bytes"].as_i64().unwrap_or(0) > 0).collect();
+                // Jumlah pengguna tidak boleh melebihi total router
+                // hari ini (satu sumber yang sama dengan Briefing/
+                // Cindy). Catatan lama yang terinflasi diskalakan
+                // proporsional, urutan tetap, ditandai partial di
+                // top_users_today_partial lewat usage.
+                let mut scaled = false;
+                for (field, cap_field) in [("rx_bytes", "rx_bytes"), ("tx_bytes", "tx_bytes")] {
+                    if let Some(cap) = usage_value["today"][cap_field].as_i64() {
+                        let sum: i64 = v.iter()
+                            .map(|u| u[field].as_i64().unwrap_or(0)).sum();
+                        if sum > cap && sum > 0 {
+                            scaled = true;
+                            for u in &mut v {
+                                let old = u[field].as_i64().unwrap_or(0);
+                                u[field] = json!((old as i128 * cap.max(0) as i128
+                                    / sum as i128) as i64);
+                            }
+                        }
+                    }
+                }
+                for u in &mut v {
+                    let rx = u["rx_bytes"].as_i64().unwrap_or(0);
+                    let txb = u["tx_bytes"].as_i64().unwrap_or(0);
+                    u["total_bytes"] = json!(rx + txb);
+                }
+                v.retain(|u| u["total_bytes"].as_i64().unwrap_or(0) > 0);
                 v.sort_by(|a,b| b["total_bytes"].as_i64().cmp(&a["total_bytes"].as_i64()).then_with(|| a["username"].as_str().cmp(&b["username"].as_str())));
-                v.truncate(10); v
+                v.truncate(10); (v, scaled)
             };
             let mut obj = m.to_api_json_at(ts);
-            obj["usage"] = self.mikrotik_usage(&conn, m);
+            obj["usage"] = usage_value;
             // data_since tampil = hari pertama total tercatat (bisa
             // kosong), bukan poll pertama sebelum interface dipilih.
             obj["data_since"] = obj["usage"]["data_since_day"].clone();
@@ -2467,7 +2525,8 @@ impl Db {
             obj["events"] = json!(events);
             obj["backups"] = json!(backups);
             obj["top_users_today"] = json!(top_today);
-            obj["top_users_today_partial"] = obj["usage"]["today"]["partial"].clone();
+            obj["top_users_today_partial"] = json!(top_scaled
+                || obj["usage"]["today"]["partial"].as_bool().unwrap_or(true));
             obj["top_users_today_stale"] = obj["usage"]["today"]["stale"].clone();
             obj["top_users_today_as_of"] = obj["usage"]["today"]["as_of"].clone();
             // Isolir/hotspot hanya angka pasti bila sumbernya baru
@@ -4168,4 +4227,63 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[test]
+    fn mikrotik_audit_0317_bulan_mustahil_top_dan_restart_semu() {
+        let (db, path) = temp_db("audit0317");
+        let input = MikrotikInput {
+            name: "PPPoE Audit".into(), host: "10.0.0.9".into(), port: 8728,
+            username: "acs".into(), password: Some("x".into()), enabled: true,
+            selected_interfaces: vec!["ether1".into()],
+            backup_time: "03:00".into(), ..Default::default()
+        };
+        let r = db.create_mikrotik(&input).unwrap();
+        let user = |rx: i64, uptime: &str| UserSnapshot {
+            kind: "hotspot".into(), username: "voucher1".into(),
+            rx_bytes: Some(rx), tx_bytes: Some(0), uptime: uptime.into(),
+            ..Default::default() };
+        let snap = |users: Vec<UserSnapshot>| PollSnapshot {
+            identity: "Audit".into(), uptime: "1d20h".into(),
+            interfaces: vec![InterfaceSnapshot { name: "ether1".into(),
+                kind: "ether".into(), running: true,
+                rx_bytes: Some(6_000_000), tx_bytes: Some(600_000),
+                ..Default::default() }],
+            top_users: users, hotspot_active: Some(1), ..Default::default() };
+        // Sesi mulai hari ini: counter penuh sah sekali.
+        db.record_mikrotik_poll(r.id, &snap(vec![user(1_000_000, "10m")])).unwrap();
+        // Uptime terlihat mundur (sesi ganda bergantian) tetapi
+        // counter naik: hanya delta, bukan counter penuh lagi.
+        { let conn = db.conn();
+          conn.execute("UPDATE mikrotik_user_usage SET last_seen_at=last_seen_at-600", []).unwrap(); }
+        db.record_mikrotik_poll(r.id, &snap(vec![user(1_100_000, "5m")])).unwrap();
+        let s = db.mikrotik_summary(true).unwrap();
+        let top = &s["routers"][0]["top_users_today"][0];
+        assert_eq!(top["rx_bytes"], json!(1_100_000),
+            "restart semu tidak menambah counter penuh berulang: {top}");
+        // Catatan lama mustahil: bulan tercatat sejak kemarin
+        // 77 TB padahal counter ether1 hanya 6 MB dan uptime
+        // menutupi cakupan tercatat -> dijepit ke counter.
+        { let conn = db.conn();
+          let yesterday = wib_day(now_ts() - 86400);
+          conn.execute("INSERT INTO mikrotik_usage_day(mikrotik_id,day,rx_bytes,tx_bytes,partial,counted)
+                        VALUES(?1,?2,77000000000000,7000000000000,0,1)
+                        ON CONFLICT(mikrotik_id,day) DO UPDATE SET rx_bytes=77000000000000,tx_bytes=7000000000000,counted=1",
+              params![r.id, yesterday]).unwrap();
+          conn.execute("INSERT INTO mikrotik_usage_day(mikrotik_id,day,rx_bytes,tx_bytes,partial,counted)
+                        VALUES(?1,?2,1000000,100000,0,1)
+                        ON CONFLICT(mikrotik_id,day) DO UPDATE SET rx_bytes=1000000,tx_bytes=100000,counted=1",
+              params![r.id, wib_day(now_ts())]).unwrap();
+          // Top lama terinflasi melebihi total router hari ini.
+          conn.execute("UPDATE mikrotik_user_usage SET rx_bytes=50000000", []).unwrap(); }
+        let s = db.mikrotik_summary(true).unwrap();
+        let router = &s["routers"][0];
+        assert!(router["usage"]["month"]["rx_bytes"].as_i64().unwrap() <= 6_000_000,
+            "bulan dijepit counter: {}", router["usage"]["month"]);
+        assert_eq!(router["usage"]["month"]["outlier_corrected"], json!(true));
+        let top_sum: i64 = router["top_users_today"].as_array().unwrap().iter()
+            .map(|u| u["rx_bytes"].as_i64().unwrap_or(0)).sum();
+        assert!(top_sum <= router["usage"]["today"]["rx_bytes"].as_i64().unwrap(),
+            "jumlah top tidak melebihi total router: {top_sum}");
+        assert_eq!(router["top_users_today_partial"], json!(true));
+        let _ = std::fs::remove_file(&path);
+    }
 }

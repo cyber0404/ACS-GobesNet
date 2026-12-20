@@ -1,7 +1,7 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.3.16';
-import { icon } from '../../../core/icons.js?v=0.3.16';
-import { state } from '../../../core/state.js?v=0.3.16';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.16';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.3.17';
+import { icon } from '../../../core/icons.js?v=0.3.17';
+import { state } from '../../../core/state.js?v=0.3.17';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.17';
 import {
   bandBreakdownHtml,
   formatDbm,
@@ -9,7 +9,7 @@ import {
   rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.16';
+} from '../derive.js?v=0.3.17';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -71,7 +71,7 @@ export function renderSummaryTab({
     ? 'Device.ManagementServer.PeriodicInformInterval'
     : 'InternetGatewayDevice.ManagementServer.PeriodicInformInterval';
 
-  const quality = rxQuality(optical.rx, thresholds);
+  const quality = rxQuality(optical.rx, thresholds, device.id);
   const qualityTone = quality.className === 'tag-on'
     ? 'good'
     : quality.className === 'tag-warn'

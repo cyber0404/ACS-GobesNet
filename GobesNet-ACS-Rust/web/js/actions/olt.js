@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.16';
-import { refresh } from '../core/actions.js?v=0.3.16';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.16';
-import { esc } from '../core/utils.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
+import { $, api, toast } from '../core/api.js?v=0.3.17';
+import { refresh } from '../core/actions.js?v=0.3.17';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.17';
+import { esc } from '../core/utils.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -191,7 +191,7 @@ async function detail(idx, oltId) {
     </div>${dev.name_mismatch || dev.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(dev.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
     <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
       <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : ''}
-        <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">
+        <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial…')}" title="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">
         <datalist id="onuMapOptions">${(r.device_options || []).map((d) => `<option value="${esc(d.pppoe_username || d.id)}" data-id="${esc(d.id)}">${esc(d.model_name || '')} ${esc(d.serial_number || '')}</option>`).join('')}</datalist>
       </label>
       <button type="button" class="btn btn-sm" data-action="olt-map-save" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Simpan mapping')}</button>
@@ -248,7 +248,17 @@ export const oltActions = {
     set('#oltStatus', ''); set('#oltSort', 'rx_asc');
     $('#oltSort')?.dispatchEvent(new Event('change', { bubbles: true }));
   },
-  'olt-filter': () => {
+  'olt-page': (el) => applyOltFilter(oltPage + (Number(el.dataset.dir) || 0)),
+  'olt-filter': () => applyOltFilter(1),
+};
+
+// Tabel ONU bisa ratusan baris: tampil 50 per halaman (saringan dan
+// urutan tetap atas seluruh data, ekspor CSV tetap semua hasil saring).
+const OLT_PAGE_SIZE = 50;
+let oltPage = 1;
+
+function applyOltFilter(page) {
+    oltPage = Math.max(1, page || 1);
     const qRaw = ($('#oltSearch')?.value || '').trim().toLowerCase();
     const q = qRaw.includes('@') ? (qRaw.split('@')[0] || qRaw) : qRaw;
     const oltId = $('#oltFilterOlt')?.value || '';
@@ -267,24 +277,41 @@ export const oltActions = {
       if (sort === 'pon') return Number(a.dataset.port) - Number(b.dataset.port) || optAsc(num(a, 'rx'), num(b, 'rx'));
       return optAsc(num(a, 'rx'), num(b, 'rx'));
     });
-    let shown = 0;
+    const matched = rows.filter((row) => (!q || row.dataset.search.includes(q))
+      && (!oltId || row.dataset.oltId === oltId)
+      && (!port || row.dataset.port === port)
+      && (!status || (status === 'weak' ? row.dataset.weak === '1' : row.dataset.status === status)));
+    const shown = matched.length;
+    const totalPages = Math.max(1, Math.ceil(shown / OLT_PAGE_SIZE));
+    if (oltPage > totalPages) oltPage = totalPages;
+    const start = (oltPage - 1) * OLT_PAGE_SIZE;
+    const pageRows = new Set(matched.slice(start, start + OLT_PAGE_SIZE));
     rows.forEach((row) => {
-      const ok = (!q || row.dataset.search.includes(q))
-        && (!oltId || row.dataset.oltId === oltId)
-        && (!port || row.dataset.port === port)
-        && (!status || (status === 'weak' ? row.dataset.weak === '1' : row.dataset.status === status));
-      row.hidden = !ok;
-      if (ok) shown += 1;
+      row.hidden = !pageRows.has(row);
       tbody?.appendChild(row);
     });
     const count = $('#oltCount');
     if (count) count.textContent = `${shown} ONU`;
     const emptyRow = $('#oltEmptyRow');
     if (emptyRow) emptyRow.hidden = shown !== 0;
+    const pager = $('#oltPager');
+    if (pager) {
+      pager.hidden = shown <= OLT_PAGE_SIZE;
+      const info = $('#oltPagerInfo');
+      if (info) info.textContent = shown
+        ? t('Menampilkan {from}–{to} dari {total} ONU', {
+          from: start + 1, to: start + pageRows.size, total: shown,
+        }) : '';
+      const pageInfo = $('#oltPageInfo');
+      if (pageInfo) pageInfo.textContent = t('Halaman {page} dari {totalPages}', { page: oltPage, totalPages });
+      const prev = $('#oltPagePrev');
+      if (prev) prev.disabled = oltPage <= 1;
+      const next = $('#oltPageNext');
+      if (next) next.disabled = oltPage >= totalPages;
+    }
     const exp = $('#oltExport');
     if (exp) {
       const params = new URLSearchParams({ q, port, status, sort, olt_id: oltId });
       exp.href = `/api/olt/export.csv?${params}`;
     }
-  },
-};
+}

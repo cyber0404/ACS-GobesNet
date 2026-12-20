@@ -1,4 +1,5 @@
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.16';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.17';
+import { rxLevel } from '../../core/utils.js?v=0.3.17';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -248,14 +249,14 @@ export function getOpticalInfo(pmap, device) {
   };
 }
 
-export function rxQuality(rx, thresholds = null) {
+export function rxQuality(rx, thresholds = null, key = '') {
   if (rx === null || rx === undefined) return { label: t('N/A'), className: 'tag-warn' };
-  const optimal = thresholds?.optimal ?? -20;
-  const good = thresholds?.good ?? -24;
-  const alarm = thresholds?.alarm ?? -27;
-  if (rx > optimal) return { label: t('Optimal'), className: 'tag-on' };
-  if (rx > good) return { label: t('Baik'), className: 'tag-on' };
-  if (rx > alarm) return { label: t('Waspada'), className: 'tag-warn' };
+  // Label sama dengan meter RX di daftar: histeresis 0,5 dB supaya
+  // tidak berkedip saat RX berosilasi di sekitar ambang.
+  const level = rxLevel(rx, thresholds, key);
+  if (level === 'optimal') return { label: t('Optimal'), className: 'tag-on' };
+  if (level === 'good') return { label: t('Baik'), className: 'tag-on' };
+  if (level === 'warning') return { label: t('Waspada'), className: 'tag-warn' };
   return { label: t('Kritis'), className: 'tag-off' };
 }
 

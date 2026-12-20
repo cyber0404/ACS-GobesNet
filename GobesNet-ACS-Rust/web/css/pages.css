@@ -2272,3 +2272,6 @@ html,body{overflow-x:clip}
 .olt-freshness{display:inline-block;padding:5px 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface-2);color:var(--muted);overflow-wrap:anywhere}
 .olt-freshness.is-stale{border:2px solid var(--warn);background:var(--warn-soft);color:var(--text);font-weight:700}
 .tag.is-manual{border:2px solid var(--warn);background:var(--warn-soft);color:var(--text);font-weight:800;white-space:normal;text-align:center;line-height:1.3}
+
+.olt-pager{margin-top:12px}
+.olt-pager .btn{min-height:40px;padding-inline:14px}

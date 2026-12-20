@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.16';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.16';
-import { syncUrlFromState } from '../core/router.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
-import { esc } from '../core/utils.js?v=0.3.16';
+import { api } from '../core/api.js?v=0.3.17';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.17';
+import { syncUrlFromState } from '../core/router.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
+import { esc } from '../core/utils.js?v=0.3.17';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -293,7 +293,7 @@ function routerForm(isAdmin) {
       <div class="field"><label for="mtFormEnabled">${t('Status pemantauan')}</label>
         <select id="mtFormEnabled"><option value="true">${t('Aktif')}</option><option value="false">${t('Nonaktif')}</option></select></div>
       <div class="field"><label for="mtFormCapacity">${t('Kapasitas uplink (Mbps, untuk prediksi)')}</label>
-        <input id="mtFormCapacity" class="mono" type="number" min="0" step="any" value="" placeholder="${t('mis. 1000, kosong = belum diketahui')}"></div>
+        <input id="mtFormCapacity" class="mono" type="number" min="0" step="any" value="" placeholder="${t('mis. 1000')}" title="${t('mis. 1000, kosong = belum diketahui')}"></div>
       <div class="field"><label for="mtFormPing">${t('Target ping (kosong = gateway)')}</label>
         <input id="mtFormPing" class="mono" placeholder="${t('mis. 1.1.1.1 atau IP gateway')}"></div>
       <div class="field"><label for="mtFormLocation">${t('Lokasi (untuk peta)')}</label>

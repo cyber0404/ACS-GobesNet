@@ -1,7 +1,7 @@
-import { t, translateServerText } from './i18n.js?v=0.3.16';
+import { t, translateServerText } from './i18n.js?v=0.3.17';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.16';
+export const APP_VERSION = '0.3.17';
 let versionReloading = false;
 
 // SPA yang sudah terbuka sebelum deploy tidak memuat modul baru hanya
@@ -98,9 +98,70 @@ export function setPageLoading(on, options = {}) {
   }
 }
 
+// Cache/cepat yang aman untuk angka nyata:
+// - GET yang sama yang berjalan bersamaan (auto-poll + klik manual,
+//   dua panel meminta endpoint sama) berbagi satu fetch.
+// - Hasil GET sukses disimpan 3 detik saja: pindah menu bolak-balik
+//   seketika terasa, tetapi auto-poll 15 detik dan muat ulang manual
+//   sesudah itu selalu mengambil data segar dari server.
+// - Setiap mutasi (POST/PUT/DELETE) membuang seluruh cache, jadi data
+//   sesudah simpan/hapus/poll tidak pernah tampil basi dari cache.
+// - Endpoint auth tidak dicache; permintaan ber-signal (Cindy) tidak
+//   dicache/didedupe supaya batal/timeout tetap milik pemanggilnya.
+// Salinan dalam (structuredClone) mencegah pemanggil yang mengubah
+// objek hasil ikut mengubah isi cache.
+const API_CACHE_TTL_MS = 3000;
+const apiCache = new Map(); // url -> { at, data }
+const apiInflight = new Map(); // url -> Promise
+
+export function clearApiCache() {
+  apiCache.clear();
+}
+
+function cloneData(data) {
+  try { return structuredClone(data); } catch (_) {
+    try { return JSON.parse(JSON.stringify(data)); } catch (_) { return data; }
+  }
+}
+
 export async function api(url, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const cacheable = method === 'GET' && !options.signal
+    && !url.startsWith('/api/auth/') && options.cache !== 'no-store';
+  // Data live (trafik MikroTik 5 detik, status update) tidak masuk
+  // cache TTL: dedupe bersamaan tetap jalan, hasil tidak disimpan.
+  const storable = cacheable && !url.startsWith('/api/mikrotiks')
+    && !url.startsWith('/api/update/');
+  if (method !== 'GET') {
+    clearApiCache();
+    try { return await apiFetch(url, options); }
+    finally { clearApiCache(); } // GET bersamaan saat mutasi tidak meninggalkan data basi
+  }
+  if (cacheable) {
+    const hit = storable ? apiCache.get(url) : null;
+    if (hit && Date.now() - hit.at < API_CACHE_TTL_MS) return cloneData(hit.data);
+    const pending = apiInflight.get(url);
+    if (pending) return cloneData(await pending);
+    const promise = apiFetch(url, options);
+    apiInflight.set(url, promise);
+    try {
+      const data = await promise;
+      if (storable && data && data.ok !== false) {
+        if (apiCache.size > 200) apiCache.clear();
+        apiCache.set(url, { at: Date.now(), data: cloneData(data) });
+      }
+      return data;
+    } finally {
+      if (apiInflight.get(url) === promise) apiInflight.delete(url);
+    }
+  }
+  return apiFetch(url, options);
+}
+
+async function apiFetch(url, options = {}) {
   const response = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
     ...options,
   });
 

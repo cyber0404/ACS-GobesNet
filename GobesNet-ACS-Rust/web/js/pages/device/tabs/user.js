@@ -1,7 +1,7 @@
-import { esc } from '../../../core/utils.js?v=0.3.16';
-import { icon } from '../../../core/icons.js?v=0.3.16';
-import { state } from '../../../core/state.js?v=0.3.16';
-import { t } from '../../../core/i18n.js?v=0.3.16';
+import { esc } from '../../../core/utils.js?v=0.3.17';
+import { icon } from '../../../core/icons.js?v=0.3.17';
+import { state } from '../../../core/state.js?v=0.3.17';
+import { t } from '../../../core/i18n.js?v=0.3.17';
 
 const KNOWN_USERS = [
   [t('SuperAdmin User (Tenda)'), 'InternetGatewayDevice.X_TDTC_UserInterface.X_TDTC_WebUserInfo.AdminName'],
@@ -87,11 +87,11 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
         </div>
         <div class="field">
           <label for="u_name">${t('Username baru (opsional)')}</label>
-          <input id="u_name" class="mono" placeholder="${t('Kosongkan jika hanya ubah password')}">
+          <input id="u_name" class="mono" placeholder="${t('Kosongkan bila tetap')}" title="${t('Kosongkan jika hanya ubah password')}">
         </div>
         <div class="field">
           <label for="u_pass">${t('Password baru')}</label>
-          <input id="u_pass" type="password" autocomplete="new-password" class="mono" placeholder="${t('Masukkan password login ONT baru')}">
+          <input id="u_pass" type="password" autocomplete="new-password" class="mono" placeholder="${t('Password baru')}" title="${t('Masukkan password login ONT baru')}">
         </div>
       </div>
       <button

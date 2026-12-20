@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.16';
-import { logout } from '../core/auth.js?v=0.3.16';
-import { state } from '../core/state.js?v=0.3.16';
+import { $, api, toast } from '../core/api.js?v=0.3.17';
+import { logout } from '../core/auth.js?v=0.3.17';
+import { state } from '../core/state.js?v=0.3.17';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.3.16';
-import { refresh } from '../core/actions.js?v=0.3.16';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.16';
-import { esc } from '../core/utils.js?v=0.3.16';
+} from '../core/status.js?v=0.3.17';
+import { refresh } from '../core/actions.js?v=0.3.17';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.17';
+import { esc } from '../core/utils.js?v=0.3.17';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);

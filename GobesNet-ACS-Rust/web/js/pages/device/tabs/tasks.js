@@ -1,8 +1,17 @@
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.16';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.16';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.17';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.17';
+
+const TASK_ROW_LIMIT = 50;
 
 export function renderTasksTab({ tasks }) {
   const queue = tasks.filter((task) => ['pending', 'running'].includes(task.status)).length;
+  // Ringkas tabel besar: 50 riwayat pertama saja, tetapi tugas yang
+  // masih antre/berjalan di luar itu tetap tampil (tombol Batalkan
+  // tidak boleh ikut tersembunyi).
+  const shownTasks = tasks.length <= TASK_ROW_LIMIT ? tasks
+    : [...tasks.slice(0, TASK_ROW_LIMIT),
+      ...tasks.slice(TASK_ROW_LIMIT).filter((task) => ['pending', 'running'].includes(task.status))];
+  const hiddenCount = tasks.length - shownTasks.length;
   return `
     <p class="muted fs-115 gap-bottom">${t('Antrean perangkat ini (menunggu + berjalan): {queue} · Riwayat terbaca: {total}', { queue, total: tasks.length })}</p>
     <div class="table-wrap">
@@ -18,7 +27,7 @@ export function renderTasksTab({ tasks }) {
         <tbody>
           ${tasks.length === 0
             ? `<tr><td colspan="5" class="empty-state">${t('Belum ada riwayat tugas untuk perangkat ini.')}</td></tr>`
-            : tasks.map((task) => `
+            : shownTasks.map((task) => `
                 <tr>
                   <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                   <td><strong>${esc(task.task_type)}</strong></td>
@@ -28,5 +37,6 @@ export function renderTasksTab({ tasks }) {
                 </tr>`).join('')}
         </tbody>
       </table>
-    </div>`;
+    </div>
+    ${hiddenCount > 0 ? `<p class="muted fs-115">${t('Menampilkan {shown} riwayat pertama; {hidden} riwayat lama tidak ditampilkan di sini (antrean aktif tetap tampil semua).', { shown: shownTasks.length, hidden: hiddenCount })}</p>` : ''}`;
 }

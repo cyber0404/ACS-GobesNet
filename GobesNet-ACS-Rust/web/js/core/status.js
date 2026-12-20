@@ -1,7 +1,7 @@
-import { $ } from './api.js?v=0.3.16';
-import { refresh } from './actions.js?v=0.3.16';
-import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.16';
-import { t } from './i18n.js?v=0.3.16';
+import { $ } from './api.js?v=0.3.17';
+import { refresh } from './actions.js?v=0.3.17';
+import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.17';
+import { t } from './i18n.js?v=0.3.17';
 
 let autoPollTimer = null;
 
