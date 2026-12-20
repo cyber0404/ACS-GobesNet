@@ -1,14 +1,14 @@
-import { esc } from '../../../core/utils.js?v=0.3.15';
-import { icon } from '../../../core/icons.js?v=0.3.15';
-import { t } from '../../../core/i18n.js?v=0.3.15';
+import { esc } from '../../../core/utils.js?v=0.3.16';
+import { icon } from '../../../core/icons.js?v=0.3.16';
+import { t } from '../../../core/i18n.js?v=0.3.16';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.15';
-import { registerSecret } from '../context.js?v=0.3.15';
+} from '../derive.js?v=0.3.16';
+import { registerSecret } from '../context.js?v=0.3.16';
 
 const PASS_LEAVES = [
   'PreSharedKey.1.KeyPassphrase',
@@ -65,7 +65,7 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
           ${wlan.synthetic ? '' : `<div><button type="button" class="btn btn-ghost btn-sm" data-action="edit-wlan" data-slot="${wlan.idx}" data-ssid="${esc(wlan.ssid || '')}" data-enabled="${wlan.enabled ? '1' : '0'}" data-sec="${esc(sec)}" data-has-pass="${passValue || secured ? '1' : '0'}">${icon('edit', 'icon-sm')} ${t('Edit')}</button></div>`}
         </td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Enable', wlan.leaves.Enable)}</td>
-        <td>${esc(wlan.ssid || '-')}</td>
+        <td><span class="ssid-truncate" title="${esc(wlan.ssid || '-')}">${esc(wlan.ssid || '-')}</span></td>
         <td>${wlan.synthetic ? '-' : secretRevealHtml(wlan.base + '.' + passLeaf, passDisplay)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.BeaconType', wlan.leaves.BeaconType)}</td>
         <td>${wlan.synthetic ? '-' : editCell(wlan.base + '.Channel', wlan.leaves.Channel)}</td>
@@ -83,10 +83,10 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
 
     return `
       <tr>
-        <td><strong>${esc(displayName)}</strong></td>
+        <td><strong class="ssid-truncate" title="${esc(displayName)}">${esc(displayName)}</strong></td>
         <td>
           <strong>${item.wlan != null ? `WLAN ${esc(item.wlan)}` : t('Host WiFi')}</strong>
-          <small class="muted">${esc(item.ssid || '-')} · ${esc(shortBand(item.radio))}</small>
+          <small class="muted ssid-truncate" title="${esc(item.ssid || '-')}">${esc(item.ssid || '-')} · ${esc(shortBand(item.radio))}</small>
         </td>
         <td class="mono">${esc(item.mac)}</td>
         <td class="mono">${esc(item.ip || '-')}</td>
@@ -272,5 +272,5 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
     </div>
     ${unauthenticatedCount ? `<h4 class="mb-10">${t('Entri belum terautentikasi ({count}) — tidak dihitung terhubung', { count: unauthenticatedCount })}</h4>
     <div class="table-wrap"><table class="fit-table assoc-table"><thead><tr><th>${t('Nama klien')}</th><th>${t('SSID / Band')}</th><th>${t('Alamat MAC')}</th><th>${t('Alamat IP')}</th><th>${t('Mode')}</th><th>${t('Status autentikasi')}</th></tr></thead>
-    <tbody>${(wifi.unauthenticatedClients || []).map((item) => `<tr><td>${esc(item.name || item.hostName || '-')}</td><td>${esc(item.ssid || (item.wlan ? 'WLAN ' + item.wlan : '-'))} · ${esc(shortBand(item.radio) || '-')}</td><td class="mono">${esc(item.mac || '-')}</td><td class="mono">${esc(item.ip || '-')}</td><td>${esc(item.mode || '-')}</td><td><span class="tag tag-warn">${t('Belum terautentikasi')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}`;
+    <tbody>${(wifi.unauthenticatedClients || []).map((item) => `<tr><td>${esc(item.name || item.hostName || '-')}</td><td><span class="ssid-truncate" title="${esc(item.ssid || (item.wlan ? 'WLAN ' + item.wlan : '-'))}">${esc(item.ssid || (item.wlan ? 'WLAN ' + item.wlan : '-'))} · ${esc(shortBand(item.radio) || '-')}</span></td><td class="mono">${esc(item.mac || '-')}</td><td class="mono">${esc(item.ip || '-')}</td><td>${esc(item.mode || '-')}</td><td><span class="tag tag-warn">${t('Belum terautentikasi')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}`;
 }

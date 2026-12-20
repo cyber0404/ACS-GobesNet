@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.15';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.15';
-import { state } from '../core/state.js?v=0.3.15';
-import { esc } from '../core/utils.js?v=0.3.15';
+import { api } from '../core/api.js?v=0.3.16';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.16';
+import { state } from '../core/state.js?v=0.3.16';
+import { esc } from '../core/utils.js?v=0.3.16';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -64,14 +64,17 @@ const PON_SCORE_HELP = 'Skor kondisi PON = 70% porsi modem online + 30% porsi mo
 function headerFreshness(olts, now = Date.now()) {
   if (!olts.length) return t('belum ada OLT');
   const stale = olts.filter((o) => o.polling_enabled !== false && oltStale(o, now));
+  const manual = olts.filter((o) => o.polling_enabled === false);
   const ages = olts.map((o) => oltAgeSecs(o, now)).filter((a) => a !== null);
   const oldest = ages.length ? Math.max(...ages) : null;
   const base = oldest === null
     ? t('data OLT belum pernah terbaca')
     : t('data OLT tertua {age}', { age: relativeAge(oldest) });
-  return stale.length
-    ? `${base} · ${t('{n} dari {total} OLT basi', { n: stale.length, total: olts.length })}`
-    : `${base} · ${t('semua OLT aktif segar')}`;
+  const parts = [base];
+  if (stale.length) parts.push(t('{n} dari {total} OLT basi', { n: stale.length, total: olts.length }));
+  if (manual.length) parts.push(t('{n} OLT manual (cek berkala mati), data bisa basi', { n: manual.length }));
+  if (!stale.length && !manual.length) parts.push(t('semua OLT aktif segar'));
+  return parts.join(' · ');
 }
 
 let oltFreshnessTimer = null;
@@ -84,7 +87,10 @@ function bindOltFreshness(view, olts) {
     const now = Date.now();
     view.querySelectorAll('[data-olt-freshness]').forEach((el) => {
       const olt = olts.find((o) => String(o.id) === el.dataset.oltFreshness);
-      if (olt) el.textContent = cacheAge(olt, now);
+      if (olt) {
+        el.textContent = cacheAge(olt, now);
+        el.classList.toggle('is-stale', olt.polling_enabled === false || oltStale(olt, now));
+      }
     });
     const head = view.querySelector('[data-olt-header-freshness]');
     if (head) head.textContent = headerFreshness(olts, now);
@@ -114,7 +120,7 @@ function oltCard(olt, canPoll, isAdmin) {
       <h2>${esc(olt.name)}</h2>
       <p class="mono">${esc(olt.host)}:${esc(olt.port)} · ${esc(olt.profile)}</p>
     </div>
-    <span class="tag ${olt.polling_now ? 'tag-info' : olt.polling_enabled ? 'tag-on' : 'tag-warn'}">${olt.polling_now ? t('Sedang mengecek OLT…') : olt.polling_enabled ? t('Cek berkala aktif') : t('Cek berkala mati')}</span></div>
+    <span class="tag ${olt.polling_now ? 'tag-info' : olt.polling_enabled ? 'tag-on' : 'tag-warn is-manual'}">${olt.polling_now ? t('Sedang mengecek OLT…') : olt.polling_enabled ? t('Cek berkala aktif') : t('Manual · cek berkala mati, data bisa basi')}</span></div>
     <div class="panel-body">
       <div class="health-grid mb-12">
         <span>${t('Total modem (ONU)')} <strong>${olt.total || 0}</strong></span>
@@ -128,7 +134,7 @@ function oltCard(olt, canPoll, isAdmin) {
         <span>${t('Jeda cek berkala')} <strong>${oltPollSecs(olt)} ${t('detik')}</strong></span>
         <span>${t('Terakhir dicek')} <strong>${olt.last_poll_at ? esc(formatDateTime(olt.last_poll_at)) : t('belum pernah')}</strong></span>
         <span>${t('Sukses terakhir')} <strong>${olt.last_success_at ? esc(formatDateTime(olt.last_success_at)) : t('belum pernah')}</strong></span>
-        <span data-olt-freshness="${olt.id}">${esc(cacheAge(olt))}</span>
+        <span class="olt-freshness${olt.polling_enabled === false || oltStale(olt) ? ' is-stale' : ''}" data-olt-freshness="${olt.id}">${esc(cacheAge(olt))}</span>
       </div>
       ${olt.last_error ? `<p class="text-danger">${t('Kesalahan cek terakhir')}: ${esc(olt.last_error)}</p>` : ''}
       ${!olt.community_set ? `<p class="muted">${t('Kunci baca OLT belum diisi. Klik Edit (admin), isi kuncinya, lalu Tes koneksi.')}</p>` : ''}
@@ -140,7 +146,7 @@ function oltCard(olt, canPoll, isAdmin) {
           data-profile="${esc(olt.profile)}" data-polling="${olt.polling_enabled ? 'true' : 'false'}"
           data-poll-secs="${oltPollSecs(olt)}" data-threshold="${esc(olt.rx_weak_threshold)}"
           data-community-set="${olt.community_set ? 'true' : 'false'}">${t('Edit')}</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="olt-delete" data-id="${olt.id}" data-name="${esc(olt.name)}">${t('Hapus')}</button>` : ''}
+        <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" aria-label="${t('Hapus OLT {label}', { label: esc(olt.name) })}" data-action="olt-delete" data-id="${olt.id}" data-name="${esc(olt.name)}">${t('Hapus')}</button>` : ''}
       </div>
     </div>
   </article>`;
@@ -238,18 +244,18 @@ export async function renderOlt(view) {
           : t('Belum ada OLT. Minta admin menambahkan OLT di menu SmartOLT.')}</p></div></section>`}
     <section class="panel"><div class="panel-body">
       <div class="olt-filter-bar mb-12" id="oltFilterBar"><button type="button" class="btn btn-ghost btn-sm olt-filter-toggle" data-action="olt-filter-toggle" aria-expanded="false">${t('Filter')}</button>
-        <input id="oltSearch" class="input-search" type="search" value="${esc(state.oltSearch)}" placeholder="${t('Cari nama modem / akun internet / MAC / ODP…')}" data-input="olt-filter">
-        <select id="oltFilterOlt" class="input-compact" data-change="olt-filter">
+        <input id="oltSearch" class="input-search" type="search" aria-label="${t('Cari modem di SmartOLT')}" value="${esc(state.oltSearch)}" placeholder="${t('Cari nama modem / akun internet / MAC / ODP…')}" data-input="olt-filter">
+        <select id="oltFilterOlt" class="input-compact" aria-label="${t('Pilih OLT')}" data-change="olt-filter">
           <option value="">${t('Semua OLT')}</option>
           ${olts.map((olt) => `<option value="${olt.id}" ${String(state.oltFilterOlt) === String(olt.id) ? 'selected' : ''}>${esc(olt.name)}</option>`).join('')}
         </select>
-        <select id="oltPort" class="input-compact" data-change="olt-filter">
+        <select id="oltPort" class="input-compact" aria-label="${t('Pilih jalur (PON)')}" data-change="olt-filter">
           ${['', '1', '2', '3', '4'].map((v) => `<option value="${v}" ${state.oltPort === v ? 'selected' : ''}>${v ? 'PON ' + v : t('Semua jalur (PON)')}</option>`).join('')}
         </select>
-        <select id="oltStatus" class="input-compact" data-change="olt-filter">
+        <select id="oltStatus" class="input-compact" aria-label="${t('Pilih status ONU')}" data-change="olt-filter">
           ${[['', t('Semua status')], ['online', 'Online'], ['offline', 'Offline'], ['weak', t('Sinyal lemah (RX)')]].map(([v, l]) => `<option value="${v}" ${state.oltStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
-        <select id="oltSort" class="input-compact" data-change="olt-filter">
+        <select id="oltSort" class="input-compact" aria-label="${t('Urutkan daftar ONU')}" data-change="olt-filter">
           <option value="rx_asc" ${state.oltSort === 'rx_asc' ? 'selected' : ''}>${t('Urut sinyal terlemah (RX)')}</option>
           <option value="tx_asc" ${state.oltSort === 'tx_asc' ? 'selected' : ''}>${t('Urut sinyal keluar terendah (TX)')}</option>
           <option value="distance_desc" ${state.oltSort === 'distance_desc' ? 'selected' : ''}>${t('Urut jarak terjauh')}</option>

@@ -151,6 +151,26 @@
   opacity: 0.9;
   background: var(--accent);
 }
+.detail-action-btn.is-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  font-weight: 700;
+}
+.detail-action-btn.is-danger:hover {
+  color: var(--bg);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.detail-action-btn.is-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  font-weight: 700;
+}
+.detail-action-btn.is-warn:hover {
+  border-color: var(--warn);
+}
 
 .detail-metrics {
   display: grid;

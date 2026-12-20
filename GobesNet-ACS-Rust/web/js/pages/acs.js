@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.15';
-import { icon } from '../core/icons.js?v=0.3.15';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.15';
-import { renderPagination } from '../core/pagination.js?v=0.3.15';
-import { state } from '../core/state.js?v=0.3.15';
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.15';
+import { api } from '../core/api.js?v=0.3.16';
+import { icon } from '../core/icons.js?v=0.3.16';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.16';
+import { renderPagination } from '../core/pagination.js?v=0.3.16';
+import { state } from '../core/state.js?v=0.3.16';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.16';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -124,6 +124,7 @@ function renderScriptManager(items, tab, inform = { seconds: 60, known: false })
                             type="button"
                             class="btn btn-ghost btn-sm"
                             title="${t('Edit')}"
+                            aria-label="${t('Edit {label}', { label: esc(item._id) })}"
                             data-action="edit-acs-script"
                             data-kind="${tab}"
                             data-id="${esc(item._id)}">
@@ -133,6 +134,7 @@ function renderScriptManager(items, tab, inform = { seconds: 60, known: false })
                             type="button"
                             class="btn btn-ghost btn-sm btn-danger-ghost"
                             title="${t('Hapus')}"
+                            aria-label="${t('Hapus {label}', { label: esc(item._id) })}"
                             data-action="delete-acs-item"
                             data-kind="${tab}"
                             data-id="${esc(item._id)}">
@@ -241,6 +243,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
             type="button"
             class="btn btn-ghost btn-sm"
             title="${t('Edit')}"
+            aria-label="${t('Edit {label}', { label: esc(preset._id) })}"
             data-action="edit-acs-preset"
             data-index="${index}">
             ${icon('edit', 'icon-sm')}
@@ -249,6 +252,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
             type="button"
             class="btn btn-ghost btn-sm btn-danger-ghost"
             title="${t('Hapus')}"
+            aria-label="${t('Hapus {label}', { label: esc(preset._id) })}"
             data-action="delete-acs-item"
             data-kind="presets"
             data-id="${esc(preset._id)}">
@@ -409,6 +413,7 @@ function renderFiles(files) {
                         type="button"
                         class="btn btn-ghost btn-sm btn-danger-ghost"
                         title="${t('Hapus')}"
+                        aria-label="${t('Hapus {label}', { label: esc(file._id) })}"
                         data-action="delete-acs-item"
                         data-kind="files"
                         data-id="${esc(file._id)}">

@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.15';
-import { refresh } from '../core/actions.js?v=0.3.15';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.15';
-import { esc } from '../core/utils.js?v=0.3.15';
-import { state } from '../core/state.js?v=0.3.15';
-import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.15';
+import { $, api, toast } from '../core/api.js?v=0.3.16';
+import { refresh } from '../core/actions.js?v=0.3.16';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.16';
+import { esc } from '../core/utils.js?v=0.3.16';
+import { state } from '../core/state.js?v=0.3.16';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.16';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -98,7 +98,7 @@ function closeMtDeleteConfirm(id, { focus = false } = {}) {
     const actions = panel.closest('td')?.querySelector('.mt-actions');
     if (actions) {
       actions.insertAdjacentHTML('beforeend',
-        `<button type="button" class="btn btn-ghost btn-sm mt-delete-btn" data-action="mt-delete" data-id="${esc(id)}" data-name="${esc(name)}">${esc(t('Hapus'))}</button>`);
+        `<button type="button" class="btn btn-ghost btn-sm btn-danger-ghost mt-delete-btn" aria-label="${esc(t('Hapus MikroTik {label}', { label: name }))}" data-action="mt-delete" data-id="${esc(id)}" data-name="${esc(name)}">${esc(t('Hapus'))}</button>`);
       btn = actions.querySelector(`[data-action="mt-delete"][data-id="${key}"]`);
     }
   }

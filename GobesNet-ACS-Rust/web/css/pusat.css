@@ -39,7 +39,9 @@
 .pusat-list-compact{margin-top:12px}
 
 .pusat-filter{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-.pusat-filter .btn.is-active{background:var(--accent);border-color:var(--accent);color:var(--accent-contrast);font-weight:700}
+.pusat-filter .btn.is-active{background:var(--accent);border:2px solid var(--accent);color:var(--accent-contrast);font-weight:800;box-shadow:inset 0 -3px 0 var(--gold-bright)}
+.pusat-filter .btn.is-active::before{content:"\2713";font-weight:800}
+.pusat-filter .btn[aria-pressed="false"]{color:var(--muted)}
 
 /* Peta ODP SVG */
 .pusat-map{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:8px}
@@ -191,7 +193,7 @@ body.tv-mode .content{padding:18px 22px 22px}
 .pusat-freshness strong{white-space:nowrap}
 .pusat-freshness.is-fresh{border-color:var(--accent);background:var(--accent-soft);color:var(--text)}
 .pusat-freshness.is-fresh strong{color:var(--accent)}
-.pusat-freshness.is-stale{border-color:var(--warn);background:var(--warn-soft);color:var(--text)}
+.pusat-freshness.is-stale{border:2px solid var(--warn);background:var(--warn-soft);color:var(--text);font-weight:700}
 .pusat-freshness.is-stale strong{color:var(--warn)}
 .pusat-freshness.is-unknown strong{color:var(--muted)}
 .tv-freshness{font-size:clamp(13px,1.2vw,17px);font-weight:600}

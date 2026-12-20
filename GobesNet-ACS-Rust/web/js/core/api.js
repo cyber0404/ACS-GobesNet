@@ -1,7 +1,7 @@
-import { t, translateServerText } from './i18n.js?v=0.3.15';
+import { t, translateServerText } from './i18n.js?v=0.3.16';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.15';
+export const APP_VERSION = '0.3.16';
 let versionReloading = false;
 
 // SPA yang sudah terbuka sebelum deploy tidak memuat modul baru hanya
@@ -88,6 +88,7 @@ export function setPageLoading(on, options = {}) {
       el.id = 'pageLoading';
       el.className = 'page-loading';
       el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
       el.textContent = t('Memuat…');
       view.prepend(el);
     }

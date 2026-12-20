@@ -1,12 +1,12 @@
-import { esc, taskStatusLabel } from '../../../core/utils.js?v=0.3.15';
-import { icon } from '../../../core/icons.js?v=0.3.15';
-import { t } from '../../../core/i18n.js?v=0.3.15';
+import { esc, taskStatusLabel } from '../../../core/utils.js?v=0.3.16';
+import { icon } from '../../../core/icons.js?v=0.3.16';
+import { t } from '../../../core/i18n.js?v=0.3.16';
 import {
   collectPortMappings,
   collectWanSlots,
   isPortMappingEnabled,
   pickLeaf,
-} from '../derive.js?v=0.3.15';
+} from '../derive.js?v=0.3.16';
 
 const WAN_SLOTS = [1, 2, 3, 4];
 const WLAN_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -77,6 +77,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
             type="button"
             class="btn btn-danger btn-sm"
             title="${t('Hapus WAN')}"
+            aria-label="${t('Hapus WAN')}"
             data-action="delete-wan"
             data-id="${esc(device.id)}"
             data-object="${esc(wan.base + '.')}">
@@ -159,6 +160,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
               type="button"
               class="btn btn-ghost btn-sm"
               title="${t('Edit port forwarding')}"
+              aria-label="${t('Edit {label}', { label: esc(name) })}"
               data-action="edit-port-mapping"
               data-id="${esc(device.id)}"
               data-object="${esc(objectPath)}"
@@ -178,6 +180,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
               type="button"
               class="btn btn-ghost btn-sm btn-danger-ghost"
               title="${t('Hapus port forwarding')}"
+              aria-label="${t('Hapus {label}', { label: esc(name) })}"
               data-action="delete-port-mapping"
               data-id="${esc(device.id)}"
               data-object="${esc(objectPath)}"

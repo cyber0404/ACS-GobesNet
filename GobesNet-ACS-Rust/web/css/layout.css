@@ -239,8 +239,15 @@
   background: var(--accent);
 }
 
+.status-pill.paused {
+  color: var(--text);
+  background: var(--warn-soft);
+  border: 2px solid var(--warn);
+  font-weight: 800;
+}
 .status-pill.paused .status-dot {
-  background: var(--muted);
+  background: var(--warn);
+  box-shadow: 0 0 0 3px var(--warn-soft);
 }
 
 .content {

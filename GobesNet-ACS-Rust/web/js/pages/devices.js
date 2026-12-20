@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.15';
-import { icon } from '../core/icons.js?v=0.3.15';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.15';
-import { renderPagination } from '../core/pagination.js?v=0.3.15';
-import { state } from '../core/state.js?v=0.3.15';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.15';
+import { api } from '../core/api.js?v=0.3.16';
+import { icon } from '../core/icons.js?v=0.3.16';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.16';
+import { renderPagination } from '../core/pagination.js?v=0.3.16';
+import { state } from '../core/state.js?v=0.3.16';
+import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.16';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -42,6 +42,21 @@ function buildQuery() {
   return params.toString();
 }
 
+// Kolom WiFi ringkas: SSID pertama (terpotong ellipsis bila panjang)
+// + lencana "+N SSID lain"; daftar penuh tetap di title/aria-label
+// supaya tidak ada SSID yang hilang diam-diam.
+function wifiSsidsHtml(device) {
+  const ssids = (device.wlan_ssids && device.wlan_ssids.length
+    ? device.wlan_ssids
+    : (device.wlan_ssid ? [device.wlan_ssid] : [])).filter(Boolean);
+  if (!ssids.length) return '<strong>-</strong>';
+  const full = ssids.join(' \u2022 ');
+  const more = ssids.length > 1
+    ? `<span class="wifi-ssid-more">${t('+{count} SSID lain', { count: ssids.length - 1 })}</span>`
+    : '';
+  return `<strong class="wifi-ssid-compact" title="${esc(t('Semua SSID: {list}', { list: full }))}"><span class="wifi-ssid-name">${esc(ssids[0])}</span>${more}</strong>`;
+}
+
 function tagsHtml(device) {
   const tags = device.tags || [];
   if (!tags.length) return '';
@@ -77,7 +92,7 @@ function renderCards(devices, thresholds) {
               </div>
               <div class="device-detail-row">
                 <span>${t('Nama WiFi (SSID)')}</span>
-                <strong>${esc((device.wlan_ssids && device.wlan_ssids.length ? device.wlan_ssids.join(' • ') : device.wlan_ssid) || '-')}</strong>
+                ${wifiSsidsHtml(device)}
               </div>
               <div class="device-detail-row">
                 <span>${t('Alamat IP')}</span>
@@ -174,23 +189,24 @@ function renderTable(devices, thresholds) {
               <td data-label="${t('Sinyal masuk RX (laporan modem)')}">${rxMeter(device.rx_power, thresholds)}</td>
               <td data-label="${t('WiFi')}">
                 <div class="device-cell">
-                  <strong>${esc((device.wlan_ssids && device.wlan_ssids.length ? device.wlan_ssids.join(' • ') : device.wlan_ssid) || '-')}</strong>
+                  ${wifiSsidsHtml(device)}
                   <span class="device-cell-sub">${t('{count} perangkat terhubung', { count: esc(device.active_devices || 0) })}</span>
                 </div>
               </td>
               <td data-label="${t('Suhu')}" class="mono nowrap">${device.temperature != null ? esc(formatNumber(device.temperature)) + ' °C' : '-'}</td>
               <td data-label="${t('Aksi')}" class="cell-actions">
                 <div class="row row-actions">
-                  <button type="button" class="btn btn-ghost btn-sm" title="${t('Detail')}" data-action="open-device" data-id="${esc(device.id)}">
+                  <button type="button" class="btn btn-ghost btn-sm" title="${t('Detail')}" aria-label="${t('Detail {label}', { label: esc(device.pppoe_username || device.serial_number || device.id) })}" data-action="open-device" data-id="${esc(device.id)}">
                     ${icon('eye', 'icon-sm')}
                   </button>
-                  <button type="button" class="btn btn-ghost btn-sm" title="${t('Panggil modem sekarang agar melapor saat ini juga (Summon)')}" data-action="summon-device" data-id="${esc(device.id)}">
+                  <button type="button" class="btn btn-ghost btn-sm" title="${t('Panggil modem sekarang agar melapor saat ini juga (Summon)')}" aria-label="${t('Panggil modem {label} sekarang agar melapor saat ini juga (Summon)', { label: esc(device.pppoe_username || device.serial_number || device.id) })}" data-action="summon-device" data-id="${esc(device.id)}">
                     ${icon('zap', 'icon-sm')}
                   </button>
                   <button
                     type="button"
                     class="btn btn-ghost btn-sm"
                     title="${t('Tambah tag')}"
+                    aria-label="${t('Tambah tag ke {label}', { label: esc(device.pppoe_username || device.serial_number || device.id) })}"
                     data-action="add-device-tag"
                     data-id="${esc(device.id)}"
                     data-label="${esc(device.pppoe_username || device.serial_number || device.id)}">
@@ -200,6 +216,7 @@ function renderTable(devices, thresholds) {
                     type="button"
                     class="btn btn-ghost btn-sm btn-danger-ghost"
                     title="${t('Hapus')}"
+                    aria-label="${t('Hapus {label}', { label: esc(device.pppoe_username || device.serial_number || device.id) })}"
                     data-action="delete-device"
                     data-id="${esc(device.id)}"
                     data-label="${esc(device.pppoe_username || device.serial_number || '')}">

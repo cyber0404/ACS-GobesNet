@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.15';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.15';
-import { syncUrlFromState } from '../core/router.js?v=0.3.15';
-import { state } from '../core/state.js?v=0.3.15';
-import { esc } from '../core/utils.js?v=0.3.15';
+import { api } from '../core/api.js?v=0.3.16';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.16';
+import { syncUrlFromState } from '../core/router.js?v=0.3.16';
+import { state } from '../core/state.js?v=0.3.16';
+import { esc } from '../core/utils.js?v=0.3.16';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -378,7 +378,7 @@ function liveHtml(d) {
       <option value="" ${!state.mtInterface ? 'selected' : ''}>${t('Uplink terpilih (gabungan)')}</option>
       ${selIfaces.map((i) => `<option value="${esc(i.name)}" ${state.mtInterface === i.name ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}
     </select>
-    <span class="mt-range-btns">${ranges.map(([v, label]) =>
+    <span class="mt-range-btns" role="group" aria-label="${t('Rentang grafik trafik')}">${ranges.map(([v, label]) =>
       `<button type="button" class="btn btn-ghost btn-sm" data-action="mt-range" data-range="${v}" aria-pressed="${range === v}">${label}</button>`).join('')}</span>
   </div></div>
   <div class="panel-body">
@@ -432,7 +432,7 @@ function liveHtml(d) {
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-toggle" data-id="${r.id}">${r.enabled ? t('Nonaktifkan') : t('Aktifkan')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-poll" data-id="${r.id}">${t('Cek sekarang')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-backup" data-id="${r.id}">${t('Backup config')}</button>
-      ${getMtPendingDelete() && String(getMtPendingDelete().id) === String(r.id) ? '' : `<button type="button" class="btn btn-ghost btn-sm mt-delete-btn" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>`}` : ''}
+      ${getMtPendingDelete() && String(getMtPendingDelete().id) === String(r.id) ? '' : `<button type="button" class="btn btn-ghost btn-sm btn-danger-ghost mt-delete-btn" aria-label="${esc(t('Hapus MikroTik {label}', { label: r.name || '' }))}" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>`}` : ''}
     </div>${isAdmin && getMtPendingDelete() && String(getMtPendingDelete().id) === String(r.id) ? mtDeleteConfirmHtml(r) : ''}</td>
   </tr>`).join('')}
   </tbody></table></div>` : `<p class="empty-state">${isAdmin

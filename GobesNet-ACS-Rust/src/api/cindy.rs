@@ -43,6 +43,12 @@ use std::time::{Duration, Instant};
 
 const CONFIRM_TTL: Duration = Duration::from_secs(60);
 const MAX_TEXT_CHARS: usize = 200;
+/// Batas tunggu jawaban status. Insights hanya membaca DB panel
+/// (bukan poll jaringan); bila lewat batas ini (mis. DB terkunci
+/// poll yang sedang menulis), Cindy menjawab jujur "belum selesai"
+/// alih-alih membiarkan pengguna menunggu 30–45 detik tanpa kabar.
+/// Pekerjaan blocking-nya sendiri bisa tetap berjalan di latar.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Deserialize, Default)]
 pub struct CindyReq {
@@ -652,13 +658,37 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["firmware_old_devices"])
         ),
         _ => format!(
-            "Modem online {} dari {} ({} offline). Sinyal lemah {} (kritis {}), perlu tindakan {}, antrean tugas {} menunggu.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
+            "Modem online {} dari {} ({} offline). Sinyal lemah {} (kritis {}), perlu tindakan {}.\nAntrean tugas: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
             num(&s["online"]), num(&s["total"]), num(&s["offline"]),
             num(&s["weak"]), num(&s["rx_critical"]), num(&s["priorities"]),
-            num(&s["pending_tasks"]), num(&totals["ppp_active"]),
+            num(&s["pending_tasks"]), num(&s["running_tasks"]),
+            num(&s["failed_tasks"]), num(&totals["ppp_active"]),
             num(&totals["hotspot_active"]), num(&s["isolated"]),
             num(&s["onu_online"]), num(&s["onu_total"])
         ),
+    }
+}
+
+/// Label snapshot satu jawaban: semua angka di jawaban ini berasal
+/// dari SATU bacaan `Db::insights` yang sama, jadi konsisten satu
+/// sama lain; halaman yang dimuat lebih dulu/baru bisa menampilkan
+/// angka beda karena snapshot-nya beda waktu, bukan karena salah
+/// satu salah. `generated_at` adalah waktu hitung server (UTC),
+/// ditampilkan sebagai WIB; kesegaran sumber MikroTik/OLT tetap
+/// dilabeli terpisah di dalam jawaban (basi/belum diketahui).
+fn snapshot_label(data: &Value) -> String {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    let raw = data["generated_at"].as_str().unwrap_or("");
+    match OffsetDateTime::parse(raw, &Rfc3339) {
+        Ok(dt) => {
+            let wib = dt + time::Duration::hours(7);
+            format!(
+                "Snapshot panel {:02}/{:02}/{} {:02}:{:02}:{:02} WIB — semua angka di atas dari satu bacaan yang sama; halaman yang dimuat pada waktu lain bisa beda angka. Sumber yang basi tetap dilabeli basi/belum diketahui, bukan nol.",
+                wib.day(), u8::from(wib.month()), wib.year(),
+                wib.hour(), wib.minute(), wib.second()
+            )
+        }
+        Err(_) => "Semua angka di atas dari satu bacaan panel yang sama (waktu snapshot tidak terbaca dari server); halaman yang dimuat pada waktu lain bisa beda angka.".into(),
     }
 }
 
@@ -743,20 +773,34 @@ pub async fn cindy_command(
                 .map(|v| v.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"));
             let db = st.db.clone();
             let role2 = role.clone();
-            match run_blocking(move || db.insights(&role2, https)).await {
-                Ok(data) => {
-                    // generated_at = waktu hitung server, bukan bukti
-                    // sumber MikroTik/OLT segar; kesegaran sumber sudah
-                    // tercermin sebagai null/"belum diketahui" di angka.
+            // Timeout jujur: lewat ANSWER_TIMEOUT Cindy berhenti
+            // menunggu dan mengatakannya, bukan menggantung diam.
+            // (Tugas blocking bisa tetap selesai di latar; hasilnya
+            // tidak dipakai untuk jawaban ini.)
+            match tokio::time::timeout(
+                ANSWER_TIMEOUT,
+                run_blocking(move || db.insights(&role2, https)),
+            ).await {
+                Ok(Ok(data)) => {
                     let body = format!(
-                        "{}\nDihitung server barusan dari data panel terakhir; angka sumber yang basi tampil belum diketahui, bukan nol.",
-                        answer_text(topic, &data)
+                        "{}\n{}",
+                        answer_text(topic, &data),
+                        snapshot_label(&data)
                     );
-                    (StatusCode::OK, Json(reply_json("answer", &body))).into_response()
+                    let mut out = reply_json("answer", &body);
+                    out["snapshot_at"] = data["generated_at"].clone();
+                    (StatusCode::OK, Json(out)).into_response()
                 }
-                Err(_) => (StatusCode::OK, Json(reply_json(
+                Ok(Err(_)) => (StatusCode::OK, Json(reply_json(
                     "answer",
                     "Data ringkasan belum tersedia dari server. Coba lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
+                ))).into_response(),
+                Err(_) => (StatusCode::OK, Json(reply_json(
+                    "answer",
+                    &format!(
+                        "Maaf, membaca data panel belum selesai dalam {} detik (server/DB sedang sibuk), jadi saya berhenti menunggu dan tidak mengarang angka. Coba lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
+                        ANSWER_TIMEOUT.as_secs()
+                    ),
                 ))).into_response(),
             }
         }
@@ -1195,5 +1239,30 @@ mod tests {
         let mt = answer_text("mikrotik", &held);
         assert!(mt.contains("Tidak ada MikroTik offline"), "{mt}");
         assert!(mt.contains("umur tertua 45 detik"), "{mt}");
+    }
+
+    #[test]
+    fn ringkasan_umum_antrean_lengkap_dan_label_snapshot_wib() {
+        // Ringkasan umum tidak boleh menyembunyikan tugas berjalan/gagal.
+        let data = json!({
+            "generated_at": "2026-12-20T17:30:05Z",
+            "summary": { "online": 227, "total": 227, "offline": 0, "weak": 5,
+                "rx_critical": 0, "priorities": 3, "pending_tasks": 2,
+                "running_tasks": 4, "failed_tasks": 1,
+                "isolated": 7, "onu_online": 229, "onu_total": 229 },
+            "mikrotik": { "totals": { "ppp_active": 229, "hotspot_active": 153 },
+                "routers": [] }
+        });
+        let umum = answer_text("umum", &data);
+        assert!(umum.contains("Antrean tugas: 2 menunggu, 4 berjalan, 1 gagal."), "{umum}");
+        let antrean = answer_text("antrean", &data);
+        assert!(antrean.contains("2 menunggu, 4 berjalan, 1 gagal"), "{antrean}");
+        // 17:30 UTC = 00:30 WIB hari berikutnya.
+        let label = snapshot_label(&data);
+        assert!(label.contains("Snapshot panel 21/12/2026 00:30:05 WIB"), "{label}");
+        assert!(label.contains("satu bacaan yang sama"), "{label}");
+        // generated_at rusak: jujur tidak terbaca, bukan dikarang.
+        let rusak = snapshot_label(&json!({ "generated_at": "bukan-waktu" }));
+        assert!(rusak.contains("tidak terbaca"), "{rusak}");
     }
 }

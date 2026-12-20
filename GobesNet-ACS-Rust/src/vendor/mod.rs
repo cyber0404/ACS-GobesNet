@@ -304,10 +304,17 @@ impl VendorEngine {
                     }
                 }
             }
-            // Wildcard suffix scan (e.g. WANConnectionDevice.2.WANPPPConnection.1.Username)
+            // Wildcard suffix scan (e.g. WANConnectionDevice.2.WANPPPConnection.1.Username).
+            // Urutan kunci deterministik: iterasi HashMap acak membuat
+            // nilai slot lain (SSID/RX/MAC) berganti-ganti antar poll
+            // seolah telemetri berubah, padahal modem sama.
             if !suffix.is_empty() {
-                for (k, v) in params {
-                    if k.ends_with(suffix) && !v.trim().is_empty() {
+                let mut keys: Vec<&String> = params.keys()
+                    .filter(|k| k.ends_with(suffix)).collect();
+                keys.sort();
+                for k in keys {
+                    let v = &params[k];
+                    if !v.trim().is_empty() {
                         return Some(v.trim().to_string());
                     }
                 }
@@ -315,20 +322,43 @@ impl VendorEngine {
             None
         };
 
-        let rx_power = find_val(&profile.rx_power_paths, &generic.rx_power_paths, ".RXPower")
-            .or_else(|| find_val(&[], &[], ".OpticalPower"))
-            .or_else(|| find_val(&[], &[], ".RxPower"))
-            .and_then(|v| normalize_rx_power(&v));
-        let tx_power = find_val(&profile.tx_power_paths, &generic.tx_power_paths, ".TXPower")
-            .or_else(|| find_val(&[], &[], ".TxPower"))
-            .and_then(|v| normalize_tx_power(&v));
-        let temperature = find_val(
-            &profile.temperature_paths,
-            &generic.temperature_paths,
-            ".TransceiverTemperature",
-        )
-        .or_else(|| find_val(&[], &[], ".Temperature"))
-        .and_then(|v| normalize_temperature(&v));
+        // Kandidat telemetri numerik dicoba berurutan sampai ada yang
+        // sah: nilai 0/tak masuk akal di path pertama (sensor belum
+        // terbaca) tidak boleh menutupi nilai nyata di path lain,
+        // dan tidak boleh tampil sebagai 0 palsu.
+        let numeric_candidates = |primary: &[String], fallback: &[String],
+                                  suffixes: &[&str]| -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            for path in primary.iter().chain(fallback.iter()) {
+                if let Some(v) = params.get(path) {
+                    if !v.trim().is_empty() && !out.contains(&v.trim().to_string()) {
+                        out.push(v.trim().to_string());
+                    }
+                }
+            }
+            for suffix in suffixes {
+                let mut keys: Vec<&String> = params.keys()
+                    .filter(|k| k.ends_with(suffix)).collect();
+                keys.sort();
+                for k in keys {
+                    let v = params[k].trim().to_string();
+                    if !v.is_empty() && !out.contains(&v) { out.push(v); }
+                }
+            }
+            out
+        };
+        let rx_power = numeric_candidates(
+                &profile.rx_power_paths, &generic.rx_power_paths,
+                &[".RXPower", ".OpticalPower", ".RxPower"])
+            .iter().find_map(|v| normalize_rx_power(v));
+        let tx_power = numeric_candidates(
+                &profile.tx_power_paths, &generic.tx_power_paths,
+                &[".TXPower", ".TxPower"])
+            .iter().find_map(|v| normalize_tx_power(v));
+        let temperature = numeric_candidates(
+                &profile.temperature_paths, &generic.temperature_paths,
+                &[".TransceiverTemperature", ".Temperature"])
+            .iter().find_map(|v| normalize_temperature(v));
 
         let pon_mode = find_val(&profile.pon_mode_paths, &generic.pon_mode_paths, ".WANAccessType")
             .or_else(|| find_val(&[], &[], ".X_HW_UpPortMode"))
@@ -418,10 +448,13 @@ impl VendorEngine {
                 .filter(|s| !s.is_empty())
                 .cloned()
                 .or_else(|| {
-                    params
-                        .iter()
-                        .find(|(k, v)| k.ends_with(".MACAddress") && !v.trim().is_empty())
-                        .map(|(_, v)| v.trim().to_string())
+                    {
+                        let mut keys: Vec<&String> = params.keys()
+                            .filter(|k| k.ends_with(".MACAddress")
+                                && !params[*k].trim().is_empty()).collect();
+                        keys.sort();
+                        keys.first().map(|k| params[*k].trim().to_string())
+                    }
                 })
                 .unwrap_or_default();
             (u, ip, vlan, mac)
@@ -435,11 +468,14 @@ impl VendorEngine {
                 .or_else(|| find_val(&[], &[], "X_HW_VLAN"))
                 .or_else(|| find_val(&[], &[], ".VLANID"))
                 .unwrap_or_default();
-            let mac = params
-                .iter()
-                .find(|(k, v)| k.ends_with(".MACAddress") && !v.trim().is_empty())
-                .map(|(_, v)| v.trim().to_string())
-                .unwrap_or_default();
+            let mac = {
+                let mut keys: Vec<&String> = params.keys()
+                    .filter(|k| k.ends_with(".MACAddress")
+                        && !params[*k].trim().is_empty()).collect();
+                keys.sort();
+                keys.first().map(|k| params[*k].trim().to_string())
+                    .unwrap_or_default()
+            };
             (u, ip, vlan, mac)
         };
         // Jumlah client daftar harus sama sumbernya dengan detail: detail
@@ -721,5 +757,26 @@ mod tests {
         let tel = engine.extract_telemetry("00259E", "Huawei", "HG8145V5", &params);
         assert_eq!(tel.uptime_seconds, 9060);
         assert_eq!(tel.active_devices, 2);
+    }
+
+    #[test]
+    fn telemetri_nol_tidak_menutupi_nilai_nyata_dan_suffix_deterministik() {
+        let engine = VendorEngine::load(None, None);
+        let mut params = HashMap::new();
+        // Slot pertama 0 (belum terbaca), slot kedua nyata: yang
+        // nyata yang dipakai, bukan None/0 palsu. Urutan sisip
+        // dibalik untuk membuktikan bukan urutan HashMap.
+        params.insert("InternetGatewayDevice.WANDevice.1.X_HW_PON.2.RXPower".into(), "-21.5".into());
+        params.insert("InternetGatewayDevice.WANDevice.1.X_HW_PON.1.RXPower".into(), "0".into());
+        params.insert("InternetGatewayDevice.WANDevice.1.X_HW_PON.2.TXPower".into(), "2.5".into());
+        params.insert("InternetGatewayDevice.WANDevice.1.X_HW_PON.1.TXPower".into(), "0".into());
+        let tel = engine.extract_telemetry("", "TidakDikenal", "X", &params);
+        assert_eq!(tel.rx_power, Some(-21.5));
+        assert_eq!(tel.tx_power, Some(2.5));
+        // Semua nol = belum diketahui.
+        let mut zero = HashMap::new();
+        zero.insert("InternetGatewayDevice.WANDevice.1.X_HW_PON.1.RXPower".into(), "0".into());
+        let tel = engine.extract_telemetry("", "TidakDikenal", "X", &zero);
+        assert_eq!(tel.rx_power, None);
     }
 }

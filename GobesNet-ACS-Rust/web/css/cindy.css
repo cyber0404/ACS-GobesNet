@@ -1,23 +1,23 @@
 /* Cindy — panel chat/suara aman. Token tema yang sama dengan panel
    (Gelap/Redup/Terang), tanpa warna hardcode selain bayangan. */
-.cindy-root{position:fixed;right:18px;bottom:18px;z-index:500;font-family:var(--font-sans)}
+.cindy-root{position:fixed;right:14px;bottom:14px;z-index:500;font-family:var(--font-sans)}
 /* Cindy hanya untuk pengguna yang sudah masuk; Mode TV wallboard
    tidak menampilkan tombol chat. */
 body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-root{display:none}
 
-.cindy-fab{display:inline-flex;align-items:center;gap:8px;min-height:48px;padding:10px 18px;border:1px solid var(--gold);border-radius:999px;background:var(--surface);color:var(--text);font:inherit;font-weight:700;cursor:pointer;box-shadow:var(--shadow)}
+.cindy-fab{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:8px 14px;border:1px solid var(--gold);border-radius:999px;background:var(--surface);color:var(--text);font:inherit;font-weight:700;cursor:pointer;box-shadow:var(--shadow)}
 .cindy-fab:hover{border-color:var(--gold-bright);color:var(--accent)}
 .cindy-fab:focus-visible,.cindy-icon-btn:focus-visible,.cindy-chip:focus-visible,.cindy-input:focus-visible{outline:none;box-shadow:var(--ring)}
 .cindy-fab svg,.cindy-icon-btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .cindy-root.is-open .cindy-fab{display:none}
 
-.cindy-panel{position:absolute;right:0;bottom:0;display:flex;flex-direction:column;width:min(390px,calc(100vw - 24px));height:min(560px,calc(100dvh - 110px));background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow);overflow:hidden}
+.cindy-panel{position:absolute;right:0;bottom:0;display:flex;flex-direction:column;width:min(360px,calc(100vw - 24px));height:min(520px,calc(100dvh - 96px));background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow);overflow:hidden}
 .cindy-panel[hidden]{display:none}
-.cindy-head{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--border);background:var(--surface-2)}
+.cindy-head{display:flex;align-items:center;gap:6px;padding:12px 14px;border-bottom:1px solid var(--border);background:var(--surface-2)}
 .cindy-head-text{display:flex;flex-direction:column;flex:1;min-width:0}
 .cindy-head-text strong{color:var(--text);font-size:16px}
 .cindy-head-text small{color:var(--muted);font-size:12px}
-.cindy-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;flex:none;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);cursor:pointer}
+.cindy-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;flex:none;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);cursor:pointer}
 .cindy-icon-btn:hover{border-color:var(--gold);color:var(--accent)}
 .cindy-icon-btn:disabled{opacity:.45;cursor:not-allowed}
 .cindy-icon-btn.is-off{color:var(--muted);text-decoration:line-through}
@@ -52,7 +52,12 @@ body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-r
 /* HP: tombol/panel di atas navigasi bawah, panel hampir selebar layar. */
 @media(max-width:760px){
   .cindy-root{right:12px;bottom:calc(68px + env(safe-area-inset-bottom))}
-  .cindy-panel{width:calc(100vw - 24px);height:min(72dvh,560px)}
+  .cindy-panel{width:calc(100vw - 24px);height:min(62dvh,520px)}
+  .cindy-chips{flex-wrap:nowrap;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
+  .cindy-chips::-webkit-scrollbar{display:none}
+  .cindy-chip{flex:none}
+  .cindy-head{padding:10px 12px}
+  .cindy-head-text small{font-size:11px}
   .cindy-msg{max-width:94%}
 }
 @media(prefers-reduced-motion:reduce){
@@ -65,3 +70,27 @@ body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-r
 .cindy-confirm.is-risky{border-color:var(--danger);background:var(--danger-soft)}
 .cindy-confirm-note{margin:0 0 10px;color:var(--text);font-size:12.5px;line-height:1.5}
 @media(prefers-reduced-motion:reduce){.cindy-fab.is-wake .cindy-wake-dot{animation:none}}
+
+/* Panel dikecilkan: hanya bilah judul, kartu/footer di belakang
+   terlihat lagi tanpa menutup percakapan. */
+.cindy-panel.is-minimized{height:auto}
+.cindy-panel.is-minimized .cindy-log,
+.cindy-panel.is-minimized .cindy-chips,
+.cindy-panel.is-minimized .cindy-form{display:none}
+/* Ruang gulir tambahan saat panel terbuka supaya footer bisa
+   digulir keluar dari belakang panel. */
+body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:110px}
+@media(max-width:760px){body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:150px}}
+
+/* Progres menunggu server: bar tak tentu (tanpa persen karangan),
+   detik berjalan + batas tunggu ditulis JS apa adanya. */
+.cindy-progress{align-self:stretch;max-width:100%}
+.cindy-progress-bar{height:6px;margin:8px 0 6px;border-radius:999px;background:var(--border);overflow:hidden}
+.cindy-progress-fill{display:block;height:100%;width:40%;border-radius:999px;background:var(--accent);animation:cindy-progress-slide 1.2s ease-in-out infinite}
+@keyframes cindy-progress-slide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+.cindy-progress-meta{margin:0 0 8px;color:var(--muted);font-size:12.5px;line-height:1.5}
+.cindy-progress-cancel{min-height:36px;padding:6px 12px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);font:inherit;font-size:12.5px;cursor:pointer}
+.cindy-progress-cancel:hover{border-color:var(--gold);color:var(--accent)}
+.cindy-progress-cancel:focus-visible{outline:none;box-shadow:var(--ring)}
+.cindy-chip:disabled,.cindy-send:disabled{opacity:.45;cursor:not-allowed}
+@media(prefers-reduced-motion:reduce){.cindy-progress-fill{animation:none;width:100%}}

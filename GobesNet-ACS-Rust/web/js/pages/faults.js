@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.15';
-import { icon } from '../core/icons.js?v=0.3.15';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.15';
-import { renderPagination } from '../core/pagination.js?v=0.3.15';
-import { state } from '../core/state.js?v=0.3.15';
-import { esc } from '../core/utils.js?v=0.3.15';
+import { api } from '../core/api.js?v=0.3.16';
+import { icon } from '../core/icons.js?v=0.3.16';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.16';
+import { renderPagination } from '../core/pagination.js?v=0.3.16';
+import { state } from '../core/state.js?v=0.3.16';
+import { esc } from '../core/utils.js?v=0.3.16';
 
 function decodeXmlEntities(value) {
   return String(value || '')
@@ -107,7 +107,7 @@ export async function renderFaults(view) {
           <p>${t('Catatan perintah dari ACS yang gagal atau ditolak modem, beserta penyebabnya.')}</p>
         </div>
         <div class="page-header-actions">
-          <input id="faultSearchInput" class="input-search" type="search" placeholder="${t('Cari modem / kode / pesan…')}" value="${esc(state.faultSearch)}" data-input="search-faults">
+          <input id="faultSearchInput" class="input-search" type="search" aria-label="${t('Cari catatan gangguan')}" placeholder="${t('Cari modem / kode / pesan…')}" value="${esc(state.faultSearch)}" data-input="search-faults">
           <span class="page-count">${t('{count} catatan', { count: total })}</span>
           ${total > 0
             ? `<button type="button" class="btn btn-danger btn-sm" data-action="clear-faults">

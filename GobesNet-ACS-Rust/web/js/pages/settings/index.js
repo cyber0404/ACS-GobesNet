@@ -1,15 +1,15 @@
-import { api } from '../../core/api.js?v=0.3.15';
-import { icon } from '../../core/icons.js?v=0.3.15';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.15';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.15';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.15';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.15';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.15';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.15';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.15';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.15';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.15';
-import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.15';
+import { api } from '../../core/api.js?v=0.3.16';
+import { icon } from '../../core/icons.js?v=0.3.16';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.16';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.16';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.16';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.16';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.16';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.16';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.16';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.16';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.16';
+import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.16';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -108,7 +108,7 @@ export async function renderSettings(view) {
                 <button type="button" class="btn btn-sm" data-action="apply-update" id="applyUpdateBtn" disabled>${t('Update Sekarang')}</button>
               </div></div>
               <div id="updateRes" class="result-text">${t('Belum dicek. Klik Cek versi terbaru.')}</div>
-              <p class="field-hint">${t('Rilis GitHub dibuat dari tag versi, contoh v0.3.15.')}</p>
+              <p class="field-hint">${t('Rilis GitHub dibuat dari tag versi, contoh v0.3.16.')}</p>
               </div></section>
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>
@@ -157,7 +157,7 @@ export async function renderSettings(view) {
               <td>${esc(roleLabel(u.role))}</td>
               <td class="mono">${esc(formatDateTime(u.updated_at))}</td>
               <td><div class="row-wrap"><button type="button" class="btn btn-ghost btn-sm" data-action="edit-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}" data-role="${esc(u.role)}" data-enabled="${u.enabled ? '1' : '0'}">${t('Edit')}</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-action="delete-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}">${t('Hapus')}</button></div></td></tr>`).join('');
+              <button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" aria-label="${t('Hapus pengguna {label}', { label: esc(u.username) })}" data-action="delete-panel-user" data-username="${esc(u.username)}" data-display-name="${esc(u.display_name || '')}" data-title="${esc(u.title || '')}">${t('Hapus')}</button></div></td></tr>`).join('');
             return `
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('Pengguna & peran panel')}</h2>

@@ -2662,8 +2662,8 @@ mod tests {
         seed_mikrotik(&db, "PPPoE Utama", "192.168.4.1", PollSnapshot {
             identity: "Gobes".into(), uptime: "2d".into(),
             interfaces: vec![InterfaceSnapshot { name: "ether1".into(),
-                kind: "ether".into(), running: true, rx_bytes: 1_000_000,
-                tx_bytes: 500_000, ..Default::default() }],
+                kind: "ether".into(), running: true, rx_bytes: Some(1_000_000),
+                tx_bytes: Some(500_000), ..Default::default() }],
             ppp_active: Some(2), ppp_total: Some(5), ppp_isolir: Some(2),
             ppp_isolir_users: vec!["JOKO@gobes".into(), "siti".into(), "joko".into()],
             ppp_isolir_active: Some(1),
@@ -2749,8 +2749,8 @@ mod tests {
         seed_mikrotik(&db, "PPPoE Rusak", "192.168.4.1", PollSnapshot {
             identity: "Gobes".into(), uptime: "2d".into(),
             interfaces: vec![InterfaceSnapshot { name: "ether1".into(),
-                kind: "ether".into(), running: true, rx_bytes: 1_000_000,
-                tx_bytes: 500_000, ..Default::default() }],
+                kind: "ether".into(), running: true, rx_bytes: Some(1_000_000),
+                tx_bytes: Some(500_000), ..Default::default() }],
             ppp_active: Some(10), ppp_total: Some(5), ppp_isolir: Some(7),
             ppp_isolir_users: (1..=7).map(|i| format!("isolir{i}")).collect(), ppp_isolir_active: Some(9),
             hotspot_active: Some(0), hotspot_total: Some(10), hotspot_isolir: Some(0),
@@ -2778,8 +2778,8 @@ mod tests {
         let snap = |isolir: i64, user: &str| PollSnapshot {
             identity: "Gobes".into(), uptime: "2d".into(),
             interfaces: vec![InterfaceSnapshot { name: "ether1".into(),
-                kind: "ether".into(), running: true, rx_bytes: 1_000_000,
-                tx_bytes: 500_000, ..Default::default() }],
+                kind: "ether".into(), running: true, rx_bytes: Some(1_000_000),
+                tx_bytes: Some(500_000), ..Default::default() }],
             ppp_active: Some(2), ppp_total: Some(5), ppp_isolir: Some(isolir),
             ppp_isolir_users: vec![user.into()], ppp_isolir_active: Some(0),
             hotspot_active: Some(0), hotspot_total: Some(10), hotspot_isolir: Some(0),

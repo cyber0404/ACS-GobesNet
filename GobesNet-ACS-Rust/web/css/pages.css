@@ -125,11 +125,19 @@
 
 .btn-danger-ghost {
   color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  font-weight: 700;
 }
 
 .btn-danger-ghost:hover {
+  color: var(--bg);
+  background: var(--danger);
   border-color: var(--danger);
   opacity: 1;
+}
+.btn-danger-ghost:focus-visible {
+  outline-color: var(--danger);
 }
 
 .row-actions {
@@ -1697,7 +1705,7 @@
 .page-loading{position:sticky;top:0;z-index:20;padding:10px 14px;margin-bottom:12px;border-radius:10px;background:var(--accent,#2563eb);color:#fff;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 .rx-history{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
 
-.page-loading-skeleton{display:grid;gap:12px;padding:8px 0}.skeleton-row{height:72px;border-radius:12px;background:linear-gradient(90deg,var(--panel,#1f2937) 25%,var(--panel-2,#374151) 50%,var(--panel,#1f2937) 75%);background-size:200% 100%;animation:skeleton-pulse 1.2s ease-in-out infinite;opacity:.55}.skeleton-row.short{width:55%}@keyframes skeleton-pulse{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.page-loading-skeleton{display:grid;gap:12px;padding:8px 0}.skeleton-row{height:72px;border-radius:12px;background:linear-gradient(90deg,var(--panel,#1f2937) 25%,var(--panel-2,#374151) 50%,var(--panel,#1f2937) 75%);background-size:200% 100%;animation:skeleton-pulse 2.4s ease-in-out infinite;opacity:.35}.skeleton-row.short{width:55%}@keyframes skeleton-pulse{0%{background-position:200% 0}100%{background-position:-200% 0}}
 
 /* 0.1.18: kesehatan, pencarian global, tab/tabel tanpa geser sebisa mungkin */
 .health-grid{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:var(--muted)}
@@ -1910,7 +1918,9 @@ html,body{overflow-x:clip}
 @media(max-width:420px){
   .topbar{gap:6px}
   .topbar-actions{gap:4px}
-  #autoPollLabel{display:none}
+  #autoPollBtn:not(.paused) #autoPollLabel{display:none}
+  #autoPollBtn.paused{max-width:46vw}
+  #autoPollBtn.paused #autoPollLabel{display:inline;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .status-pill{padding:4px 7px}
 }
 /* Tabel muat: lebar penuh panel, sel membungkus (dashboard kritis, fault,
@@ -2242,9 +2252,23 @@ html,body{overflow-x:clip}
   background-size: 200% 100%;
 }
 .page-loading {
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 65%, var(--gold-bright)));
-  color: var(--accent-contrast);
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  box-shadow: none;
+  font-weight: 600;
 }
 @media (prefers-reduced-motion: reduce) {
   .skeleton-row { animation: none; }
 }
+
+/* 0.3.16 UI: kolom WiFi ringkas — SSID pertama utuh sebisa mungkin,
+   sisanya "+N SSID lain"; daftar penuh di title/aria-label. */
+.wifi-ssid-compact{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.wifi-ssid-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.wifi-ssid-more{flex:none;padding:1px 7px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);color:var(--muted);font-size:11px;font-weight:700;white-space:nowrap}
+.ssid-truncate{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Mode manual / data basi OLT harus mencolok, bukan teks muted biasa. */
+.olt-freshness{display:inline-block;padding:5px 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface-2);color:var(--muted);overflow-wrap:anywhere}
+.olt-freshness.is-stale{border:2px solid var(--warn);background:var(--warn-soft);color:var(--text);font-weight:700}
+.tag.is-manual{border:2px solid var(--warn);background:var(--warn-soft);color:var(--text);font-weight:800;white-space:normal;text-align:center;line-height:1.3}

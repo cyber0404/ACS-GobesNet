@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.15';
-import { refresh } from '../core/actions.js?v=0.3.15';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.15';
-import { esc } from '../core/utils.js?v=0.3.15';
-import { state } from '../core/state.js?v=0.3.15';
+import { $, api, toast } from '../core/api.js?v=0.3.16';
+import { refresh } from '../core/actions.js?v=0.3.16';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.16';
+import { esc } from '../core/utils.js?v=0.3.16';
+import { state } from '../core/state.js?v=0.3.16';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -195,7 +195,7 @@ async function detail(idx, oltId) {
         <datalist id="onuMapOptions">${(r.device_options || []).map((d) => `<option value="${esc(d.pppoe_username || d.id)}" data-id="${esc(d.id)}">${esc(d.model_name || '')} ${esc(d.serial_number || '')}</option>`).join('')}</datalist>
       </label>
       <button type="button" class="btn btn-sm" data-action="olt-map-save" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Simpan mapping')}</button>
-      ${dev?.manual ? `<button type="button" class="btn btn-ghost btn-sm" data-action="olt-map-clear" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Lepas mapping')}</button>` : ''}
+      ${dev?.manual ? `<button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="olt-map-clear" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Lepas mapping')}</button>` : ''}
       <a class="btn btn-ghost btn-sm" href="/api/olt/${encodeURIComponent(o.idx)}/label-qr.svg?olt_id=${encodeURIComponent(o.olt_id)}" target="_blank" rel="noopener">${t('Label QR ONU')}</a>
     </div>
     <div class="row-wrap">${sparkline(r.history || [], 'rx_power', 'RX OLT')}${sparkline(r.history || [], 'tx_power', 'TX OLT')}</div>

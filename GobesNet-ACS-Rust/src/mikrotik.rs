@@ -218,6 +218,11 @@ fn hex_encode(bytes: &[u8]) -> String {
 fn num_i64(row: &Row, key: &str) -> Option<i64> {
     row.get(key).and_then(|v| v.trim().parse::<i64>().ok())
 }
+/// Counter byte hanya sah bila terbaca dan >=0. Hilang/negatif =
+/// belum diketahui (None), tidak pernah diganti 0 palsu.
+fn counter_i64(row: &Row, key: &str) -> Option<i64> {
+    num_i64(row, key).filter(|v| *v >= 0)
+}
 fn num_f64(row: &Row, key: &str) -> Option<f64> {
     row.get(key).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite())
 }
@@ -337,15 +342,22 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
     // Timestamp counter = saat counter selesai dibaca (ms). Perintah
     // opsional dan ping sesudah ini tidak boleh memperpanjang dt.
     let counter_read_at_ms = now_ms();
+    // Perintah wajib yang membalas tanpa baris bukan bukti router
+    // online dengan telemetri kosong/nol: perlakukan sebagai poll
+    // gagal agar data terakhir ditahan/dilabeli basi, bukan ditimpa.
+    if identity.is_empty() || resource.is_empty() || interfaces_raw.is_empty() {
+        return Err("Balasan API MikroTik tidak lengkap (identity/resource/interface kosong)".into());
+    }
     let res = resource.first().cloned().unwrap_or_default();
-    let total_mem = num_i64(&res, "total-memory");
-    let free_mem = num_i64(&res, "free-memory");
+    let total_mem = num_i64(&res, "total-memory").filter(|v| *v > 0);
+    let free_mem = num_i64(&res, "free-memory")
+        .filter(|v| *v >= 0 && total_mem.is_some_and(|t| *v <= t));
     let mut snap = PollSnapshot {
         identity: identity.first().and_then(|r| r.get("name").cloned()).unwrap_or_default(),
         board: res.get("board-name").cloned().unwrap_or_default(),
         version: res.get("version").cloned().unwrap_or_default(),
         uptime: res.get("uptime").cloned().unwrap_or_default(),
-        cpu_load: num_f64(&res, "cpu-load"),
+        cpu_load: num_f64(&res, "cpu-load").filter(|v| (0.0..=100.0).contains(v)),
         ram_total: total_mem,
         ram_used: total_mem.zip(free_mem).map(|(t, f)| (t - f).max(0)),
         interfaces: interfaces_raw.iter().map(|r| InterfaceSnapshot {
@@ -353,8 +365,8 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             kind: r.get("type").cloned().unwrap_or_default(),
             running: truthy(r, "running"),
             disabled: truthy(r, "disabled"),
-            rx_bytes: num_i64(r, "rx-byte").unwrap_or(0),
-            tx_bytes: num_i64(r, "tx-byte").unwrap_or(0),
+            rx_bytes: counter_i64(r, "rx-byte"),
+            tx_bytes: counter_i64(r, "tx-byte"),
             comment: r.get("comment").cloned().unwrap_or_default(),
             rx_bps: 0.0, tx_bps: 0.0,
         }).filter(|i| !i.name.is_empty()).collect(),
@@ -364,10 +376,15 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
     // Suhu: ROS7 /system/health/print baris name/value; ROS6 field langsung.
     if let Ok(rows) = client.command(&["/system/health/print"]) {
         for r in &rows {
-            if let Some(v) = num_f64(r, "temperature") { snap.temperature = Some(v); }
+            let sane_temp = |v: f64| (v != 0.0 && (-20.0..=120.0).contains(&v)).then_some(v);
+            if let Some(v) = num_f64(r, "temperature").and_then(sane_temp) {
+                snap.temperature = Some(v);
+            }
             let name = r.get("name").map(|s| s.to_lowercase()).unwrap_or_default();
             if name.contains("temperature") || name == "temp" {
-                if let Some(v) = num_f64(r, "value") { snap.temperature = Some(v); }
+                if let Some(v) = num_f64(r, "value").and_then(sane_temp) {
+                    snap.temperature = Some(v);
+                }
             }
         }
     }
@@ -429,8 +446,8 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
                 mac: r.get("caller-id").cloned().unwrap_or_default(),
                 uptime: r.get("uptime").cloned().unwrap_or_default(),
                 profile: String::new(),
-                rx_bytes: num_i64(r, "bytes-out"),
-                tx_bytes: num_i64(r, "bytes-in"),
+                rx_bytes: counter_i64(r, "bytes-out"),
+                tx_bytes: counter_i64(r, "bytes-in"),
             });
         }
     }
@@ -475,8 +492,8 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
                 mac: r.get("mac-address").cloned().unwrap_or_default(),
                 uptime: r.get("uptime").cloned().unwrap_or_default(),
                 profile: String::new(),
-                rx_bytes: num_i64(r, "bytes-out"),
-                tx_bytes: num_i64(r, "bytes-in"),
+                rx_bytes: counter_i64(r, "bytes-out"),
+                tx_bytes: counter_i64(r, "bytes-in"),
             });
         }
     }
@@ -561,7 +578,7 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             .filter(|(_, u)| u.kind == "pppoe" && norm_user(&u.username) == key)
             .map(|(i, _)| i).collect();
         merge_counter(&mut snap.top_users, &candidates,
-                      Some(iface.tx_bytes), Some(iface.rx_bytes));
+                      iface.tx_bytes, iface.rx_bytes);
     }
     // Queue sederhana hanya sumber counter sesi aktif, bukan
     // pengguna top tersendiri: queue yang tidak cocok sesi aktif
@@ -585,8 +602,10 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             if qname.trim().starts_with("@@") { continue; }
             let Some(bytes) = r.get("bytes") else { continue };
             let mut parts = bytes.split('/');
-            let up = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
-            let down = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
+            let up = parts.next().and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v >= 0);
+            let down = parts.next().and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v >= 0);
             if up.is_none() && down.is_none() { continue; }
             let target = r.get("target").cloned().unwrap_or_default();
             let target_ips: HashSet<String> = target.split(',')
@@ -607,7 +626,33 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
                 .map(|(i, _)| i).collect();
             // Target IP adalah tempat trafik queue benar-benar
             // dihitung, jadi didahulukan dari label nama queue.
-            let candidates = if by_ip.is_empty() { by_name } else { by_ip };
+            // Nama queue saja tidak cukup bila targetnya subnet/range
+            // IP: itu agregat banyak pengguna, mengatribusikannya ke
+            // satu username dari labelnya adalah top palsu. Nama hanya
+            // dipakai bila target berupa nama/interface (mis.
+            // <pppoe-budi>) atau kosong.
+            // Host tunggal tetap boleh cocok nama (IP statis queue
+            // bisa beda dari alamat sesi); subnet/range tidak.
+            let target_is_ip_like = target.split(',').any(|t| {
+                let t = t.trim();
+                match t.split_once('/') {
+                    Some((ip, prefix)) => ip.trim().parse::<std::net::IpAddr>()
+                        .map(|addr| {
+                            let host = if addr.is_ipv4() { 32 } else { 128 };
+                            prefix.trim().parse::<u32>()
+                                .map(|n| n < host).unwrap_or(true)
+                        }).unwrap_or(false),
+                    None => t.contains('-') && t.split('-')
+                        .all(|part| part.trim().parse::<std::net::IpAddr>().is_ok()),
+                }
+            });
+            let candidates = if !by_ip.is_empty() {
+                by_ip
+            } else if target_is_ip_like {
+                Vec::new()
+            } else {
+                by_name
+            };
             if candidates.is_empty() { continue; }
             // Queue bersama >1 username tidak bisa diatribusikan ke
             // satu pengguna tanpa mengarang: buang.
@@ -1012,6 +1057,9 @@ mod tests {
                              "=type=pppoe-in".into(), "=running=true".into(),
                              "=disabled=false".into(),
                              "=rx-byte=777".into(), "=tx-byte=888".into()],
+                        // Counter tidak terbaca: None, bukan 0 palsu.
+                        vec!["!re".into(), "=name=ether2".into(), "=type=ether".into(),
+                             "=running=true".into(), "=disabled=false".into()],
                         vec!["!done".into()],
                     ],
                     "/ppp/active/print" => vec![
@@ -1030,6 +1078,10 @@ mod tests {
                         // Dodi sudah punya bytes sesi sendiri.
                         vec!["!re".into(), "=name=dodi".into(), "=address=10.0.0.11".into(),
                              "=uptime=5h".into(), "=bytes-in=10".into(), "=bytes-out=20".into()],
+                        // Fani tanpa bytes: queue subnet bernama fani
+                        // adalah agregat, bukan counter sesinya.
+                        vec!["!re".into(), "=name=fani".into(), "=address=10.0.0.12".into(),
+                             "=uptime=5h".into()],
                         vec!["!done".into()],
                     ],
                     "/ppp/secret/print" => vec![
@@ -1113,6 +1165,8 @@ mod tests {
                              "=bytes=555/666".into(), "=parent=none".into(), "=disabled=false".into()],
                         vec!["!re".into(), "=name=mati".into(), "=target=10.0.0.9".into(),
                              "=bytes=555/555".into(), "=parent=none".into(), "=disabled=true".into()],
+                        vec!["!re".into(), "=name=fani".into(), "=target=10.0.0.0/24".into(),
+                             "=bytes=777/888".into(), "=parent=none".into(), "=disabled=false".into()],
                         vec!["!done".into()],
                     ],
                     _ => vec![vec!["!done".into()]],
@@ -1134,9 +1188,11 @@ mod tests {
         assert_eq!(snap.identity, "GobesPPPoE");
         assert_eq!(snap.board, "RB4011");
         assert_eq!(snap.cpu_load, Some(23.0));
-        assert_eq!(snap.interfaces.len(), 3);
-        assert_eq!(snap.interfaces[0].rx_bytes, 123456);
-        assert_eq!(snap.ppp_active, Some(5));
+        assert_eq!(snap.interfaces.len(), 4);
+        assert_eq!(snap.interfaces[0].rx_bytes, Some(123456));
+        assert_eq!(snap.interfaces[3].rx_bytes, None,
+            "counter interface hilang bukan 0");
+        assert_eq!(snap.ppp_active, Some(6));
         let top = |name: &str| snap.top_users.iter().find(|u| u.username == name);
         // Sesi ganda @domain dijumlah; sesi pertama counternya dari
         // interface dinamis (download 9999 + 1000, upload 1111 + 500).
@@ -1147,6 +1203,8 @@ mod tests {
                    Some(("pppoe", Some(300), Some(200))));
         assert_eq!(top("cici").map(|u| (u.rx_bytes, u.tx_bytes)),
                    Some((Some(50), Some(40))));
+        assert_eq!(top("fani").map(|u| (u.rx_bytes, u.tx_bytes)),
+                   Some((None, None)), "queue subnet agregat bukan top fani");
         // Queue duplikat sesi bercounter tidak menggelembungkan.
         assert_eq!(top("dodi").map(|u| (u.rx_bytes, u.tx_bytes)),
                    Some((Some(20), Some(10))));

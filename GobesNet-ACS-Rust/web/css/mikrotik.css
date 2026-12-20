@@ -43,7 +43,9 @@
 .mt-map-label{fill:var(--text);font-size:12px;font-weight:700}
 .mt-map-sub{fill:var(--muted);font-size:10.5px}
 .mt-range-btns{display:flex;flex-wrap:wrap;gap:6px}
-.mt-range-btns .btn[aria-pressed="true"]{background:var(--accent);color:var(--accent-contrast);border-color:var(--accent)}
+.mt-range-btns .btn[aria-pressed="true"]{background:var(--accent);color:var(--accent-contrast);border:2px solid var(--accent);font-weight:800;box-shadow:inset 0 -3px 0 var(--gold-bright)}
+.mt-range-btns .btn[aria-pressed="true"]::before{content:"\2713";font-weight:800}
+.mt-range-btns .btn[aria-pressed="false"]{color:var(--muted)}
 @media(max-width:760px){
   .mt-table,.mt-table tbody,.mt-table tr,.mt-table td{display:block;width:100%}
   .mt-table thead{display:none}

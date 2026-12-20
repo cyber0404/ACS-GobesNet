@@ -1,7 +1,7 @@
-import { $ } from './api.js?v=0.3.15';
-import { refresh } from './actions.js?v=0.3.15';
-import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.15';
-import { t } from './i18n.js?v=0.3.15';
+import { $ } from './api.js?v=0.3.16';
+import { refresh } from './actions.js?v=0.3.16';
+import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.16';
+import { t } from './i18n.js?v=0.3.16';
 
 let autoPollTimer = null;
 
@@ -25,9 +25,15 @@ export function updateAutoPollUi() {
   const intervalLabel = formatPollInterval(state.autoPollMs);
 
   if (button) {
-    button.title = state.autoPollOn
-      ? t('Jeda muat ulang otomatis ({interval})', { interval: intervalLabel })
-      : t('Aktifkan muat ulang otomatis ({interval})', { interval: intervalLabel });
+    const held = state.page === 'devices' && state.selectedDeviceIds.size > 0;
+    button.setAttribute('aria-pressed', String(state.autoPollOn && !held));
+    const labelText = !state.autoPollOn
+      ? t('Mode manual: halaman tidak muat ulang otomatis, data bisa basi. Klik untuk mengaktifkan muat ulang otomatis ({interval}).', { interval: intervalLabel })
+      : held
+        ? t('Muat ulang otomatis dijeda selama perangkat dipilih: data bisa basi. Klik untuk mematikan muat ulang otomatis.')
+        : t('Jeda muat ulang otomatis ({interval})', { interval: intervalLabel });
+    button.title = labelText;
+    button.setAttribute('aria-label', labelText);
   }
 
   if (select) {

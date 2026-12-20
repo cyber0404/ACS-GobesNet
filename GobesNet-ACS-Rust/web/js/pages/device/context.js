@@ -1,14 +1,14 @@
-import { icon } from '../../core/icons.js?v=0.3.15';
-import { esc } from '../../core/utils.js?v=0.3.15';
-import { t } from '../../core/i18n.js?v=0.3.15';
-import { state } from '../../core/state.js?v=0.3.15';
+import { icon } from '../../core/icons.js?v=0.3.16';
+import { esc } from '../../core/utils.js?v=0.3.16';
+import { t } from '../../core/i18n.js?v=0.3.16';
+import { state } from '../../core/state.js?v=0.3.16';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.3.15';
+} from './derive.js?v=0.3.16';
 
 // Nilai sensitif (password WLAN/PPPoE/akun, preshared key, secret) tidak
 // pernah masuk DOM sebagai plaintext: tampilan ••••••, data-value kosong,
@@ -59,6 +59,7 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
       type="button"
       class="edit-button"
       title="${t('Edit {path}', { path: esc(path) })}"
+      aria-label="${t('Edit {path}', { path: esc(path) })}"
       data-action="edit-param"
       data-id="${esc(device.id)}"
       data-path="${esc(path)}"

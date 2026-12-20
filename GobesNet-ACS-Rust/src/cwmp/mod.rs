@@ -920,8 +920,13 @@ pub async fn cwmp_handler(
                 .unwrap_or(true);
             let pending = state.db.list_tasks(Some(&device_id)).unwrap_or_default();
             let has_pending_get = pending.iter().any(|t| (t.status == "pending" || t.status == "running") && t.task_type == "get_params");
+            // RX belum terbaca bukan alasan melewati throttle tiap
+            // inform: modem tanpa parameter optik akan mengantre
+            // subtree penuh tiap 60 detik selamanya (spam telemetri).
+            // Ia tetap dapat subtree penuh, tetapi hanya pada giliran
+            // refresh rutin berikutnya.
+            let missing_rx = record.rx_power.is_none();
             let full_refresh = is_new
-                || record.rx_power.is_none()
                 || inf.events.iter().any(|ev| ev.contains("0 BOOTSTRAP") || ev.contains("1 BOOT"));
             // Throttle telemetri rutin: inform 60 detik tidak boleh mengantre
             // get_params subtree penuh tiap menit untuk semua modem sekaligus
@@ -939,7 +944,7 @@ pub async fn cwmp_handler(
                     && crate::db::is_recent_rfc3339(&t.created_at, 300 + jitter_offset)
             });
             if !has_pending_get && auto_refresh_on && (full_refresh || !recent_get) {
-                let subtrees = if full_refresh {
+                let subtrees = if full_refresh || missing_rx {
                     state.vendor.refresh_subtrees_for(&data_model)
                 } else {
                     let mods_csv = settings
@@ -1217,25 +1222,36 @@ pub async fn cwmp_handler(
                         }
                     }
                     }
-                    // Immediately refresh touched WLAN slot(s) & WAN in the SAME session so UI updates right away!
-                    let pending = state.db.list_tasks(Some(&sess.device_id)).unwrap_or_default();
-                    let has_get = pending.iter().any(|t| t.status == "pending" && t.task_type == "get_params");
-                    if !has_get {
-                        if touched_wlan_prefixes.is_empty() {
-                            touched_wlan_prefixes.push("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.".to_string());
+                    // Refresh hanya bagian yang benar-benar diubah:
+                    // set interval/CR/preset lain tidak boleh memicu
+                    // get WLAN+WAN subtree tiap inform (spam telemetri).
+                    let touched_wan = sess.active_task_payload.as_ref()
+                        .and_then(|pl| pl["params"].as_array())
+                        .map(|arr| arr.iter().any(|item| {
+                            item["name"].as_str().map(|n| {
+                                n.contains(".WANDevice.") || n.contains(".WANPPPConnection.")
+                                    || n.starts_with("Device.PPP.") || n.starts_with("Device.IP.")
+                            }).unwrap_or(false)
+                        })).unwrap_or(false);
+                    if status == 0 && (!touched_wlan_prefixes.is_empty() || touched_wan) {
+                        let pending = state.db.list_tasks(Some(&sess.device_id)).unwrap_or_default();
+                        let has_get = pending.iter().any(|t| t.status == "pending" && t.task_type == "get_params");
+                        if !has_get {
+                            for wp in touched_wlan_prefixes {
+                                let _ = state.db.enqueue_task(
+                                    &sess.device_id,
+                                    "get_params",
+                                    &serde_json::json!({ "paths": [wp] }),
+                                );
+                            }
+                            if touched_wan {
+                                let _ = state.db.enqueue_task(
+                                    &sess.device_id,
+                                    "get_params",
+                                    &serde_json::json!({ "paths": ["InternetGatewayDevice.WANDevice.1."] }),
+                                );
+                            }
                         }
-                        for wp in touched_wlan_prefixes {
-                            let _ = state.db.enqueue_task(
-                                &sess.device_id,
-                                "get_params",
-                                &serde_json::json!({ "paths": [wp] }),
-                            );
-                        }
-                        let _ = state.db.enqueue_task(
-                            &sess.device_id,
-                            "get_params",
-                            &serde_json::json!({ "paths": ["InternetGatewayDevice.WANDevice.1."] }),
-                        );
                     }
                 }
                 return dispatch_next_or_close(&state, &sid);

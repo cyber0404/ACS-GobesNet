@@ -1,18 +1,18 @@
-import { api } from '../../core/api.js?v=0.3.15';
-import { icon } from '../../core/icons.js?v=0.3.15';
-import { state } from '../../core/state.js?v=0.3.15';
-import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.3.15';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.15';
-import { createDeviceContext } from './context.js?v=0.3.15';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.15';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.15';
-import { renderWanTab } from './tabs/wan.js?v=0.3.15';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.15';
-import { renderLanTab } from './tabs/lan.js?v=0.3.15';
-import { renderUserTab } from './tabs/user.js?v=0.3.15';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.15';
-import { renderParamsTab } from './tabs/params.js?v=0.3.15';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.15';
+import { api } from '../../core/api.js?v=0.3.16';
+import { icon } from '../../core/icons.js?v=0.3.16';
+import { state } from '../../core/state.js?v=0.3.16';
+import { esc, formatUptime, isOnline } from '../../core/utils.js?v=0.3.16';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.16';
+import { createDeviceContext } from './context.js?v=0.3.16';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.16';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.16';
+import { renderWanTab } from './tabs/wan.js?v=0.3.16';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.16';
+import { renderLanTab } from './tabs/lan.js?v=0.3.16';
+import { renderUserTab } from './tabs/user.js?v=0.3.16';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.16';
+import { renderParamsTab } from './tabs/params.js?v=0.3.16';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.16';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -159,9 +159,9 @@ export async function renderDeviceDetail(view) {
         ${actionButton('refresh-device', t('Ambil data terbaru modem'), 'refresh', device.id, '', t('Minta data terbaru saat modem melapor berikutnya'))}
         ${actionButton('full-scan-device', t('Ambil semua data modem'), 'scan', device.id, '', t('Ambil seluruh data teknis modem, lebih lama dari ambil data terbaru'))}
         ${actionButton('push-firmware', t('Kirim pembaruan (firmware)'), 'upload', device.id, '', t('Kirim file pembaruan ke modem'))}
-        ${actionButton('reboot-device', t('Nyalakan ulang (reboot)'), 'power', device.id, '', t('Modem mati lalu menyala lagi, internet pelanggan putus sebentar'))}
+        ${actionButton('reboot-device', t('Nyalakan ulang (reboot)'), 'power', device.id, 'is-warn', t('Modem mati lalu menyala lagi, internet pelanggan putus sebentar'))}
         ${actionButton('print-device-label', t('Label modem'), 'tag', device.id, '', t('Cetak label serial/PPPoE/SSID'))}
-        ${actionButton('factory-reset-device', t('Reset pabrik'), 'alert', device.id, '', t('Hati-hati: semua pengaturan modem kembali seperti baru, akun internet & WiFi harus diatur ulang'))}
+        ${actionButton('factory-reset-device', t('Reset pabrik'), 'alert', device.id, 'is-danger', t('Hati-hati: semua pengaturan modem kembali seperti baru, akun internet & WiFi harus diatur ulang'))}
       </div>
       <p class="page-help">${t('Aksi utama ada di tombol di atas: Panggil modem sekarang menyuruh modem melapor saat ini juga. Ganti nama dan kata sandi WiFi di tab WiFi, akun internet di tab Internet. RX adalah sinyal yang masuk ke modem, TX sinyal yang keluar.')}</p>
 

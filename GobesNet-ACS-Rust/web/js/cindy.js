@@ -19,9 +19,9 @@
 // - TTS hanya untuk balasan penting (field `speak` pendek dari
 //   server + prompt konfirmasi), bisa dimatikan, tidak menumpuk.
 
-import { api } from './core/api.js?v=0.3.15';
-import { refresh } from './core/actions.js?v=0.3.15';
-import { state } from './core/state.js?v=0.3.15';
+import { api } from './core/api.js?v=0.3.16';
+import { refresh } from './core/actions.js?v=0.3.16';
+import { state } from './core/state.js?v=0.3.16';
 
 const VOICE_KEY = 'rust_acs_cindy_voice';
 const WAKE_KEY = 'rust_acs_cindy_wake';
@@ -39,8 +39,22 @@ let micBtn = null;
 let voiceBtn = null;
 let wakeBtn = null;
 let fabBtn = null;
+let chipsEl = null;
+let sendBtn = null;
+let minimizeBtn = null;
 let pending = null; // { token, label, risk, expiresAt, cardEl }
 let busy = false;
+let activeRequest = null; // { controller, reason } untuk batal/timeout jujur
+
+// Batas tunggu di browser. Pertanyaan status: server sendiri
+// berhenti di 20 detik, browser memberi sedikit kelonggaran lalu
+// berhenti menunggu dan mengatakannya (bukan menggantung 30–45
+// detik tanpa kabar). Aksi terkonfirmasi (poll OLT/MikroTik) memang
+// bisa lama, jadi batasnya lebih panjang — progres + detik tetap
+// tampil, dan membatalkan menunggu TIDAK membatalkan aksi yang
+// sudah terkirim ke server.
+const ANSWER_TIMEOUT_MS = 25_000;
+const ACTION_TIMEOUT_MS = 120_000;
 let lastCommand = '';
 let lastReply = '';
 let lastSuggestedPage = '';
@@ -94,6 +108,7 @@ const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 
 const ICON_CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
 const ICON_SOUND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
 const ICON_EAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a3 3 0 0 0-6 0c0 3 3 3 3 5"/></svg>';
+const ICON_MINIMIZE = '<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -121,6 +136,70 @@ function reply(text, speakText) {
   lastReply = String(text || '').slice(0, 600);
   addMessage('cindy', text);
   speak(speakText || text);
+}
+
+// Selama menunggu server: tombol kirim/chip/mic nonaktif supaya
+// klik tidak hilang diam-diam, panel berlabel sibuk untuk pembaca
+// layar. Input tetap bisa diketik untuk perintah berikutnya.
+function setBusyUi(on) {
+  panelEl?.setAttribute('aria-busy', String(on));
+  if (sendBtn) sendBtn.disabled = on;
+  if (micBtn && speechRecognitionCtor()) micBtn.disabled = on;
+  chipsEl?.querySelectorAll('button').forEach((b) => { b.disabled = on; });
+  if (inputEl) {
+    inputEl.placeholder = on
+      ? 'Menunggu jawaban Cindy…'
+      : 'Ketik/ucapkan… mis. trafik MikroTik';
+  }
+}
+
+// Indikator progres jujur: label tahap + detik berjalan nyata +
+// batas tunggu, bukan persen karangan. Tombol batal hanya berhenti
+// menunggu di browser; untuk aksi terkonfirmasi server bisa tetap
+// menjalankannya, dan itu dinyatakan apa adanya.
+function showProgress(label, timeoutMs, { cancellableAction = false } = {}) {
+  const row = el('div', 'cindy-msg cindy-msg-cindy cindy-progress');
+  row.setAttribute('role', 'status');
+  row.appendChild(el('span', 'cindy-msg-who', 'Cindy'));
+  const text = el('p', 'cindy-msg-text', label);
+  const bar = el('div', 'cindy-progress-bar');
+  bar.setAttribute('aria-hidden', 'true');
+  bar.appendChild(el('span', 'cindy-progress-fill'));
+  const meta = el('p', 'cindy-progress-meta', '');
+  const cancel = el('button', 'cindy-progress-cancel', 'Batalkan menunggu');
+  cancel.type = 'button';
+  cancel.addEventListener('click', () => {
+    if (activeRequest) {
+      activeRequest.reason = 'cancelled';
+      activeRequest.controller.abort();
+    }
+  });
+  row.append(text, bar, meta, cancel);
+  logEl.appendChild(row);
+  scrollLog();
+
+  const startedAt = Date.now();
+  const limitSecs = Math.round(timeoutMs / 1000);
+  const render = () => {
+    const secs = Math.floor((Date.now() - startedAt) / 1000);
+    const stage = secs < 3
+      ? 'Mengirim ke server…'
+      : secs < 8
+        ? 'Menunggu jawaban server…'
+        : 'Server lebih lambat dari biasanya, masih ditunggu…';
+    meta.textContent = `${stage} ${secs} detik (batas tunggu ${limitSecs} detik).`
+      + (cancellableAction
+        ? ' Membatalkan hanya berhenti menunggu; aksi yang sudah terkirim bisa tetap jalan di server.'
+        : '');
+  };
+  render();
+  const timer = setInterval(render, 1000);
+  return {
+    done() {
+      clearInterval(timer);
+      row.remove();
+    },
+  };
 }
 
 function clearPending() {
@@ -190,27 +269,82 @@ async function runFrontendAction(action) {
   }
 }
 
-async function postCindy(body) {
-  return api('/api/cindy/command', { method: 'POST', body: JSON.stringify(body) });
+// POST ke Cindy dengan batas tunggu nyata (AbortController).
+// `progressLabel` null = diam-diam (pembatalan konfirmasi lama).
+// Kegagalan dibedakan: timeout / dibatalkan pengguna / jaringan,
+// supaya pesan ke pengguna jujur soal apa yang terjadi.
+async function postCindy(body, { timeoutMs = ANSWER_TIMEOUT_MS, progressLabel = null, cancellableAction = false } = {}) {
+  const controller = new AbortController();
+  const request = { controller, reason: null };
+  const progress = progressLabel
+    ? showProgress(progressLabel, timeoutMs, { cancellableAction })
+    : null;
+  if (progress) activeRequest = request;
+  const timer = setTimeout(() => {
+    request.reason = 'timeout';
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await api('/api/cindy/command', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (request.reason === 'timeout' || request.reason === 'cancelled') {
+      const wrapped = new Error(request.reason);
+      wrapped.cindyReason = request.reason;
+      wrapped.timeoutSecs = Math.round(timeoutMs / 1000);
+      throw wrapped;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    progress?.done();
+    if (activeRequest === request) activeRequest = null;
+  }
 }
 
 async function resolvePending(confirmed) {
   if (!pending || busy) return;
-  const { token } = pending;
+  const { token, label } = pending;
   clearPending();
   busy = true;
+  setBusyUi(true);
   try {
-    const data = await postCindy({ confirm_token: token, confirmed });
+    const data = await postCindy(
+      { confirm_token: token, confirmed },
+      confirmed
+        ? {
+          timeoutMs: ACTION_TIMEOUT_MS,
+          progressLabel: `Menjalankan: ${label}…`,
+          cancellableAction: true,
+        }
+        : { progressLabel: 'Membatalkan…' },
+    );
     if (data?.ok === false) {
       reply(data.error || 'Aksi gagal dijalankan.', 'Aksi gagal dijalankan.');
       return;
     }
     if (data.action) await runFrontendAction(data.action);
     reply(data.reply || 'Selesai.', data.speak);
-  } catch (_) {
-    reply('Server tidak terjangkau, jadi aksi tidak dijalankan.', 'Server tidak terjangkau.');
+  } catch (err) {
+    if (err?.cindyReason === 'timeout') {
+      reply(
+        `Belum ada kabar dari server dalam ${err.timeoutSecs} detik, jadi saya berhenti menunggu. Aksi yang sudah terkirim bisa tetap jalan di server — periksa halaman terkait sebelum mengulang, supaya tidak dobel.`,
+        'Server belum menjawab, saya berhenti menunggu.',
+      );
+    } else if (err?.cindyReason === 'cancelled') {
+      reply(
+        'Menunggu dibatalkan. Aksi yang sudah terkirim bisa tetap jalan di server — periksa halaman terkait sebelum mengulang.',
+        'Menunggu dibatalkan.',
+      );
+    } else {
+      reply('Server tidak terjangkau. Bila aksi sempat terkirim, periksa halaman terkait sebelum mengulang.', 'Server tidak terjangkau.');
+    }
   } finally {
     busy = false;
+    setBusyUi(false);
   }
 }
 
@@ -235,7 +369,12 @@ function testVoice() {
 
 async function handleCommand(rawText) {
   const text = String(rawText || '').trim().slice(0, 200);
-  if (!text || busy) return;
+  if (!text) return;
+  if (busy) {
+    // Jangan telan perintah diam-diam saat masih menunggu server.
+    addMessage('cindy', 'Sebentar, saya masih menunggu jawaban server untuk perintah sebelumnya. Tunggu selesai (atau batalkan menunggu), lalu kirim lagi.');
+    return;
+  }
   addMessage('user', text);
 
   // Jawaban konfirmasi didahulukan.
@@ -278,10 +417,12 @@ async function handleCommand(rawText) {
   if (topicPage) lastSuggestedPage = topicPage;
 
   busy = true;
-  const waiting = addMessage('cindy', 'Sebentar, saya cek…');
+  setBusyUi(true);
+  const progressLabel = /trafik|traffic|bandwidth/.test(normalized)
+    ? 'Mengecek trafik dari snapshot panel terakhir…'
+    : 'Mengecek data panel…';
   try {
-    const data = await postCindy({ text });
-    waiting.remove();
+    const data = await postCindy({ text }, { progressLabel });
     if (!data || data.ok === false) {
       reply(data?.error || 'Perintah gagal diproses server.', 'Perintah gagal diproses.');
       return;
@@ -293,11 +434,20 @@ async function handleCommand(rawText) {
       return;
     }
     reply(data.reply || 'Baik.', data.speak);
-  } catch (_) {
-    waiting.remove();
-    reply('Server tidak terjangkau. Periksa koneksi panel, lalu coba lagi.', 'Server tidak terjangkau.');
+  } catch (err) {
+    if (err?.cindyReason === 'timeout') {
+      reply(
+        `Server belum menjawab dalam ${err.timeoutSecs} detik, jadi saya berhenti menunggu dan tidak mengarang angka. Server/DB mungkin sedang sibuk — coba lagi sebentar lagi.`,
+        'Server belum menjawab, saya berhenti menunggu.',
+      );
+    } else if (err?.cindyReason === 'cancelled') {
+      reply('Menunggu dibatalkan. Silakan kirim perintah lain bila perlu.', 'Menunggu dibatalkan.');
+    } else {
+      reply('Server tidak terjangkau. Periksa koneksi panel, lalu coba lagi.', 'Server tidak terjangkau.');
+    }
   } finally {
     busy = false;
+    setBusyUi(false);
   }
 }
 
@@ -544,6 +694,8 @@ function setOpen(open) {
   fabBtn.setAttribute('aria-expanded', String(open));
   root.classList.toggle('is-open', open);
   if (open) {
+    panelEl.classList.remove('is-minimized');
+    minimizeBtn?.setAttribute('aria-expanded', 'true');
     inputEl.focus({ preventScroll: true });
     scrollLog();
   } else {
@@ -581,7 +733,7 @@ export function initCindy() {
   const headText = el('div', 'cindy-head-text');
   headText.append(
     el('strong', '', 'Cindy'),
-    el('small', '', 'Status nyata · navigasi · refresh — aksi berisiko wajib konfirmasi'),
+    el('small', '', 'Status nyata · aksi berisiko wajib konfirmasi'),
   );
   wakeBtn = el('button', 'cindy-icon-btn');
   wakeBtn.type = 'button';
@@ -601,32 +753,48 @@ export function initCindy() {
     else stopSpeaking();
   });
 
+  // Kecilkan: panel menyusut jadi bilah judul saja supaya kartu/
+  // footer di belakangnya terlihat lagi tanpa menutup percakapan.
+  minimizeBtn = el('button', 'cindy-icon-btn');
+  minimizeBtn.type = 'button';
+  minimizeBtn.title = 'Kecilkan panel Cindy';
+  minimizeBtn.setAttribute('aria-label', 'Kecilkan panel Cindy');
+  minimizeBtn.setAttribute('aria-expanded', 'true');
+  minimizeBtn.innerHTML = ICON_MINIMIZE;
+  minimizeBtn.addEventListener('click', () => {
+    const minimized = panelEl.classList.toggle('is-minimized');
+    minimizeBtn.setAttribute('aria-expanded', String(!minimized));
+    minimizeBtn.title = minimized ? 'Besarkan panel Cindy' : 'Kecilkan panel Cindy';
+    minimizeBtn.setAttribute('aria-label', minimizeBtn.title);
+    if (!minimized) scrollLog();
+  });
+
   const closeBtn = el('button', 'cindy-icon-btn');
   closeBtn.type = 'button';
   closeBtn.title = 'Tutup Cindy';
   closeBtn.setAttribute('aria-label', 'Tutup Cindy');
   closeBtn.innerHTML = ICON_CLOSE;
   closeBtn.addEventListener('click', () => setOpen(false));
-  head.append(headText, wakeBtn, voiceBtn, closeBtn);
+  head.append(headText, wakeBtn, voiceBtn, minimizeBtn, closeBtn);
 
   logEl = el('div', 'cindy-log');
   logEl.setAttribute('role', 'log');
   logEl.setAttribute('aria-live', 'polite');
   logEl.setAttribute('aria-label', 'Percakapan dengan Cindy');
 
-  const chips = el('div', 'cindy-chips');
+  chipsEl = el('div', 'cindy-chips');
   const testBtn = el('button', 'cindy-chip cindy-chip-test');
   testBtn.type = 'button';
   testBtn.innerHTML = `${ICON_SOUND}<span>Tes Suara Cindy</span>`;
   testBtn.title = 'Ucapkan kalimat tes bahasa Indonesia';
   testBtn.addEventListener('click', testVoice);
-  chips.appendChild(testBtn);
+  chipsEl.appendChild(testBtn);
   ['Ringkasan jaringan', 'Trafik MikroTik', 'Berapa yang terisolir?', 'Status OLT', 'Refresh halaman', 'Bantuan']
     .forEach((label) => {
       const chip = el('button', 'cindy-chip', label);
       chip.type = 'button';
       chip.addEventListener('click', () => handleCommand(label));
-      chips.appendChild(chip);
+      chipsEl.appendChild(chip);
     });
 
   const form = el('form', 'cindy-form');
@@ -648,7 +816,7 @@ export function initCindy() {
   }
   micBtn.addEventListener('click', () => startCommandListening());
 
-  const sendBtn = el('button', 'cindy-icon-btn cindy-send');
+  sendBtn = el('button', 'cindy-icon-btn cindy-send');
   sendBtn.type = 'submit';
   sendBtn.title = 'Kirim';
   sendBtn.setAttribute('aria-label', 'Kirim perintah');
@@ -663,7 +831,7 @@ export function initCindy() {
     handleCommand(value);
   });
 
-  panelEl.append(head, logEl, chips, form);
+  panelEl.append(head, logEl, chipsEl, form);
   root.append(fabBtn, panelEl);
   document.body.appendChild(root);
   updateVoiceButton();
