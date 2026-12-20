@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.8';
-import { checkAuth } from '../core/auth.js?v=0.3.8';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.8';
-import { refresh } from '../core/actions.js?v=0.3.8';
-import { t } from '../core/i18n.js?v=0.3.8';
-import { esc } from '../core/utils.js?v=0.3.8';
+import { $, api, toast } from '../core/api.js?v=0.3.9';
+import { checkAuth } from '../core/auth.js?v=0.3.9';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.9';
+import { refresh } from '../core/actions.js?v=0.3.9';
+import { t } from '../core/i18n.js?v=0.3.9';
+import { esc } from '../core/utils.js?v=0.3.9';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.8';
+} from '../core/vendor-ui.js?v=0.3.9';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
