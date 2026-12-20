@@ -1,11 +1,11 @@
 name: Release GobesNet-ACS-Rust
 
 # Rilis binary untuk tombol Update ACS di panel.
-# Cara pakai: buat tag versi, mis. v0.3.6, lalu push tag itu.
-# Workflow membangun binary aarch64 (STB) + x86_64 musl statis,
-# membuat file .sha256, dan melampirkannya ke GitHub Release.
-# Nama asset wajib: rust-acs-<versi>-<arch> (+ .sha256),
-# karena tombol Update ACS mencari nama itu.
+# Cara pakai: buat tag versi, mis. v0.3.11, lalu push tag itu.
+# PENTING: jangan pakai container Alpine / runner ARM — JS action
+# (checkout, action-gh-release) gagal di sana. Semua job jalan di
+# runner x64 biasa, cross-compile aarch64 di dalam docker musl-cross.
+# Nama asset wajib: rust-acs-<versi>-<arch> (+ .sha256).
 
 on:
   push:
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versi rilis tanpa v, mis. 0.3.6"
+        description: "Versi rilis tanpa v, mis. 0.3.11"
         required: true
 
 permissions:
@@ -23,28 +23,24 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    container: rust:alpine
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: aarch64
-            runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            image: messense/rust-musl-cross:aarch64-musl
           - arch: x86_64
-            runner: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            image: messense/rust-musl-cross:x86_64-musl
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build tools
-        run: apk add --no-cache musl-dev perl make git
-
       - name: Resolve version
         id: ver
-        shell: sh
+        shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
@@ -52,21 +48,28 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build release binary
-        working-directory: GobesNet-ACS-Rust
+      - name: Cross-build release binary (docker musl-cross)
+        shell: bash
         run: |
-          rustup target add ${{ matrix.target }} || true
-          cargo build --release --locked --target ${{ matrix.target }}
+          set -eu
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work/GobesNet-ACS-Rust \
+            ${{ matrix.image }} \
+            cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Prepare release asset + sha256
-        shell: sh
+        shell: bash
         run: |
           set -eu
           mkdir -p release
           asset="rust-acs-${{ steps.ver.outputs.version }}-${{ matrix.arch }}"
           cp "GobesNet-ACS-Rust/target/${{ matrix.target }}/release/rust-acs" "release/$asset"
           chmod 0755 "release/$asset"
-          "./release/$asset" --version
+          file "release/$asset"
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            "./release/$asset" --version
+          fi
           cd release
           sha256sum "$asset" > "$asset.sha256"
           cat "$asset.sha256"

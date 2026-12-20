@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.10';
-import { checkAuth } from '../core/auth.js?v=0.3.10';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.10';
-import { refresh } from '../core/actions.js?v=0.3.10';
-import { t } from '../core/i18n.js?v=0.3.10';
-import { esc } from '../core/utils.js?v=0.3.10';
+import { $, api, toast } from '../core/api.js?v=0.3.11';
+import { checkAuth } from '../core/auth.js?v=0.3.11';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.11';
+import { refresh } from '../core/actions.js?v=0.3.11';
+import { t } from '../core/i18n.js?v=0.3.11';
+import { esc } from '../core/utils.js?v=0.3.11';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.10';
+} from '../core/vendor-ui.js?v=0.3.11';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -110,7 +110,7 @@ export async function saveSettings() {
 
   const body = {
     brand_name: fieldValue('#s_brand_name', 'Gobes Net ACS'),
-    brand_subtitle: fieldValue('#s_brand_subtitle', 'Panel administrasi'),
+    brand_subtitle: fieldValue('#s_brand_subtitle', 'Panel pengelola modem pelanggan'),
     auth_enabled: fieldValue('#s_auth_enabled', 'false'),
     admin_user: fieldValue('#s_admin_user', 'admin'),
     admin_pass: fieldValue('#s_admin_pass', ''),

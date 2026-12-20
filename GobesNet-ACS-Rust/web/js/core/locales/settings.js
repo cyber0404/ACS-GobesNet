@@ -99,9 +99,9 @@ export const en = {
   'Nama dan subjudul yang tampil di panel.': 'Name and subtitle shown in the panel.',
   'Nama brand': 'Brand name',
   'Subjudul brand': 'Brand subtitle',
-  'Panel administrasi': 'Administration panel',
-  'Nama brand tampil sekali di navigasi atas. Subjudul dipakai bila tidak mengulang kata pada nama brand.':
-    'The brand name is shown once in the top navigation. The subtitle is used when it does not repeat the brand name.',
+  'Panel pengelola modem pelanggan': 'Customer modem management panel',
+  'Nama dan subjudul ini tampil di sidebar dan halaman masuk. Bila subjudul hanya mengulang nama brand, dipakai subjudul bawaan.':
+    'This name and subtitle appear in the sidebar and on the sign-in page. If the subtitle only repeats the brand name, the default subtitle is used instead.',
   'Simpan branding': 'Save branding',
   'Logo & akses admin': 'Logo & admin access',
   'Ganti logo panel (PNG/JPG/WebP) dan atur kredensial login.':
@@ -241,5 +241,5 @@ export const en = {
   'Simpan pengaturan cek ulang otomatis': 'Save automatic recheck settings',
   'Terapkan jeda laporan ke modem online': 'Apply report interval to online modems',
   'Terapkan ke semua modem': 'Apply to all modems',
-  'Rilis GitHub dibuat dari tag versi, contoh v0.3.10.': 'GitHub releases are made from a version tag, for example v0.3.10.',
+  'Rilis GitHub dibuat dari tag versi, contoh v0.3.11.': 'GitHub releases are made from a version tag, for example v0.3.11.',
 };

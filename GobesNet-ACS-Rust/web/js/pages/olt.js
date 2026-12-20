@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.10';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.10';
-import { state } from '../core/state.js?v=0.3.10';
-import { esc } from '../core/utils.js?v=0.3.10';
+import { api } from '../core/api.js?v=0.3.11';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.11';
+import { state } from '../core/state.js?v=0.3.11';
+import { esc } from '../core/utils.js?v=0.3.11';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -28,18 +28,36 @@ function relativeAge(secs) {
   return h ? t('{d} hari {h} jam lalu', { d, h }) : t('{d} hari lalu', { d });
 }
 
+// Satu-satunya clamp jeda cek OLT di UI (60-86400, bawaan 300),
+// sama dengan server: kartu, form edit, dan kesegaran tidak beda angka.
+function oltPollSecs(olt) {
+  const n = Number(olt?.poll_secs);
+  return Number.isFinite(n) && n > 0 ? Math.min(86400, Math.max(60, Math.round(n))) : 300;
+}
+
 function oltStale(olt, now = Date.now()) {
   const age = oltAgeSecs(olt, now);
-  const poll = Math.min(86400, Math.max(60, Number(olt.poll_secs) || 300));
-  return age === null || age > poll;
+  return age === null || age > oltPollSecs(olt);
 }
 
 function cacheAge(olt, now = Date.now()) {
   const age = oltAgeSecs(olt, now);
   if (age === null) return `${t('kesegaran data')}: ${t('data OLT belum pernah terbaca')} · ${t('BASI, cek lagi')}`;
-  const poll = Math.min(86400, Math.max(60, Number(olt.poll_secs) || 300));
-  return `${t('kesegaran data')}: ${relativeAge(age)} · ${t('cek tiap {n} detik', { n: poll })} · ${oltStale(olt, now) ? t('BASI, cek lagi') : t('segar')}`;
+  return `${t('kesegaran data')}: ${relativeAge(age)} · ${t('cek tiap {n} detik', { n: oltPollSecs(olt) })} · ${oltStale(olt, now) ? t('BASI, cek lagi') : t('segar')}`;
 }
+
+// Skor kondisi PON, rumus sama persis dengan server (pon_health_score):
+// 70% porsi online + 30% porsi online yang sinyalnya tidak lemah;
+// hampir penuh (>=90% kapasitas) maks 89, penuh (>=100%) maks 74.
+function ponHealthScore(total, online, onlineWeak, capacity) {
+  if (!total) return null;
+  const base = (online / total) * 70 + ((online - onlineWeak) / total) * 30;
+  const cap = capacity > 0 && total >= capacity ? 74
+    : capacity > 0 && total * 100 >= capacity * 90 ? 89 : 100;
+  return Math.round(Math.min(base, cap));
+}
+
+const PON_SCORE_HELP = 'Skor kondisi PON = 70% porsi modem online + 30% porsi modem online yang sinyalnya tidak lemah. Kapasitas patokan EPON 1:64 per PON: hampir penuh (90% atau lebih) skor dibatasi maks 89, penuh (64/64 atau lebih) maks 74, jadi PON penuh tidak pernah 100/Baik walau semua modem online.';
 
 function headerFreshness(olts, now = Date.now()) {
   if (!olts.length) return t('belum ada OLT');
@@ -73,9 +91,13 @@ function bindOltFreshness(view, olts) {
 }
 
 function ponCard(p) {
-  return `<div class="pon-card ${p.offline ? 'pon-warn' : ''}">
+  const capacity = Number(p.capacity) > 0 ? Number(p.capacity) : 64;
+  const capacityPct = Math.round((p.total / capacity) * 100);
+  const capacityLabel = p.total >= capacity ? t('Penuh') : p.total * 100 >= capacity * 90 ? t('Hampir penuh') : '';
+  return `<div class="pon-card ${p.offline || capacityLabel ? 'pon-warn' : ''}">
     <div class="pon-card-head"><strong>PON ${p.port}</strong><span>${p.online}/${p.total} online${p.weak ? ` · ${p.weak} ${t('lemah')}` : ''}</span></div>
-    <div class="pon-card-row"><span>${t('Kondisi jalur (PON)')}</span><strong>${p.health_score == null ? t('belum terbaca') : esc(p.health_score) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
+    <div class="pon-card-row"><span>${t('Kondisi jalur (PON)')}</span><strong title="${esc(t(PON_SCORE_HELP))}">${p.health_score == null ? t('belum terbaca') : esc(p.health_score) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
+    <div class="pon-card-row"><span>${t('Kapasitas jalur (PON)')}</span><strong>${p.total}/${capacity} ONU · ${capacityPct}%${capacityLabel ? ` · ${capacityLabel}` : ''}</strong></div>
     <div class="pon-card-row"><span>${t('Rata-rata sinyal (RX)')}</span><strong>${p.avg_rx == null ? t('belum terbaca') : Number(p.avg_rx).toFixed(2) + ' dBm'}</strong></div>
     <div class="pon-card-row"><span>${t('Sinyal terlemah')}</span><strong>${p.weakest_rx == null ? t('belum terbaca') : `${esc(p.weakest_name || '-')} ${Number(p.weakest_rx).toFixed(2)} dBm`}</strong></div>
     <div class="pon-card-row"><span>${t('Jarak terjauh')}</span><strong>${p.farthest_distance_m == null ? '-' : `${esc(p.farthest_name || '-')} ${esc(p.farthest_distance_m)} m`}</strong></div>
@@ -101,7 +123,7 @@ function oltCard(olt, canPoll, isAdmin) {
       ${ponCards ? `<div class="pon-grid mb-12">${ponCards}</div>` : `<p class="muted mb-12">${t('Ringkasan per jalur (PON) belum terbaca. Klik Cek ulang untuk membaca lagi dari OLT.')}</p>`}
       <div class="health-grid mb-12">
         <span>${t('Kunci baca OLT (community)')} <strong>${olt.community_set ? t('tersimpan (tersamar)') : t('belum diisi')}</strong></span>
-        <span>${t('Jeda cek berkala')} <strong>${esc(olt.poll_secs)} ${t('detik')}</strong></span>
+        <span>${t('Jeda cek berkala')} <strong>${oltPollSecs(olt)} ${t('detik')}</strong></span>
         <span>${t('Terakhir dicek')} <strong>${olt.last_poll_at ? esc(formatDateTime(olt.last_poll_at)) : t('belum pernah')}</strong></span>
         <span>${t('Sukses terakhir')} <strong>${olt.last_success_at ? esc(formatDateTime(olt.last_success_at)) : t('belum pernah')}</strong></span>
         <span data-olt-freshness="${olt.id}">${esc(cacheAge(olt))}</span>
@@ -114,7 +136,7 @@ function oltCard(olt, canPoll, isAdmin) {
         ${isAdmin ? `<button type="button" class="btn btn-ghost btn-sm" data-action="olt-edit"
           data-id="${olt.id}" data-name="${esc(olt.name)}" data-host="${esc(olt.host)}" data-port="${esc(olt.port)}"
           data-profile="${esc(olt.profile)}" data-polling="${olt.polling_enabled ? 'true' : 'false'}"
-          data-poll-secs="${esc(olt.poll_secs)}" data-threshold="${esc(olt.rx_weak_threshold)}"
+          data-poll-secs="${oltPollSecs(olt)}" data-threshold="${esc(olt.rx_weak_threshold)}"
           data-community-set="${olt.community_set ? 'true' : 'false'}">${t('Edit')}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="olt-delete" data-id="${olt.id}" data-name="${esc(olt.name)}">${t('Hapus')}</button>` : ''}
       </div>
@@ -202,9 +224,10 @@ export async function renderOlt(view) {
     </div>
     </header>
       <p class="page-help">${t('Cara pakai: klik Cek ulang semua OLT untuk data terbaru. ONU adalah modem pelanggan, PON adalah jalur/port di OLT, RX adalah sinyal yang masuk ke modem. Klik Detail pada baris modem untuk riwayat sinyal dan jaraknya.')}</p>
+      <p class="page-help">${t(PON_SCORE_HELP)}</p>
     <div id="oltRes" class="result-text"></div>
     ${(() => { const seen = {}; const dup = []; for (const o of olts) { const k = `${o.host}:${o.port}`; if (seen[k]) dup.push(k); seen[k] = o; } const noComm = olts.filter((o) => dup.includes(`${o.host}:${o.port}`) && !o.community_set); return dup.length ? `<p class="text-danger">${t('Peringatan duplikat OLT')}: ${esc([...new Set(dup)].join(', '))} ${t('terdaftar lebih dari sekali')}${noComm.length ? `, ${esc(noComm.map((o) => o.name).join(', '))} ${t('tanpa kunci baca')}` : ''}. ${t('Hapus duplikat secara manual bila tidak dipakai.')}</p>` : ''; })()}
-    ${items.length && olts.length > 1 ? `<p class="muted mb-12">${t('Ringkasan gabungan semua OLT per jalur (PON):')}</p><div class="pon-grid pon-grid-all mb-12">${[1,2,3,4].map((port) => { const it = items.filter((o) => o.pon_port === port); const rxs = it.filter((o) => o.rx_power != null); const avg = rxs.length ? rxs.reduce((a,o)=>a+Number(o.rx_power),0)/rxs.length : null; const weak = rxs.slice().sort((a,b)=>a.rx_power-b.rx_power)[0]; const far = it.filter((o)=>o.distance_m!=null).sort((a,b)=>b.distance_m-a.distance_m)[0]; return ponCard({ port, health_score: it.length ? Math.round((it.filter((o)=>o.status==='online').length/it.length)*70 + (1-it.filter((o)=>o.weak).length/it.length)*30) : null, total: it.length, online: it.filter((o)=>o.status==='online').length, offline: it.filter((o)=>o.status!=='online').length, weak: it.filter((o)=>o.weak).length, avg_rx: avg, weakest_name: weak?.name, weakest_rx: weak?.rx_power, farthest_name: far?.name, farthest_distance_m: far?.distance_m }); }).join('')}</div>` : ''}
+    ${items.length && olts.length > 1 ? `<p class="muted mb-12">${t('Ringkasan gabungan semua OLT per jalur (PON):')}</p><div class="pon-grid pon-grid-all mb-12">${[1,2,3,4].map((port) => { const it = items.filter((o) => o.pon_port === port); const rxs = it.filter((o) => o.rx_power != null); const avg = rxs.length ? rxs.reduce((a,o)=>a+Number(o.rx_power),0)/rxs.length : null; const weak = rxs.slice().sort((a,b)=>a.rx_power-b.rx_power)[0]; const far = it.filter((o)=>o.distance_m!=null).sort((a,b)=>b.distance_m-a.distance_m)[0]; return ponCard({ port, health_score: ponHealthScore(it.length, it.filter((o)=>o.status==='online').length, it.filter((o)=>o.status==='online' && o.weak).length, 64 * olts.length), capacity: 64 * olts.length, total: it.length, online: it.filter((o)=>o.status==='online').length, offline: it.filter((o)=>o.status!=='online').length, weak: it.filter((o)=>o.weak).length, avg_rx: avg, weakest_name: weak?.name, weakest_rx: weak?.rx_power, farthest_name: far?.name, farthest_distance_m: far?.distance_m }); }).join('')}</div>` : ''}
     ${items.length ? `<p class="olt-diff-note">${t('ACS mencatat')} <strong>${d.acs_total ?? '-'}</strong> ${t('modem, SmartOLT membaca')} <strong>${d.total || 0}</strong> ONU (${d.matched_onu ?? 0} ${t('cocok')}, ${d.unmatched_onu ?? 0} ${t('belum cocok')}). ${t('Selisih wajar: ONU yang belum melapor ke ACS, modem yang sudah dihapus dari ACS, atau nama/MAC ONU tidak sama dengan modemnya tidak terhitung sama; sebaliknya ACS juga bisa memuat modem yang tidak lewat OLT ini.')}</p>` : ''}
     ${isAdmin ? oltForm() : ''}
     ${olts.length ? `<div class="olt-cards mb-12">${olts.map((olt) => oltCard(olt, canPoll, isAdmin)).join('')}</div>`

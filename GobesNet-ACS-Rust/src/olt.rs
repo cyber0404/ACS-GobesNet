@@ -403,6 +403,9 @@ pub fn poll_olt(db: &Db, olt_id: i64) -> Result<usize, String> {
     let Some(_guard) = try_acquire_poll(olt_id) else {
         return Err(format!("Polling OLT {} sedang berjalan, tunggu sampai selesai lalu coba lagi", olt.name));
     };
+    // Jadwal berkala dihitung dari awal polling ini (manual maupun
+    // otomatis), bukan dari selesainya walk SNMP.
+    let _ = db.mark_olt_poll_started(olt_id);
     let result = poll_one(db, &olt);
     if let Err(e) = db.set_olt_poll_result(olt_id, result.is_ok(),
         result.as_ref().err().map(|e| e.as_str()).unwrap_or_default()) {

@@ -1134,6 +1134,29 @@ fn parse_olt_id(raw: &Option<String>) -> Result<Option<i64>, String> {
     }
 }
 
+/// Patokan kapasitas EPON 1:64 per PON (sama dengan Pusat Kendali).
+const PON_CAPACITY: i64 = 64;
+
+/// Skor kondisi PON 0-100, rumus yang sama dijelaskan di UI SmartOLT:
+/// 70% porsi modem online + 30% porsi modem online yang sinyalnya
+/// tidak lemah. Kapasitas membatasi skor: PON hampir penuh (>=90%
+/// kapasitas) maks 89 dan PON penuh/lebih (>=100%) maks 74, jadi PON
+/// penuh tidak pernah tampil 100/"Baik" walau semua modem online.
+fn pon_health_score(total: usize, online: usize, online_weak: usize, capacity: i64) -> Option<i64> {
+    if total == 0 { return None; }
+    let total_f = total as f64;
+    let base = (online as f64 / total_f) * 70.0
+        + ((online.saturating_sub(online_weak)) as f64 / total_f) * 30.0;
+    let cap = if capacity > 0 && total as i64 >= capacity {
+        74.0
+    } else if capacity > 0 && (total as i64) * 100 >= capacity * 90 {
+        89.0
+    } else {
+        100.0
+    };
+    Some(base.min(cap).round() as i64)
+}
+
 fn pon_summary(olt: &OltRecord, onus: &[OltOnuRecord]) -> Vec<serde_json::Value> {
     let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= olt.rx_weak_threshold).unwrap_or(false);
     (1..=4).map(|port| {
@@ -1147,7 +1170,13 @@ fn pon_summary(olt: &OltRecord, onus: &[OltOnuRecord]) -> Vec<serde_json::Value>
             "online": items.iter().filter(|o| o.status == "online").count(),
             "offline": items.iter().filter(|o| o.status != "online").count(),
             "weak": items.iter().filter(|o| is_weak(o)).count(),
-            "health_score": if items.is_empty() { None } else { Some(((items.iter().filter(|o| o.status == "online").count() as f64 / items.len() as f64) * 70.0 + (1.0 - items.iter().filter(|o| is_weak(o)).count() as f64 / items.len() as f64) * 30.0).round() as i64) },
+            "capacity": PON_CAPACITY,
+            "capacity_percent": ((items.len() as f64 / PON_CAPACITY as f64) * 100.0).round() as i64,
+            "health_score": pon_health_score(
+                items.len(),
+                items.iter().filter(|o| o.status == "online").count(),
+                items.iter().filter(|o| o.status == "online" && is_weak(o)).count(),
+                PON_CAPACITY),
             "avg_rx": if rxs.is_empty() { None } else { Some((rxs.iter().sum::<f64>() / rxs.len() as f64 * 100.0).round() / 100.0) },
             "avg_distance_m": if dists.is_empty() { None } else { Some(dists.iter().sum::<i64>() / dists.len() as i64) },
             "weakest_name": weakest.map(|o| o.name.clone()), "weakest_rx": weakest.and_then(|o| o.rx_power),
@@ -1162,7 +1191,7 @@ fn olt_json(olt: &OltRecord, onus: &[OltOnuRecord]) -> serde_json::Value {
     serde_json::json!({
         "id": olt.id, "name": olt.name, "host": olt.host, "port": olt.port,
         "community_set": olt.community_set(), "profile": olt.profile,
-        "polling_enabled": olt.polling_enabled, "poll_secs": olt.poll_secs,
+        "polling_enabled": olt.polling_enabled, "poll_secs": crate::db::normalize_olt_poll_secs(olt.poll_secs),
         "rx_weak_threshold": olt.rx_weak_threshold,
         "last_poll_at": olt.last_poll_at, "last_success_at": olt.last_success_at,
         "last_error": olt.last_error, "created_at": olt.created_at, "updated_at": olt.updated_at,
@@ -1226,9 +1255,9 @@ fn validate_olt_req(req: &OltReq, dashboard_weak_threshold: f64) -> Result<OltIn
     if !matches!(req.profile.as_str(), "HSGQ_E04ID_50224" | "generic") {
         return Err("Profil OLT harus HSGQ_E04ID_50224 atau generic".into());
     }
-    if !(60..=86400).contains(&req.poll_secs) {
-        return Err("Interval polling harus 60-86400 detik".into());
-    }
+    // Jeda di luar 60-86400 di-clamp sama seperti di semua tempat
+    // lain, bukan ditolak di sini tetapi di-clamp diam-diam di sana.
+    let poll_secs = crate::db::normalize_olt_poll_secs(req.poll_secs);
     // Bawaan ambang lemah OLT baru = ambang lemah Dasbor (pengaturan
     // rx_good_threshold), supaya SmartOLT dan Dasbor selalu sama.
     let rx_weak_threshold = req.rx_weak_threshold.unwrap_or(dashboard_weak_threshold);
@@ -1238,14 +1267,14 @@ fn validate_olt_req(req: &OltReq, dashboard_weak_threshold: f64) -> Result<OltIn
     Ok(OltInput { name, host, port: req.port,
         community: if community.is_empty() { None } else { Some(community) },
         profile: req.profile.clone(), polling_enabled: req.polling_enabled,
-        poll_secs: req.poll_secs, rx_weak_threshold })
+        poll_secs, rx_weak_threshold })
 }
 
 fn olt_audit_detail(olt: &OltRecord) -> String {
     format!("{}:{} profil {} polling {} interval {} dtk ambang RX {} dBm",
         olt.host, olt.port, olt.profile,
         if olt.polling_enabled { "aktif" } else { "nonaktif" },
-        olt.poll_secs, olt.rx_weak_threshold)
+        crate::db::normalize_olt_poll_secs(olt.poll_secs), olt.rx_weak_threshold)
 }
 
 async fn create_olt(State(st): State<ApiState>, Json(req): Json<OltReq>) -> impl IntoResponse {
@@ -1424,7 +1453,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             "host": first.map(|o| o.host.clone()).unwrap_or_default(),
             "port": first.map(|o| o.port.to_string()).unwrap_or_else(|| "161".into()),
             "community_set": first.map(|o| o.community_set()).unwrap_or(false),
-            "poll_secs": first.map(|o| o.poll_secs.to_string()).unwrap_or_else(|| "300".into()),
+            "poll_secs": first.map(|o| crate::db::normalize_olt_poll_secs(o.poll_secs).to_string()).unwrap_or_else(|| "300".into()),
             "last_poll_at": olts.iter().map(|o| o.last_poll_at.clone()).max().unwrap_or_default(),
             "last_error": first.map(|o| o.last_error.clone()).unwrap_or_default(),
             "last_success_at": last_success,
@@ -4233,6 +4262,21 @@ fn serve_asset(path: &str) -> impl IntoResponse {
 #[cfg(test)]
 mod role_tests {
     use super::*;
+    #[test]
+    fn skor_pon_penuh_tidak_seratus() {
+        // Semua online + sinyal bagus tetapi PON penuh 64/64: maks 74.
+        assert_eq!(pon_health_score(64, 64, 0, 64), Some(74));
+        assert_eq!(pon_health_score(70, 70, 0, 64), Some(74));
+        // Hampir penuh 58/64 (90,6%): maks 89, bukan Baik/100.
+        assert_eq!(pon_health_score(58, 58, 0, 64), Some(89));
+        // Di bawah 90% dan semua sehat: 100 memang layak.
+        assert_eq!(pon_health_score(51, 51, 0, 64), Some(100));
+        // Semua offline = 0 (bukan 30 dari sinyal tak terbaca).
+        assert_eq!(pon_health_score(10, 0, 0, 64), Some(0));
+        // Separuh online, 2 dari 5 yang online lemah: 35 + 9 = 44.
+        assert_eq!(pon_health_score(10, 5, 2, 64), Some(44));
+        assert_eq!(pon_health_score(0, 0, 0, 64), None);
+    }
     #[test]
     fn role_permissions() {
         use axum::http::Method;

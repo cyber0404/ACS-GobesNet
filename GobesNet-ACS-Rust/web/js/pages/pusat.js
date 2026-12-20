@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.10';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.10';
-import { state } from '../core/state.js?v=0.3.10';
-import { esc } from '../core/utils.js?v=0.3.10';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.11';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.11';
+import { state } from '../core/state.js?v=0.3.11';
+import { esc } from '../core/utils.js?v=0.3.11';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -525,7 +525,7 @@ thresholdNote(d, critical === null ? '-' : fmtNum(critical))],
     [t('Perlu tindakan'), priorities, t('lihat daftar prioritas')],
     [t('Terisolir'), isolated === null ? t('Belum diketahui') : isolated,
       isolated === null
-        ? t('data isolir ada di Billing, belum terhubung ke ACS')
+        ? t('status isolir Billing belum terhubung; angka MikroTik di halaman MikroTik hanya deteksi profil/address-list router')
         : t('lihat sumber isolir di bawah')],
     [t('Antrean tugas'), queue.queue, queueNote(queue)],
     [t('Saran cocokkan'), mapping,
@@ -803,7 +803,10 @@ function ponHtml(d, limit = Infinity) {
         if (fraction !== null) percent = fraction <= 1 ? fraction * 100 : fraction;
       }
     }
-    const pct = percent === null ? null : Math.max(0, Math.min(100, percent));
+    // Persen tampil apa adanya (70/64 = 109%); hanya lebar batang
+    // dan aria yang dibatasi 100.
+    const pct = percent === null ? null : Math.max(0, percent);
+    const barPct = pct === null ? null : Math.min(100, pct);
     const freeRaw = num(pick(row, ['free', 'sisa', 'remaining']))
       ?? (used !== null && capacity !== null ? capacity - used : null);
     const free = freeRaw === null ? null : Math.max(0, freeRaw);
@@ -811,7 +814,9 @@ function ponHtml(d, limit = Infinity) {
     const label = `${olt ? `${olt} · ` : ''}${ponLabel}`;
     const statusText = pct === null ? '' : pct >= 100 ? t('Penuh') : pct >= 90 ? t('Hampir penuh') : '';
     const ageSecs = ageSecsOf(row);
-    const pollSecs = num(pick(row, ['poll_secs', 'polling_secs', 'interval_secs']));
+    const pollSecsRaw = num(pick(row, ['poll_secs', 'polling_secs', 'interval_secs']));
+    // Clamp jeda cek sama dengan server/SmartOLT (60-86400).
+    const pollSecs = pollSecsRaw === null ? null : Math.min(86400, Math.max(60, Math.round(pollSecsRaw)));
     const staleRaw = pick(row, ['cache_stale', 'stale', 'basi']);
     const stale = staleRaw !== undefined ? truthy(staleRaw)
       : ageSecs === null ? true : pollSecs !== null && ageSecs > pollSecs;
@@ -822,8 +827,8 @@ function ponHtml(d, limit = Infinity) {
       <div class="pusat-bar-head"><strong>${esc(label)}${statusText ? ` <span class="tag ${pct >= 100 ? 'tag-off' : 'tag-warn'}">${esc(statusText)}</span>` : ''}</strong>
         <span>${used === null ? '-' : esc(fmtNum(used))}${capacity !== null ? ` / ${esc(fmtNum(capacity))}` : ''} ONU${free !== null ? ` · ${esc(t('sisa {n}', { n: fmtNum(free) }))}` : ''}${pct !== null ? ` · ${esc(fmtNum(pct))}%` : ''}</span></div>
       <small class="pusat-note">${esc(freshness)}</small>
-      <div class="pusat-bar-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct === null ? 0 : Math.round(pct)}">
-        <div class="pusat-bar-fill ${pct !== null && pct >= 100 ? 'is-danger' : pct !== null && pct >= 90 ? 'is-warn' : ''}" style="width:${pct === null ? 0 : pct.toFixed(1)}%"></div>
+      <div class="pusat-bar-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${barPct === null ? 0 : Math.round(barPct)}">
+        <div class="pusat-bar-fill ${pct !== null && pct >= 100 ? 'is-danger' : pct !== null && pct >= 90 ? 'is-warn' : ''}" style="width:${barPct === null ? 0 : barPct.toFixed(1)}%"></div>
       </div>
     </div>`;
   }).join('')}</div>
@@ -916,7 +921,7 @@ function securityHtml(d) {
 function isolatedHtml(d) {
   if (!d.isolated.length) {
     if (d.isolatedStatus?.known === false) {
-      return emptyNote(t('Belum diketahui — data isolir ada di Billing, belum terhubung ke ACS. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
+      return emptyNote(t('Belum diketahui — status isolir Billing belum terhubung; angka MikroTik di halaman MikroTik hanya deteksi profil/address-list router. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
     }
     return emptyNote(t('Tidak ada pelanggan terisolir pada data terakhir.'));
   }
@@ -1385,7 +1390,7 @@ thresholdNote(d)],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
         [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
         [t('Terisolir'), isolatedCount, 'info',
-          isolatedCount === null ? t('Belum diketahui — data isolir ada di Billing, belum terhubung ke ACS') : ''],
+          isolatedCount === null ? t('Belum diketahui — status isolir Billing belum terhubung; angka MikroTik di halaman MikroTik hanya deteksi profil/address-list router') : ''],
       ].map(([label, value, kind, note]) => `<div class="tv-stat is-${kind}">
         <span>${esc(label)}</span><strong class="${value === null ? 'tv-stat-text' : ''}">${value === null ? esc(t('Belum diketahui')) : esc(fmtNum(value))}</strong>${note ? `<small>${esc(note)}</small>` : ''}
       </div>`).join('')}

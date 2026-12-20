@@ -654,7 +654,7 @@ impl Db {
                 let olt = olts.iter().find(|o| o.id == *olt_id);
                 let olt_name = olt.map(|o| o.name.clone()).unwrap_or_default();
                 let cache_age_secs = olt.and_then(|o| rfc3339_age_secs(&o.last_success_at));
-                let poll_secs = olt.map(|o| o.poll_secs.clamp(60, 86400)).unwrap_or(300);
+                let poll_secs = olt.map(|o| normalize_olt_poll_secs(o.poll_secs)).unwrap_or(300);
                 let cache_stale = olt_cache_stale(cache_age_secs, poll_secs);
                 json!({
                     "olt_id": olt_id,
@@ -666,7 +666,9 @@ impl Db {
                     "weak": p_weak,
                     "capacity": PON_CAPACITY_EPON,
                     "free": (PON_CAPACITY_EPON - used).max(0),
-                    "percent": ((used as f64 / PON_CAPACITY_EPON as f64) * 100.0).round().min(100.0),
+                    // Persen tidak ditutup 100: 70/64 tampil 109% agar
+                    // kelebihan kapasitas terlihat, bukan disembunyikan.
+                    "percent": ((used as f64 / PON_CAPACITY_EPON as f64) * 100.0).round(),
                     "status": if used >= PON_CAPACITY_EPON { "penuh" }
                               else if used * 100 >= PON_CAPACITY_EPON * 90 { "hampir_penuh" }
                               else { "cukup" },
@@ -1239,9 +1241,9 @@ impl Db {
                         "level": "sedang",
                         "title": format!("Data SmartOLT {} sudah basi", olt.name),
                         "detail": if olt.last_error.is_empty() {
-                            format!("{age_text}; jeda cek berkala {} detik", olt.poll_secs.clamp(60, 86400))
+                            format!("{age_text}; jeda cek berkala {} detik", normalize_olt_poll_secs(olt.poll_secs))
                         } else {
-                            format!("{age_text}; jeda cek berkala {} detik; error terakhir: {}", olt.poll_secs.clamp(60, 86400), olt.last_error)
+                            format!("{age_text}; jeda cek berkala {} detik; error terakhir: {}", normalize_olt_poll_secs(olt.poll_secs), olt.last_error)
                         },
                     }),
                 ));

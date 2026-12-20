@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.10';
-import { icon } from '../../../core/icons.js?v=0.3.10';
-import { t } from '../../../core/i18n.js?v=0.3.10';
+import { esc } from '../../../core/utils.js?v=0.3.11';
+import { icon } from '../../../core/icons.js?v=0.3.11';
+import { t } from '../../../core/i18n.js?v=0.3.11';
 
 export function renderBrandingSection(settings) {
   const authOn = settings.auth_enabled === 'true';
@@ -21,10 +21,10 @@ export function renderBrandingSection(settings) {
           </div>
           <div class="field">
             <label for="s_brand_subtitle">${t('Subjudul brand')}</label>
-            <input id="s_brand_subtitle" value="${esc(String(settings.brand_subtitle || t('Panel administrasi')).replace(/\s+/g, ' ').trim())}">
+            <input id="s_brand_subtitle" value="${esc(String(settings.brand_subtitle || t('Panel pengelola modem pelanggan')).replace(/\s+/g, ' ').trim())}">
           </div>
         </div>
-        <p class="field-hint">${t('Nama brand tampil sekali di navigasi atas. Subjudul dipakai bila tidak mengulang kata pada nama brand.')}</p>
+        <p class="field-hint">${t('Nama dan subjudul ini tampil di sidebar dan halaman masuk. Bila subjudul hanya mengulang nama brand, dipakai subjudul bawaan.')}</p>
         <div class="settings-actions">
           <button type="button" class="btn btn-sm" data-action="save-settings">
             ${icon('save', 'icon-sm')} ${t('Simpan branding')}

@@ -681,8 +681,11 @@ impl Db {
                         } else {
                             (iface.rx_bytes - prx, iface.tx_bytes - ptx)
                         };
-                        let rx_bps = drx as f64 * 8000.0 / dt_ms as f64;
-                        let tx_bps = dtx as f64 * 8000.0 / dt_ms as f64;
+                        // Gap polling >2 menit: delta total tetap sah,
+                        // tetapi laju sesaat tidak boleh jadi lonjakan grafik.
+                        let (rx_bps, tx_bps) = if dt_ms > 120_000 { (0.0, 0.0) } else {
+                            (drx as f64 * 8000.0 / dt_ms as f64, dtx as f64 * 8000.0 / dt_ms as f64)
+                        };
                         if capacity_bps.map(|cap| rx_bps > cap || tx_bps > cap).unwrap_or(false) {
                             // Bps melebihi kapasitas uplink yang diisi
                             // tidak masuk akal: tolak bps+delta interval

@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.10';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.10';
-import { syncUrlFromState } from '../core/router.js?v=0.3.10';
-import { state } from '../core/state.js?v=0.3.10';
-import { esc } from '../core/utils.js?v=0.3.10';
+import { api } from '../core/api.js?v=0.3.11';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.11';
+import { syncUrlFromState } from '../core/router.js?v=0.3.11';
+import { state } from '../core/state.js?v=0.3.11';
+import { esc } from '../core/utils.js?v=0.3.11';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -92,7 +92,7 @@ export function trafficChartHtml(points, range, title) {
   const t0 = rows[0].ts; const t1 = rows[rows.length - 1].ts;
   const x = (ts) => padL + (t1 === t0 ? 0.5 : (ts - t0) / (t1 - t0)) * (W - padL - padR);
   const y = (bps) => padT + (1 - (Number(bps) || 0) / 1e6 / maxMbps) * (H - padT - padB);
-  const line = (key) => rows.map((p) => `${x(p.ts).toFixed(1)},${y(p[key]).toFixed(1)}`).join(' ');
+  const segs=(key)=>{const out=[];let cur=[];rows.forEach((p,i)=>{if(i&&p.ts-rows[i-1].ts>180){if(cur.length>1)out.push(cur);cur=[];}cur.push(`${x(p.ts).toFixed(1)},${y(p[key]).toFixed(1)}`);});if(cur.length>1)out.push(cur);return out;}; const line=(key)=>segs(key).map(a=>a.join(' ')).join(' ');
   const area = (key) => `${padL},${H - padB} ${line(key)} ${x(t1).toFixed(1)},${H - padB}`;
   const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
     const gy = padT + (1 - f) * (H - padT - padB);
@@ -108,10 +108,10 @@ export function trafficChartHtml(points, range, title) {
       <line class="mt-chart-axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}"></line>
       <line class="mt-chart-axis" x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}"></line>
       <text class="mt-chart-label" x="${padL - 7}" y="${padT - 5}" text-anchor="end">Mbps</text>
-      <polygon class="mt-area-rx" points="${area('rx_bps')}"></polygon>
-      <polygon class="mt-area-tx" points="${area('tx_bps')}"></polygon>
-      <polyline class="mt-line-rx" points="${line('rx_bps')}"></polyline>
-      <polyline class="mt-line-tx" points="${line('tx_bps')}"></polyline>
+      ${segs('rx_bps').map(a=>`<polyline class="mt-line-rx" fill="none" points="${a.join(' ')}"></polyline>`).join('')}
+      ${segs('tx_bps').map(a=>`<polyline class="mt-line-tx" fill="none" points="${a.join(' ')}"></polyline>`).join('')}
+      
+      
       <circle class="mt-dot-rx" cx="${x(last.ts).toFixed(1)}" cy="${y(last.rx_bps).toFixed(1)}" r="4"></circle>
       <circle class="mt-dot-tx" cx="${x(last.ts).toFixed(1)}" cy="${y(last.tx_bps).toFixed(1)}" r="4"></circle>
       <text class="mt-chart-label" x="${padL}" y="${H - 12}">${esc(timeLabel(t0, range))}</text>
@@ -374,13 +374,13 @@ function liveHtml(d) {
       <h2>${t('Trafik per interface')}${selected ? ` · ${esc(selected.name)}` : ''}</h2>
       <p class="muted">${t('Semua interface yang terbaca dari router. Klik Grafik untuk melihat grafik interface itu; pilihan tersimpan di alamat halaman, jadi tidak hilang sesudah reload.')}</p>
       ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat, jadi daftar interface belum diketahui.')}</p>`
-        : selIfaces.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>Interface</th><th>${t('Jenis')}</th><th>Status</th><th>Download (RX)</th><th>Upload (TX)</th><th></th></tr></thead><tbody>
+        : selIfaces.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>Interface</th><th>${t('Jenis')}</th><th>Status</th><th>RX masuk router</th><th>TX keluar router</th><th></th></tr></thead><tbody>
         ${selIfaces.map((i) => `<tr>
           <td data-label="Interface"><strong>${esc(i.name)}</strong>${(selected.selected_interfaces || []).includes(i.name) ? ` <span class="tag tag-on">${t('uplink terpilih')}</span>` : ''}${state.mtInterface === i.name ? ` <span class="tag tag-warn">${t('grafik aktif')}</span>` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}</td>
           <td data-label="${t('Jenis')}">${esc(i.type || '-')}</td>
           <td data-label="Status">${i.disabled ? t('nonaktif di router') : i.running ? t('berjalan') : t('tidak berjalan')}</td>
-          <td data-label="Download (RX)">${esc(fmtBytes(i.rx_bytes))}</td>
-          <td data-label="Upload (TX)">${esc(fmtBytes(i.tx_bytes))}</td>
+          <td data-label="RX masuk router">${esc(fmtBytes(i.rx_bytes))}</td>
+          <td data-label="TX keluar router">${esc(fmtBytes(i.tx_bytes))}</td>
           <td data-label="" class="mt-no-print"><button type="button" class="btn btn-ghost btn-sm" data-action="mt-interface-pick" data-interface="${esc(i.name)}">${t('Grafik')}</button></td>
         </tr>`).join('')}
       </tbody></table></div>`

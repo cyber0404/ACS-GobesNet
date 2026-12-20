@@ -1,7 +1,7 @@
-import { $, api } from './api.js?v=0.3.10';
-import { icon } from './icons.js?v=0.3.10';
-import { esc } from './utils.js?v=0.3.10';
-import { t } from './i18n.js?v=0.3.10';
+import { $, api } from './api.js?v=0.3.11';
+import { icon } from './icons.js?v=0.3.11';
+import { esc } from './utils.js?v=0.3.11';
+import { t } from './i18n.js?v=0.3.11';
 
 function tokenize(value) {
   return String(value || '')
@@ -13,14 +13,21 @@ function tokenize(value) {
     .filter(Boolean);
 }
 
+// Subjudul identitas sidebar/login: tampil apa adanya dari Pengaturan,
+// kecuali kosong atau hanya mengulang nama brand (semua katanya sudah
+// ada di nama, mis. "ACS" di bawah "Gobes Net ACS") — yang begitu
+// diganti subjudul bawaan agar tidak dobel. Subjudul yang menyebut
+// satu kata brand tetapi menambah info tetap tampil.
 function cleanSubtitle(brandName, subtitle) {
   const cleanName = String(brandName || '').trim();
   const cleanSubtitle = String(subtitle || '').replace(/\s+/g, ' ').trim();
   if (!cleanSubtitle) return '';
 
   const nameTokens = new Set(tokenize(cleanName));
-  const sharesToken = tokenize(cleanSubtitle).some((token) => nameTokens.has(token));
-  return sharesToken ? '' : cleanSubtitle;
+  const subtitleTokens = tokenize(cleanSubtitle);
+  const onlyRepeatsName = subtitleTokens.length > 0
+    && subtitleTokens.every((token) => nameTokens.has(token));
+  return onlyRepeatsName ? '' : cleanSubtitle;
 }
 
 export async function syncBranding() {
@@ -34,9 +41,9 @@ export async function syncBranding() {
   const loginSub = $('#loginSub');
 
   if (title) title.textContent = brandName;
-  if (subtitle) subtitle.textContent = brandSubtitle || t('Panel administrasi');
+  if (subtitle) subtitle.textContent = brandSubtitle || t('Panel pengelola modem pelanggan');
   if (loginTitle) loginTitle.textContent = t('Masuk {brand}', { brand: brandName });
-  if (loginSub) loginSub.textContent = brandSubtitle || t('Panel administrasi');
+  if (loginSub) loginSub.textContent = brandSubtitle || t('Panel pengelola modem pelanggan');
 
   document.title = brandName;
 }

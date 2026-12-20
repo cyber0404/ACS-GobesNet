@@ -152,24 +152,6 @@ async fn main() -> anyhow::Result<()> {
                 let db = alarm_db.clone();
                 let _ = tokio::task::spawn_blocking(move || db.scheduled_report_csv(retention)).await;
             }
-            // Polling SmartOLT per OLT: tiap OLT due menurut interval dan
-            // last_poll-nya sendiri; berurutan agar SNMP tidak menumpuk.
-            {
-                let due_olts: Vec<db::OltRecord> = alarm_db.list_olts().unwrap_or_default()
-                    .into_iter()
-                    .filter(|o| o.polling_enabled
-                        && !db::is_recent_rfc3339(&o.last_poll_at, o.poll_secs.clamp(60, 86400)))
-                    .collect();
-                for olt in due_olts {
-                    let db = alarm_db.clone();
-                    let (olt_id, olt_name) = (olt.id, olt.name.clone());
-                    match tokio::task::spawn_blocking(move || olt::poll_olt(&db, olt_id)).await {
-                        Ok(Ok(count)) => info!("SmartOLT {olt_name}: {count} ONU terbaca"),
-                        Ok(Err(e)) => tracing::warn!("SmartOLT {olt_name} polling gagal: {e}"),
-                        Err(_) => {}
-                    }
-                }
-            }
             if settings.get("backup_auto_enabled").map(|v| v == "true").unwrap_or(false) {
                 let retention = settings.get("backup_retention_days").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(14);
                 let db = alarm_db.clone();
@@ -198,6 +180,33 @@ async fn main() -> anyhow::Result<()> {
                     // lepas klaim agar dicoba lagi pada siklus berikut.
                     let db = alarm_db.clone();
                     let _ = tokio::task::spawn_blocking(move || db.release_alarm(&c.device_id, &c.kind)).await;
+                }
+            }
+        }
+    });
+
+    // Polling SmartOLT per OLT di loop sendiri, dicek tiap 1 detik:
+    // jeda 300 detik berarti polling berikutnya mulai pada detik
+    // ke-300 dari awal polling sebelumnya, bukan menunggu siklus
+    // alarm 60 detik + pekerjaan lain di loop itu. Berurutan antar
+    // OLT agar walk SNMP tidak menumpuk di STB kecil.
+    let olt_db = database.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let due_olts: Vec<db::OltRecord> = olt_db.list_olts().unwrap_or_default()
+                .into_iter()
+                .filter(|o| o.polling_enabled && db::olt_poll_due(&o.last_poll_at, o.poll_secs))
+                .collect();
+            for olt in due_olts {
+                let db = olt_db.clone();
+                let (olt_id, olt_name) = (olt.id, olt.name.clone());
+                match tokio::task::spawn_blocking(move || olt::poll_olt(&db, olt_id)).await {
+                    Ok(Ok(count)) => info!("SmartOLT {olt_name}: {count} ONU terbaca"),
+                    Ok(Err(e)) => tracing::warn!("SmartOLT {olt_name} polling gagal: {e}"),
+                    Err(_) => {}
                 }
             }
         }

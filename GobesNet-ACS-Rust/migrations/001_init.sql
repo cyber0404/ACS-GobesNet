@@ -119,8 +119,12 @@ CREATE TABLE IF NOT EXISTS acs_files (
 
 -- Seed default GenieACS-style presets & provisions if empty
 INSERT OR IGNORE INTO provisions (id, script) VALUES
-    ('default', '// Default provision: refresh telemetry on inform\ndeclare("InternetGatewayDevice.DeviceInfo.SoftwareVersion", {value: Date.now()});\ndeclare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", {value: Date.now()});'),
-    ('bootstrap', '// Bootstrap provision: set PeriodicInformInterval = 60s\ndeclare("InternetGatewayDevice.ManagementServer.PeriodicInformEnable", null, {value: true});\ndeclare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", null, {value: 60});');
+    ('default', '// Default provision: refresh telemetry on inform
+declare("InternetGatewayDevice.DeviceInfo.SoftwareVersion", {value: Date.now()});
+declare("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", {value: Date.now()});'),
+    ('bootstrap', '// Bootstrap provision: set PeriodicInformInterval = 60s
+declare("InternetGatewayDevice.ManagementServer.PeriodicInformEnable", null, {value: true});
+declare("InternetGatewayDevice.ManagementServer.PeriodicInformInterval", null, {value: 60});');
 
 INSERT OR IGNORE INTO presets (id, channel, weight, precondition, events, configurations) VALUES
     ('bootstrap', '', 0, '', '{"0 BOOTSTRAP":true}', '[{"type":"provision","name":"bootstrap"}]'),
@@ -134,7 +138,7 @@ CREATE TABLE IF NOT EXISTS settings (
 -- Default settings
 INSERT OR IGNORE INTO settings (key, value) VALUES
     ('brand_name', 'Gobes Net ACS'),
-    ('brand_subtitle', 'Pure Rust ACS Server'),
+    ('brand_subtitle', 'Panel pengelola modem pelanggan'),
     ('cwmp_auth_enabled', 'false'),
     ('cwmp_auth_user', 'acs'),
     ('cwmp_auth_pass', 'acs123'),

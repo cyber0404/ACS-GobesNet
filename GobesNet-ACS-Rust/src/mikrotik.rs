@@ -390,8 +390,17 @@ pub fn fetch_snapshot(m: &MikrotikRecord, do_ping: bool) -> Result<PollSnapshot,
             }
         }
     }
-    snap.top_users.sort_by_key(|u| std::cmp::Reverse(
-        u.rx_bytes.unwrap_or(0) + u.tx_bytes.unwrap_or(0)));
+    // Queue sering menduplikasi sesi PPPoE/voucher yang sama: buang queue
+    // yang username/targetnya sama dengan sesi, sisanya tetap tampil.
+    let session_keys: std::collections::HashSet<String> = snap.top_users.iter()
+        .filter(|u| u.kind != "queue")
+        .flat_map(|u| [u.username.to_lowercase(), u.address.split('/').next().unwrap_or("").to_lowercase()])
+        .filter(|k| !k.is_empty()).collect();
+    snap.top_users.retain(|u| u.kind != "queue" || !(session_keys.contains(&u.username.to_lowercase())
+        || session_keys.contains(&u.address.split('/').next().unwrap_or("").to_lowercase())));
+    snap.top_users.sort_by(|a,b| (b.rx_bytes.unwrap_or(0)+b.tx_bytes.unwrap_or(0))
+        .cmp(&(a.rx_bytes.unwrap_or(0)+a.tx_bytes.unwrap_or(0)))
+        .then_with(|| a.username.cmp(&b.username)));
     snap.top_users.truncate(50);
     // Ping latency+loss ke target manual atau gateway.
     if do_ping {

@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.10';
-import { refresh } from '../core/actions.js?v=0.3.10';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.10';
-import { esc } from '../core/utils.js?v=0.3.10';
-import { state } from '../core/state.js?v=0.3.10';
+import { $, api, toast } from '../core/api.js?v=0.3.11';
+import { refresh } from '../core/actions.js?v=0.3.11';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.11';
+import { esc } from '../core/utils.js?v=0.3.11';
+import { state } from '../core/state.js?v=0.3.11';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -14,6 +14,12 @@ function setPollingUi(on, label) {
     if (on) { b.dataset.origText = b.textContent; b.textContent = label || t('Polling…'); }
     else if (b.dataset.origText) { b.textContent = b.dataset.origText; delete b.dataset.origText; }
   });
+}
+
+// Clamp jeda cek sama dengan server (60-86400, bawaan 300).
+function clampPollSecs(raw) {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.min(86400, Math.max(60, Math.round(n))) : 300;
 }
 
 function setResult(text, isError = false) {
@@ -85,7 +91,7 @@ function openForm(values) {
   }
   set('#oltFormProfile', values.profile || 'HSGQ_E04ID_50224');
   set('#oltFormPolling', values.polling || 'false');
-  set('#oltFormPollSecs', values.pollSecs || '300');
+  set('#oltFormPollSecs', String(clampPollSecs(values.pollSecs || '300')));
   set('#oltFormThreshold', values.threshold || document.querySelector('[data-threshold]')?.dataset.threshold || '-24');
   const title = $('#oltFormTitle');
   if (title) title.textContent = values.id ? t('Edit OLT {name}', { name: values.name }) : t('Tambah OLT');
@@ -113,7 +119,7 @@ async function saveOlt(el) {
     community: $('#oltFormCommunity')?.value || '',
     profile: val('#oltFormProfile') || 'HSGQ_E04ID_50224',
     polling_enabled: val('#oltFormPolling') === 'true',
-    poll_secs: Number(val('#oltFormPollSecs') || '300'),
+    poll_secs: clampPollSecs(val('#oltFormPollSecs') || '300'),
     rx_weak_threshold: Number(val('#oltFormThreshold') || '-24'),
   };
   const r = id

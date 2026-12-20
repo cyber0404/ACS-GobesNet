@@ -157,10 +157,70 @@ pub fn rfc3339_age_secs(ts: &str) -> Option<i64> {
         .map(|dt| (OffsetDateTime::now_utc() - dt).whole_seconds().max(0))
 }
 
+/// Satu-satunya clamp jeda cek OLT (60-86400 detik): scheduler, API,
+/// kesegaran/basi, audit, dan UI semua memakai angka hasil clamp ini,
+/// bukan nilai mentah lama di DB yang bisa di luar rentang.
+pub fn normalize_olt_poll_secs(poll_secs: i64) -> i64 {
+    poll_secs.clamp(60, 86400)
+}
+
 /// Data OLT basi bila belum pernah berhasil dibaca atau umurnya sudah
 /// melewati jeda cek berkala OLT itu sendiri (bukan patokan 1 jam tetap).
 pub fn olt_cache_stale(age_secs: Option<i64>, poll_secs: i64) -> bool {
-    age_secs.map(|age| age > poll_secs.clamp(60, 86400)).unwrap_or(true)
+    age_secs.map(|age| age > normalize_olt_poll_secs(poll_secs)).unwrap_or(true)
+}
+
+/// Cek berkala OLT jatuh tempo tepat saat umur cek terakhir mencapai
+/// jedanya (300 detik = mulai lagi pada detik ke-300, bukan 301 dan
+/// bukan menunggu siklus 60 detik berikutnya). last_poll_at dicatat
+/// saat polling MULAI, jadi jeda dihitung mulai-ke-mulai dan durasi
+/// walk SNMP tidak menggeser jadwal berikutnya.
+pub fn olt_poll_due(last_poll_at: &str, poll_secs: i64) -> bool {
+    match rfc3339_age_secs(last_poll_at) {
+        Some(age) => age >= normalize_olt_poll_secs(poll_secs),
+        None => true,
+    }
+}
+
+/// Script provision bawaan `bootstrap` yang dikelola aplikasi: jeda
+/// informnya mengikuti pengaturan periodic_inform_interval, bukan
+/// terkunci 60 detik saat pengaturan sudah diganti (mis. 300).
+fn bootstrap_provision_script(seconds: i64) -> String {
+    format!("// Bootstrap provision: set PeriodicInformInterval = {seconds}s\ndeclare(\"InternetGatewayDevice.ManagementServer.PeriodicInformEnable\", null, {{value: true}});\ndeclare(\"InternetGatewayDevice.ManagementServer.PeriodicInformInterval\", null, {{value: {seconds}}});")
+}
+
+/// Samakan provision bawaan bootstrap dengan jeda inform pengaturan.
+/// Hanya script yang persis bentuk bawaan (angka berapa pun) yang
+/// diperbarui; script bootstrap hasil edit pengguna tidak disentuh.
+fn sync_bootstrap_provision_conn(conn: &Connection) -> Result<usize> {
+    let seconds: i64 = conn
+        .query_row("SELECT value FROM settings WHERE key='periodic_inform_interval'", [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| (30..=86400).contains(n))
+        .unwrap_or(60);
+    let script: Option<String> = conn
+        .query_row("SELECT script FROM provisions WHERE id='bootstrap'", [], |r| r.get(0))
+        .ok();
+    let Some(script) = script else { return Ok(0) };
+    // Bentuk bawaan dikenali dari awalan komentar + angka jedanya;
+    // isi selain angka harus persis sama dengan templat bawaan.
+    // Seed lama menyimpan "\n" literal (bukan newline); bentuk itu
+    // tetap dikenali sebagai templat bawaan dan ditulis ulang rapi.
+    let normalized = script.replace("\\n", "\n");
+    let managed = normalized
+        .strip_prefix("// Bootstrap provision: set PeriodicInformInterval = ")
+        .and_then(|rest| rest.split_once('s'))
+        .and_then(|(num, _)| num.trim().parse::<i64>().ok())
+        .map(|old| normalized == bootstrap_provision_script(old))
+        .unwrap_or(false);
+    if !managed || script == bootstrap_provision_script(seconds) {
+        return Ok(0);
+    }
+    Ok(conn.execute(
+        "UPDATE provisions SET script=?1, updated_at=?2 WHERE id='bootstrap'",
+        params![bootstrap_provision_script(seconds), now_rfc3339()],
+    )?)
 }
 
 /// Satu-satunya definisi antrean tugas untuk Dasbor, Pusat/TV, ACS,
@@ -743,7 +803,7 @@ fn migrate_multi_olt(conn: &Connection) -> Result<()> {
         let host = setting("olt_host");
         let host = if host.trim().is_empty() { "10.243.48.8".to_string() } else { host.trim().to_string() };
         let port = setting("olt_port").trim().parse::<i64>().unwrap_or(161).clamp(1, 65535);
-        let poll_secs = setting("olt_poll_secs").trim().parse::<i64>().unwrap_or(300).clamp(60, 86400);
+        let poll_secs = normalize_olt_poll_secs(setting("olt_poll_secs").trim().parse::<i64>().unwrap_or(300));
         // Ambang lemah SmartOLT = ambang lemah Dasbor (rx_good_threshold,
         // bawaan -24 dBm), bukan ambang kritis (rx_alarm_threshold -27).
         let threshold = setting("rx_good_threshold").trim().parse::<f64>().ok()
@@ -855,6 +915,17 @@ impl Db {
     pub fn open(path: &str) -> Result<Self> {
         let conn = open_connection(path)?;
         conn.execute_batch(INIT_SQL)?;
+        // Subjudul bawaan lama ("Pure Rust ACS Server") mengulang kata
+        // ACS pada nama brand sehingga sidebar diam-diam menggantinya
+        // dengan teks lain; samakan dengan subjudul bawaan sekarang.
+        // Subjudul custom pengguna tidak disentuh.
+        conn.execute(
+            "UPDATE settings SET value='Panel pengelola modem pelanggan' WHERE key='brand_subtitle' AND value='Pure Rust ACS Server'",
+            [],
+        )?;
+        // Provision bootstrap bawaan mengikuti jeda inform pengaturan
+        // (DB lama bisa menyimpan 60 padahal pengaturan sudah 300).
+        sync_bootstrap_provision_conn(&conn)?;
         let has_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('audit_log') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
         if !has_role { conn.execute("ALTER TABLE audit_log ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'", [])?; }
         // Nama orang + jabatan pengguna panel (0.3.0): kolom terpisah dari
@@ -2075,6 +2146,9 @@ impl Db {
             }
         }
         tx.commit()?;
+        // Jeda inform berubah: provision bootstrap bawaan ikut angka
+        // pengaturan yang sama, tidak tertinggal di angka lama.
+        sync_bootstrap_provision_conn(&conn)?;
         Ok(())
     }
 
@@ -2337,7 +2411,7 @@ impl Db {
         conn.execute("INSERT INTO olts(name,host,port,community,profile,polling_enabled,poll_secs,rx_weak_threshold,created_at,updated_at)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
             params![input.name,input.host,input.port,input.community.clone().unwrap_or_default(),input.profile,
-                input.polling_enabled as i64,input.poll_secs,input.rx_weak_threshold,now])?;
+                input.polling_enabled as i64,normalize_olt_poll_secs(input.poll_secs),input.rx_weak_threshold,now])?;
         let id=conn.last_insert_rowid();
         drop(conn);
         self.get_olt(id)?.ok_or_else(|| anyhow::anyhow!("OLT baru tidak terbaca"))
@@ -2349,7 +2423,7 @@ impl Db {
             community=CASE WHEN ?5='' THEN community ELSE ?5 END,
             profile=?6,polling_enabled=?7,poll_secs=?8,rx_weak_threshold=?9,updated_at=?10 WHERE id=?1",
             params![id,input.name,input.host,input.port,input.community.clone().unwrap_or_default(),input.profile,
-                input.polling_enabled as i64,input.poll_secs,input.rx_weak_threshold,now_rfc3339()])?;
+                input.polling_enabled as i64,normalize_olt_poll_secs(input.poll_secs),input.rx_weak_threshold,now_rfc3339()])?;
         drop(conn);
         if changed==0 { Ok(None) } else { self.get_olt(id) }
     }
@@ -2362,12 +2436,22 @@ impl Db {
         let changed=tx.execute("DELETE FROM olts WHERE id=?1",params![id])?;
         tx.commit()?; Ok(changed>0)
     }
+    /// Catat awal polling: jeda berkala dihitung dari waktu MULAI ini,
+    /// sehingga polling berikutnya mulai tepat poll_secs sesudahnya
+    /// walau walk SNMP kali ini makan waktu puluhan detik.
+    pub fn mark_olt_poll_started(&self, id:i64)->Result<()>{
+        let conn=self.conn(); let now=now_rfc3339();
+        conn.execute("UPDATE olts SET last_poll_at=?2,updated_at=?2 WHERE id=?1",params![id,now])?;
+        Ok(())
+    }
     pub fn set_olt_poll_result(&self, id:i64, success:bool, error:&str)->Result<()>{
+        // last_poll_at tidak ditimpa di sini: itu waktu mulai polling
+        // (mark_olt_poll_started), patokan jadwal berkala berikutnya.
         let conn=self.conn(); let now=now_rfc3339();
         if success {
-            conn.execute("UPDATE olts SET last_poll_at=?2,last_success_at=?2,last_error='',updated_at=?2 WHERE id=?1",params![id,now])?;
+            conn.execute("UPDATE olts SET last_success_at=?2,last_error='',updated_at=?2 WHERE id=?1",params![id,now])?;
         } else {
-            conn.execute("UPDATE olts SET last_poll_at=?2,last_error=?3,updated_at=?2 WHERE id=?1",params![id,now,error])?;
+            conn.execute("UPDATE olts SET last_error=?2,updated_at=?3 WHERE id=?1",params![id,error,now])?;
         }
         Ok(())
     }
@@ -3414,6 +3498,64 @@ mod tests {
         assert!(!onu_name_mismatch("MDM1_UKUN.AP@gobes.net", "MDM1-UKUN-AP", "SN035NAMA", "AA:BB:CC:DD:EE:35", "AA:BB:CC:DD:EE:35"));
         assert!(!onu_name_mismatch("SN035NAMA", "MDM1-UKUN-AP", "SN035NAMA", "AA:BB:CC:DD:EE:35", "AA:BB:CC:DD:EE:35"));
         assert!(onu_name_mismatch("MDM6-UKUN-AP", "MDM1-UKUN-AP", "SN035NAMA", "AA:BB:CC:DD:EE:35", "AA:BB:CC:DD:EE:35"));
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn jeda_olt_tepat_dan_clamp_konsisten() {
+        assert_eq!(normalize_olt_poll_secs(30), 60);
+        assert_eq!(normalize_olt_poll_secs(300), 300);
+        assert_eq!(normalize_olt_poll_secs(999999), 86400);
+        let ago = |secs: i64| (OffsetDateTime::now_utc() - time::Duration::seconds(secs)).format(&Rfc3339).unwrap();
+        // 300 detik: belum due di 299, due tepat di 300 (bukan 301/360).
+        assert!(!olt_poll_due(&ago(299), 300));
+        assert!(olt_poll_due(&ago(300), 300));
+        // Nilai lama di luar rentang ikut clamp yang sama.
+        assert!(!olt_poll_due(&ago(59), 30));
+        assert!(olt_poll_due(&ago(60), 30));
+        assert!(!olt_cache_stale(Some(60), 30));
+        assert!(olt_cache_stale(Some(61), 30));
+        assert!(olt_poll_due("", 300));
+    }
+
+    #[test]
+    fn provision_bootstrap_dan_subjudul_mengikuti_pengaturan() {
+        let path = std::env::temp_dir().join(format!("rust-acs-bootstrap-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        // Seed baru: subjudul sama dengan sidebar/login, inform 60.
+        let settings = db.get_all_settings().unwrap();
+        assert_eq!(settings["brand_subtitle"], "Panel pengelola modem pelanggan");
+        let boot = db.list_provisions().unwrap().into_iter().find(|x| x.id == "bootstrap").unwrap();
+        assert!(boot.script.contains("{value: 60}"), "{}", boot.script);
+        // Pengaturan diganti 300: provision bawaan ikut 300, bukan 60.
+        let mut items = HashMap::new();
+        items.insert("periodic_inform_interval".to_string(), "300".to_string());
+        db.save_settings(&items).unwrap();
+        let boot = db.list_provisions().unwrap().into_iter().find(|x| x.id == "bootstrap").unwrap();
+        assert!(boot.script.contains("{value: 300}"), "{}", boot.script);
+        assert!(!boot.script.contains("{value: 60}"), "{}", boot.script);
+        // Script bootstrap hasil edit pengguna tidak ditimpa sinkronisasi.
+        db.upsert_provision("bootstrap", "// script saya sendiri").unwrap();
+        let mut items = HashMap::new();
+        items.insert("periodic_inform_interval".to_string(), "180".to_string());
+        db.save_settings(&items).unwrap();
+        let boot = db.list_provisions().unwrap().into_iter().find(|x| x.id == "bootstrap").unwrap();
+        assert_eq!(boot.script, "// script saya sendiri");
+        // DB lama: subjudul bawaan lama + provision 60 dengan pengaturan
+        // 300 diselaraskan saat dibuka lagi; custom tidak disentuh.
+        let mut items = HashMap::new();
+        items.insert("brand_subtitle".to_string(), "Pure Rust ACS Server".to_string());
+        items.insert("periodic_inform_interval".to_string(), "300".to_string());
+        db.save_settings(&items).unwrap();
+        db.upsert_provision("bootstrap", &bootstrap_provision_script(60)).unwrap();
+        drop(db);
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(db.get_all_settings().unwrap()["brand_subtitle"], "Panel pengelola modem pelanggan");
+        let boot = db.list_provisions().unwrap().into_iter().find(|x| x.id == "bootstrap").unwrap();
+        assert!(boot.script.contains("{value: 300}"), "{}", boot.script);
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
