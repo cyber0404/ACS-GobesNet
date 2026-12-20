@@ -109,14 +109,39 @@ export const mikrotikActions = {
     await refresh();
   },
   'mt-delete': async (el) => {
-    if (!confirm(t('Hapus MikroTik {name}? Data trafik, riwayat, dan backup config router ini ikut terhapus dari ACS. Routernya sendiri tidak diubah.', { name: el.dataset.name || '' }))) return;
-    const r = await api(`/api/mikrotiks/${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' });
-    if (!r.ok) { toast(r.error || t('Hapus MikroTik gagal'), 'error'); return; }
-    toast(t('MikroTik dihapus'));
+    // Konfirmasi dua langkah di halaman (bukan confirm bawaan browser
+    // yang bisa terhalang di HP/PWA): klik pertama meminta kepastian
+    // dengan nama router, klik kedua benar-benar menghapus.
+    if (el.dataset.confirm !== '1') {
+      el.dataset.confirm = '1';
+      el.textContent = t('Yakin hapus {name}? Klik lagi', { name: el.dataset.name || '' });
+      el.classList.add('btn-danger');
+      toast(t('Hapus MikroTik {name}? Data trafik, riwayat, dan backup config router ini ikut terhapus dari ACS. Routernya sendiri tidak diubah. Klik tombol yang sama sekali lagi untuk menghapus.', { name: el.dataset.name || '' }));
+      setTimeout(() => { if (el.isConnected) { el.dataset.confirm = ''; el.textContent = t('Hapus'); el.classList.remove('btn-danger'); } }, 10000);
+      return;
+    }
+    el.disabled = true;
+    el.textContent = t('Menghapus…');
+    const r = await api(`/api/mikrotiks/${encodeURIComponent(el.dataset.id)}/delete`, { method: 'POST' });
+    if (!r.ok) { el.disabled = false; el.dataset.confirm = ''; el.textContent = t('Hapus'); toast(r.error || t('Hapus MikroTik gagal'), 'error'); return; }
     if (String(state.mtRouter) === String(el.dataset.id)) {
       state.mtRouter = null;
       state.mtInterface = '';
     }
+    toast(t('MikroTik {name} dihapus', { name: el.dataset.name || '' }));
+    await refresh();
+  },
+  'mt-toggle': async (el) => {
+    const router = (getMtData()?.routers || []).find((r) => String(r.id) === String(el.dataset.id));
+    if (!router) { toast(t('MikroTik tidak ditemukan, muat ulang halaman'), 'error'); return; }
+    el.disabled = true;
+    const r = await api(`/api/mikrotiks/${encodeURIComponent(router.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ ...router, password: '', enabled: !router.enabled }),
+    });
+    el.disabled = false;
+    if (!r.ok) { toast(r.error || t('Ubah status MikroTik gagal'), 'error'); return; }
+    toast(router.enabled ? t('MikroTik {name} dinonaktifkan', { name: router.name }) : t('MikroTik {name} diaktifkan', { name: router.name }));
     await refresh();
   },
   'mt-poll': async (el) => {

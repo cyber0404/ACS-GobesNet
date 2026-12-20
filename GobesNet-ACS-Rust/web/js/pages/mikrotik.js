@@ -273,6 +273,7 @@ function liveHtml(d) {
     <td data-label="" class="mt-no-print"><div class="row-wrap">
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-select" data-id="${r.id}">${t('Grafik')}</button>
       ${isAdmin ? `<button type="button" class="btn btn-ghost btn-sm" data-action="mt-edit" data-id="${r.id}">${t('Edit')}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-toggle" data-id="${r.id}">${r.enabled ? t('Nonaktifkan') : t('Aktifkan')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-poll" data-id="${r.id}">${t('Cek sekarang')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-backup" data-id="${r.id}">${t('Backup config')}</button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>` : ''}
@@ -541,7 +542,8 @@ function startLiveTimer(view) {
       return;
     }
     const live = view.querySelector('#mtLive');
-    if (!live || document.hidden) return;
+    // Jangan ganti DOM saat konfirmasi hapus menunggu klik kedua.
+    if (!live || document.hidden || live.querySelector('[data-confirm="1"]')) return;
     try {
       const fresh = await fetchData();
       if (state.page !== 'mikrotik' || !view.isConnected) return;

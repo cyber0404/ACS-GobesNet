@@ -205,6 +205,7 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/mikrotiks/export.xls", get(mikrotik::export_mikrotik_xls))
         .route("/api/mikrotiks/odp-location", put(mikrotik::save_odp_location))
         .route("/api/mikrotiks/{id}", put(mikrotik::update_mikrotik).delete(mikrotik::delete_mikrotik))
+        .route("/api/mikrotiks/{id}/delete", post(mikrotik::delete_mikrotik))
         .route("/api/mikrotiks/{id}/poll", post(mikrotik::poll_mikrotik))
         .route("/api/mikrotiks/{id}/backup", post(mikrotik::backup_mikrotik))
         .route("/api/mikrotiks/{id}/backups/{backup_id}/download", get(mikrotik::download_mikrotik_backup))
