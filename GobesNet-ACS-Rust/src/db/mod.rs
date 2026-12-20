@@ -852,6 +852,16 @@ impl Db {
         })
     }
 
+    pub fn db_path(&self) -> String { self.inner.path.clone() }
+
+    /// Salinan database konsisten untuk backup sebelum update.
+    pub fn backup_db_to(&self, dest: &std::path::Path) -> Result<()> {
+        let conn = self.conn();
+        let dest = dest.to_string_lossy().replace('\'', "''");
+        conn.execute_batch(&format!("VACUUM INTO '{dest}'"))?;
+        Ok(())
+    }
+
     fn conn(&self) -> PooledConn {
         loop {
             let mut idle = self.inner.idle.lock().expect("sqlite pool mutex");

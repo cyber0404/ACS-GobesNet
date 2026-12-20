@@ -402,6 +402,12 @@ Dibangun dengan ⚡ <b>Rust + Tokio + Axum + SQLite</b> &nbsp;·&nbsp; UI <b>Van
   export CSV/Excel dan cetak/PDF.
 - Backup config `.rsc` manual + terjadwal harian (butuh service FTP
   aktif di router), tersimpan di server ACS, hanya admin mengunduh.
+- **Update ACS dari panel** (Pengaturan → Umum): Cek versi terbaru
+  GitHub, Update Sekarang khusus admin utama, backup binary+DB dulu,
+  unduh binary rilis + cek SHA256, pasang + restart sendiri, health
+  gagal rollback otomatis. Asset rilis dibuat workflow
+  `.github/workflows/release-acs.yml` di root repo (tag `vX.Y.Z`)
+  atau manual `scripts/buat-rilis.sh`.
 - Perbaikan audit: grafik sinyal Pusat/TV tidak terpotong, judul
   keamanan tidak bertentangan isi, lencana SmartOLT tidak menutupi
   RX, pencocokan ONU-modem disamakan (nama/@/PPPoE), klien WLAN belum

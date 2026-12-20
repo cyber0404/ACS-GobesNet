@@ -316,6 +316,54 @@ export const settingsActions = {
     }
   },
 
+  'check-update': async () => {
+    const box = $('#updateRes');
+    const btn = $('#applyUpdateBtn');
+    if (box) box.textContent = t('Mengecek GitHub…');
+    if (btn) btn.disabled = true;
+    const r = await api('/api/update/check').catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    if (!r.ok) {
+      if (box) box.textContent = r.error || t('Cek versi gagal');
+      return;
+    }
+    if (r.update_available) {
+      if (box) box.innerHTML = `<strong>${esc(t('Ada versi baru'))}: v${esc(r.latest_version)}</strong> (${esc(t('sekarang'))} v${esc(r.current_version)})`
+        + (r.asset_ready
+          ? `<br>${esc(t('Binary siap'))}: ${esc(r.asset_name)}. ${esc(t('Klik Update Sekarang untuk memasang.'))}`
+          : `<br>${esc(t('Binary rilis untuk perangkat ini belum tersedia; tunggu rilis lengkap atau update lewat PuTTY.'))}`)
+        + (r.notes ? `<br><span class="muted">${esc(String(r.notes).slice(0, 600))}</span>` : '');
+      if (btn) btn.disabled = !r.asset_ready;
+    } else if (box) {
+      box.textContent = t('Sudah versi terbaru (v{version}).', { version: r.current_version });
+    }
+  },
+
+  'apply-update': async () => {
+    if (!confirm(t('Pasang pembaruan sekarang? Binary lama dan database dibackup dulu, lalu ACS restart sendiri sekitar 1 menit. Data tidak hilang. Bila gagal sehat, ACS kembali ke versi lama.'))) return;
+    const box = $('#updateRes');
+    const btn = $('#applyUpdateBtn');
+    if (btn) btn.disabled = true;
+    if (box) box.textContent = t('Mengunduh, mengecek SHA256, backup, memasang… jangan tutup halaman ini.');
+    const r = await api('/api/update/apply', { method: 'POST' })
+      .catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    if (!r.ok) {
+      if (box) box.textContent = r.error || t('Update gagal; versi lama tetap jalan.');
+      toast(r.error || t('Update gagal'), 'error');
+      return;
+    }
+    if (box) box.textContent = r.message + ' ' + t('Menunggu ACS hidup lagi…');
+    toast(t('Update terpasang, ACS restart'), 'info');
+    // Tunggu health hidup, lalu muat ulang panel agar versi baru tampil.
+    for (let i = 0; i < 45; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      try {
+        const h = await fetch('/api/health', { cache: 'no-store' }).then((x) => x.json());
+        if (h?.status === 'ok') { window.location.reload(); return; }
+      } catch (_) { /* masih restart */ }
+    }
+    if (box) box.textContent = t('ACS belum menjawab. Tunggu sebentar lalu muat ulang halaman; bila tetap gagal, rollback otomatis berjalan.');
+  },
+
   'test-alarm-webhook': async () => {
     const box = $('#alarmTestRes');
     if (box) box.textContent = t('Mengirim tes…');

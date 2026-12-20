@@ -1,0 +1,259 @@
+//! Pembaruan ACS dari panel: cek rilis GitHub, unduh binary + SHA256,
+//! backup binary+DB, pasang, restart, dan rollback otomatis bila
+//! health check versi baru gagal. Hanya admin utama yang boleh memasang.
+
+use super::*;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+
+pub const RELEASE_REPO: &str = "cyber0404/ACS-GobesNet";
+
+pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+    let v = v.trim().trim_start_matches('v');
+    let mut parts = v.split(['.', '-']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
+/// Nama asset rilis untuk arsitektur ini, mis. rust-acs-0.3.6-aarch64.
+pub fn asset_name(version: &str, arch: &str) -> String {
+    format!("rust-acs-{}-{}", version.trim().trim_start_matches('v'), arch)
+}
+
+pub fn pick_asset<'a>(assets: &'a [serde_json::Value], version: &str, arch: &str) -> Option<&'a serde_json::Value> {
+    let want = asset_name(version, arch);
+    assets.iter().find(|a| a["name"].as_str() == Some(want.as_str()))
+        .or_else(|| assets.iter().find(|a| {
+            let n = a["name"].as_str().unwrap_or("");
+            n.contains(arch) && !n.ends_with(".sha256") && !n.ends_with(".txt")
+        }))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+async fn fetch_latest_release() -> Result<serde_json::Value, String> {
+    let url = format!("https://api.github.com/repos/{RELEASE_REPO}/releases/latest");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("GobesNet-ACS")
+        .build().map_err(|e| e.to_string())?;
+    let resp = client.get(&url).header("Accept", "application/vnd.github+json")
+        .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
+    if resp.status().as_u16() == 404 {
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, mis. v0.3.5.".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
+    }
+    resp.json().await.map_err(|e| format!("Jawaban GitHub tidak terbaca: {e}"))
+}
+
+fn release_info(rel: &serde_json::Value) -> serde_json::Value {
+    let tag = rel["tag_name"].as_str().unwrap_or("");
+    let version = tag.trim_start_matches('v');
+    let current = env!("CARGO_PKG_VERSION");
+    let assets = rel["assets"].as_array().cloned().unwrap_or_default();
+    let arch = std::env::consts::ARCH;
+    let asset = pick_asset(&assets, version, arch);
+    serde_json::json!({
+        "ok": true,
+        "current_version": current,
+        "latest_version": version,
+        "tag": tag,
+        "update_available": is_newer(version, current),
+        "arch": arch,
+        "asset_name": asset.and_then(|a| a["name"].as_str()),
+        "asset_ready": asset.is_some(),
+        "release_url": rel["html_url"].as_str().unwrap_or(""),
+        "published_at": rel["published_at"].as_str().unwrap_or(""),
+        "notes": rel["body"].as_str().unwrap_or("").chars().take(2000).collect::<String>(),
+    })
+}
+
+pub async fn check_update(State(_st): State<ApiState>) -> impl IntoResponse {
+    match fetch_latest_release().await {
+        Ok(rel) => (StatusCode::OK, Json(release_info(&rel))).into_response(),
+        Err(e) => (StatusCode::OK, Json(serde_json::json!({
+            "ok": false, "current_version": env!("CARGO_PKG_VERSION"),
+            "update_available": false, "error": e,
+        }))).into_response(),
+    }
+}
+
+fn is_main_admin(st: &ApiState, headers: &HeaderMap) -> bool {
+    let Some(info) = session_info(st, headers) else { return false };
+    if info.role != "admin" { return false; }
+    let main = main_admin_name(st).unwrap_or_else(|_| "admin".into());
+    info.username.eq_ignore_ascii_case(&main)
+}
+
+pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
+    if !is_main_admin(&st, &headers) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
+            "ok": false, "error": "Hanya admin utama yang boleh memasang pembaruan."}))).into_response();
+    }
+    match apply_inner(&st).await {
+        Ok(msg) => {
+            audit(&st, "update_acs", RELEASE_REPO, &msg);
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "message": msg }))).into_response()
+        }
+        Err(e) => {
+            audit(&st, "update_acs_gagal", RELEASE_REPO, &e);
+            (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e }))).into_response()
+        }
+    }
+}
+
+async fn apply_inner(st: &ApiState) -> Result<String, String> {
+    let rel = fetch_latest_release().await?;
+    let info = release_info(&rel);
+    let version = info["latest_version"].as_str().unwrap_or("").to_string();
+    if !info["update_available"].as_bool().unwrap_or(false) {
+        return Err(format!("Sudah versi terbaru ({}). Tidak ada yang dipasang.", env!("CARGO_PKG_VERSION")));
+    }
+    let assets = rel["assets"].as_array().cloned().unwrap_or_default();
+    let arch = std::env::consts::ARCH;
+    let asset = pick_asset(&assets, &version, arch)
+        .ok_or_else(|| format!("Asset binary untuk {arch} belum ada di rilis v{version}. Tunggu rilis lengkap atau update lewat PuTTY."))?;
+    let asset_name = asset["name"].as_str().unwrap_or("").to_string();
+    let asset_url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
+    let sha_asset = assets.iter().find(|a| a["name"].as_str() == Some(format!("{asset_name}.sha256").as_str()))
+        .ok_or("File .sha256 asset tidak ada di rilis; pembaruan dibatalkan demi keamanan.")?;
+    let sha_url = sha_asset["browser_download_url"].as_str().unwrap_or("").to_string();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .user_agent("GobesNet-ACS").build().map_err(|e| e.to_string())?;
+    let sha_text = client.get(&sha_url).send().await.map_err(|e| e.to_string())?
+        .text().await.map_err(|e| e.to_string())?;
+    let expected = sha_text.split_whitespace().next().unwrap_or("").to_lowercase();
+    if expected.len() != 64 {
+        return Err("Isi file .sha256 tidak valid; pembaruan dibatalkan.".into());
+    }
+    let bytes = client.get(&asset_url).send().await.map_err(|e| format!("Unduh binary gagal: {e}"))?
+        .bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() < 1_000_000 {
+        return Err("Binary hasil unduhan terlalu kecil; pembaruan dibatalkan.".into());
+    }
+    let actual = sha256_hex(&bytes);
+    if actual != expected {
+        return Err("SHA256 binary tidak cocok; pembaruan dibatalkan, versi lama tetap jalan.".into());
+    }
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_dir = exe.parent().ok_or("Folder binary tidak diketahui")?.to_path_buf();
+    let db_path = st.db.db_path();
+    let stamp = chrono_stamp();
+    let backup_dir = exe_dir.join("update-backups").join(format!("backup-{stamp}"));
+    std::fs::create_dir_all(&backup_dir).map_err(|e| format!("Buat folder backup gagal: {e}"))?;
+    // Backup binary lama + DB (VACUUM INTO = salinan konsisten).
+    std::fs::copy(&exe, backup_dir.join("rust-acs.bak"))
+        .map_err(|e| format!("Backup binary lama gagal: {e}"))?;
+    st.db.backup_db_to(&backup_dir.join("rust-acs.db.bak"))
+        .map_err(|e| format!("Backup database gagal: {e}"))?;
+
+    // Tulis binary baru di samping, uji --version, baru tukar.
+    let tmp = exe_dir.join(format!(".rust-acs.new-{stamp}"));
+    {
+        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let out = std::process::Command::new(&tmp).arg("--version").output()
+        .map_err(|e| format!("Binary baru tidak bisa dijalankan: {e}"))?;
+    let ver_out = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() || !ver_out.contains(&version) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Binary baru gagal uji versi ({ver_out}); versi lama tetap jalan."));
+    }
+    std::fs::rename(&tmp, &exe).map_err(|e| format!("Pasang binary baru gagal: {e}"))?;
+
+    // Penjaga rollback: sesudah restart, cek /api/health versi baru;
+    // gagal -> kembalikan binary backup + restart lagi.
+    let admin_port = std::env::var("ADMIN_PORT").unwrap_or_else(|_| "15100".into());
+    let script = format!(r#"#!/bin/sh
+sleep 2
+systemctl restart rust-acs 2>/dev/null || true
+i=0
+while [ $i -lt 30 ]; do
+  sleep 2
+  if curl -fs "http://127.0.0.1:{admin_port}/api/health" 2>/dev/null | grep -q '"version":"{version}"'; then
+    echo "update {version} sehat $(date)" >> "{log}"
+    exit 0
+  fi
+  i=$((i+1))
+done
+echo "health gagal, rollback $(date)" >> "{log}"
+cp "{bak}" "{exe}"
+chmod 755 "{exe}"
+systemctl restart rust-acs 2>/dev/null || true
+"#,
+        admin_port = admin_port, version = version,
+        log = backup_dir.join("update.log").display(),
+        bak = backup_dir.join("rust-acs.bak").display(),
+        exe = exe.display());
+    let script_path = backup_dir.join("rollback-guard.sh");
+    std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+    let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
+    // systemd-run agar penjaga tidak ikut mati saat service restart.
+    let spawned = std::process::Command::new("systemd-run")
+        .args(["--collect", "--unit", &format!("rust-acs-update-{stamp}"), "/bin/sh"])
+        .arg(&script_path).output();
+    match spawned {
+        Ok(o) if o.status.success() => {}
+        _ => {
+            std::process::Command::new("setsid").arg("/bin/sh").arg(&script_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn().map_err(|e| format!("Binary terpasang tetapi restart otomatis gagal dimulai: {e}. Restart manual: systemctl restart rust-acs"))?;
+        }
+    }
+    let _ = db_path;
+    Ok(format!("Pembaruan {version} terpasang (SHA256 cocok). Backup binary+DB di {}. ACS restart sendiri; bila health gagal, rollback otomatis ke versi lama. Muat ulang panel sebentar lagi.",
+        backup_dir.display()))
+}
+
+fn chrono_stamp() -> String {
+    // Cap waktu sederhana dari epoch, cukup untuk nama folder unik.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    format!("{secs}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_version_compare() {
+        assert!(is_newer("v0.3.6", "0.3.5"));
+        assert!(is_newer("0.4.0", "0.3.9"));
+        assert!(!is_newer("v0.3.5", "0.3.5"));
+        assert!(!is_newer("v0.3.3", "0.3.5"));
+        assert!(!is_newer("rusak", "0.3.5"));
+        assert_eq!(asset_name("v0.3.6", "aarch64"), "rust-acs-0.3.6-aarch64");
+        let assets = vec![
+            serde_json::json!({"name": "rust-acs-0.3.6-x86_64"}),
+            serde_json::json!({"name": "rust-acs-0.3.6-aarch64"}),
+            serde_json::json!({"name": "rust-acs-0.3.6-aarch64.sha256"}),
+        ];
+        assert_eq!(pick_asset(&assets, "0.3.6", "aarch64").unwrap()["name"], "rust-acs-0.3.6-aarch64");
+        assert_eq!(sha256_hex(b"abc").len(), 64);
+    }
+}

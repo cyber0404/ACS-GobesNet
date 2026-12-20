@@ -100,6 +100,16 @@ export async function renderSettings(view) {
             ${renderOpticalThresholdsSection(settings)}
             ${renderHealthAlarmSection(settings, health)}
             <section class="panel settings-span-12"><div class="panel-head"><div>
+              <h2>${t('Update ACS')}</h2>
+              <p>${t('Versi sekarang')} <strong>v${esc(health?.version || '-')}</strong>. ${t('Cek versi terbaru di GitHub, lalu pasang langsung dari panel. Sebelum pasang, binary lama dan database dibackup dulu; data tidak hilang. Bila versi baru gagal sehat, ACS kembali sendiri ke versi lama. Hanya admin utama yang bisa memasang.')}</p></div></div>
+              <div class="panel-body">
+              <div class="settings-actions"><div class="row-wrap">
+                <button type="button" class="btn btn-ghost btn-sm" data-action="check-update">${t('Cek versi terbaru')}</button>
+                <button type="button" class="btn btn-sm" data-action="apply-update" id="applyUpdateBtn" disabled>${t('Update Sekarang')}</button>
+              </div></div>
+              <div id="updateRes" class="result-text">${t('Belum dicek. Klik Cek versi terbaru.')}</div>
+              </div></section>
+            <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>
               <p>${t('OLT diatur di menu SmartOLT, bukan di sini. Klik tombol di bawah untuk membukanya; pengaturan lama sudah pindah otomatis, tidak ada yang hilang.')}</p></div></div>
               <div class="panel-body">

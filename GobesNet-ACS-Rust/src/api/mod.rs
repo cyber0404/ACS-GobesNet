@@ -1,4 +1,5 @@
 mod mikrotik;
+mod update;
 
 use crate::cwmp;
 use crate::db::{Db, DeviceListQuery, OltInput, OltOnuRecord, OltRecord};
@@ -195,6 +196,8 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/olt/{idx}", get(get_olt_onu))
         .route("/api/olt/{idx}/map", put(map_olt_onu))
         .route("/api/olt/{idx}/label-qr.svg", get(olt_label_qr))
+        .route("/api/update/check", get(update::check_update))
+        .route("/api/update/apply", post(update::apply_update))
         .route("/api/mikrotiks", get(mikrotik::list_mikrotiks).post(mikrotik::create_mikrotik))
         .route("/api/mikrotiks/test", post(mikrotik::test_mikrotik_form))
         .route("/api/mikrotiks/export.csv", get(mikrotik::export_mikrotik_csv))
@@ -299,7 +302,7 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     let admin_only_get = path == "/api/settings" || path == "/api/audit-log" || path == "/api/backup.db"
         || path == "/api/devices/export.csv" || path == "/api/olt/export.csv" || path == "/api/report.csv" || path == "/api/users"
         || path.starts_with("/api/acs/") || path == "/api/profiles" || path == "/api/system-health"
-        || path == "/api/faults" || path == "/api/tasks"
+        || path == "/api/faults" || path == "/api/tasks" || path.starts_with("/api/update/")
         || path == "/api/devices/deleted"
         || path == "/api/briefing" || path.starts_with("/api/briefing/")
         || (path.starts_with("/api/mikrotiks/") && path.contains("/backups/"));
