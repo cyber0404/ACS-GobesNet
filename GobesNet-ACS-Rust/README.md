@@ -364,6 +364,11 @@ curl -u acs:acs123 -X PUT "http://<IP-SERVER>:7557/files/firmware.bin" --data-bi
 | `/settings` | Pengaturan |
 | `/import` | Import GenieACS |
 | `/profiles` | Profil Vendor |
+| `/pusat` | Pusat Kendali |
+| `/tv` | Mode TV NOC |
+| `/olt` | SmartOLT |
+| `/mikrotik` | MikroTik (trafik, PPPoE & voucher) |
+| `/briefing` | Briefing Harian |
 
 ---
 
@@ -373,6 +378,37 @@ Dibangun dengan ⚡ <b>Rust + Tokio + Axum + SQLite</b> &nbsp;·&nbsp; UI <b>Van
 
 
 *Created by Cyber004*
+
+## 0.3.5
+
+- **Menu MikroTik**: tambah berapa pun router (nama bebas, IP/host, port
+  API 8728, username, kata sandi tersamar tidak pernah tampil lagi),
+  tes koneksi, edit, hapus konfirmasi, aktif/nonaktif. Protokol API
+  RouterOS biner murni Rust, bekerja di RouterOS 6 dan 7 (login lama
+  dan baru). Admin mengelola, teknisi/viewer hanya melihat.
+- Grafik trafik live tiap 5 detik: Download (RX) oranye, Upload (TX)
+  biru, sumbu Mbps, pilihan MikroTik, riwayat 1 jam/24 jam/7 hari/30
+  hari, grafik per interface, banding antar MikroTik, dan grafik
+  gabungan di Pusat Kendali + Mode TV (dengan suara peringatan saat
+  MikroTik offline). Interface WAN/uplink dipilih per router, boleh
+  lebih dari satu; total hari/minggu/bulan dihitung dari counter byte
+  interface terpilih yang disimpan berkala (tahan counter reset).
+- PPPoE dan voucher aktif/offline/isolir terpisah (isolir hanya
+  terdeteksi dari profil/address-list bernama isolir, selain itu
+  belum diketahui), pengguna trafik terbesar, puncak jam sibuk,
+  prediksi kapasitas dari riwayat, riwayat offline, ping
+  latency+loss ke gateway/target, peringatan offline/trafik turun
+  drastis/CPU/RAM tinggi, peta MikroTik-OLT-ODP dengan lokasi manual,
+  export CSV/Excel dan cetak/PDF.
+- Backup config `.rsc` manual + terjadwal harian (butuh service FTP
+  aktif di router), tersimpan di server ACS, hanya admin mengunduh.
+- Perbaikan audit: grafik sinyal Pusat/TV tidak terpotong, judul
+  keamanan tidak bertentangan isi, lencana SmartOLT tidak menutupi
+  RX, pencocokan ONU-modem disamakan (nama/@/PPPoE), klien WLAN belum
+  terautentikasi tidak dihitung terhubung, durasi periode dibulatkan
+  ke menit tampil, awal periode sesudah reboot dinyatakan perkiraan,
+  redaksi firmware + cakupannya ditegaskan, dan hitungan pengguna
+  panel menyertakan admin utama.
 
 ## 0.2.0
 

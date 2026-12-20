@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 mod insights;
+mod mikrotik;
+pub use mikrotik::*;
 
 const INIT_SQL: &str = include_str!("../../migrations/001_init.sql");
 const DEVICE_COLUMNS: &str = "id, oui, manufacturer, product_class, model_name, serial_number, \
@@ -830,6 +832,7 @@ impl Db {
         let has_briefing_role: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('briefing_technicians') WHERE name='role'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
         if !has_briefing_role { conn.execute("ALTER TABLE briefing_technicians ADD COLUMN role TEXT NOT NULL DEFAULT ''", [])?; }
         migrate_multi_olt(&conn)?;
+        conn.execute_batch(mikrotik::MIKROTIK_TABLES_SQL)?;
         // Baseline modem baru: fleet lama hasil migrasi/import massal tidak
         // dihitung sebagai modem baru 24 jam sesudah upgrade.
         conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('devices_baseline_at',datetime('now'))", [])?;
@@ -2155,7 +2158,8 @@ impl Db {
             // mulai sebelum modem menyala: bila mulai lebih dulu jauh
             // (toleransi 5 menit untuk jam modem/inform), modem pasti
             // reboot di tengah periode itu, jadi periode dimulai ulang
-            // tepat di waktu boot, bukan di waktu snapshot menyadarinya.
+            // di perkiraan waktu boot (inform terakhir dikurangi uptime,
+            // toleransi 90 detik), bukan di waktu snapshot menyadarinya.
             // Dengan begitu online-sejak dan uptime selalu selaras.
             let boot_at: Option<OffsetDateTime> = if status=="online" && uptime>0 {
                 OffsetDateTime::parse(&last, &Rfc3339).ok()
@@ -2164,7 +2168,7 @@ impl Db {
             let started_before_boot = match (&current, boot_at) {
                 (Some((_,cur,started,_)), Some(boot)) if cur=="online" => {
                     OffsetDateTime::parse(started, &Rfc3339)
-                        .map(|s| s < boot - time::Duration::seconds(300))
+                        .map(|s| s < boot - time::Duration::seconds(90))
                         .unwrap_or(false)
                 }
                 _ => false,
@@ -2343,7 +2347,7 @@ impl Db {
                 // Kuat: MAC/serial ONU sama persis. Lemah: nama ONU = PPPoE.
                 let strength = if (!om.is_empty() && (om==m || om==sn || idn.ends_with(&om)))
                     || (!on.is_empty() && (on==sn || on==m)) { 2 }
-                    else if !on.is_empty() && on==pp { 1 } else { 0 };
+                    else if !on.is_empty() && (on==pp || norm(onu.name.split('@').next().unwrap_or(&onu.name))==norm(pppoe.split('@').next().unwrap_or(&pppoe))) { 1 } else { 0 };
                 if strength > 0 { candidates.push((strength,id,pppoe,serial,model,last)); }
             }
         }
@@ -2379,6 +2383,46 @@ impl Db {
         let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
         let (m,s)=(norm(mac),norm(serial));
         Ok(self.list_olt_onus(None)?.into_iter().find(|o|{let om=norm(&o.mac); (!m.is_empty()&&om==m)||(!s.is_empty()&&(om==s||norm(&o.name)==s))}))
+    }
+    /// Cocokkan modem -> ONU dengan aturan yang sama seperti
+    /// olt_device_match (ONU -> modem): mapping manual menang, lalu
+    /// MAC/serial, lalu nama ONU = PPPoE (termasuk bentuk dengan @domain
+    /// dan pemisah -/_/. yang dinormalisasi). Tanpa ini detail modem
+    /// bisa bilang "belum cocok" padahal SmartOLT/pencarian global
+    /// menemukan ONU-nya (mis. nama ONU sama dengan akun PPPoE).
+    pub fn olt_for_device_full(&self, dev:&DeviceRecord)->Result<Option<OltOnuRecord>>{
+        let onus = self.list_olt_onus(None)?;
+        // Mapping manual: onu_device_map menunjuk device ini.
+        {
+            let conn=self.conn();
+            let mut stmt=conn.prepare("SELECT olt_id,idx FROM onu_device_map WHERE device_id=?1")?;
+            let rows=stmt.query_map(params![dev.id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?;
+            for row in rows {
+                let (olt_id,idx)=row?;
+                if let Some(o)=onus.iter().find(|o|o.olt_id==olt_id && o.idx==idx) { return Ok(Some(o.clone())); }
+            }
+        }
+        let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+        // Nama akun tanpa domain: "nama@isp" dan "nama" dianggap sama.
+        let norm_acct=|v:&str|norm(v.split('@').next().unwrap_or(v));
+        let (m,s)=(norm(&dev.wan_mac),norm(&dev.serial_number));
+        let pppoe=norm_acct(&dev.pppoe_username);
+        let idn=norm(&dev.id);
+        let mut strong:Vec<&OltOnuRecord>=Vec::new();
+        let mut weak:Vec<&OltOnuRecord>=Vec::new();
+        for o in &onus {
+            let (om,on)=(norm(&o.mac),norm(&o.name));
+            let on_acct=norm_acct(&o.name);
+            if (!m.is_empty()&&(om==m||on==m)) || (!s.is_empty()&&(om==s||on==s)) || (!om.is_empty()&&idn.ends_with(&om)) {
+                strong.push(o);
+            } else if !pppoe.is_empty() && (on_acct==pppoe || on==norm(&dev.pppoe_username)) {
+                weak.push(o);
+            }
+        }
+        // Ambigu: jangan tebak; hanya hasil tunggal yang ditampilkan.
+        if strong.len()==1 { return Ok(Some(strong[0].clone())); }
+        if strong.is_empty() && weak.len()==1 { return Ok(Some(weak[0].clone())); }
+        Ok(None)
     }
     pub fn device_odp(&self, device_id:&str)->Result<DeviceOdp>{
         let conn=self.conn();

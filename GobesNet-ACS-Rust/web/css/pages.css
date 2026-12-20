@@ -2166,3 +2166,10 @@ html,body{overflow-x:clip}
 
 /* 0.3.3: tautan daftar tugas di kartu antrean Dasbor */
 .overview-link{padding:0;border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;text-decoration:underline}
+
+/* 0.3.5 SmartOLT: lencana status membungkus di selnya, tidak menutupi RX */
+.olt-status-tags{display:flex;flex-wrap:wrap;gap:4px;align-items:center;max-width:100%}
+.olt-status-tags .tag{white-space:normal;text-align:center;line-height:1.25}
+.olt-table td.olt-cell-rx{white-space:nowrap}
+@media(min-width:761px) and (max-width:1180px){.olt-status-tags{justify-content:flex-end}}
+@media(max-width:760px){.olt-status-tags{justify-content:flex-end}}

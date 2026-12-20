@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.4';
-import { icon } from '../../../core/icons.js?v=0.3.4';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.4';
+import { esc } from '../../../core/utils.js?v=0.3.5';
+import { icon } from '../../../core/icons.js?v=0.3.5';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.5';
 
 export function renderHealthAlarmSection(settings, healthResp) {
   const h = healthResp?.health || {};
@@ -20,7 +20,7 @@ export function renderHealthAlarmSection(settings, healthResp) {
           <span>${t('Gangguan')} <strong>${h.total_faults || 0}</strong></span>
           <span>${t('Serial duplikat')} <strong>${h.duplicate_serial_groups || 0}</strong></span>
           <span>${t('RX memburuk 24 jam')} <strong>${h.rx_worsening_24h || 0}</strong></span>
-          <span>${t('Firmware')} <strong>${esc((h.firmware_inventory || []).slice(0, 3).map((f) => `${f.name || '-'} (${f.count || 0})`).join(' · ') || '-')}</strong></span>
+          <span>${t('Versi firmware semua modem (tanpa kelompok model)')} <strong>${esc((h.firmware_inventory || []).slice(0, 3).map((f) => `${f.name || '-'} (${f.count || 0})`).join(' · ') || '-')}</strong></span>
         </div>
         <div class="form-grid">
           <div class="field"><label for="s_alarm_enabled">${t('Alarm webhook offline / RX kritis')}</label>

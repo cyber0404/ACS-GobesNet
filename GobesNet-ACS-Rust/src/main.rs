@@ -3,6 +3,7 @@ mod briefing;
 mod cwmp;
 mod db;
 mod integrations;
+mod mikrotik;
 mod nbi;
 mod olt;
 mod vendor;
@@ -199,6 +200,19 @@ async fn main() -> anyhow::Result<()> {
                     let _ = tokio::task::spawn_blocking(move || db.release_alarm(&c.device_id, &c.kind)).await;
                 }
             }
+        }
+    });
+
+    // Polling MikroTik tiap 5 detik (grafik live + akumulasi trafik).
+    // Router nonaktif dilewati; satu router timeout tidak menahan lain.
+    let mikrotik_db = database.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let db = mikrotik_db.clone();
+            let _ = tokio::task::spawn_blocking(move || mikrotik::poll_all(&db)).await;
         }
     });
 

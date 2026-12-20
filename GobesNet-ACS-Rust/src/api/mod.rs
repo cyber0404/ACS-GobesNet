@@ -1,3 +1,5 @@
+mod mikrotik;
+
 use crate::cwmp;
 use crate::db::{Db, DeviceListQuery, OltInput, OltOnuRecord, OltRecord};
 use crate::integrations::importer;
@@ -193,6 +195,15 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/olt/{idx}", get(get_olt_onu))
         .route("/api/olt/{idx}/map", put(map_olt_onu))
         .route("/api/olt/{idx}/label-qr.svg", get(olt_label_qr))
+        .route("/api/mikrotiks", get(mikrotik::list_mikrotiks).post(mikrotik::create_mikrotik))
+        .route("/api/mikrotiks/test", post(mikrotik::test_mikrotik_form))
+        .route("/api/mikrotiks/export.csv", get(mikrotik::export_mikrotik_csv))
+        .route("/api/mikrotiks/export.xls", get(mikrotik::export_mikrotik_xls))
+        .route("/api/mikrotiks/odp-location", put(mikrotik::save_odp_location))
+        .route("/api/mikrotiks/{id}", put(mikrotik::update_mikrotik).delete(mikrotik::delete_mikrotik))
+        .route("/api/mikrotiks/{id}/poll", post(mikrotik::poll_mikrotik))
+        .route("/api/mikrotiks/{id}/backup", post(mikrotik::backup_mikrotik))
+        .route("/api/mikrotiks/{id}/backups/{backup_id}/download", get(mikrotik::download_mikrotik_backup))
         .route("/api/olt/poll", post(poll_olt_now))
         .route("/api/olt/test", post(poll_olt_now))
         .route("/api/devices/bulk-preview", post(bulk_preview))
@@ -290,7 +301,8 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
         || path.starts_with("/api/acs/") || path == "/api/profiles" || path == "/api/system-health"
         || path == "/api/faults" || path == "/api/tasks"
         || path == "/api/devices/deleted"
-        || path == "/api/briefing" || path.starts_with("/api/briefing/");
+        || path == "/api/briefing" || path.starts_with("/api/briefing/")
+        || (path.starts_with("/api/mikrotiks/") && path.contains("/backups/"));
     if *method == axum::http::Method::GET { return !admin_only_get; }
     if role != "teknisi" { return false; }
     // Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot,
@@ -917,7 +929,7 @@ async fn get_device_detail(
             pr
         }).collect();
         let note = db.device_note(&device_id)?;
-        let olt = db.olt_for_device(&dev.wan_mac, &dev.serial_number)?;
+        let olt = db.olt_for_device_full(&dev)?;
         let odp = db.device_odp(&device_id)?;
         let status_history = db.status_history(&device_id, Some(30))?;
         Ok(Some(serde_json::json!({
@@ -4226,6 +4238,18 @@ mod role_tests {
         assert!(!role_allowed("teknisi", &Method::DELETE, "/api/olts/1"));
         assert!(role_allowed("admin", &Method::POST, "/api/olts"));
         assert!(role_allowed("admin", &Method::DELETE, "/api/olts/1"));
+        // MikroTik: semua role login boleh lihat, hanya admin mengelola
+        // dan mengunduh backup config.
+        assert!(role_allowed("viewer", &Method::GET, "/api/mikrotiks"));
+        assert!(role_allowed("teknisi", &Method::GET, "/api/mikrotiks"));
+        assert!(!role_allowed("viewer", &Method::POST, "/api/mikrotiks"));
+        assert!(!role_allowed("teknisi", &Method::POST, "/api/mikrotiks"));
+        assert!(!role_allowed("teknisi", &Method::PUT, "/api/mikrotiks/1"));
+        assert!(!role_allowed("teknisi", &Method::DELETE, "/api/mikrotiks/1"));
+        assert!(!role_allowed("teknisi", &Method::POST, "/api/mikrotiks/1/backup"));
+        assert!(!role_allowed("viewer", &Method::GET, "/api/mikrotiks/1/backups/2/download"));
+        assert!(!role_allowed("teknisi", &Method::GET, "/api/mikrotiks/1/backups/2/download"));
+        assert!(role_allowed("admin", &Method::GET, "/api/mikrotiks/1/backups/2/download"));
         assert!(!role_allowed("viewer", &Method::POST, "/api/devices/x/reboot"));
         assert!(!role_allowed("viewer", &Method::GET, "/api/backup.db"));
         assert!(!role_allowed("viewer", &Method::GET, "/api/faults"));

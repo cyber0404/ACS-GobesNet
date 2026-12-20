@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.4';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.4';
-import { state } from '../core/state.js?v=0.3.4';
-import { esc } from '../core/utils.js?v=0.3.4';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.5';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.5';
+import { state } from '../core/state.js?v=0.3.5';
+import { esc } from '../core/utils.js?v=0.3.5';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -214,6 +214,7 @@ function normalize(raw, available = true) {
     priorities,
     pon,
     firmware,
+    firmwareCoverage: firstObj(root, ['firmware_coverage', 'firmwareCoverage']),
     isolated,
     audit,
     history,
@@ -223,6 +224,7 @@ function normalize(raw, available = true) {
       const good = num(th.good); const alarm = num(th.alarm);
       return { good: good === null ? -24 : good, alarm: alarm === null ? -27 : alarm };
     })(),
+    mikrotik: isObj(root.mikrotik) ? root.mikrotik : { routers: [], totals: {}, alerts: [] },
     security: normalizeSecurity(securityRaw),
     backup: normalizeBackup(backupRaw),
     signal: normalizeSignal(signalRaw),
@@ -260,13 +262,13 @@ function normalizeSignal(raw) {
 }
 
 const SECURITY_LABELS = {
-  admin_password_changed: 'Kata sandi admin sudah diganti',
+  admin_password_changed: 'Kata sandi admin',
   default_password: 'Kata sandi bawaan',
-  default_password_changed: 'Kata sandi bawaan sudah diganti',
-  cwmp_auth: 'Login jalur modem (CWMP) aktif',
-  nbi_auth: 'Login jalur aplikasi (NBI) aktif',
-  https: 'Panel memakai HTTPS',
-  backup_recent: 'Cadangan data masih baru',
+  default_password_changed: 'Kata sandi bawaan',
+  cwmp_auth: 'Login jalur modem (CWMP)',
+  nbi_auth: 'Login jalur aplikasi (NBI)',
+  https: 'Panel HTTPS',
+  backup_recent: 'Cadangan data',
   weak_wifi_password: 'Kata sandi WiFi lemah',
   weak_password: 'Kata sandi lemah',
   open_ports: 'Port terbuka',
@@ -669,14 +671,18 @@ function signalChartHtml(points, days) {
   if (series.every((v) => v === null)) {
     return emptyNote(t('Grafik sinyal belum ada datanya. Data harian akan muncul setelah server mencatat riwayat sinyal.'));
   }
-  const W = 640; const H = 230; const padL = 52; const padR = 14; const padT = 16; const padB = 34;
+  const W = 640; const H = 230; const padL = 52; const padR = 14; const padT = 30; const padB = 34;
   const nums = series.filter((v) => v !== null);
   let min = Math.min(...nums); let max = Math.max(...nums);
-  if (min === max) { min -= 1; max += 1; }
+  // Rentang sempit (mis. -22,1..-22,0) tidak boleh membuat sumbu
+  // bertabrakan dan titik terakhir keluar plot: lebarkan domain
+  // minimal 2 dB (RX) dan beri ruang atas/bawah yang cukup.
+  const minSpan = hasRx ? 2 : 2;
+  if (max - min < minSpan) { const midV = (min + max) / 2; min = midV - minSpan / 2; max = midV + minSpan / 2; }
   const span = max - min;
-  min -= span * 0.12; max += span * 0.12;
+  min -= span * 0.18; max += span * 0.18;
   const x = (i) => padL + (slots.length === 1 ? (W - padL - padR) / 2 : (i / (slots.length - 1)) * (W - padL - padR));
-  const y = (v) => padT + (1 - (v - min) / (max - min)) * (H - padT - padB);
+  const y = (v) => Math.max(padT + 4, Math.min(H - padB - 4, padT + (1 - (v - min) / (max - min)) * (H - padT - padB)));
   // Garis putus di hari kosong, tidak menyambung seolah data ada.
   const segments = [];
   let segment = [];
@@ -693,11 +699,14 @@ function signalChartHtml(points, days) {
   const barW = Math.max(3, Math.min(18, (W - padL - padR) / Math.max(1, slots.length) * 0.55));
   const bars = hasRx && hasWeak ? weakValues.map((v, i) => {
     if (v === null) return '';
-    const h = (v / weakMax) * (H - padT - padB) * 0.45;
-    return `<rect class="pusat-chart-bar" x="${(x(i) - barW / 2).toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${v} ${esc(t('sinyal lemah'))}</title></rect>`;
+    const h = Math.max(v > 0 ? 3 : 0, (v / weakMax) * (H - padT - padB) * 0.45);
+    const barX = Math.max(padL, Math.min(W - padR - barW, x(i) - barW / 2));
+    const labelX = Math.max(padL + 8, Math.min(W - padR - 8, x(i)));
+    const labelY = Math.max(14, Math.min(H - padB - 4, H - padB - h - 5));
+    return `<rect class="pusat-chart-bar" x="${barX.toFixed(1)}" y="${(H - padB - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${v} ${esc(t('sinyal lemah'))}</title></rect><text class="pusat-chart-bar-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle">${esc(fmtNum(v))}</text>`;
   }).join('') : '';
   const dots = series.map((v, i) => (v === null ? '' : `<circle class="pusat-chart-dot" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2"><title>${esc(shortDate(slots[i].key))} \u00b7 ${hasRx ? esc(fmtRx(v)) : `${v} ${esc(t('sinyal lemah'))}`}</title></circle>`)).join('');
-  const fmtAxis = (v) => (hasRx ? fmtNum(v, 1) : fmtNum(v));
+  const fmtAxis = (v) => (hasRx ? fmtNum(v, 2) : fmtNum(Math.round(v)));
   const latest = [...series].reverse().find((v) => v !== null);
   const latestText = hasRx
     ? t('Terakhir: rata-rata RX {value}.', { value: fmtRx(latest) })
@@ -712,6 +721,7 @@ function signalChartHtml(points, days) {
       <line class="pusat-chart-axis" x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}"></line>
       <text class="pusat-chart-label" x="${padL - 6}" y="${padT + 4}" text-anchor="end">${esc(fmtAxis(max))}</text>
       <text class="pusat-chart-label" x="${padL - 6}" y="${H - padB}" text-anchor="end">${esc(fmtAxis(min))}</text>
+      ${hasRx ? `<text class="pusat-chart-label" x="${padL - 6}" y="${padT - 10}" text-anchor="end">dBm</text>` : ''}
       ${bars}
       ${segments.map((pts) => `<polyline class="pusat-chart-line" points="${pts.join(' ')}"></polyline>`).join('')}
       ${dots}
@@ -799,7 +809,13 @@ function mappingHtml(d) {
 }
 
 function firmwareHtml(d) {
-  if (!d.firmware.length) return emptyNote(t('Belum ada data firmware lama. Modem dengan versi lama akan tampil di sini.'));
+  const cov = d.firmwareCoverage || {};
+  const readable = countOf(cov, ['readable', 'terbaca']);
+  const covTotal = countOf(cov, ['total', 'total_modem']);
+  const unknown = countOf(cov, ['unknown', 'belum_terbaca']);
+  const coverageNote = readable !== null && covTotal !== null
+    ? `<p class="pusat-note">${esc(t('Cakupan data firmware: versi terbaca {readable} dari {total} modem{unknown}.', { readable: fmtNum(readable), total: fmtNum(covTotal), unknown: unknown ? t('; {n} modem versinya belum terbaca dan tidak dihitung lama/baru', { n: fmtNum(unknown) }) : '' }))}</p>` : '';
+  if (!d.firmware.length) return emptyNote(t('Belum ada modem yang versinya lebih lama dari versi terbaru model yang sama.')) + coverageNote;
   return `<ol class="pusat-list">${d.firmware.slice(0, 12).map((row) => {
     if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
     const name = pickText(row, ['name', 'nama', 'model', 'model_name', 'pppoe_username', 'device_name', 'firmware', 'version', 'versi']) || t('Modem');
@@ -819,7 +835,7 @@ function firmwareHtml(d) {
         ${deviceButton(row)}
       </div>
     </li>`;
-  }).join('')}</ol>${truncatedNote(Math.min(12, d.firmware.length), d.firmware.length)}`;
+  }).join('')}</ol>${truncatedNote(Math.min(12, d.firmware.length), d.firmware.length)}${coverageNote}`;
 }
 
 function securityHtml(d) {
@@ -1039,6 +1055,75 @@ function auditHtml(d) {
     <p class="pusat-note" data-audit-note data-audit-total="${d.audit.length}">${esc(footer)}</p>`;
 }
 
+function fmtMbpsPusat(bps) {
+  if (bps == null || !Number.isFinite(Number(bps))) return t('belum diketahui');
+  const mbps = Number(bps) / 1e6;
+  return mbps >= 10 ? `${mbps.toFixed(1)} Mbps` : mbps >= 1 ? `${mbps.toFixed(2)} Mbps` : `${(Number(bps) / 1e3).toFixed(0)} Kbps`;
+}
+function mikrotikHtml(d, { tv = false } = {}) {
+  const routers = d.mikrotik?.routers || [];
+  const totals = d.mikrotik?.totals || {};
+  if (!routers.length) {
+    return emptyNote(t('Belum ada MikroTik. Tambahkan di menu MikroTik untuk melihat trafik live, PPPoE, dan voucher di sini.'));
+  }
+  return `<p class="pusat-note">${t('Total sekarang')}: <strong style="color:#f59e0b">↓ ${esc(fmtMbpsPusat(totals.rx_bps))}</strong>
+    · <strong style="color:#38bdf8">↑ ${esc(fmtMbpsPusat(totals.tx_bps))}</strong>
+    · PPPoE ${totals.ppp_active == null ? esc(t('belum diketahui')) : esc(fmtNum(totals.ppp_active))}
+    · ${t('voucher')} ${totals.hotspot_active == null ? esc(t('belum diketahui')) : esc(fmtNum(totals.hotspot_active))}</p>
+  <ol class="pusat-list">${routers.map((r) => `<li>
+    <div class="pusat-row-main"><strong>${esc(r.name)}</strong>
+      <small>↓ ${esc(fmtMbpsPusat(r.rx_bps))} · ↑ ${esc(fmtMbpsPusat(r.tx_bps))}
+      · CPU ${r.cpu_load == null ? esc(t('belum diketahui')) : esc(r.cpu_load) + '%'}
+      · RAM ${r.ram_pct == null ? esc(t('belum diketahui')) : esc(r.ram_pct) + '%'}
+      · PPPoE ${r.ppp_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.ppp_active))}
+      · ${t('voucher')} ${r.hotspot_active == null ? esc(t('belum diketahui')) : esc(fmtNum(r.hotspot_active))}
+      ${r.ping_ms != null ? `· ping ${esc(Number(r.ping_ms).toFixed(1))} ms` : ''}</small></div>
+    <span class="tag ${!r.enabled ? 'tag-warn' : r.online ? 'tag-on' : 'tag-off'}">${!r.enabled ? esc(t('Nonaktif')) : r.online ? 'Online' : 'Offline'}</span>
+  </li>`).join('')}</ol>
+  ${tv ? '' : `<button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="mikrotik">${esc(t('Buka MikroTik'))}</button>`}`;
+}
+
+// Suara Mode TV saat MikroTik offline: bunyi + ucap nama router.
+// Browser hanya mengizinkan suara sesudah pengguna menekan tombol,
+// jadi ada tombol Aktifkan suara di Mode TV.
+let tvSoundOn = false;
+try { tvSoundOn = localStorage.getItem('rust_acs_tv_sound') === 'true'; } catch (_) {}
+let tvLastAlertKey = '';
+let tvLastAlertAt = 0;
+function tvAlertMikrotikOffline(d) {
+  if (!tvSoundOn) return;
+  const offline = (d.mikrotik?.routers || []).filter((r) => r.enabled && !r.online && r.last_status === 'offline');
+  if (!offline.length) { tvLastAlertKey = ''; return; }
+  const key = offline.map((r) => r.name).sort().join('|');
+  const now = Date.now();
+  if (key === tvLastAlertKey && now - tvLastAlertAt < 10 * 60 * 1000) return;
+  tvLastAlertKey = key;
+  tvLastAlertAt = now;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) {
+      const ctx = new Ctx();
+      [0, 0.35, 0.7].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = 880;
+        gain.gain.value = 0.12;
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + 0.22);
+      });
+    }
+  } catch (_) {}
+  try {
+    if (window.speechSynthesis) {
+      const utter = new SpeechSynthesisUtterance(
+        `Peringatan. MikroTik ${offline.map((r) => r.name).join(', ')} offline.`);
+      utter.lang = 'id-ID';
+      window.speechSynthesis.speak(utter);
+    }
+  } catch (_) {}
+}
+
 // ---------- Halaman Pusat Kendali ----------
 
 let lastSignal = { 7: [], 30: [] };
@@ -1072,6 +1157,7 @@ export async function renderPusat(view) {
     ${summaryCards(d)}
     <div class="pusat-grid">
       ${panel(t('Prioritas hari ini'), t('Yang paling perlu ditangani dulu.'), prioritiesHtml(d, 10, { expandable: true }), 'pusat-span-2')}
+      ${panel(t('MikroTik'), t('Trafik live, PPPoE, dan voucher tiap router.'), mikrotikHtml(d), 'pusat-span-2')}
       ${panel(t('Peta ODP'), t('ODP adalah kotak pembagi kabel ke pelanggan.'), odpMapHtml(d), 'pusat-span-2')}
       ${panel(t('Grafik sinyal'), t('Rata-rata sinyal modem dan jumlah sinyal lemah per hari.'),
         `<div class="pusat-filter" role="group" aria-label="${esc(t('Rentang grafik sinyal'))}">
@@ -1207,6 +1293,7 @@ export async function renderTv(view) {
         <span class="tv-updated">${d.generatedAt
           ? `${esc(t('Data'))} ${esc(fmtWhen(d.generatedAt))}`
           : esc(t('Muat ulang otomatis tiap 30 detik'))}</span>
+        <button type="button" class="btn btn-ghost btn-sm" data-tv-sound aria-pressed="${tvSoundOn}">${tvSoundOn ? esc(t('Suara peringatan aktif')) : esc(t('Aktifkan suara peringatan'))}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-tv-fullscreen>${esc(t('Layar penuh'))}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="pusat">${esc(t('Keluar TV'))}</button>
       </div>
@@ -1230,6 +1317,10 @@ export async function renderTv(view) {
         <div class="panel-head"><div><h2>${esc(t('Prioritas'))}</h2>${d.priorities.length > 6
           ? `<p class="tv-truncated">${esc(t('Menampilkan 6 pertama dari {total} — {rest} lagi di Pusat Kendali.', { total: d.priorities.length, rest: d.priorities.length - 6 }))}</p>` : ''}</div></div>
         <div class="panel-body">${prioritiesHtml(d, 6, { actions: false, hideNote: true })}</div>
+      </section>
+      <section class="panel tv-panel tv-span-2">
+        <div class="panel-head"><div><h2>${esc(t('Trafik MikroTik'))}</h2></div></div>
+        <div class="panel-body">${mikrotikHtml(d, { tv: true })}</div>
       </section>
       <section class="panel tv-panel">
         <div class="panel-head"><div><h2>${esc(t('Kapasitas PON'))}</h2></div></div>
@@ -1262,6 +1353,14 @@ export async function renderTv(view) {
     </div>
   </div>`;
 
+  tvAlertMikrotikOffline(d);
+  view.querySelector('[data-tv-sound]')?.addEventListener('click', (event) => {
+    tvSoundOn = !tvSoundOn;
+    try { localStorage.setItem('rust_acs_tv_sound', String(tvSoundOn)); } catch (_) {}
+    event.currentTarget.textContent = tvSoundOn ? t('Suara peringatan aktif') : t('Aktifkan suara peringatan');
+    event.currentTarget.setAttribute('aria-pressed', String(tvSoundOn));
+    if (tvSoundOn) { tvLastAlertKey = ''; tvAlertMikrotikOffline(d); }
+  });
   view.querySelector('[data-tv-fullscreen]')?.addEventListener('click', async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();

@@ -1,7 +1,7 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.3.4';
-import { icon } from '../../../core/icons.js?v=0.3.4';
-import { state } from '../../../core/state.js?v=0.3.4';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.4';
+import { esc, formatUptime } from '../../../core/utils.js?v=0.3.5';
+import { icon } from '../../../core/icons.js?v=0.3.5';
+import { state } from '../../../core/state.js?v=0.3.5';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.5';
 import {
   bandBreakdownHtml,
   formatDbm,
@@ -9,7 +9,7 @@ import {
   rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.4';
+} from '../derive.js?v=0.3.5';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -202,7 +202,7 @@ export function renderSummaryTab({
       </div>
       <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-odp" data-id="${esc(device.id)}">${t('Simpan ODP')}</button></div>
       <span class="section-label">${t('Riwayat online/offline di ACS')}</span>
-      <p class="muted">${t('Online sejak = awal periode modem melapor ke ACS (WIB), dimulai ulang tepat saat modem reboot. Lama menyala = uptime modem sejak reboot terakhir; keduanya selaras.')}</p>
+      <p class="muted">${t('Online sejak = awal periode modem melapor ke ACS (WIB). Sesudah reboot, awal periode diperkirakan dari inform terakhir dikurangi lama menyala modem, jadi bisa selisih beberapa menit dari jam boot sebenarnya. Lama menyala = uptime modem sejak reboot terakhir.')}</p>
       ${statusHistory.length ? statusHistory.slice(0, 10).map((h) => infoRow(
         h.status === 'online' ? t('Online di ACS sejak') : t('Offline di ACS sejak'),
         `<span class="mono">${esc(formatDateTime(h.started_at))} s/d ${h.ended_at ? esc(formatDateTime(h.ended_at)) : t('sekarang')} · ${t('durasi periode')} ${esc(formatUptime(h.duration_seconds > 0 ? h.duration_seconds : Math.max(0, Math.floor(((h.ended_at ? new Date(h.ended_at) : new Date()) - new Date(h.started_at)) / 1000))))}</span>`)).join('')

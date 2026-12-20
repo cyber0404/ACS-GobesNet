@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>Gobes Net ACS</title>
-  <link rel="stylesheet" href="/css/tokens.css?v=0.3.4">
-  <link rel="stylesheet" href="/css/base.css?v=0.3.4">
-  <link rel="stylesheet" href="/css/layout.css?v=0.3.4">
-  <link rel="stylesheet" href="/css/components.css?v=0.3.4">
-  <link rel="stylesheet" href="/css/detail.css?v=0.3.4">
-  <link rel="stylesheet" href="/css/pages.css?v=0.3.4">
-  <link rel="stylesheet" href="/css/pusat.css?v=0.3.4">
+  <link rel="stylesheet" href="/css/tokens.css?v=0.3.5">
+  <link rel="stylesheet" href="/css/base.css?v=0.3.5">
+  <link rel="stylesheet" href="/css/layout.css?v=0.3.5">
+  <link rel="stylesheet" href="/css/components.css?v=0.3.5">
+  <link rel="stylesheet" href="/css/detail.css?v=0.3.5">
+  <link rel="stylesheet" href="/css/pages.css?v=0.3.5">
+  <link rel="stylesheet" href="/css/pusat.css?v=0.3.5">
+  <link rel="stylesheet" href="/css/mikrotik.css?v=0.3.5">
   <script>
     try {
       const theme = localStorage.getItem('rust_acs_theme');
@@ -55,6 +56,10 @@
         <button type="button" class="nav-item" data-action="go" data-page="olt" title="Lihat OLT dan sinyal modem pelanggan" data-i18n-title="Lihat OLT dan sinyal modem pelanggan">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><circle cx="12" cy="17" r="1"/></svg>
           <span>SmartOLT</span>
+        </button>
+        <button type="button" class="nav-item" data-action="go" data-page="mikrotik" title="Trafik live, PPPoE, voucher, backup config MikroTik" data-i18n-title="Trafik live, PPPoE, voucher, backup config MikroTik">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/><path d="M3 21h18"/></svg>
+          <span>MikroTik</span>
         </button>
         <button type="button" class="nav-item" data-action="go" data-page="briefing" title="Briefing harian ke WhatsApp teknisi" data-i18n-title="Briefing harian ke WhatsApp teknisi">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
@@ -138,13 +143,14 @@
         <button type="button" class="bottom-nav-item" data-action="go" data-page="pusat"><span data-i18n="Pusat">Pusat</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="devices"><span data-i18n="Perangkat">Perangkat</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="olt"><span>SmartOLT</span></button>
+        <button type="button" class="bottom-nav-item" data-action="go" data-page="mikrotik"><span>MikroTik</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="faults"><span data-i18n="Gangguan">Gangguan</span></button>
         <button type="button" class="bottom-nav-item" data-action="go" data-page="briefing"><span data-i18n="Briefing">Briefing</span></button>
         <button type="button" class="bottom-nav-item" data-action="toggle-sidebar"><span>Menu</span></button>
       </nav>
       <footer class="footer">
         <span>
-          Gobes Net ACS v0.3.4 · <em>Created by Cyber004</em>
+          Gobes Net ACS v0.3.5 · <em>Created by Cyber004</em>
         </span>
         <span id="clock"></span>
       </footer>
@@ -172,7 +178,7 @@
       </div>
       <button type="submit" class="btn btn-block" data-i18n="Masuk">Masuk</button>
       <div class="form-error" id="lg_err" role="alert"></div>
-      <p class="login-credit">v0.3.4 · <em>Created by Cyber004</em></p>
+      <p class="login-credit">v0.3.5 · <em>Created by Cyber004</em></p>
     </form>
   </div>
 
@@ -202,6 +208,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=0.3.4"></script>
+  <script type="module" src="/js/app.js?v=0.3.5"></script>
 </body>
 </html>

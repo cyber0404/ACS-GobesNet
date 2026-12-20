@@ -274,3 +274,108 @@ CREATE TABLE IF NOT EXISTS device_odp (
     odp_distance_m INTEGER,
     updated_at TEXT NOT NULL DEFAULT ''
 );
+-- MikroTik (0.3.5)
+CREATE TABLE IF NOT EXISTS mikrotiks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    host TEXT NOT NULL DEFAULT '',
+    port INTEGER NOT NULL DEFAULT 8728,
+    username TEXT NOT NULL DEFAULT '',
+    password TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    selected_interfaces TEXT NOT NULL DEFAULT '[]',
+    location TEXT NOT NULL DEFAULT '',
+    latitude REAL,
+    longitude REAL,
+    capacity_mbps REAL NOT NULL DEFAULT 0,
+    ping_target TEXT NOT NULL DEFAULT '',
+    backup_enabled INTEGER NOT NULL DEFAULT 0,
+    backup_time TEXT NOT NULL DEFAULT '03:00',
+    last_status TEXT NOT NULL DEFAULT 'belum_dicek',
+    last_seen_at TEXT NOT NULL DEFAULT '',
+    last_poll_at TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    identity TEXT NOT NULL DEFAULT '',
+    board TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    uptime TEXT NOT NULL DEFAULT '',
+    cpu_load REAL,
+    ram_used INTEGER,
+    ram_total INTEGER,
+    temperature REAL,
+    interfaces_json TEXT NOT NULL DEFAULT '[]',
+    top_users_json TEXT NOT NULL DEFAULT '[]',
+    ppp_active INTEGER,
+    ppp_total INTEGER,
+    ppp_isolir INTEGER,
+    hotspot_active INTEGER,
+    hotspot_total INTEGER,
+    hotspot_isolir INTEGER,
+    gateway TEXT NOT NULL DEFAULT '',
+    ping_ms REAL,
+    ping_loss REAL,
+    ping_target_used TEXT NOT NULL DEFAULT '',
+    last_ping_at INTEGER NOT NULL DEFAULT 0,
+    rx_bps REAL NOT NULL DEFAULT 0,
+    tx_bps REAL NOT NULL DEFAULT 0,
+    data_since TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS mikrotik_counters (
+    mikrotik_id INTEGER NOT NULL, interface TEXT NOT NULL,
+    rx_bytes INTEGER NOT NULL DEFAULT 0, tx_bytes INTEGER NOT NULL DEFAULT 0,
+    rx_bps REAL NOT NULL DEFAULT 0, tx_bps REAL NOT NULL DEFAULT 0,
+    updated_ts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (mikrotik_id, interface)
+);
+CREATE TABLE IF NOT EXISTS mikrotik_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mikrotik_id INTEGER NOT NULL, ts INTEGER NOT NULL,
+    rx_bps REAL NOT NULL DEFAULT 0, tx_bps REAL NOT NULL DEFAULT 0,
+    cpu_load REAL, ram_pct REAL,
+    ppp_active INTEGER, hotspot_active INTEGER,
+    ping_ms REAL, ping_loss REAL
+);
+CREATE INDEX IF NOT EXISTS idx_mt_samples ON mikrotik_samples(mikrotik_id, ts);
+CREATE TABLE IF NOT EXISTS mikrotik_hourly (
+    mikrotik_id INTEGER NOT NULL, hour_ts INTEGER NOT NULL,
+    rx_bps_sum REAL NOT NULL DEFAULT 0, tx_bps_sum REAL NOT NULL DEFAULT 0,
+    rx_bps_max REAL NOT NULL DEFAULT 0, tx_bps_max REAL NOT NULL DEFAULT 0,
+    samples INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (mikrotik_id, hour_ts)
+);
+CREATE TABLE IF NOT EXISTS mikrotik_iface_minute (
+    mikrotik_id INTEGER NOT NULL, interface TEXT NOT NULL, minute_ts INTEGER NOT NULL,
+    rx_bps_sum REAL NOT NULL DEFAULT 0, tx_bps_sum REAL NOT NULL DEFAULT 0,
+    samples INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (mikrotik_id, interface, minute_ts)
+);
+CREATE TABLE IF NOT EXISTS mikrotik_usage_day (
+    mikrotik_id INTEGER NOT NULL, day TEXT NOT NULL,
+    rx_bytes INTEGER NOT NULL DEFAULT 0, tx_bytes INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (mikrotik_id, day)
+);
+CREATE TABLE IF NOT EXISTS mikrotik_user_usage (
+    mikrotik_id INTEGER NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, username TEXT NOT NULL,
+    rx_bytes INTEGER NOT NULL DEFAULT 0, tx_bytes INTEGER NOT NULL DEFAULT 0,
+    last_rx INTEGER, last_tx INTEGER,
+    PRIMARY KEY (mikrotik_id, day, kind, username)
+);
+CREATE TABLE IF NOT EXISTS mikrotik_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mikrotik_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'offline',
+    detail TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL DEFAULT '', ended_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_mt_events ON mikrotik_events(mikrotik_id, id DESC);
+CREATE TABLE IF NOT EXISTS mikrotik_backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mikrotik_id INTEGER NOT NULL, filename TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'manual', created_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS odp_locations (
+    name TEXT PRIMARY KEY, location TEXT NOT NULL DEFAULT '',
+    latitude REAL, longitude REAL, updated_at TEXT NOT NULL DEFAULT ''
+);

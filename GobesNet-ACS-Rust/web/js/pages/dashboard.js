@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.4';
-import { icon } from '../core/icons.js?v=0.3.4';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.4';
-import { state } from '../core/state.js?v=0.3.4';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.4';
+import { api } from '../core/api.js?v=0.3.5';
+import { icon } from '../core/icons.js?v=0.3.5';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
+import { state } from '../core/state.js?v=0.3.5';
+import { esc, rxMeter } from '../core/utils.js?v=0.3.5';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -157,7 +157,7 @@ export async function renderDashboard(view) {
             <span>${t('Modem baru 24 jam')} <strong>${health.new_devices_24h||0}</strong></span>
             <span>${t('Nomor seri dobel')} <strong>${health.duplicate_serial_groups||0}</strong></span>
             <span>${t('Sinyal (RX) memburuk 24 jam')} <strong>${health.rx_worsening_24h||0}</strong></span>
-            <span>${t('Versi pembaruan (firmware) terbanyak')} <strong>${esc((health.firmware_inventory||[]).slice(0,3).map(f=>`${f.name || '-'} (${f.count || 0})`).join(' · ') || '-')}</strong></span>
+            <span>${t('Versi pembaruan (firmware) terbanyak — semua modem, tanpa kelompok model')} <strong>${esc((health.firmware_inventory||[]).slice(0,3).map(f=>`${f.name || '-'} (${f.count || 0})`).join(' · ') || '-')}</strong></span>
           </div></div>
         </section>
         <section class="panel dashboard-span-12">

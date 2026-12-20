@@ -165,7 +165,10 @@ body.tv-mode .content{padding:18px 22px 22px}
 .tv-panel .pusat-note{font-size:clamp(14px,1.3vw,18px);font-weight:600;color:var(--text)}
 .tv-truncated{font-size:clamp(14px,1.3vw,18px);font-weight:700;color:var(--warn)}
 
-/* 0.3.4: nilai teks TV (Belum diketahui) utuh, tidak terpotong/pecah kata */
+/* 0.3.5: nilai teks TV (Belum diketahui) utuh, tidak terpotong/pecah kata */
 .tv-stat strong.tv-stat-text{font-family:inherit;font-size:clamp(22px,2.4vw,38px);line-height:1.2;overflow-wrap:normal;word-break:normal;hyphens:none}
 .tv-stat{min-width:0}
 .tv-stat small{overflow-wrap:normal;word-break:normal}
+
+.pusat-chart-bar-label{fill:var(--warn);font-size:11px;font-weight:800;paint-order:stroke;stroke:var(--surface);stroke-width:3px;stroke-linejoin:round}
+@media(max-width:560px){.pusat-chart-bar-label{font-size:15px}}

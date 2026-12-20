@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.4';
-import { icon } from '../../../core/icons.js?v=0.3.4';
-import { t } from '../../../core/i18n.js?v=0.3.4';
+import { esc } from '../../../core/utils.js?v=0.3.5';
+import { icon } from '../../../core/icons.js?v=0.3.5';
+import { t } from '../../../core/i18n.js?v=0.3.5';
 
 export function renderOpticalThresholdsSection(settings) {
   const optimal = settings.rx_optimal_threshold || '-20.0';

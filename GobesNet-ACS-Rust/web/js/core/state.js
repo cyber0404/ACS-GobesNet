@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.3.4';
+import { t } from './i18n.js?v=0.3.5';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -44,6 +44,9 @@ export const state = {
   devSearch: '',
   faultPage: 1,
   pusatRange: 7,
+  mtRange: 3600,
+  mtRouter: null,
+  mtInterface: '',
   user: '',
   userName: '',
   userTitle: '',
@@ -76,6 +79,7 @@ export const pageTitles = {
   acs: t('Aturan otomatis (ACS)'),
   faults: t('Gangguan'),
   olt: t('SmartOLT (OLT & sinyal modem)'),
+  mikrotik: t('MikroTik (trafik, PPPoE & voucher)'),
   briefing: t('Briefing Harian'),
   settings: t('Pengaturan'),
   import: t('Pindah data GenieACS'),

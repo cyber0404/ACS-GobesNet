@@ -93,11 +93,14 @@ fn parse_ts(v: &str) -> Option<OffsetDateTime> {
 
 fn fmt_duration(secs: i64) -> String {
     let secs = secs.max(0);
-    if secs < 3600 {
-        format!("{} menit", (secs / 60).max(1))
+    // Bulatkan ke menit terdekat agar selaras jam tampil (05.59-06.05 = 6
+    // menit, bukan 5 menit karena detiknya terpotong).
+    let total_minutes = ((secs + 30) / 60).max(1);
+    if total_minutes < 60 {
+        format!("{total_minutes} menit")
     } else if secs < 86400 {
-        let h = secs / 3600;
-        let m = (secs % 3600) / 60;
+        let h = total_minutes / 60;
+        let m = total_minutes % 60;
         if m > 0 { format!("{h} jam {m} menit") } else { format!("{h} jam") }
     } else {
         let d = secs / 86400;
@@ -702,7 +705,7 @@ impl Db {
                         "firmware": version,
                         "latest": latest,
                         "count": count,
-                        "detail": format!("{count} dari {model_total} modem model ini versinya lebih lama dari yang terbaru di jaringan ini."),
+                        "detail": format!("Model {model}: {count} modem versi {version}, dari {model_total} modem model ini; versi terbaru model ini di jaringan ini {latest}."),
                     }));
                 }
             }
@@ -889,7 +892,7 @@ impl Db {
             let auth_enabled = setting("auth_enabled") != "false";
             push(
                 "auth_enabled",
-                "Login panel aktif",
+                "Login panel",
                 if auth_enabled { "ok" } else { "danger" },
                 if auth_enabled {
                     "Panel meminta login".into()
@@ -901,7 +904,7 @@ impl Db {
             let admin_pass_default = admin_pass.is_empty() || admin_pass == "admin123";
             push(
                 "admin_password_changed",
-                "Kata sandi admin sudah diganti",
+                "Kata sandi admin",
                 if admin_pass_default { "danger" } else { "ok" },
                 if admin_pass_default {
                     "Kata sandi admin masih bawaan pabrik, segera ganti di Pengaturan".into()
@@ -910,8 +913,8 @@ impl Db {
                 },
             );
             for (key, enable_key, pass_key, label) in [
-                ("cwmp_auth", "cwmp_auth_enabled", "cwmp_auth_pass", "Login jalur modem (CWMP) aktif"),
-                ("nbi_auth", "nbi_auth_enabled", "nbi_auth_pass", "Login jalur aplikasi (NBI) aktif"),
+                ("cwmp_auth", "cwmp_auth_enabled", "cwmp_auth_pass", "Login jalur modem (CWMP)"),
+                ("nbi_auth", "nbi_auth_enabled", "nbi_auth_pass", "Login jalur aplikasi (NBI)"),
             ] {
                 let enabled = setting(enable_key) == "true";
                 let pass = setting(pass_key);
@@ -927,7 +930,7 @@ impl Db {
             let cr_pass = setting("cr_password");
             push(
                 "cr_password",
-                "Kata sandi Connection Request bukan bawaan",
+                "Kata sandi Connection Request",
                 if cr_pass.is_empty() || cr_pass == "acs123" { "warn" } else { "ok" },
                 if cr_pass.is_empty() || cr_pass == "acs123" {
                     "Masih bawaan; modem yang memakai kata sandi ini bisa dipanggil pihak lain di jaringan yang sama".into()
@@ -936,11 +939,11 @@ impl Db {
                 },
             );
             match https {
-                Some(true) => push("https", "Panel memakai HTTPS", "ok",
+                Some(true) => push("https", "HTTPS panel", "ok",
                     "Permintaan ini datang lewat HTTPS (menurut header proxy)".into()),
-                Some(false) => push("https", "Panel memakai HTTPS", "warn",
+                Some(false) => push("https", "HTTPS panel", "warn",
                     "Permintaan ini datang lewat HTTP biasa; gunakan alamat HTTPS panel".into()),
-                None => push("https", "Panel memakai HTTPS", "info",
+                None => push("https", "HTTPS panel", "info",
                     "Tidak terbaca dari server; panel lokal berjalan HTTP dan HTTPS biasanya dari tunnel/proxy di depannya".into()),
             }
             let (users_total, users_enabled, admins_enabled): (i64, i64, i64) = conn.query_row(
@@ -950,11 +953,13 @@ impl Db {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
+            let main_admin_name = setting("admin_user");
+            let main_admin_name = if main_admin_name.trim().is_empty() { "admin".to_string() } else { main_admin_name.to_string() };
             push(
                 "panel_users",
                 "Pengguna panel",
                 "info",
-                format!("{users_enabled} pengguna aktif dari {users_total} terdaftar ({admins_enabled} admin tambahan, di luar admin utama)"),
+                format!("Admin utama {main_admin_name} aktif, ditambah {users_enabled} pengguna tambahan aktif dari {users_total} terdaftar ({admins_enabled} di antaranya admin tambahan)"),
             );
             let (login_failed_24h, login_locked_24h): (i64, i64) = conn.query_row(
                 "SELECT COALESCE(SUM(CASE WHEN action='login_failed' THEN 1 ELSE 0 END),0), \
@@ -1028,7 +1033,7 @@ impl Db {
                     "Belum ada cadangan otomatis di server".to_string(),
                 ),
             };
-            push("backup_recent", "Cadangan data masih baru", backup_state, backup_detail);
+            push("backup_recent", "Cadangan data", backup_state, backup_detail);
             rows
         };
 
@@ -1255,7 +1260,7 @@ impl Db {
                 json!({
                     "kind": "firmware_old",
                     "level": "rendah",
-                    "title": format!("{firmware_old_devices} modem memakai firmware lebih lama dari model yang sama"),
+                    "title": format!("{firmware_old_devices} modem memakai firmware lebih lama dari versi terbaru model yang sama (dari {total} modem ACS)"),
                     "detail": "Lihat daftar Firmware lama; upgrade bertahap, jangan serentak",
                 }),
             ));
@@ -1283,6 +1288,9 @@ impl Db {
                 })));
             }
         }
+        // MikroTik offline/trafik turun/CPU/RAM/ping masuk prioritas.
+        let (mikrotik_insight, mikrotik_priorities) = self.mikrotik_insights();
+        priorities.extend(mikrotik_priorities);
         priorities.sort_by(|a, b| b.0.cmp(&a.0));
         // Semua prioritas dikirim; angka ringkasan = panjang daftar.
         let priorities_total = priorities.len() as i64;
@@ -1675,12 +1683,19 @@ impl Db {
             "priorities": priorities_list,
             "pon_capacity": pon_capacity,
             "old_firmware": firmware_old,
+            "firmware_coverage": {
+                "readable": total - fw_unknown,
+                "total": total,
+                "unknown": fw_unknown,
+                "note": "Cakupan Pusat Kendali: semua modem ACS; kelompok firmware per pabrikan+model+perangkat keras. Angka Pengaturan adalah hitungan versi semua modem tanpa pengelompokan model, jadi bisa beda.",
+            },
             "isolated": isolated,
             "isolated_status": isolated_status,
             "security": security,
             "backup": backup,
             "audit": audit,
             "device_history": history_list,
+            "mikrotik": mikrotik_insight,
             "signal_trend": {
                 "days7": signal_7,
                 "days30": signal_days,

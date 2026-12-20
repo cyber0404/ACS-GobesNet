@@ -1,4 +1,4 @@
-import { parseServerDate, t } from './i18n.js?v=0.3.4';
+import { parseServerDate, t } from './i18n.js?v=0.3.5';
 
 export function esc(value) {
   return String(value ?? '')
@@ -27,13 +27,19 @@ export function isOnline(timestamp) {
 }
 
 export function formatUptime(seconds) {
-  if (!seconds || seconds <= 0) return '-';
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return days > 0
-    ? t('{days}h {hours}j', { days, hours })
-    : t('{hours}j {minutes}m', { hours, minutes });
+  // Bulatkan ke menit terdekat untuk tampilan jam:menit agar periode
+  // 05.59-06.05 terbaca 6 menit (bukan 5) dan 05.49-05.59 terbaca 10.
+  const raw = Number(seconds) || 0;
+  const total = raw >= 60 ? Math.round(raw / 60) * 60 : Math.floor(raw);
+  if (total <= 0) return '-';
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (days > 0) return t('{days} hari {hours} jam {minutes} menit', { days, hours, minutes });
+  if (hours > 0) return t('{hours} jam {minutes} menit', { hours, minutes });
+  if (minutes > 0) return t('{minutes} menit {seconds} detik', { minutes, seconds: secs });
+  return t('{seconds} detik', { seconds: secs });
 }
 
 export function rxMeter(rx, thresholds = null) {

@@ -1,0 +1,453 @@
+import { api } from '../core/api.js?v=0.3.5';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
+import { state } from '../core/state.js?v=0.3.5';
+import { esc } from '../core/utils.js?v=0.3.5';
+
+// Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
+// Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
+// interface, banding antar router, puncak sibuk, prediksi kapasitas,
+// riwayat offline, backup config (admin), ping, export, peta lokasi.
+// Angka yang belum terbaca tampil "belum diketahui", tidak dikarang.
+
+let lastData = null;
+let liveTimer = null;
+export function getMtData() { return lastData; }
+
+export function fmtMbps(bps) {
+  if (bps == null || !Number.isFinite(Number(bps))) return t('belum diketahui');
+  const mbps = Number(bps) / 1e6;
+  if (mbps >= 100) return `${mbps.toFixed(0)} Mbps`;
+  if (mbps >= 10) return `${mbps.toFixed(1)} Mbps`;
+  if (mbps >= 1) return `${mbps.toFixed(2)} Mbps`;
+  return `${(Number(bps) / 1e3).toFixed(0)} Kbps`;
+}
+export function fmtBytes(bytes) {
+  if (bytes == null || !Number.isFinite(Number(bytes))) return t('belum diketahui');
+  const n = Number(bytes);
+  if (n >= 1e12) return `${(n / 1e12).toFixed(2)} TB`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(0)} KB`;
+  return `${n} B`;
+}
+function fmtNumOrUnknown(v, suffix = '') {
+  return v == null ? t('belum diketahui') : `${esc(v)}${suffix}`;
+}
+function timeLabel(ts, range) {
+  const d = new Date(ts * 1000);
+  if (range <= 86400) {
+    return d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return d.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short' })
+    + ' ' + d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+// Grafik dua garis RX/TX seperti gambar acuan: sumbu Mbps, grid,
+// area tipis, titik terakhir, keterangan update.
+export function trafficChartHtml(points, range, title) {
+  const rows = (points || []).filter((p) => p && Number.isFinite(Number(p.ts)));
+  if (rows.length < 2) {
+    return `<p class="empty-state">${t('Grafik trafik belum ada datanya. Data muncul sesudah MikroTik terbaca dan interface uplink dipilih; sampel pertama jadi patokan, grafik bergerak mulai sampel berikutnya.')}</p>`;
+  }
+  const W = 720; const H = 280; const padL = 58; const padR = 16; const padT = 18; const padB = 36;
+  const maxBps = Math.max(1e6, ...rows.flatMap((p) => [Number(p.rx_bps) || 0, Number(p.tx_bps) || 0]));
+  // Sumbu atas dibulatkan ke angka enak (1/2/5 x pangkat 10 Mbps).
+  const maxMbpsRaw = maxBps / 1e6 * 1.15;
+  const pow = Math.pow(10, Math.floor(Math.log10(maxMbpsRaw)));
+  const maxMbps = [1, 2, 2.5, 5, 10].map((m) => m * pow).find((v) => v >= maxMbpsRaw) || maxMbpsRaw;
+  const t0 = rows[0].ts; const t1 = rows[rows.length - 1].ts;
+  const x = (ts) => padL + (t1 === t0 ? 0.5 : (ts - t0) / (t1 - t0)) * (W - padL - padR);
+  const y = (bps) => padT + (1 - (Number(bps) || 0) / 1e6 / maxMbps) * (H - padT - padB);
+  const line = (key) => rows.map((p) => `${x(p.ts).toFixed(1)},${y(p[key]).toFixed(1)}`).join(' ');
+  const area = (key) => `${padL},${H - padB} ${line(key)} ${x(t1).toFixed(1)},${H - padB}`;
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const gy = padT + (1 - f) * (H - padT - padB);
+    const label = maxMbps * f;
+    return `<line class="mt-chart-grid" x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}"></line>
+      <text class="mt-chart-label" x="${padL - 7}" y="${(gy + 4).toFixed(1)}" text-anchor="end">${label >= 10 ? label.toFixed(0) : label.toFixed(1)}</text>`;
+  }).join('');
+  const last = rows[rows.length - 1];
+  const mid = rows[Math.floor(rows.length / 2)];
+  return `<div class="mt-chart-wrap" role="img" aria-label="${esc(title || t('Grafik trafik MikroTik'))}">
+    <svg class="mt-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+      ${grid}
+      <line class="mt-chart-axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}"></line>
+      <line class="mt-chart-axis" x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}"></line>
+      <text class="mt-chart-label" x="${padL - 7}" y="${padT - 5}" text-anchor="end">Mbps</text>
+      <polygon class="mt-area-rx" points="${area('rx_bps')}"></polygon>
+      <polygon class="mt-area-tx" points="${area('tx_bps')}"></polygon>
+      <polyline class="mt-line-rx" points="${line('rx_bps')}"></polyline>
+      <polyline class="mt-line-tx" points="${line('tx_bps')}"></polyline>
+      <circle class="mt-dot-rx" cx="${x(last.ts).toFixed(1)}" cy="${y(last.rx_bps).toFixed(1)}" r="4"></circle>
+      <circle class="mt-dot-tx" cx="${x(last.ts).toFixed(1)}" cy="${y(last.tx_bps).toFixed(1)}" r="4"></circle>
+      <text class="mt-chart-label" x="${padL}" y="${H - 12}">${esc(timeLabel(t0, range))}</text>
+      <text class="mt-chart-label" x="${(W / 2).toFixed(0)}" y="${H - 12}" text-anchor="middle">${esc(timeLabel(mid.ts, range))}</text>
+      <text class="mt-chart-label" x="${W - padR}" y="${H - 12}" text-anchor="end">${esc(timeLabel(t1, range))}</text>
+    </svg></div>
+    <div class="mt-legend">
+      <span><span class="mt-key mt-key-rx"></span>${t('Download (RX)')} <strong class="mt-rx">${esc(fmtMbps(last.rx_bps))}</strong></span>
+      <span><span class="mt-key mt-key-tx"></span>${t('Upload (TX)')} <strong class="mt-tx">${esc(fmtMbps(last.tx_bps))}</strong></span>
+      <span class="muted"><span class="mt-live-dot"></span>${t('Live, diperbarui tiap 5 detik')} · ${esc(timeLabel(last.ts, range))} WIB</span>
+    </div>`;
+}
+
+function compareChartHtml(compare, range) {
+  const colors = ['#f59e0b', '#38bdf8', '#22c55e', '#e879f9', '#f87171', '#a3e635'];
+  const series = (compare || []).map((c, i) => ({
+    name: c.name, color: colors[i % colors.length],
+    points: (c.series?.points || []).map((p) => ({ ts: p.ts, total: (Number(p.rx_bps) || 0) + (Number(p.tx_bps) || 0) })),
+  })).filter((s) => s.points.length >= 2);
+  if (!series.length) return `<p class="empty-state">${t('Banding antar MikroTik belum ada datanya.')}</p>`;
+  const W = 720; const H = 240; const padL = 58; const padR = 16; const padT = 16; const padB = 34;
+  const all = series.flatMap((s) => s.points);
+  const maxMbps = Math.max(1, ...all.map((p) => p.total / 1e6)) * 1.15;
+  const t0 = Math.min(...all.map((p) => p.ts)); const t1 = Math.max(...all.map((p) => p.ts));
+  const x = (ts) => padL + (t1 === t0 ? 0.5 : (ts - t0) / (t1 - t0)) * (W - padL - padR);
+  const y = (bps) => padT + (1 - bps / 1e6 / maxMbps) * (H - padT - padB);
+  return `<div class="mt-chart-wrap"><svg class="mt-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    ${[0, 0.5, 1].map((f) => `<line class="mt-chart-grid" x1="${padL}" y1="${(padT + (1 - f) * (H - padT - padB)).toFixed(1)}" x2="${W - padR}" y2="${(padT + (1 - f) * (H - padT - padB)).toFixed(1)}"></line>
+      <text class="mt-chart-label" x="${padL - 7}" y="${(padT + (1 - f) * (H - padT - padB) + 4).toFixed(1)}" text-anchor="end">${(maxMbps * f).toFixed(maxMbps >= 10 ? 0 : 1)}</text>`).join('')}
+    <text class="mt-chart-label" x="${padL - 7}" y="${padT - 4}" text-anchor="end">Mbps</text>
+    ${series.map((s) => `<polyline fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linejoin="round" points="${s.points.map((p) => `${x(p.ts).toFixed(1)},${y(p.total).toFixed(1)}`).join(' ')}"></polyline>`).join('')}
+    <text class="mt-chart-label" x="${padL}" y="${H - 10}">${esc(timeLabel(t0, range))}</text>
+    <text class="mt-chart-label" x="${W - padR}" y="${H - 10}" text-anchor="end">${esc(timeLabel(t1, range))}</text>
+  </svg></div>
+  <div class="mt-legend">${series.map((s) => `<span><span class="mt-key" style="background:${s.color}"></span>${esc(s.name)} (${t('total RX+TX')})</span>`).join('')}</div>`;
+}
+
+function statusTag(r) {
+  if (!r.enabled) return `<span class="tag tag-warn">${t('Nonaktif')}</span>`;
+  if (r.last_status === 'online') return `<span class="tag tag-on">Online</span>`;
+  if (r.last_status === 'offline') return `<span class="tag tag-off">Offline</span>`;
+  return `<span class="tag tag-warn">${t('Belum dicek')}</span>`;
+}
+
+function routerForm(isAdmin) {
+  if (!isAdmin) return '';
+  return `<section id="mtFormPanel" class="panel mb-12 mt-no-print" hidden><div class="panel-body">
+    <h2 id="mtFormTitle">${t('Tambah MikroTik')}</h2>
+    <input id="mtFormId" type="hidden" value="">
+    <div class="form-grid">
+      <div class="field"><label for="mtFormName">${t('Nama MikroTik (bebas)')}</label>
+        <input id="mtFormName" maxlength="80" placeholder="${t('mis. PPPoE Utama / Voucher / Cabang')}"></div>
+      <div class="field"><label for="mtFormHost">${t('Alamat IP / host')}</label>
+        <input id="mtFormHost" class="mono" placeholder="192.168.4.1"></div>
+      <div class="field"><label for="mtFormPort">${t('Port API (biasanya 8728)')}</label>
+        <input id="mtFormPort" class="mono" type="number" min="1" max="65535" value="8728">
+        <p class="field-hint">${t('Aktifkan IP > Services > api di MikroTik, batasi Available From ke IP ACS. RouterOS 6 dan 7 sama-sama bisa.')}</p></div>
+      <div class="field"><label for="mtFormUsername">${t('Username MikroTik')}</label>
+        <input id="mtFormUsername" class="mono" autocomplete="off" placeholder="acs"></div>
+      <div class="field"><label for="mtFormPassword">${t('Kata sandi MikroTik (tersamar)')}</label>
+        <input id="mtFormPassword" type="password" autocomplete="new-password" value="" placeholder="${t('Belum diisi')}">
+        <p class="field-hint" id="mtPasswordHint">${t('Tidak pernah ditampilkan lagi. Kosong saat edit berarti kata sandi lama dipertahankan.')}</p></div>
+      <div class="field"><label for="mtFormEnabled">${t('Status pemantauan')}</label>
+        <select id="mtFormEnabled"><option value="true">${t('Aktif')}</option><option value="false">${t('Nonaktif')}</option></select></div>
+      <div class="field"><label for="mtFormCapacity">${t('Kapasitas uplink (Mbps, untuk prediksi)')}</label>
+        <input id="mtFormCapacity" class="mono" type="number" min="0" step="any" value="" placeholder="${t('mis. 1000, kosong = belum diketahui')}"></div>
+      <div class="field"><label for="mtFormPing">${t('Target ping (kosong = gateway)')}</label>
+        <input id="mtFormPing" class="mono" placeholder="${t('mis. 1.1.1.1 atau IP gateway')}"></div>
+      <div class="field"><label for="mtFormLocation">${t('Lokasi (untuk peta)')}</label>
+        <input id="mtFormLocation" maxlength="160" placeholder="${t('mis. Kantor pusat / tower cabang')}"></div>
+      <div class="field"><label for="mtFormLat">${t('Latitude (opsional)')}</label>
+        <input id="mtFormLat" class="mono" type="number" step="any" placeholder="-7.123456"></div>
+      <div class="field"><label for="mtFormLng">${t('Longitude (opsional)')}</label>
+        <input id="mtFormLng" class="mono" type="number" step="any" placeholder="109.123456"></div>
+      <div class="field"><label for="mtFormBackup">${t('Backup config terjadwal (.rsc)')}</label>
+        <select id="mtFormBackup"><option value="false">${t('Nonaktif')}</option><option value="true">${t('Aktif, tiap hari')}</option></select>
+        <p class="field-hint">${t('Butuh service FTP aktif di MikroTik. Berkas tersimpan di server ACS, hanya admin yang bisa mengunduh.')}</p></div>
+      <div class="field"><label for="mtFormBackupTime">${t('Jam backup (WIB)')}</label>
+        <input id="mtFormBackupTime" type="time" value="03:00"></div>
+    </div>
+    <h3>${t('Interface WAN / uplink yang dihitung')}</h3>
+    <p class="muted">${t('Klik Tes koneksi dulu, lalu centang interface uplink (boleh lebih dari satu). Grafik dan total hari/minggu/bulan hanya menghitung interface yang dicentang.')}</p>
+    <div id="mtFormInterfaces" class="mt-iface-list"><p class="muted">${t('Belum ada daftar interface. Isi alamat + username + kata sandi, lalu klik Tes koneksi.')}</p></div>
+    <div class="row-wrap mt-12">
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-test">${t('Tes koneksi')}</button>
+      <button type="button" class="btn btn-sm" data-action="mt-save">${t('Simpan MikroTik')}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-form-cancel">${t('Batal')}</button>
+    </div>
+    <div id="mtFormRes" class="result-text"></div>
+  </div></section>`;
+}
+
+export function mtInterfaceCheckboxes(interfaces, selected) {
+  const sel = new Set(selected || []);
+  if (!interfaces?.length) return `<p class="muted">${t('Interface belum terbaca dari router.')}</p>`;
+  return interfaces.map((i) => `<label class="mt-iface-item">
+    <input type="checkbox" data-mt-iface value="${esc(i.name)}" ${sel.has(i.name) ? 'checked' : ''}>
+    <span><strong>${esc(i.name)}</strong> <small class="muted">${esc(i.type || '')}${i.disabled ? ` · ${t('nonaktif di router')}` : i.running ? ' · running' : ''}</small>
+    <small class="muted" style="display:block">RX ${esc(fmtBytes(i.rx_bytes))} · TX ${esc(fmtBytes(i.tx_bytes))}${i.comment ? ` · ${esc(i.comment)}` : ''}</small></span>
+  </label>`).join('');
+}
+
+function liveHtml(d) {
+  const routers = d.routers || [];
+  const totals = d.totals || {};
+  const isAdmin = state.role === 'admin';
+  const range = d.range_secs || state.mtRange || 3600;
+  const selected = routers.find((r) => String(r.id) === String(state.mtRouter)) || routers[0] || null;
+  if (selected) state.mtRouter = selected.id;
+  const ranges = [[3600, t('1 jam')], [86400, t('24 jam')], [604800, t('7 hari')], [2592000, t('30 hari')]];
+  const alerts = d.alerts || [];
+  const selIfaces = selected?.interfaces || [];
+  const usage = selected?.usage || {};
+  const peak = selected?.peak_prediction || {};
+  const pred = peak.prediction || {};
+  const topSession = (selected?.top_users || []).slice(0, 10);
+  const topToday = selected?.top_users_today || [];
+
+  const stat = (label, value, sub = '', cls = '') =>
+    `<div class="mt-stat"><small>${esc(label)}</small><strong class="${cls}">${value}</strong>${sub ? `<span class="mt-sub">${sub}</span>` : ''}</div>`;
+
+  return `
+  ${alerts.length ? `<section class="panel mb-12"><div class="panel-body">
+    <h2>${t('Peringatan MikroTik')}</h2>
+    ${alerts.map((a) => `<div class="mt-alert ${esc(a.level || '')}"><strong>${esc(a.title)}</strong><div class="muted">${esc(a.detail || '')}</div></div>`).join('')}
+  </div></section>` : ''}
+
+  <div class="mt-stat-grid">
+    ${stat(t('MikroTik online'), `${totals.online || 0} / ${totals.routers || 0}`, totals.offline ? `${totals.offline} offline` : t('semua yang aktif terhubung'))}
+    ${stat(t('Total Download sekarang'), esc(fmtMbps(totals.rx_bps)), t('gabungan semua MikroTik'), 'mt-rx')}
+    ${stat(t('Total Upload sekarang'), esc(fmtMbps(totals.tx_bps)), t('gabungan semua MikroTik'), 'mt-tx')}
+    ${stat(t('PPPoE aktif'), fmtNumOrUnknown(totals.ppp_active),
+      totals.ppp_total == null ? t('total pelanggan belum diketahui') : `${t('dari')} ${esc(totals.ppp_total)} · offline ${fmtNumOrUnknown(totals.ppp_offline)} · isolir ${totals.ppp_isolir == null ? t('belum diketahui') : esc(totals.ppp_isolir)}`)}
+    ${stat(t('Voucher aktif'), fmtNumOrUnknown(totals.hotspot_active),
+      totals.hotspot_total == null ? t('total voucher belum diketahui') : `${t('dari')} ${esc(totals.hotspot_total)} · offline ${fmtNumOrUnknown(totals.hotspot_offline)} · isolir ${totals.hotspot_isolir == null ? t('belum diketahui') : esc(totals.hotspot_isolir)}`)}
+  </div>
+  <p class="muted mb-12">${t('PPPoE dan voucher dihitung terpisah dari MikroTik (ppp active / hotspot active). Isolir hanya terdeteksi bila ada profil atau address-list bernama isolir di router; bila tidak terbaca tampil belum diketahui, bukan nol karangan.')}</p>
+
+  <section class="panel mb-12"><div class="panel-head"><div>
+    <h2>${t('Grafik trafik')}</h2>
+    <p>${selected ? `${esc(selected.name)}${state.mtInterface ? ` · interface ${esc(state.mtInterface)}` : ` · ${t('interface uplink terpilih')}: ${esc((selected.selected_interfaces || []).join(', ') || t('belum dipilih'))}`}` : t('Belum ada MikroTik')}</p>
+  </div>
+  <div class="row-wrap mt-no-print">
+    <select id="mtRouterSelect" class="input-compact" data-change="mt-router" aria-label="${t('Pilih MikroTik')}">
+      ${routers.map((r) => `<option value="${r.id}" ${selected && String(r.id) === String(selected.id) ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+    </select>
+    <select id="mtInterfaceSelect" class="input-compact" data-change="mt-interface" aria-label="${t('Pilih interface')}">
+      <option value="" ${!state.mtInterface ? 'selected' : ''}>${t('Uplink terpilih (gabungan)')}</option>
+      ${selIfaces.map((i) => `<option value="${esc(i.name)}" ${state.mtInterface === i.name ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}
+    </select>
+    <span class="mt-range-btns">${ranges.map(([v, label]) =>
+      `<button type="button" class="btn btn-ghost btn-sm" data-action="mt-range" data-range="${v}" aria-pressed="${range === v}">${label}</button>`).join('')}</span>
+  </div></div>
+  <div class="panel-body">
+    ${selected && !(selected.selected_interfaces || []).length && !state.mtInterface
+      ? `<p class="text-danger">${t('Interface uplink belum dipilih untuk MikroTik ini. Klik Edit, Tes koneksi, centang interface WAN/uplink, lalu Simpan. Tanpa itu grafik dan total belum bisa dihitung.')}</p>` : ''}
+    ${trafficChartHtml(d.series?.points, range, selected ? `${t('Grafik trafik')} ${selected.name}` : '')}
+    ${selected ? `<div class="mt-stat-grid mt-12">
+      ${stat(t('Total hari ini'), `${esc(fmtBytes(usage.today?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.today?.tx_bytes))} ↑`,
+        selected.data_since ? `${t('data dicatat sejak')} ${esc(formatDateTime(selected.data_since))}` : t('data baru mulai dicatat'))}
+      ${stat(t('Total minggu ini'), `${esc(fmtBytes(usage.week?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.week?.tx_bytes))} ↑`, `${t('sejak')} ${esc(usage.week?.since || '-')}`)}
+      ${stat(t('Total bulan ini'), `${esc(fmtBytes(usage.month?.rx_bytes))} ↓ · ${esc(fmtBytes(usage.month?.tx_bytes))} ↑`, `${t('sejak')} ${esc(usage.month?.since || '-')}`)}
+      ${stat('CPU / RAM', `${selected.cpu_load == null ? t('belum diketahui') : esc(selected.cpu_load) + '%'} / ${selected.ram_pct == null ? t('belum diketahui') : esc(selected.ram_pct) + '%'}`,
+        `${t('suhu')} ${selected.temperature == null ? t('belum terbaca') : esc(selected.temperature) + ' °C'} · uptime ${esc(selected.uptime || '-')}`)}
+      ${stat(t('Ping gateway/target'), selected.ping_ms == null ? t('belum diketahui') : `${esc(Number(selected.ping_ms).toFixed(1))} ms`,
+        `${t('hilang')} ${selected.ping_loss == null ? t('belum diketahui') : esc(selected.ping_loss) + '%'} · ${esc(selected.ping_target_used || selected.gateway || t('target belum terbaca'))}`)}
+    </div>
+    <p class="muted">${t('Total pemakaian dihitung dari counter byte interface terpilih yang disimpan berkala di server ACS (selisih antar sampel, tahan counter reset/reboot). Bila data baru mulai, total hanya sejak pencatatan dimulai.')}</p>` : ''}
+  </div></section>
+
+  <section class="panel mb-12"><div class="panel-head"><div><h2>${t('Semua MikroTik')}</h2>
+    <p>${t('Ringkasan tiap router: status, trafik sekarang, CPU, RAM, uptime, suhu, PPPoE, voucher, ping.')}</p></div></div>
+  <div class="panel-body">
+  ${routers.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr>
+    <th>${t('Nama')}</th><th>Status</th><th>${t('Download')}</th><th>${t('Upload')}</th><th>CPU</th><th>RAM</th>
+    <th>Uptime</th><th>${t('Suhu')}</th><th>PPPoE</th><th>Voucher</th><th>Ping</th><th>${t('Hari ini')}</th><th></th>
+  </tr></thead><tbody>
+  ${routers.map((r) => `<tr>
+    <td data-label="${t('Nama')}"><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(r.host)}:${esc(r.port)} · ${esc(r.board || '-')} · ${esc(r.version || '-')}</small>
+      ${r.last_error && r.last_status === 'offline' ? `<small class="text-danger" style="display:block">${esc(r.last_error)}</small>` : ''}</td>
+    <td data-label="Status">${statusTag(r)}<small class="muted" style="display:block">${r.last_seen_at ? esc(formatDateTime(r.last_seen_at)) : t('belum pernah terbaca')}</small></td>
+    <td data-label="${t('Download')}" class="mt-rx"><strong>${esc(fmtMbps(r.rx_bps))}</strong></td>
+    <td data-label="${t('Upload')}" class="mt-tx"><strong>${esc(fmtMbps(r.tx_bps))}</strong></td>
+    <td data-label="CPU">${r.cpu_load == null ? t('belum diketahui') : esc(r.cpu_load) + '%'}</td>
+    <td data-label="RAM">${r.ram_pct == null ? t('belum diketahui') : esc(r.ram_pct) + '%'}</td>
+    <td data-label="Uptime">${esc(r.uptime || '-')}</td>
+    <td data-label="${t('Suhu')}">${r.temperature == null ? t('belum terbaca') : esc(r.temperature) + ' °C'}</td>
+    <td data-label="PPPoE">${fmtNumOrUnknown(r.ppp_active)}${r.ppp_total == null ? '' : ` / ${esc(r.ppp_total)}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.ppp_offline)} · isolir ${r.ppp_isolir == null ? t('belum diketahui') : esc(r.ppp_isolir)}</small></td>
+    <td data-label="Voucher">${fmtNumOrUnknown(r.hotspot_active)}${r.hotspot_total == null ? '' : ` / ${esc(r.hotspot_total)}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.hotspot_offline)} · isolir ${r.hotspot_isolir == null ? t('belum diketahui') : esc(r.hotspot_isolir)}</small></td>
+    <td data-label="Ping">${r.ping_ms == null ? t('belum diketahui') : esc(Number(r.ping_ms).toFixed(1)) + ' ms'}<small class="muted" style="display:block">${t('hilang')} ${r.ping_loss == null ? t('belum diketahui') : esc(r.ping_loss) + '%'}</small></td>
+    <td data-label="${t('Hari ini')}">${esc(fmtBytes(r.usage?.today?.rx_bytes))} ↓<small class="muted" style="display:block">${esc(fmtBytes(r.usage?.today?.tx_bytes))} ↑</small></td>
+    <td data-label="" class="mt-no-print"><div class="row-wrap">
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-select" data-id="${r.id}">${t('Grafik')}</button>
+      ${isAdmin ? `<button type="button" class="btn btn-ghost btn-sm" data-action="mt-edit" data-id="${r.id}">${t('Edit')}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-poll" data-id="${r.id}">${t('Cek sekarang')}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-backup" data-id="${r.id}">${t('Backup config')}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-delete" data-id="${r.id}" data-name="${esc(r.name)}">${t('Hapus')}</button>` : ''}
+    </div></td>
+  </tr>`).join('')}
+  </tbody></table></div>` : `<p class="empty-state">${isAdmin
+    ? t('Belum ada MikroTik. Klik Tambah MikroTik, isi IP + username + kata sandi, Tes koneksi, centang interface uplink, lalu Simpan.')
+    : t('Belum ada MikroTik. Minta admin menambahkan MikroTik di menu ini.')}</p>`}
+  </div></section>
+
+  ${routers.length > 1 ? `<section class="panel mb-12"><div class="panel-head"><div>
+    <h2>${t('Banding antar MikroTik')}</h2><p>${t('Total trafik (Download+Upload) tiap router pada rentang yang dipilih.')}</p></div></div>
+    <div class="panel-body">${compareChartHtml(d.compare, range)}</div></section>` : ''}
+
+  ${selected ? `<div class="mt-stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+    <section class="panel"><div class="panel-body">
+      <h2>${t('Pengguna trafik terbesar')} · ${esc(selected.name)}</h2>
+      <p class="muted">${t('Sesi aktif sekarang (PPPoE/voucher/queue). Download = ke pengguna, Upload = dari pengguna.')}</p>
+      ${topSession.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>${t('Pengguna')}</th><th>${t('Jenis')}</th><th>Download</th><th>Upload</th><th>Uptime</th></tr></thead><tbody>
+        ${topSession.map((u) => `<tr><td data-label="${t('Pengguna')}"><strong>${esc(u.username || '-')}</strong><small class="muted" style="display:block">${esc(u.address || '')} ${esc(u.mac || '')}</small></td>
+          <td data-label="${t('Jenis')}">${esc(u.kind)}</td>
+          <td data-label="Download">${esc(fmtBytes(u.rx_bytes))}</td>
+          <td data-label="Upload">${esc(fmtBytes(u.tx_bytes))}</td>
+          <td data-label="Uptime">${esc(u.uptime || '-')}</td></tr>`).join('')}
+      </tbody></table></div>` : `<p class="empty-state">${t('Pengguna aktif belum terbaca dari router ini.')}</p>`}
+      <h3>${t('Terbesar hari ini (tercatat ACS)')}</h3>
+      ${topToday.length ? `<ol>${topToday.map((u) => `<li><strong>${esc(u.username)}</strong> (${esc(u.kind)}) · ${esc(fmtBytes(u.rx_bytes))} ↓ · ${esc(fmtBytes(u.tx_bytes))} ↑</li>`).join('')}</ol>`
+        : `<p class="muted">${t('Belum ada catatan pemakaian per pengguna hari ini.')}</p>`}
+    </div></section>
+
+    <section class="panel"><div class="panel-body">
+      <h2>${t('Puncak jam sibuk & prediksi kapasitas')}</h2>
+      ${peak.peak_hour ? `<p>${t('Jam tersibuk (rata-rata 7 hari):')} <strong>${esc(String(peak.peak_hour.hour_wib).padStart(2, '0'))}.00 WIB</strong> · ${esc(fmtMbps(peak.peak_hour.rx_bps))} ↓ · ${esc(fmtMbps(peak.peak_hour.tx_bps))} ↑</p>`
+        : `<p class="muted">${t('Puncak jam sibuk belum diketahui: riwayat trafik belum cukup.')}</p>`}
+      ${pred.known ? `<p>${t('Puncak harian sekarang sekitar')} <strong>${esc(pred.peak_mbps_now)} Mbps</strong>,
+        ${t('tren')} ${esc(pred.growth_mbps_per_day)} Mbps/${t('hari')} (${esc(pred.days_of_data)} ${t('hari data')}).</p>
+        ${pred.capacity_mbps > 0 ? `<p>${t('Kapasitas uplink')} ${esc(pred.capacity_mbps)} Mbps · ${t('terpakai')} ${esc(pred.capacity_used_pct)}%
+          ${pred.eta_80pct_days != null ? `· ${t('perkiraan 80% dalam')} ${esc(pred.eta_80pct_days)} ${t('hari')}` : ''}
+          ${pred.eta_100pct_days != null ? `· ${t('perkiraan penuh dalam')} ${esc(pred.eta_100pct_days)} ${t('hari')}` : ''}</p>` : ''}`
+        : `<p class="muted">${esc(pred.note || t('Prediksi belum bisa dihitung.'))}</p>`}
+      <p class="muted">${esc(pred.note || '')}</p>
+      <h3>${t('Riwayat offline')} · ${esc(selected.name)}</h3>
+      ${(selected.events || []).length ? `<ol>${selected.events.slice(0, 10).map((e) => `<li>
+        <strong>${esc(formatDateTime(e.started_at))}</strong> s/d ${e.ended_at ? esc(formatDateTime(e.ended_at)) : t('sekarang (masih offline)')}
+        <small class="muted" style="display:block">${esc(e.detail || '')}</small></li>`).join('')}</ol>`
+        : `<p class="muted">${t('Belum ada riwayat offline tercatat untuk router ini.')}</p>`}
+    </div></section>
+  </div>
+
+  ${isAdmin ? `<section class="panel mb-12 mt-no-print"><div class="panel-body">
+    <h2>${t('Backup config MikroTik (.rsc)')} · ${esc(selected.name)}</h2>
+    <p class="muted">${t('Jadwal:')} ${selected.backup_enabled ? `${t('aktif tiap hari jam')} ${esc(selected.backup_time)} WIB` : t('nonaktif (atur di Edit)')}.
+    ${t('Berkas tersimpan di server ACS dan hanya admin yang bisa mengunduh.')}</p>
+    <button type="button" class="btn btn-sm" data-action="mt-backup" data-id="${selected.id}">${t('Backup config sekarang')}</button>
+    ${(selected.backups || []).length ? `<div class="table-wrap mt-12"><table class="mt-table"><thead><tr><th>${t('Berkas')}</th><th>${t('Jenis')}</th><th>${t('Ukuran')}</th><th>${t('Dibuat')}</th><th></th></tr></thead><tbody>
+      ${selected.backups.map((b) => `<tr><td data-label="${t('Berkas')}" class="mono">${esc(b.filename)}</td>
+        <td data-label="${t('Jenis')}">${b.kind === 'jadwal' ? t('Terjadwal') : t('Manual')}</td>
+        <td data-label="${t('Ukuran')}">${esc(fmtBytes(b.size_bytes))}</td>
+        <td data-label="${t('Dibuat')}">${esc(formatDateTime(b.created_at))}</td>
+        <td data-label=""><a class="btn btn-ghost btn-sm" href="/api/mikrotiks/${selected.id}/backups/${b.id}/download" download>${t('Unduh')}</a></td></tr>`).join('')}
+    </tbody></table></div>` : `<p class="muted mt-12">${t('Belum ada backup config tersimpan untuk router ini.')}</p>`}
+  </div></section>` : ''}` : ''}
+
+  ${mapHtml(d, isAdmin)}`;
+}
+
+function mapHtml(d, isAdmin) {
+  const nodes = d.map_nodes || [];
+  const withCoords = nodes.filter((n) => n.latitude != null && n.longitude != null);
+  const W = 720; const H = 320;
+  let positions;
+  if (withCoords.length) {
+    const lats = withCoords.map((n) => Number(n.latitude));
+    const lngs = withCoords.map((n) => Number(n.longitude));
+    const minLat = Math.min(...lats); const maxLat = Math.max(...lats);
+    const minLng = Math.min(...lngs); const maxLng = Math.max(...lngs);
+    positions = nodes.map((n, i) => {
+      if (n.latitude == null || n.longitude == null) {
+        return { n, x: 90 + (i % 6) * 110, y: H - 44 };
+      }
+      const fx = maxLng === minLng ? 0.5 : (Number(n.longitude) - minLng) / (maxLng - minLng);
+      const fy = maxLat === minLat ? 0.5 : (Number(n.latitude) - minLat) / (maxLat - minLat);
+      return { n, x: 80 + fx * (W - 160), y: 50 + (1 - fy) * (H - 130) };
+    });
+  } else {
+    positions = nodes.map((n, i) => ({
+      n, x: 100 + (i % 5) * 135, y: 70 + Math.floor(i / 5) * 90,
+    }));
+  }
+  const kindLabel = { mikrotik: 'MikroTik', olt: 'OLT', odp: 'ODP' };
+  const odpNodes = nodes.filter((n) => n.kind === 'odp');
+  return `<section class="panel mb-12"><div class="panel-head"><div>
+    <h2>${t('Peta MikroTik - OLT - ODP')}</h2>
+    <p>${withCoords.length
+      ? t('Titik mengikuti koordinat yang diisi manual. Titik tanpa koordinat ditaruh di baris bawah.')
+      : t('Koordinat belum diisi, peta ini skema urutan saja (bukan posisi sebenarnya). Isi lokasi/koordinat di Edit MikroTik dan form lokasi ODP di bawah.')}</p>
+  </div></div><div class="panel-body">
+  ${nodes.length ? `<svg class="mt-map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${t('Peta MikroTik OLT ODP')}">
+    ${positions.map(({ n, x, y }) => `<g>
+      <rect class="mt-map-node ${esc(n.status || '')}" x="${(x - 52).toFixed(0)}" y="${(y - 24).toFixed(0)}" width="104" height="48" rx="10"></rect>
+      <text class="mt-map-label" x="${x.toFixed(0)}" y="${(y - 2).toFixed(0)}" text-anchor="middle">${esc(String(n.name).slice(0, 16))}</text>
+      <text class="mt-map-sub" x="${x.toFixed(0)}" y="${(y + 14).toFixed(0)}" text-anchor="middle">${esc(kindLabel[n.kind] || n.kind)}${n.devices ? ` · ${esc(n.devices)} modem` : ''}${n.location ? ` · ${esc(String(n.location).slice(0, 18))}` : ''}</text>
+    </g>`).join('')}
+  </svg>
+  <div class="mt-legend">${nodes.map((n) => `<span><strong>${esc(n.name)}</strong> (${esc(kindLabel[n.kind] || n.kind)})${n.location ? ` · ${esc(n.location)}` : ''}${n.latitude != null ? ` · ${esc(n.latitude)}, ${esc(n.longitude)}` : ` · ${t('koordinat belum diisi')}`}</span>`).join('')}</div>`
+  : `<p class="empty-state">${t('Peta kosong: belum ada MikroTik, OLT, atau ODP tercatat.')}</p>`}
+  ${isAdmin && odpNodes.length ? `<div class="mt-no-print">
+    <h3>${t('Isi lokasi ODP manual')}</h3>
+    <div class="form-grid">
+      <div class="field"><label for="mtOdpName">ODP</label>
+        <select id="mtOdpName">${odpNodes.map((n) => `<option value="${esc(n.name)}">${esc(n.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="mtOdpLocation">${t('Lokasi')}</label>
+        <input id="mtOdpLocation" maxlength="160" placeholder="${t('mis. tiang depan balai dusun')}"></div>
+      <div class="field"><label for="mtOdpLat">Latitude</label>
+        <input id="mtOdpLat" class="mono" type="number" step="any" placeholder="-7.123456"></div>
+      <div class="field"><label for="mtOdpLng">Longitude</label>
+        <input id="mtOdpLng" class="mono" type="number" step="any" placeholder="109.123456"></div>
+    </div>
+    <button type="button" class="btn btn-sm" data-action="mt-odp-location">${t('Simpan lokasi ODP')}</button>
+    <span id="mtOdpRes" class="result-text"></span>
+  </div>` : ''}
+  </div></section>`;
+}
+
+async function fetchData() {
+  const params = new URLSearchParams();
+  params.set('range', String(state.mtRange || 3600));
+  if (state.mtRouter) params.set('router', String(state.mtRouter));
+  if (state.mtInterface) params.set('interface', state.mtInterface);
+  return api(`/api/mikrotiks?${params.toString()}`);
+}
+
+export async function renderMikrotik(view) {
+  const isAdmin = state.role === 'admin';
+  const d = await fetchData();
+  lastData = d;
+  view.innerHTML = `<div class="page">
+    <header class="page-header"><div class="page-header-copy">
+      <h1>MikroTik</h1>
+      <p>${t('Trafik live, PPPoE & voucher, pengguna terbesar, backup config, dan peta jaringan. RouterOS 6 dan 7 lewat API port 8728.')}</p>
+    </div>
+    <div class="row-wrap mt-no-print">
+      ${isAdmin ? `<button type="button" class="btn btn-sm" data-action="mt-add">${t('Tambah MikroTik')}</button>` : ''}
+      <a class="btn btn-ghost btn-sm" href="/api/mikrotiks/export.csv" download>${t('Export CSV')}</a>
+      <a class="btn btn-ghost btn-sm" href="/api/mikrotiks/export.xls" download>${t('Export Excel')}</a>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="mt-print">${t('Cetak / PDF')}</button>
+    </div></header>
+    <p class="page-help">${t('Cara pakai: tambah MikroTik berapa pun, Tes koneksi, centang interface WAN/uplink, Simpan. Grafik Download (oranye) dan Upload (biru) bergerak tiap 5 detik. Teknisi dan hanya-lihat bisa melihat, hanya admin yang mengubah.')}</p>
+    <div id="mtRes" class="result-text"></div>
+    ${routerForm(isAdmin)}
+    <div id="mtLive">${liveHtml(d)}</div>
+  </div>`;
+  // Live update 5 detik tanpa mengganggu form yang sedang diisi:
+  // hanya wadah #mtLive yang diganti, form di luar wadah itu.
+  if (liveTimer) clearInterval(liveTimer);
+  liveTimer = setInterval(async () => {
+    if (state.page !== 'mikrotik' || !view.isConnected) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+      return;
+    }
+    const live = view.querySelector('#mtLive');
+    if (!live || document.hidden) return;
+    try {
+      const fresh = await fetchData();
+      if (state.page !== 'mikrotik' || !view.isConnected) return;
+      lastData = fresh;
+      live.innerHTML = liveHtml(fresh);
+    } catch (_) { /* jaringan sesaat: coba lagi 5 detik berikutnya */ }
+  }, 5000);
+}
+
+export async function refreshMtLive() {
+  const live = document.querySelector('#mtLive');
+  if (!live) return;
+  const fresh = await fetchData();
+  lastData = fresh;
+  live.innerHTML = liveHtml(fresh);
+}

@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.4';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.4';
-import { state } from '../core/state.js?v=0.3.4';
-import { esc } from '../core/utils.js?v=0.3.4';
+import { api } from '../core/api.js?v=0.3.5';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.5';
+import { state } from '../core/state.js?v=0.3.5';
+import { esc } from '../core/utils.js?v=0.3.5';
 
 function cacheAge(olt) {
   if (olt.cache_age_secs == null) return t('data OLT belum pernah terbaca');
@@ -114,8 +114,8 @@ export async function renderOlt(view) {
       <td data-label="${t('Nama')}" class="olt-cell-name"><strong>${esc(o.name || '-')}</strong></td>
       <td data-label="SN / MAC" class="mono olt-cell-mac">${esc(o.mac || '-')}</td>
       <td data-label="${t('Jalur (PON)')}" class="olt-cell-nowrap">PON ${o.pon_port || '-'}</td>
-      <td data-label="Status" class="olt-cell-nowrap"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak ? ` <span class="tag tag-off">${t('Sinyal lemah (RX)')}</span>` : ''}</td>
-      <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap">${o.rx_power == null ? t('belum terbaca') : Number(o.rx_power).toFixed(2) + ' dBm'}</td>
+      <td data-label="Status"><span class="olt-status-tags"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak ? `<span class="tag tag-off" title="${t('Sinyal lemah (RX)')}">${t('Lemah')}</span>` : ''}</span></td>
+      <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap olt-cell-rx">${o.rx_power == null ? t('belum terbaca') : Number(o.rx_power).toFixed(2) + ' dBm'}</td>
       <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : Number(o.tx_power).toFixed(2) + ' dBm'}</td>
       <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</td>
       <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>

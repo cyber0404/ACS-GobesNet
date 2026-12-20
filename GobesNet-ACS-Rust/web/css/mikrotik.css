@@ -1,0 +1,52 @@
+/* MikroTik (0.3.5): grafik trafik Download oranye, Upload biru. */
+.mt-chart-wrap{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:10px 8px 4px}
+.mt-chart{width:100%;height:auto;display:block}
+.mt-chart-grid{stroke:var(--border);stroke-width:1;stroke-dasharray:3 4}
+.mt-chart-axis{stroke:var(--border-strong);stroke-width:1}
+.mt-chart-label{fill:var(--muted);font-size:11px}
+.mt-line-rx{fill:none;stroke:#f59e0b;stroke-width:2.6;stroke-linejoin:round;stroke-linecap:round}
+.mt-line-tx{fill:none;stroke:#38bdf8;stroke-width:2.6;stroke-linejoin:round;stroke-linecap:round}
+.mt-area-rx{fill:#f59e0b;opacity:.16}
+.mt-area-tx{fill:#38bdf8;opacity:.14}
+.mt-dot-rx{fill:#f59e0b;stroke:var(--surface);stroke-width:1.4}
+.mt-dot-tx{fill:#38bdf8;stroke:var(--surface);stroke-width:1.4}
+.mt-legend{display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:13px;margin:8px 2px}
+.mt-legend .mt-key{display:inline-block;width:22px;height:4px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.mt-key-rx{background:#f59e0b}.mt-key-tx{background:#38bdf8}
+.mt-live-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;margin-right:6px;animation:mt-pulse 1.6s infinite}
+@keyframes mt-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.mt-stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}
+.mt-stat{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px}
+.mt-stat small{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+.mt-stat strong{font-size:20px;line-height:1.2}
+.mt-stat .mt-sub{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.mt-rx{color:#f59e0b}.mt-tx{color:#38bdf8}
+.mt-alert{border:1px solid var(--border);border-left:5px solid var(--warn);border-radius:var(--radius);padding:10px 12px;margin-bottom:8px;background:var(--surface-2)}
+.mt-alert.kritis{border-left-color:var(--danger)}
+.mt-iface-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;max-height:300px;overflow:auto;padding:4px}
+.mt-iface-item{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--border);border-radius:var(--radius);padding:9px;background:var(--surface-2);cursor:pointer}
+.mt-iface-item input{margin-top:3px;width:18px;height:18px}
+.mt-table{width:100%;border-collapse:collapse;font-size:13px}
+.mt-table th,.mt-table td{padding:8px 9px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+.mt-table th{white-space:nowrap;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.mt-map{width:100%;height:auto;display:block;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg)}
+.mt-map-node{fill:var(--surface);stroke:var(--border-strong)}
+.mt-map-node.online{stroke:#22c55e}.mt-map-node.offline{stroke:var(--danger)}
+.mt-map-label{fill:var(--text);font-size:12px;font-weight:700}
+.mt-map-sub{fill:var(--muted);font-size:10.5px}
+.mt-range-btns{display:flex;flex-wrap:wrap;gap:6px}
+.mt-range-btns .btn[aria-pressed="true"]{background:var(--accent);color:var(--accent-contrast);border-color:var(--accent)}
+@media(max-width:760px){
+  .mt-table,.mt-table tbody,.mt-table tr,.mt-table td{display:block;width:100%}
+  .mt-table thead{display:none}
+  .mt-table tr{margin:0 0 10px;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+  .mt-table td{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:5px 0;border:none;text-align:right;min-width:0;overflow-wrap:anywhere}
+  .mt-table td::before{content:attr(data-label);flex:0 0 104px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;text-align:left;color:var(--muted);padding-top:2px}
+  .mt-table td[data-label=""]::before{display:none}
+  .mt-stat strong{font-size:17px}
+  .mt-chart-label{font-size:13px}
+}
+@media print{
+  .sidebar,.topbar,.bottom-nav,.footer,.mt-no-print{display:none!important}
+  .app-main{margin:0!important}
+}

@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n.js?v=0.3.4';
+import { t } from '../../core/i18n.js?v=0.3.5';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -773,13 +773,15 @@ export function getWifiSummary(params, profile = null, device = null) {
     const reported = Number.parseInt(
       wlan.leaves?.TotalAssociations ?? wlan.leaves?.AssociatedDeviceNumberOfEntries ?? '', 10);
     const detail = (clientsByWlan[wlan.idx] || []).length;
-    const count = Number.isFinite(reported) && reported > detail ? reported : detail;
+    const detailAll = associated.filter((c) => c.wlan === wlan.idx).length;
+    const reportedOnlyCount = Number.isFinite(reported) && reported > detailAll ? reported - detailAll : 0;
+    const count = detail + reportedOnlyCount;
     clientCountByWlan[wlan.idx] = count;
     reportedTotal += count;
     // Klien yang hanya dilaporkan sebagai angka (tanpa detail) tetap
     // masuk distribusi band SSID-nya: total 1 tidak boleh tampil
     // bersama baris 2,4 GHz 0 dan 5 GHz 0.
-    const reportedOnly = count - detail;
+    const reportedOnly = reportedOnlyCount;
     if (reportedOnly > 0) {
       const band = !wlan.band ? 'unknown'
         : shortBand(wlan.band) === '5G' ? '5GHz' : '2.4GHz';
@@ -798,6 +800,9 @@ export function getWifiSummary(params, profile = null, device = null) {
     clientsByWlan,
     clientCountByWlan,
     unmappedClients,
+    connectedClients: dedupedConnected,
+    unauthenticatedClients: associated.filter((c) => !c.isConnected),
+    reportedOnlyClientCount: Math.max(0, reportedTotal - (dedupedConnected.length - unmappedClients.length)),
     activeClientCount,
   };
 }
@@ -848,12 +853,17 @@ export function ssidClientListHtml(wifi, escFn) {
       seenMac.add(key);
       return true;
     });
-    const status = wlan.synthetic ? t('Belum terbaca') : wlan.enabled ? t('Aktif') : t('Nonaktif');
+    const unauthHere = (wifi.unauthenticatedClients || []).filter((c) => c.wlan === wlan.idx).length;
+    const status = wlan.synthetic
+      ? ((clients.length || unauthHere) ? t('Nama SSID belum terbaca, kliennya terbaca') : t('Belum terbaca'))
+      : wlan.enabled ? t('Aktif') : t('Nonaktif');
     const count = wifi.clientCountByWlan?.[wlan.idx] ?? clients.length;
     const meta = [shortBand(wlan.band), status, t('{count} klien', { count })].filter(Boolean).join(' · ');
-    const body = clients.length ? clients.map(clientLine).join('')
-      : count > 0 ? `<div class="muted fs-115">${t('Modem melaporkan {count} klien di SSID ini, detail kliennya belum terbaca ACS.', { count })}</div>`
-      : `<div class="muted fs-115">${t('Tidak ada klien terhubung')}</div>`;
+    const reportedOnly = Math.max(0, count - clients.length);
+    const body = (clients.length ? clients.map(clientLine).join('') : '')
+      + (reportedOnly > 0 ? `<div class="muted fs-115">${t('Modem melaporkan {count} klien lagi di SSID ini, detail kliennya belum terbaca ACS.', { count: reportedOnly })}</div>` : '')
+      + (unauthHere ? `<div class="muted fs-115">${t('{count} entri belum terautentikasi di slot ini tidak dihitung sebagai klien terhubung (baru mencoba masuk / ditolak modem).', { count: unauthHere })}</div>` : '')
+      + (!clients.length && count === 0 && !unauthHere ? `<div class="muted fs-115">${t('Tidak ada klien terhubung')}</div>` : '');
     return `<div class="ssid-client-group">
       <div><strong>WLAN ${wlan.idx}: ${esc(wlan.ssid || t('(SSID kosong)'))}</strong> <small class="muted">${esc(meta)}</small></div>
       ${body}
