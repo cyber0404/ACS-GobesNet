@@ -1,15 +1,14 @@
-import { esc, formatUptime } from '../../../core/utils.js?v=0.3.19';
-import { icon } from '../../../core/icons.js?v=0.3.19';
-import { state } from '../../../core/state.js?v=0.3.19';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.19';
+import { esc, formatUptime, rxCompareHtml } from '../../../core/utils.js?v=0.3.20';
+import { icon } from '../../../core/icons.js?v=0.3.20';
+import { state } from '../../../core/state.js?v=0.3.20';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.20';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
-  rxQuality,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.19';
+} from '../derive.js?v=0.3.20';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -64,6 +63,7 @@ export function renderSummaryTab({
   rxHistory = [],
   note = '',
   olt = null,
+  rxCompare = null,
   odp = {},
   statusHistory = [],
 }) {
@@ -71,16 +71,13 @@ export function renderSummaryTab({
     ? 'Device.ManagementServer.PeriodicInformInterval'
     : 'InternetGatewayDevice.ManagementServer.PeriodicInformInterval';
 
-  const quality = rxQuality(optical.rx, thresholds, device.id);
-  const qualityTone = quality.className === 'tag-on'
-    ? 'good'
-    : quality.className === 'tag-warn'
-      ? 'warn'
-      : 'bad';
-  const rxValue = optical.rx != null
-    ? `<span class="detail-rx-value">${esc(formatDbm(optical.rx))}</span>
-       <span class="tag ${quality.className}">${esc(quality.label)}</span>`
-    : `<span class="tag tag-warn">${t('N/A')}</span>`;
+  // RX dua sumber berdampingan: bacaan modem + bacaan OLT, selisih,
+  // jam data, dan label terkonfirmasi/belum dari backend.
+  const rxValue = rxCompareHtml(rxCompare, {
+    fallbackModemRx: optical.rx,
+    fallbackOltRx: olt?.rx_power ?? null,
+    full: true,
+  });
 
   const ponStatus = optical.ponStatus || '';
   const ponIsUp = ponStatus.toLowerCase() === 'up' || ponStatus.toLowerCase() === 'connected';
@@ -148,7 +145,7 @@ export function renderSummaryTab({
     ${infoRow(t('Status PON'), ponStatus
       ? `<span class="tag ${ponIsUp ? 'tag-on' : 'tag-warn'}">${esc(ponStatus)}</span>`
       : '-')}
-    ${infoRow(t('Daya RX (laporan modem)'), rxValue, qualityTone)}
+    ${infoRow(t('Daya RX (Modem | OLT)'), rxValue, 'rx-compare-cell')}
     ${infoRow(t('Daya TX'), `<span class="mono">${esc(formatDbm(optical.tx, true))}</span>`)}
     ${infoRow(t('Suhu'), `<span class="mono">${esc(formatMetric(optical.temperature, '°C', 1))}</span>`)}
     ${infoRow(t('Arus bias'), `<span class="mono">${esc(formatMetric(optical.biasCurrent, 'mA', 2))}</span>`)}

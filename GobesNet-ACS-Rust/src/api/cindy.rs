@@ -551,6 +551,64 @@ const HELP: &str = "Saya Cindy. Saya bisa:\n\
 3. Aksi berisiko terbatas — \"refresh modem budi\", \"refresh OLT\", \"reboot modem budi\". Ini hanya jalan sesudah konfirmasi eksplisit Anda, untuk satu modem yang cocok jelas.\n\
 Hapus, factory reset, ganti kata sandi/WiFi, isolir, update, dan kirim pesan tidak saya jalankan — silakan lewat menu panel langsung.";
 
+fn rx_dbm(v: &Value) -> String {
+    match v.as_f64().filter(|n| n.is_finite()) {
+        Some(n) => format!("{n:.2}").replace('.', ","),
+        None => "belum terbaca".to_string(),
+    }
+}
+
+fn rx_wib_hhmm(v: &Value) -> String {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    match v.as_str().and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok()) {
+        Some(dt) => {
+            let wib = dt + time::Duration::hours(7);
+            format!("{:02}.{:02} WIB", wib.hour(), wib.minute())
+        }
+        None => "jam belum diketahui".to_string(),
+    }
+}
+
+/// Kalimat pembanding RX modem vs RX OLT dari `rx_compare` Insights
+/// (satu sumber dengan Pusat/Briefing). Hanya-baca: Cindy tidak
+/// mengubah apa pun untuk menjawab ini. Field hilang dinyatakan
+/// belum diketahui, tidak diganti nol dan tidak dikarang.
+fn rx_compare_text(data: &Value) -> String {
+    let s = &data["summary"];
+    let cmp = &data["rx_compare"];
+    let pick = |key: &str| {
+        if cmp[key].is_i64() { num(&cmp[key]) } else { num(&s[key]) }
+    };
+    let mut out = format!(
+        "Pembanding RX modem vs RX OLT: sinyal lemah terkonfirmasi {} • belum terkonfirmasi {} • selisih >1 dB perlu cek {}. Yang belum terkonfirmasi bukan alarm (baru satu bacaan lemah atau sumber pembandingnya basi/hilang); yang perlu cek, periksa mapping/konektor dulu.",
+        pick("rx_weak_confirmed"), pick("rx_weak_unconfirmed"),
+        pick("rx_needs_check"));
+    if let Some(e) = cmp["examples"].as_array().and_then(|rows| rows.first()) {
+        let name = e["name"].as_str().unwrap_or("");
+        if !name.trim().is_empty() {
+            let label = match e["classification"].as_str().unwrap_or("") {
+                "terkonfirmasi" => "lemah terkonfirmasi",
+                "belum_terkonfirmasi" => "lemah belum terkonfirmasi",
+                "perlu_cek" => "perlu cek mapping/konektor",
+                _ => "pembanding RX",
+            };
+            let stale = match (e["modem_fresh"].as_bool(), e["olt_fresh"].as_bool()) {
+                (Some(true), Some(true)) => "",
+                (Some(false), Some(true)) => " Data modem basi/hilang.",
+                (Some(true), Some(false)) => " Data OLT basi/hilang.",
+                (Some(false), Some(false)) => " Data modem dan OLT basi/hilang.",
+                _ => "",
+            };
+            out.push_str(&format!(
+                "\nContoh {name}: RX modem {} dBm ({}) • RX OLT {} dBm ({}) • selisih {} dB — {label}.{stale}",
+                rx_dbm(&e["rx_modem"]), rx_wib_hhmm(&e["modem_at"]),
+                rx_dbm(&e["rx_olt"]), rx_wib_hhmm(&e["olt_at"]),
+                rx_dbm(&e["rx_diff_db"])));
+        }
+    }
+    out
+}
+
 fn answer_text(topic: &str, data: &Value) -> String {
     let s = &data["summary"];
     let totals = &data["mikrotik"]["totals"];
@@ -631,14 +689,16 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["isolated_active"]), num(&s["isolated_offline"])
         ),
         "olt" => format!(
-            "ONU di OLT: {} online dari {} ONU ({} offline). Sinyal ONU lemah: {}. Belum cocok ke modem ACS: {}. OLT segar {}, basi {}.",
+            "ONU di OLT: {} online dari {} ONU ({} offline). Sinyal ONU lemah: {}. Belum cocok ke modem ACS: {}. OLT segar {}, basi {}.\n{}",
             num(&s["onu_online"]), num(&s["onu_total"]), num(&s["onu_offline"]),
             num(&s["onu_weak"]), num(&s["onu_unmatched"]),
-            num(&s["olts_fresh"]), num(&s["olts_stale"])
+            num(&s["olts_fresh"]), num(&s["olts_stale"]),
+            rx_compare_text(data)
         ),
         "sinyal" => format!(
-            "Sinyal modem lemah (laporan modem): {}, kritis {}. Modem tanpa data sinyal: {}.",
-            num(&s["weak"]), num(&s["rx_critical"]), num(&s["rx_unknown"])
+            "Sinyal modem lemah (laporan modem): {}, kritis {}. Modem tanpa data sinyal: {}.\n{}",
+            num(&s["weak"]), num(&s["rx_critical"]), num(&s["rx_unknown"]),
+            rx_compare_text(data)
         ),
         "antrean" => format!(
             "Antrean tugas: {} menunggu, {} berjalan, {} gagal. Gangguan (fault) 24 jam terakhir: {} dari total riwayat {}.",
@@ -658,9 +718,10 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["firmware_old_devices"])
         ),
         _ => format!(
-            "Modem online {} dari {} ({} offline). Sinyal lemah {} (kritis {}), perlu tindakan {}.\nAntrean tugas: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
+            "Modem online {} dari {} ({} offline). Sinyal lemah {} (kritis {}), perlu tindakan {}.\n{}\nAntrean tugas: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
             num(&s["online"]), num(&s["total"]), num(&s["offline"]),
             num(&s["weak"]), num(&s["rx_critical"]), num(&s["priorities"]),
+            rx_compare_text(data),
             num(&s["pending_tasks"]), num(&s["running_tasks"]),
             num(&s["failed_tasks"]), num(&totals["ppp_active"]),
             num(&totals["hotspot_active"]), num(&s["isolated"]),
@@ -1265,4 +1326,49 @@ mod tests {
         let rusak = snapshot_label(&json!({ "generated_at": "bukan-waktu" }));
         assert!(rusak.contains("tidak terbaca"), "{rusak}");
     }
+    #[test]
+    fn sinyal_dan_ringkasan_menyebut_terkonfirmasi_belum_dan_jam_sumber() {
+        let data = json!({
+            "summary": { "online": 227, "total": 227, "offline": 0, "weak": 3,
+                "rx_critical": 1, "rx_unknown": 0, "priorities": 4,
+                "rx_weak_confirmed": 2, "rx_weak_unconfirmed": 1,
+                "rx_needs_check": 1,
+                "pending_tasks": 0, "running_tasks": 0, "failed_tasks": 0,
+                "isolated": 0, "onu_online": 229, "onu_total": 229,
+                "onu_offline": 0, "onu_weak": 2, "onu_unmatched": 0,
+                "olts_fresh": 1, "olts_stale": 0 },
+            "rx_compare": {
+                "rx_weak_confirmed": 2, "rx_weak_unconfirmed": 1,
+                "rx_needs_check": 1,
+                "examples": [{
+                    "name": "SUSANTI", "rx_modem": -27.45, "rx_olt": -25.69,
+                    "rx_diff_db": 1.76, "modem_at": "2026-12-23T01:50:00Z",
+                    "olt_at": "2026-12-23T01:52:00Z", "modem_fresh": true,
+                    "olt_fresh": true,
+                    "classification": "belum_terkonfirmasi",
+                    "needs_check": true
+                }]
+            },
+            "mikrotik": { "totals": { "ppp_active": 229, "hotspot_active": 153 },
+                "routers": [] }
+        });
+        for topic in ["sinyal", "umum", "olt"] {
+            let jawab = answer_text(topic, &data);
+            assert!(jawab.contains(
+                "sinyal lemah terkonfirmasi 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1"),
+                "{topic}: {jawab}");
+            assert!(jawab.contains("bukan alarm"), "{topic}: {jawab}");
+            assert!(jawab.contains(
+                "Contoh SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi."),
+                "{topic}: {jawab}");
+        }
+        // Field pembanding hilang: belum diketahui, bukan nol karangan.
+        let kosong = answer_text("sinyal", &json!({
+            "summary": { "weak": 0, "rx_critical": 0, "rx_unknown": 0 },
+            "mikrotik": { "totals": {}, "routers": [] }
+        }));
+        assert!(kosong.contains("terkonfirmasi belum diketahui"), "{kosong}");
+        assert!(!kosong.contains("terkonfirmasi 0"), "{kosong}");
+    }
+
 }

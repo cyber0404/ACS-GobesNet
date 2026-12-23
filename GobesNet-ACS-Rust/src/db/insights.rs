@@ -82,6 +82,7 @@ struct OnuRow {
     status: String,
     rx: Option<f64>,
     weak_threshold: f64,
+    last_seen: String,
 }
 
 fn norm_alnum(v: &str) -> String {
@@ -144,6 +145,22 @@ fn sanitize_totals_group(
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+/// Ringkasan klasifikasi pembanding RX untuk hitungan Pusat.
+/// Penilaiannya sendiri memakai `crate::rx_compare::evaluate`
+/// (backend, satu definisi untuk detail perangkat/ONU/alarm):
+/// lemah terkonfirmasi hanya bila dua sumber segar sama-sama
+/// <= thresholds.good atau satu sumber segar lemah dua sampel
+/// berturut-turut; satu bacaan = belum terkonfirmasi tanpa alarm;
+/// selisih pasangan cocok > 1 dB = perlu cek mapping/konektor;
+/// sumber basi/hilang dinyatakan jujur. Struct ini hanya memetakan
+/// hasil evaluate ke tiga hitungan Pusat/Briefing/Cindy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RxCompareClass {
+    confirmed: bool,
+    unconfirmed: bool,
+    needs_check: bool,
 }
 
 fn parse_ts(v: &str) -> Option<OffsetDateTime> {
@@ -508,7 +525,7 @@ impl Db {
         let onus: Vec<OnuRow> = {
             let mut stmt = conn.prepare(
                 "SELECT o.olt_id, COALESCE(t.name,''), o.idx, o.name, o.mac, o.pon_port, \
-                        o.status, o.rx_power, COALESCE(t.rx_weak_threshold, -24.0) \
+                        o.status, o.rx_power, COALESCE(t.rx_weak_threshold, -24.0), o.last_seen \
                  FROM olt_onus o LEFT JOIN olts t ON t.id = o.olt_id \
                  ORDER BY t.name, o.pon_port, o.idx",
             )?;
@@ -523,6 +540,7 @@ impl Db {
                     status: r.get(6)?,
                     rx: r.get(7)?,
                     weak_threshold: r.get(8)?,
+                    last_seen: r.get(9)?,
                 })
             })?;
             let mut out = Vec::new();
@@ -1168,12 +1186,333 @@ impl Db {
                 _ => weak_pairs_incomplete += 1,
             }
         }
+
+        // ---- Pembanding RX modem vs RX OLT (terkonfirmasi/belum) ----
+        // Populasi hitungan baru: pasangan ONU-modem cocok (satu baris
+        // per modem; pasangan dobel ke modem yang sama tidak dihitung
+        // dua kali) + modem belum punya pasangan ONU + ONU belum cocok
+        // ke modem. Jadi totalnya memang bisa beda dari `weak` (modem
+        // saja) dan `onu_weak` (ONU saja); definisinya dinyatakan di
+        // `rx_compare.definition`, bukan dipaksa sama.
+        // Sampel riwayat terakhir+sebelumnya per modem/ONU untuk aturan
+        // "sumber sama dua sampel berturut-turut lemah".
+        let modem_samples: HashMap<String, Vec<crate::rx_compare::HistorySample>> = {
+            let mut map: HashMap<String, Vec<crate::rx_compare::HistorySample>> = HashMap::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT device_id, rx_power, created_at FROM (\
+                     SELECT device_id, rx_power, created_at, \
+                            ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY id DESC) AS rn \
+                     FROM rx_history) WHERE rn <= 4 ORDER BY device_id, rn",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
+                }) {
+                    for row in rows.flatten() {
+                        map.entry(row.0).or_default().push(
+                            crate::rx_compare::HistorySample {
+                                rx: Some(row.1),
+                                at_unix: rfc3339_unix(&row.2),
+                            });
+                    }
+                }
+            }
+            map
+        };
+        let olt_samples: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>> = {
+            let mut map: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>> = HashMap::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT olt_id, idx, rx_power, created_at FROM (\
+                     SELECT olt_id, idx, rx_power, created_at, \
+                            ROW_NUMBER() OVER (PARTITION BY olt_id, idx ORDER BY id DESC) AS rn \
+                     FROM olt_history WHERE rx_power IS NOT NULL) \
+                 WHERE rn <= 4 ORDER BY olt_id, idx, rn",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+                        r.get::<_, f64>(2)?, r.get::<_, String>(3)?))
+                }) {
+                    for row in rows.flatten() {
+                        map.entry((row.0, row.1)).or_default().push(
+                            crate::rx_compare::HistorySample {
+                                rx: Some(row.2),
+                                at_unix: rfc3339_unix(&row.3),
+                            });
+                    }
+                }
+            }
+            map
+        };
+        #[derive(Clone)]
+        struct RxCompareRow {
+            name: String,
+            device_id: Option<String>,
+            pppoe: String,
+            odp_name: String,
+            online: bool,
+            onu_name: String,
+            olt_name: String,
+            pon_port: Option<i64>,
+            modem_rx: Option<f64>,
+            modem_at: String,
+            modem_fresh: bool,
+            olt_rx: Option<f64>,
+            olt_at: String,
+            olt_fresh: bool,
+            class: RxCompareClass,
+            status: String,
+            reason: String,
+            /// Objek rx_compare kontrak backend, untuk render dua
+            /// sumber berdampingan di baris prioritas Pusat.
+            compare: Value,
+        }
+        impl RxCompareRow {
+            fn diff(&self) -> Option<f64> {
+                match (self.modem_rx, self.olt_rx) {
+                    (Some(a), Some(b)) => Some((a - b).abs()),
+                    _ => None,
+                }
+            }
+            fn classification(&self) -> &'static str {
+                if self.class.confirmed {
+                    "terkonfirmasi"
+                } else if self.class.unconfirmed {
+                    "belum_terkonfirmasi"
+                } else if self.class.needs_check {
+                    "perlu_cek"
+                } else if self.modem_rx.is_none() && self.olt_rx.is_none() {
+                    "belum_diketahui"
+                } else {
+                    "aman"
+                }
+            }
+            fn to_json(&self) -> Value {
+                json!({
+                    "name": self.name,
+                    "device_id": self.device_id,
+                    "pppoe_username": self.pppoe,
+                    "odp_name": self.odp_name,
+                    "online": self.online,
+                    "onu_name": self.onu_name,
+                    "olt_name": self.olt_name,
+                    "pon_port": self.pon_port,
+                    "rx_modem": self.modem_rx.map(round2),
+                    "rx_olt": self.olt_rx.map(round2),
+                    "rx_diff_db": self.diff().map(round2),
+                    "modem_at": if self.modem_at.is_empty() { Value::Null } else { json!(self.modem_at) },
+                    "olt_at": if self.olt_at.is_empty() { Value::Null } else { json!(self.olt_at) },
+                    "modem_fresh": self.modem_fresh,
+                    "olt_fresh": self.olt_fresh,
+                    "classification": self.classification(),
+                    "status": self.status,
+                    "label": self.reason,
+                    "modem_stale": self.modem_rx.is_some() && !self.modem_fresh,
+                    "olt_stale": self.olt_rx.is_some() && !self.olt_fresh,
+                    "confirmed": self.class.confirmed,
+                    "unconfirmed": self.class.unconfirmed,
+                    "needs_check": self.class.needs_check,
+                    "reason": self.reason,
+                    "rx_compare": self.compare,
+                })
+            }
+        }
+        let olt_poll_by_id: HashMap<i64, i64> = olts.iter()
+            .map(|o| (o.id, normalize_olt_poll_secs(o.poll_secs))).collect();
+        let now_unix = now.unix_timestamp();
+        let build_row = |name: String,
+                         dev: Option<&DevRow>,
+                         onu: Option<&OnuRow>|
+         -> RxCompareRow {
+            // Satu penilai resmi backend (crate::rx_compare): segar
+            // modem <= 30 menit, segar OLT <= maks(15 menit, 2x jeda
+            // cek OLT asal), dua sampel berturut-turut dalam 24 jam,
+            // selisih pasangan cocok > 1 dB perlu cek. Pusat tidak
+            // membuat definisi kedua yang bisa bertentangan dengan
+            // detail perangkat/ONU dan gating alarm.
+            let matched = dev.is_some() && onu.is_some();
+            let cmp = crate::rx_compare::evaluate(&crate::rx_compare::RxCompareInput {
+                matched,
+                match_basis: None,
+                modem: dev.map(|d| crate::rx_compare::SourceReading {
+                    rx: d.rx,
+                    at: d.rx.and_then(|_| {
+                        let at = d.last_inform.trim();
+                        (!at.is_empty()).then(|| at.to_string())
+                    }),
+                    at_unix: d.rx.and_then(|_| rfc3339_unix(&d.last_inform)),
+                    history: modem_samples.get(&d.id).cloned().unwrap_or_default(),
+                }),
+                olt: onu.map(|o| crate::rx_compare::OltReading {
+                    reading: crate::rx_compare::SourceReading {
+                        rx: o.rx,
+                        at: o.rx.and_then(|_| {
+                            let at = o.last_seen.trim();
+                            (!at.is_empty()).then(|| at.to_string())
+                        }),
+                        at_unix: o.rx.and_then(|_| rfc3339_unix(&o.last_seen)),
+                        history: olt_samples
+                            .get(&(o.olt_id, o.idx.clone()))
+                            .cloned()
+                            .unwrap_or_default(),
+                    },
+                    olt_name: {
+                        let n = o.olt_name.trim();
+                        (!n.is_empty()).then(|| n.to_string())
+                    },
+                    onu_name: {
+                        let n = o.name.trim();
+                        (!n.is_empty()).then(|| n.to_string())
+                    },
+                    pon_port: (o.pon_port > 0).then_some(o.pon_port),
+                    poll_secs: olt_poll_by_id.get(&o.olt_id).copied().unwrap_or(300),
+                }),
+                weak_threshold: thresholds.good,
+                critical_threshold: thresholds.alarm,
+                now_unix,
+            });
+            let confirmed = cmp.weak_confirmed_internal;
+            let class = RxCompareClass {
+                confirmed,
+                unconfirmed: (cmp.modem_weak || cmp.olt_weak) && !confirmed,
+                needs_check: cmp.needs_check,
+            };
+            RxCompareRow {
+                name,
+                device_id: dev.map(|d| d.id.clone()),
+                pppoe: dev.map(|d| d.pppoe.clone()).unwrap_or_default(),
+                odp_name: dev.map(|d| d.odp_name.trim().to_string()).unwrap_or_default(),
+                online: dev.map(|d| d.online).unwrap_or(false),
+                onu_name: onu.map(|o| o.name.clone()).unwrap_or_default(),
+                olt_name: onu.map(|o| o.olt_name.clone()).unwrap_or_default(),
+                pon_port: onu.map(|o| o.pon_port),
+                modem_rx: cmp.modem_rx,
+                modem_at: cmp.modem_at.clone().unwrap_or_default(),
+                modem_fresh: cmp.modem_rx.is_some() && !cmp.modem_stale,
+                olt_rx: cmp.olt_rx,
+                olt_at: cmp.olt_at.clone().unwrap_or_default(),
+                olt_fresh: cmp.olt_rx.is_some() && !cmp.olt_stale,
+                class,
+                status: cmp.status.clone(),
+                reason: cmp.label.clone(),
+                compare: json!(cmp),
+            }
+        };
+        let mut rx_compare_rows: Vec<RxCompareRow> = Vec::new();
+        let mut compared_device_ids: HashSet<String> = HashSet::new();
+        let mut duplicate_matched_pairs = 0i64;
+        for (onu, device_id) in &matched_pairs {
+            if !compared_device_ids.insert(device_id.clone()) {
+                duplicate_matched_pairs += 1;
+                continue;
+            }
+            if let Some(dev) = dev_by_id.get(device_id.as_str()) {
+                rx_compare_rows.push(build_row(dev.label(), Some(dev), Some(onu)));
+            }
+        }
+        let rx_compare_pairs = rx_compare_rows.len() as i64;
+        let mut rx_compare_modem_only = 0i64;
+        for dev in &devices {
+            if !matched_device_ids.contains(&dev.id) {
+                rx_compare_modem_only += 1;
+                rx_compare_rows.push(build_row(dev.label(), Some(dev), None));
+            }
+        }
+        let mut rx_compare_olt_only = 0i64;
+        for onu in &unmatched_onus {
+            rx_compare_olt_only += 1;
+            let name = if onu.name.trim().is_empty() {
+                format!("ONU {} PON {}", onu.idx, onu.pon_port)
+            } else {
+                onu.name.trim().to_string()
+            };
+            rx_compare_rows.push(build_row(name, None, Some(onu)));
+        }
+        let rx_weak_confirmed = rx_compare_rows.iter()
+            .filter(|r| r.class.confirmed).count() as i64;
+        let rx_weak_unconfirmed = rx_compare_rows.iter()
+            .filter(|r| r.class.unconfirmed).count() as i64;
+        let rx_needs_check = rx_compare_rows.iter()
+            .filter(|r| r.class.needs_check).count() as i64;
+        let rx_compare_stale_or_missing = rx_compare_rows.iter()
+            .filter(|r| (r.class.confirmed || r.class.unconfirmed || r.class.needs_check)
+                && (!r.modem_fresh || !r.olt_fresh))
+            .count() as i64;
+        // Contoh per kategori: yang paling lemah/selisih terbesar dulu,
+        // maks 5 per kategori agar Pusat/Briefing/Cindy tetap ringkas.
+        let examples_for = |pick: &dyn Fn(&RxCompareRow) -> bool,
+                            key: &dyn Fn(&RxCompareRow) -> f64|
+         -> Vec<Value> {
+            let mut rows: Vec<&RxCompareRow> =
+                rx_compare_rows.iter().filter(|r| pick(r)).collect();
+            rows.sort_by(|a, b| key(a).partial_cmp(&key(b))
+                .unwrap_or(std::cmp::Ordering::Equal));
+            rows.iter().take(5).map(|r| r.to_json()).collect()
+        };
+        let weakest_key = |r: &RxCompareRow| {
+            [r.modem_rx, r.olt_rx].into_iter().flatten()
+                .fold(f64::INFINITY, f64::min)
+        };
+        let rx_examples_confirmed =
+            examples_for(&|r| r.class.confirmed, &weakest_key);
+        let rx_examples_unconfirmed =
+            examples_for(&|r| r.class.unconfirmed, &weakest_key);
+        let rx_examples_needs_check = examples_for(
+            &|r| r.class.needs_check,
+            &|r| -r.diff().unwrap_or(0.0),
+        );
+        // Daftar gabungan untuk Briefing/Cindy: perlu-cek dulu (paling
+        // butuh tindakan mapping), lalu terkonfirmasi, lalu belum
+        // terkonfirmasi; nama yang sama tidak dobel, maks 10.
+        let mut rx_examples_merged: Vec<Value> = Vec::new();
+        for row in rx_examples_needs_check.iter()
+            .chain(rx_examples_confirmed.iter())
+            .chain(rx_examples_unconfirmed.iter())
+        {
+            let key = format!("{}|{}|{}|{}", row["name"].as_str().unwrap_or(""),
+                row["device_id"].as_str().unwrap_or(""),
+                row["onu_name"].as_str().unwrap_or(""),
+                row["pon_port"].as_i64().unwrap_or(0));
+            if rx_examples_merged.iter().any(|v| {
+                format!("{}|{}|{}|{}", v["name"].as_str().unwrap_or(""),
+                    v["device_id"].as_str().unwrap_or(""),
+                    v["onu_name"].as_str().unwrap_or(""),
+                    v["pon_port"].as_i64().unwrap_or(0)) == key
+            }) {
+                continue;
+            }
+            rx_examples_merged.push(row.clone());
+            if rx_examples_merged.len() >= 10 {
+                break;
+            }
+        }
         let fmt_dbm = |v: f64| format!("{v:.1}").replace('.', ",");
+        let rx_compare_definition = format!(
+            "Lemah = RX <= {} dBm (ambang lemah yang sama untuk modem dan OLT). Terkonfirmasi hanya bila RX modem dan RX OLT sama-sama lemah dan segar, atau satu sumber lemah dua sampel berturut-turut dengan sampel terakhir segar. Satu bacaan lemah = belum terkonfirmasi, bukan alarm. Selisih RX modem vs RX OLT pada pasangan cocok > 1 dB = perlu cek mapping/konektor. Segar: data modem <= 30 menit, data OLT <= maks(15 menit, 2x jeda cek OLT). Bacaan basi/hilang dinyatakan apa adanya dan tidak mengonfirmasi. Populasi: {rx_compare_pairs} pasangan ONU-modem cocok + {rx_compare_modem_only} modem belum berpasangan ONU + {rx_compare_olt_only} ONU belum cocok ke modem.",
+            fmt_dbm(thresholds.good));
+        let rx_compare = json!({
+            "threshold_dbm": thresholds.good,
+            "diff_threshold_db": 1.0,
+            "rx_weak_confirmed": rx_weak_confirmed,
+            "rx_weak_unconfirmed": rx_weak_unconfirmed,
+            "rx_needs_check": rx_needs_check,
+            "compared_pairs": rx_compare_pairs,
+            "modem_only": rx_compare_modem_only,
+            "olt_only": rx_compare_olt_only,
+            "duplicate_matched_pairs": duplicate_matched_pairs,
+            "stale_or_missing_among_flagged": rx_compare_stale_or_missing,
+            "definition": rx_compare_definition,
+            "note": format!(
+                "Sinyal lemah terkonfirmasi {rx_weak_confirmed} • belum terkonfirmasi {rx_weak_unconfirmed} • selisih >1 dB perlu cek {rx_needs_check}. Yang belum terkonfirmasi bukan alarm; yang perlu cek adalah selisih bacaan modem vs OLT, cek mapping/konektor dulu sebelum menyimpulkan kabel pelanggan rusak."),
+            "examples_confirmed": rx_examples_confirmed,
+            "examples_unconfirmed": rx_examples_unconfirmed,
+            "examples_needs_check": rx_examples_needs_check,
+            "examples": rx_examples_merged,
+        });
         let weak_note = format!(
-            "Sinyal lemah ACS {weak} modem (laporan modem ke ACS, RX <= {} dBm, termasuk {rx_critical} kritis <= {} dBm) vs lemah OLT {onu_weak} ONU (bacaan OLT, ambang {} dBm): sumber, ambang, populasi, dan waktu bacanya berbeda, jadi angkanya memang bisa beda. {rx_unknown} modem ACS RX-nya belum terbaca dan tidak dihitung lemah. Pada {weak_pairs_compared} pasangan ONU-modem cocok yang RX-nya terbaca dua-duanya: {weak_both} lemah di keduanya, {weak_acs_only} hanya lemah laporan modem, {weak_olt_only} hanya lemah bacaan OLT.",
+            "Sinyal lemah ACS {weak} modem (laporan modem ke ACS, RX <= {} dBm, termasuk {rx_critical} kritis <= {} dBm) vs lemah OLT {onu_weak} ONU (bacaan OLT, ambang {} dBm): sumber, ambang, populasi, dan waktu bacanya berbeda, jadi angkanya memang bisa beda. {rx_unknown} modem ACS RX-nya belum terbaca dan tidak dihitung lemah. Pada {weak_pairs_compared} pasangan ONU-modem cocok yang RX-nya terbaca dua-duanya: {weak_both} lemah di keduanya, {weak_acs_only} hanya lemah laporan modem, {weak_olt_only} hanya lemah bacaan OLT. Pembanding RX modem vs RX OLT (ambang lemah sama {} dBm untuk dua sumber): terkonfirmasi {rx_weak_confirmed}, belum terkonfirmasi {rx_weak_unconfirmed} (bukan alarm), selisih >1 dB perlu cek mapping/konektor {rx_needs_check}.",
             fmt_dbm(thresholds.good), fmt_dbm(thresholds.alarm),
             if olt_thresholds.is_empty() { "belum diketahui".to_string() }
-            else { olt_thresholds.iter().map(|v| fmt_dbm(*v)).collect::<Vec<_>>().join("/") });
+            else { olt_thresholds.iter().map(|v| fmt_dbm(*v)).collect::<Vec<_>>().join("/") },
+            fmt_dbm(thresholds.good));
         let weak_reconciliation = json!({
             "acs_weak": weak,
             "acs_warning": rx_warning,
@@ -1191,6 +1530,9 @@ impl Db {
             "weak_acs_only": weak_acs_only,
             "weak_olt_only": weak_olt_only,
             "weak_neither": weak_neither,
+            "rx_weak_confirmed": rx_weak_confirmed,
+            "rx_weak_unconfirmed": rx_weak_unconfirmed,
+            "rx_needs_check": rx_needs_check,
             "note": weak_note,
         });
         population_notes.push(weak_note);
@@ -1589,53 +1931,115 @@ impl Db {
                 }),
             ));
         }
-        // Sinyal kritis RX <= ambang alarm (online, masih bisa dicek jarak jauh).
-        let mut critical_rx: Vec<&DevRow> = devices
-            .iter()
-            .filter(|d| d.online && d.rx.map(|rx| rx <= thresholds.alarm).unwrap_or(false))
-            .collect();
-        critical_rx.sort_by(|a, b| {
-            a.rx.unwrap_or(0.0).partial_cmp(&b.rx.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        for d in critical_rx.iter() {
+        // Sinyal lemah: prioritas utama HANYA yang terkonfirmasi
+        // (dua sumber segar sama-sama lemah, atau satu sumber lemah
+        // dua sampel berturut-turut). Yang belum terkonfirmasi masuk
+        // catatan gabungan terpisah level rendah, bukan alarm per
+        // modem. Selisih > 1 dB masuk catatan perlu cek
+        // mapping/konektor. Prioritas lain tidak dihilangkan.
+        let fmt_rx2 = |v: Option<f64>| match v {
+            Some(v) => format!("{} dBm", format!("{v:.2}").replace('.', ",")),
+            None => "belum terbaca".to_string(),
+        };
+        let mut confirmed_listed = 0i64;
+        for row in rx_compare_rows.iter().filter(|r| r.class.confirmed && r.online) {
+            confirmed_listed += 1;
+            let weakest = [row.modem_rx, row.olt_rx].into_iter().flatten()
+                .fold(f64::INFINITY, f64::min);
+            let critical = weakest <= thresholds.alarm;
             priorities.push((
-                85,
+                if critical { 85 } else { 55 },
                 json!({
-                    "kind": "rx_critical",
-                    "level": "kritis",
-                    "title": format!("Sinyal {} kritis", d.label()),
-                    "detail": format!("RX {:.2} dBm, di bawah ambang alarm {:.1} dBm; cek kabel, konektor, dan ODP",
-                        d.rx.unwrap_or(0.0), thresholds.alarm).replace('.', ","),
-                    "device_id": d.id,
-                    "pppoe_username": d.pppoe,
-                    "odp_name": d.odp_name.trim(),
-                    "rx_power": d.rx.map(round2),
+                    "kind": if critical { "rx_critical" } else { "rx_weak" },
+                    "level": if critical { "kritis" } else { "sedang" },
+                    "title": format!("Sinyal {} lemah terkonfirmasi{}", row.name,
+                        if critical { " (kritis)" } else { "" }),
+                    "detail": format!(
+                        "RX modem {} • RX OLT {}{}; {}. Cek kabel, konektor, dan ODP",
+                        fmt_rx2(row.modem_rx), fmt_rx2(row.olt_rx),
+                        row.diff().map(|d| format!(" • selisih {} dB",
+                            format!("{d:.2}").replace('.', ","))).unwrap_or_default(),
+                        row.reason),
+                    "device_id": row.device_id,
+                    "pppoe_username": row.pppoe,
+                    "odp_name": row.odp_name,
+                    "rx_power": row.modem_rx.map(round2),
+                    "rx_modem": row.modem_rx.map(round2),
+                    "rx_olt": row.olt_rx.map(round2),
+                    "rx_diff_db": row.diff().map(round2),
+                    "modem_at": if row.modem_at.is_empty() { Value::Null } else { json!(row.modem_at) },
+                    "olt_at": if row.olt_at.is_empty() { Value::Null } else { json!(row.olt_at) },
+                    "classification": "terkonfirmasi",
+                    "needs_check": row.class.needs_check,
+                    "rx_compare": row.compare,
                 }),
             ));
         }
-        let mut warning_rx: Vec<&DevRow> = devices
-            .iter()
-            .filter(|d| {
-                d.online
-                    && d.rx.map(|rx| rx <= thresholds.good && rx > thresholds.alarm).unwrap_or(false)
-            })
-            .collect();
-        warning_rx.sort_by(|a, b| {
-            a.rx.unwrap_or(0.0).partial_cmp(&b.rx.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        for d in warning_rx.iter() {
+        // Terkonfirmasi yang modemnya offline / ONU belum cocok tidak
+        // hilang: satu catatan gabungan (yang offline juga tetap ada
+        // di prioritas offline di atas, tidak dobel alarm RX).
+        let confirmed_rest: Vec<&RxCompareRow> = rx_compare_rows.iter()
+            .filter(|r| r.class.confirmed && !r.online).collect();
+        if !confirmed_rest.is_empty() {
+            let contoh: Vec<String> = confirmed_rest.iter().take(3)
+                .map(|r| format!("{} (RX modem {}, RX OLT {})",
+                    r.name, fmt_rx2(r.modem_rx), fmt_rx2(r.olt_rx)))
+                .collect();
             priorities.push((
-                55,
+                50,
                 json!({
-                    "kind": "rx_weak",
+                    "kind": "rx_weak_confirmed",
                     "level": "sedang",
-                    "title": format!("Sinyal {} lemah", d.label()),
-                    "detail": format!("RX {:.2} dBm (lemah bila <= {:.1} dBm, kritis bila <= {:.1} dBm); pantau dan jadwalkan cek kabel/ODP",
-                        d.rx.unwrap_or(0.0), thresholds.good, thresholds.alarm).replace('.', ","),
-                    "device_id": d.id,
-                    "pppoe_username": d.pppoe,
-                    "odp_name": d.odp_name.trim(),
-                    "rx_power": d.rx.map(round2),
+                    "title": format!("{} sinyal lemah terkonfirmasi (modem offline/belum cocok)",
+                        confirmed_rest.len()),
+                    "detail": format!(
+                        "Contoh: {}. Yang offline cek dulu kenapa modem tidak melapor; yang belum cocok, cocokkan ONU ke modemnya di SmartOLT",
+                        contoh.join("; ")),
+                    "classification": "terkonfirmasi",
+                    "count": confirmed_rest.len(),
+                }),
+            ));
+        }
+        let _ = confirmed_listed;
+        if rx_needs_check > 0 {
+            let contoh: Vec<String> = rx_compare_rows.iter()
+                .filter(|r| r.class.needs_check).take(3)
+                .map(|r| format!("{} (RX modem {}, RX OLT {}, selisih {} dB)",
+                    r.name, fmt_rx2(r.modem_rx), fmt_rx2(r.olt_rx),
+                    r.diff().map(|d| format!("{d:.2}").replace('.', ","))
+                        .unwrap_or_else(|| "-".into())))
+                .collect();
+            priorities.push((
+                48,
+                json!({
+                    "kind": "rx_needs_check",
+                    "level": "sedang",
+                    "title": format!("{rx_needs_check} selisih RX modem vs OLT > 1 dB perlu cek mapping/konektor"),
+                    "detail": format!(
+                        "Contoh: {}. Selisih sebesar ini bisa berarti ONU tertukar mapping-nya atau konektor kotor/longgar; cek mapping dan konektor dulu sebelum menyimpulkan kabel pelanggan rusak",
+                        contoh.join("; ")),
+                    "classification": "perlu_cek",
+                    "count": rx_needs_check,
+                }),
+            ));
+        }
+        if rx_weak_unconfirmed > 0 {
+            let contoh: Vec<String> = rx_compare_rows.iter()
+                .filter(|r| r.class.unconfirmed).take(3)
+                .map(|r| format!("{} (RX modem {}, RX OLT {})",
+                    r.name, fmt_rx2(r.modem_rx), fmt_rx2(r.olt_rx)))
+                .collect();
+            priorities.push((
+                35,
+                json!({
+                    "kind": "rx_weak_unconfirmed",
+                    "level": "rendah",
+                    "title": format!("{rx_weak_unconfirmed} sinyal lemah belum terkonfirmasi (bukan alarm)"),
+                    "detail": format!(
+                        "Contoh: {}. Baru satu bacaan lemah, atau sumber pembandingnya basi/hilang, jadi belum tentu lemah beneran. Pantau sampel berikutnya; baru jadi prioritas utama bila terkonfirmasi dua sumber segar atau dua sampel berturut-turut",
+                        contoh.join("; ")),
+                    "classification": "belum_terkonfirmasi",
+                    "count": rx_weak_unconfirmed,
                 }),
             ));
         }
@@ -2200,6 +2604,7 @@ impl Db {
             "isolated_status": isolated_status,
             "population": population,
             "weak_reconciliation": weak_reconciliation,
+            "rx_compare": rx_compare,
             "security": security,
             "backup": backup,
             "audit": audit,
@@ -2231,6 +2636,11 @@ impl Db {
             out["summary"][key] = json!(value);
         }
         out["summary"]["isolated_list_count"] = json!(isolated_list_count);
+        // Hitungan pembanding RX di luar makro json! besar (batas
+        // rekursi makro), dekat hitungan weak lama secara makna.
+        out["summary"]["rx_weak_confirmed"] = json!(rx_weak_confirmed);
+        out["summary"]["rx_weak_unconfirmed"] = json!(rx_weak_unconfirmed);
+        out["summary"]["rx_needs_check"] = json!(rx_needs_check);
         Ok(out)
     }
 }
@@ -2800,6 +3210,110 @@ mod tests {
         assert!(v["summary"]["isolated_pppoe"].is_null());
         assert_eq!(v["isolated_status"]["known"], false);
         assert!(v["isolated"].as_array().unwrap().is_empty(), "{}", v["isolated"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn insights_rx_compare_hitungan_contoh_dan_prioritas() {
+        let (db, path) = temp_db("rx-compare");
+        // Ambang lemah live Imam: -26 (optimal -20, alarm -28).
+        {
+            let conn = db.conn();
+            for (k, v) in [("rx_optimal_threshold", "-20"),
+                           ("rx_good_threshold", "-26"),
+                           ("rx_alarm_threshold", "-28")] {
+                conn.execute(
+                    "INSERT INTO settings(key,value) VALUES(?1,?2) \
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![k, v]).unwrap();
+            }
+        }
+        // SUSANTI: modem lemah segar, OLT sehat segar, selisih 1,76.
+        let mut susanti = sample_device("dev-susanti");
+        susanti.pppoe_username = "SUSANTI".into();
+        susanti.wan_mac = "AA:BB:CC:DD:EE:10".into();
+        susanti.rx_power = Some(-27.45);
+        db.upsert_device_inform(&susanti, &HashMap::new()).unwrap();
+        // Budi: modem + OLT sama-sama lemah segar = terkonfirmasi.
+        let mut budi = sample_device("dev-budi2");
+        budi.pppoe_username = "budi.lemah".into();
+        budi.wan_mac = "AA:BB:CC:DD:EE:11".into();
+        budi.rx_power = Some(-27.0);
+        db.upsert_device_inform(&budi, &HashMap::new()).unwrap();
+        // Siti: modem lemah dua sampel berturut-turut, tanpa ONU.
+        let mut siti = sample_device("dev-siti2");
+        siti.pppoe_username = "siti.lemah".into();
+        siti.rx_power = Some(-27.2);
+        db.upsert_device_inform(&siti, &HashMap::new()).unwrap();
+        {
+            let conn = db.conn();
+            let prev = (OffsetDateTime::now_utc() - time::Duration::minutes(6))
+                .format(&Rfc3339).unwrap();
+            // Sampel siti sebelumnya (-26,8, 6 menit lalu) lalu sampel
+            // terakhir -27,2 sekarang: urutan id = urutan waktu.
+            conn.execute(
+                "UPDATE rx_history SET rx_power=-26.8, created_at=?1 WHERE device_id='dev-siti2'",
+                params![prev]).unwrap();
+            conn.execute(
+                "INSERT INTO rx_history(device_id,rx_power,created_at) VALUES('dev-siti2',-27.2,?1)",
+                params![now_rfc3339()]).unwrap();
+            // Sampel SUSANTI sebelumnya sehat: tidak boleh terkonfirmasi
+            // lewat jalur dua sampel.
+            conn.execute(
+                "UPDATE rx_history SET rx_power=-20.0, created_at=?1 WHERE device_id='dev-susanti'",
+                params![prev]).unwrap();
+            conn.execute(
+                "INSERT INTO rx_history(device_id,rx_power,created_at) VALUES('dev-susanti',-27.45,?1)",
+                params![now_rfc3339()]).unwrap();
+        }
+        let olt_id = db.list_olts().unwrap()[0].id;
+        let onu = |idx: &str, name: &str, mac: &str, rx: f64| OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: idx.into(), name: name.into(),
+            mac: mac.into(), pon_port: 1, status: "online".into(),
+            rx_power: Some(rx), tx_power: Some(2.0), distance_m: Some(100),
+            last_seen: now_rfc3339(),
+        };
+        db.replace_olt_onus(olt_id, &[
+            onu("10", "ONU-SUSANTI", "AA:BB:CC:DD:EE:10", -25.6864),
+            onu("11", "ONU-BUDI", "AA:BB:CC:DD:EE:11", -26.5),
+        ]).unwrap();
+        // OLT segar menurut jeda ceknya sendiri.
+        {
+            let conn = db.conn();
+            conn.execute(
+                "UPDATE olts SET polling_enabled=1, poll_secs=300, last_success_at=?1 WHERE id=?2",
+                params![now_rfc3339(), olt_id]).unwrap();
+        }
+        let v = db.insights("admin", None).unwrap();
+        assert_eq!(v["summary"]["rx_weak_confirmed"], 2, "{}", v["rx_compare"]);
+        assert_eq!(v["summary"]["rx_weak_unconfirmed"], 1, "{}", v["rx_compare"]);
+        assert_eq!(v["summary"]["rx_needs_check"], 1, "{}", v["rx_compare"]);
+        let cmp = &v["rx_compare"];
+        assert_eq!(cmp["threshold_dbm"], -26.0);
+        let sus = cmp["examples_unconfirmed"].as_array().unwrap().iter()
+            .find(|r| r["name"] == "SUSANTI").expect("contoh SUSANTI");
+        assert_eq!(sus["rx_modem"], -27.45);
+        assert_eq!(sus["rx_olt"], -25.69);
+        assert_eq!(sus["rx_diff_db"], 1.76);
+        assert_eq!(sus["classification"], "belum_terkonfirmasi");
+        assert_eq!(sus["needs_check"], true);
+        assert!(sus["modem_at"].as_str().is_some_and(|t| !t.is_empty()));
+        assert!(sus["olt_at"].as_str().is_some_and(|t| !t.is_empty()));
+        assert_eq!(sus["modem_fresh"], true);
+        assert_eq!(sus["olt_fresh"], true);
+        // Prioritas utama hanya terkonfirmasi; SUSANTI tidak jadi
+        // alarm rx_weak per modem, melainkan catatan gabungan.
+        let prio = v["priorities"].as_array().unwrap();
+        assert!(prio.iter().any(|p| p["kind"] == "rx_weak"
+            && p["title"].as_str().unwrap_or("").contains("budi.lemah")
+            && p["title"].as_str().unwrap_or("").contains("terkonfirmasi")), "{prio:?}");
+        assert!(!prio.iter().any(|p| (p["kind"] == "rx_weak" || p["kind"] == "rx_critical")
+            && p["title"].as_str().unwrap_or("").contains("SUSANTI")), "{prio:?}");
+        assert!(prio.iter().any(|p| p["kind"] == "rx_weak_unconfirmed"
+            && p["level"] == "rendah"
+            && p["detail"].as_str().unwrap_or("").contains("SUSANTI")), "{prio:?}");
+        assert!(prio.iter().any(|p| p["kind"] == "rx_needs_check"
+            && p["title"].as_str().unwrap_or("").contains("mapping/konektor")), "{prio:?}");
         let _ = std::fs::remove_file(&path);
     }
 

@@ -6,6 +6,7 @@ mod integrations;
 mod mikrotik;
 mod nbi;
 mod olt;
+mod rx_compare;
 mod vendor;
 
 use axum::{routing::any, Router};

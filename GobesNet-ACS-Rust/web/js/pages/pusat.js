@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.19';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.19';
-import { state } from '../core/state.js?v=0.3.19';
-import { esc } from '../core/utils.js?v=0.3.19';
+import { api, APP_VERSION } from '../core/api.js?v=0.3.20';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.20';
+import { state } from '../core/state.js?v=0.3.20';
+import { esc, rxCompareHtml, rxWeakSummaryText } from '../core/utils.js?v=0.3.20';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -737,7 +737,7 @@ function summaryCards(d) {
     [t('Modem online'), online, total !== null ? t('dari {total} modem', { total: fmtNum(total) }) : t('sedang terhubung')],
     [t('Modem offline'), offline, t('tidak melapor ke ACS')],
     [t('Sinyal lemah (laporan modem)'), weak,
-thresholdNote(d, critical === null ? '-' : fmtNum(critical))],
+[thresholdNote(d, critical === null ? '-' : fmtNum(critical)), rxWeakSummaryText(d.summary)].filter(Boolean).join(' • ')],
     // Nol yang benar-benar kosong tampil 0; belum diketahui tampil kata-katanya.
     [t('Perlu tindakan'), priorities, t('lihat daftar prioritas')],
     [t('Terisolir'), isolated !== null ? isolated
@@ -778,16 +778,18 @@ function prioritiesHtml(d, limit = 10, { actions = true, expandable = false, hid
     const detail = pickText(row, ['detail', 'description', 'keterangan', 'message', 'reason', 'alasan', 'note']);
     const pon = pickText(row, ['pon', 'pon_port']);
     const rx = pick(row, ['rx_power', 'rx']);
+    const rxCompare = isObj(row.rx_compare) ? row.rx_compare : null;
     const meta = [
       pickText(row, ['pppoe_username', 'pppoe', 'username']),
       pickText(row, ['odp_name', 'odp']),
       pon ? `PON ${pon}` : null,
-      rx !== undefined && num(rx) !== null ? `RX ${fmtRx(rx)}` : null,
+      !rxCompare && rx !== undefined && num(rx) !== null ? `RX ${fmtRx(rx)}` : null,
     ].filter((part) => part && part !== title).join(' · ');
     return `<li${hiddenAttr}>
       <div class="pusat-row-main"><strong>${esc(title)}</strong>
         ${detail && detail !== title ? `<small>${esc(detail)}</small>` : ''}
         ${meta ? `<small class="pusat-meta">${esc(meta)}</small>` : ''}
+        ${rxCompare ? rxCompareHtml(rxCompare, { fallbackModemRx: num(rx) }) : ''}
       </div>
       <div class="pusat-row-side">${levelChip(pick(row, ['level', 'priority', 'prioritas', 'severity', 'status']))}${actions ? deviceButton(row) : ''}</div>
     </li>`;
@@ -2031,7 +2033,7 @@ function paintTv(view, d, unavailable) {
         [t('Online'), online, 'ok', ''],
         [t('Offline'), offline, offline ? 'danger' : 'ok', ''],
         [t('Sinyal lemah (laporan modem)'), weak, weak ? 'warn' : 'ok',
-thresholdNote(d)],
+[thresholdNote(d), rxWeakSummaryText(d.summary)].filter(Boolean).join(' • ')],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
         [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
         [t('Terisolir'),

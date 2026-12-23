@@ -206,3 +206,12 @@ body.tv-mode .content{padding:18px 22px 22px}
 .pusat-filter .btn[data-signal-range][aria-pressed="false"]{color:var(--text)}
 .pusat-filter .btn[data-signal-range].is-active{background:var(--accent);border:1.5px solid var(--accent);color:var(--accent-contrast);font-weight:800;box-shadow:inset 0 -3px 0 var(--gold-bright)}
 .pusat-filter .btn[data-signal-range]:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+
+/* RX dua sumber di prioritas Pusat/TV: blok di bawah meta baris,
+   huruf TV lebih besar supaya terbaca dari jauh. */
+.pusat-row-main .rx-compare{margin-top:4px}
+.tv-panel .rx-compare{font-size:clamp(13px,1.2vw,16px)}
+.tv-panel .rx-pill{font-size:clamp(12px,1.1vw,15px);padding:3px 10px}
+@media(max-width:560px){
+  .pusat-row-side .btn{min-height:44px}
+}

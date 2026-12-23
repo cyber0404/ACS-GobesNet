@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.19';
-import { refresh } from '../core/actions.js?v=0.3.19';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.19';
-import { esc } from '../core/utils.js?v=0.3.19';
-import { state } from '../core/state.js?v=0.3.19';
+import { $, api, toast } from '../core/api.js?v=0.3.20';
+import { refresh } from '../core/actions.js?v=0.3.20';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.20';
+import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.20';
+import { state } from '../core/state.js?v=0.3.20';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -170,7 +170,7 @@ async function detail(idx, oltId) {
   body.innerHTML = `
     <div class="row-wrap"><h2>${esc(o.name || 'ONU')}</h2>
       <span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>
-      ${r.weak ? `<span class="tag tag-off">${t('RX lemah')} (≤ ${esc(formatNumber(r.weak_threshold))} dBm)</span>` : ''}
+      ${r.weak && !(r.rx_compare || o.rx_compare) ? `<span class="tag tag-off">${t('RX lemah')} (≤ ${esc(formatNumber(r.weak_threshold))} dBm)</span>` : ''}
       <button type="button" class="btn btn-ghost btn-sm" data-action="olt-detail-close">${t('Tutup')}</button></div>
     <div class="health-grid mb-12">
       <span>OLT <strong>${esc(olt.name || o.olt_name || '-')}</strong>${olt.host ? ` <span class="mono">${esc(olt.host)}:${esc(olt.port)}</span>` : ''}</span>
@@ -181,6 +181,7 @@ async function detail(idx, oltId) {
       <span>${t('Jarak OLT')} <strong>${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</strong></span>
       <span>${t('Terakhir terlihat')} <strong>${o.last_seen ? esc(formatDateTime(o.last_seen)) : '-'}</strong></span>
     </div>
+    <div class="olt-rx-compare mb-12"><span class="section-label">${t('Perbandingan RX (Modem | OLT)')}</span>${rxCompareHtml(r.rx_compare || o.rx_compare, { fallbackOltRx: o.rx_power, unmatched: 'modem', full: true })}</div>
     ${dev ? `<div class="health-grid mb-12">
       <span>${t('Modem ACS')} <strong><a href="/devices/${encodeURIComponent(dev.id)}">${esc(dev.pppoe_username || dev.id)}</a></strong></span>
       <span>Model <strong>${esc(dev.model_name || '-')}</strong></span>

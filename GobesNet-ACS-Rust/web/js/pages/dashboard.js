@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.19';
-import { icon } from '../core/icons.js?v=0.3.19';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.19';
-import { state } from '../core/state.js?v=0.3.19';
-import { esc, rxMeter } from '../core/utils.js?v=0.3.19';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.19';
+import { api } from '../core/api.js?v=0.3.20';
+import { icon } from '../core/icons.js?v=0.3.20';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.20';
+import { state } from '../core/state.js?v=0.3.20';
+import { esc, rxCompareHtml, rxMeter, rxWeakSummaryText } from '../core/utils.js?v=0.3.20';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.20';
 
 export async function renderDashboard(view) {
   const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
@@ -42,6 +42,9 @@ export async function renderDashboard(view) {
     failed: stats.failed_tasks ?? health.failed_tasks ?? 0,
   };
   const thr = (value) => (value === null ? t('belum terbaca') : formatNumber(value, 1));
+  // Hitungan dua sumber (terkonfirmasi/belum/perlu cek) hanya tampil
+  // bila backend mengirimnya; belum ada = tidak ditampilkan.
+  const weakSummary = rxWeakSummaryText(stats);
 
   view.innerHTML = `
     <div class="page dashboard-page">
@@ -83,7 +86,7 @@ export async function renderDashboard(view) {
         <div class="overview-cell">
           <span class="overview-label">${t('Sinyal lemah (laporan modem)')}</span>
           <strong class="overview-value ${(stats.rx_warning || 0) + (stats.rx_critical || 0) ? 'text-danger' : ''}">${esc((stats.rx_warning || 0) + (stats.rx_critical || 0))}</strong>
-          <span class="overview-note">${thresholdsKnown ? t('RX &le; {good} dBm; kritis &le; {alarm} dBm: {n} modem', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)), n: esc(stats.rx_critical || 0) }) : t('ambang sinyal belum terbaca dari pengaturan')}</span>
+          <span class="overview-note">${thresholdsKnown ? t('RX &le; {good} dBm; kritis &le; {alarm} dBm: {n} modem', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)), n: esc(stats.rx_critical || 0) }) : t('ambang sinyal belum terbaca dari pengaturan')}${weakSummary ? ` • ${esc(weakSummary)}` : ''}</span>
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Antrean tugas')}</span>
@@ -97,7 +100,7 @@ export async function renderDashboard(view) {
           <div class="panel-head">
             <div>
               <h2>${t('Kekuatan sinyal modem (RX)')}</h2>
-              <p>${t('RX adalah sinyal yang masuk ke modem. Makin dekat ke 0 makin bagus; makin negatif makin lemah.')}</p>
+              <p>${t('RX adalah sinyal yang masuk ke modem, berdasarkan laporan modem. Makin dekat ke 0 makin bagus; makin negatif makin lemah.')}</p>
             </div>
             <span class="panel-unit">dBm</span>
             ${dashMoveHtml('sinyal')}
@@ -191,14 +194,14 @@ export async function renderDashboard(view) {
           ${criticalDevices.length === 0
             ? `<div class="panel-body"><p class="empty-state good">${t('Bagus, tidak ada modem yang sinyalnya lemah (RX &le; {good} dBm).', { good: esc(thr(thresholds.good)) })}</p></div>`
             : `<div class="table-wrap">
-                <table class="fit-table">
+                <table class="fit-table attention-table">
                   <thead>
                     <tr>
                       <th>${t('Aksi')}</th>
                       <th>${t('Model')}</th>
                       <th>${t('Nomor seri')}</th>
                       <th>${t('Akun internet (PPPoE)')}</th>
-                      <th>${t('Sinyal masuk (RX)')}</th>
+                      <th>${t('Sinyal masuk RX (Modem | OLT)')}</th>
                       <th>${t('Suhu')}</th>
                       <th>${t('Nama WiFi (SSID)')}</th>
                     </tr>
@@ -214,7 +217,9 @@ export async function renderDashboard(view) {
                         <td><strong>${esc(device.model_name || '-')}</strong></td>
                         <td class="mono">${esc(device.serial_number || '-')}</td>
                         <td>${esc(device.pppoe_username || '-')}</td>
-                        <td>${rxMeter(device.rx_power, thresholdsKnown ? thresholds : null, device.id)}</td>
+                        <td>${device.rx_compare
+                          ? rxCompareHtml(device.rx_compare, { fallbackModemRx: device.rx_power })
+                          : `${rxMeter(device.rx_power, thresholdsKnown ? thresholds : null, device.id)}<span class="rx-source-note">${t('Sumber: laporan modem')}</span>`}</td>
                         <td class="mono">${device.temperature != null ? esc(device.temperature) + '°C' : '-'}</td>
                         <td>${esc((device.wlan_ssids && device.wlan_ssids.length ? device.wlan_ssids.join(' • ') : device.wlan_ssid) || '-')}</td>
                       </tr>`).join('')}

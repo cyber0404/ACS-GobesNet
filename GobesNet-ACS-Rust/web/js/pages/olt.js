@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.19';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.19';
-import { state } from '../core/state.js?v=0.3.19';
-import { esc } from '../core/utils.js?v=0.3.19';
+import { api } from '../core/api.js?v=0.3.20';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.20';
+import { state } from '../core/state.js?v=0.3.20';
+import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.20';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -208,8 +208,8 @@ export async function renderOlt(view) {
       <td data-label="${t('Nama')}" class="olt-cell-name"><strong>${esc(o.name || '-')}</strong></td>
       <td data-label="SN / MAC" class="mono olt-cell-mac">${esc(o.mac || '-')}</td>
       <td data-label="${t('Jalur (PON)')}" class="olt-cell-nowrap">PON ${o.pon_port || '-'}</td>
-      <td data-label="Status"><span class="olt-status-tags"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak ? `<span class="tag tag-off" title="${t('Sinyal lemah (RX)')}">${t('Lemah')}</span>` : ''}</span></td>
-      <td data-label="${t('Sinyal masuk (RX)')}" class="mono olt-cell-nowrap olt-cell-rx">${o.rx_power == null ? t('belum terbaca') : formatNumber(o.rx_power, 2) + ' dBm'}</td>
+      <td data-label="Status"><span class="olt-status-tags"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak && !o.rx_compare ? `<span class="tag tag-off" title="${t('Sinyal lemah (RX)')}">${t('Lemah')}</span>` : ''}</span></td>
+      <td data-label="${t('Sinyal masuk RX (Modem | OLT)')}" class="olt-cell-rx">${rxCompareHtml(o.rx_compare, { fallbackOltRx: o.rx_power, unmatched: 'modem' })}</td>
       <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : formatNumber(o.tx_power, 2) + ' dBm'}</td>
       <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? '-' : esc(formatNumber(o.distance_m)) + ' m'}</td>
       <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>${o.name_mismatch ? ` <span class="tag tag-warn" title="${esc(o.name_warning || t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: o.pppoe_username || '-' }))}">${t('nama beda')}</span>` : ''}` : `<span class="muted">${t('belum cocok')}</span>`}</td>
@@ -231,7 +231,7 @@ export async function renderOlt(view) {
       <a id="oltExport" class="btn btn-ghost btn-sm" href="/api/olt/export.csv" download>${t('Unduh daftar modem (CSV)')}</a>` : ''}
     </div>
     </header>
-      <p class="page-help">${t('Cara pakai: klik Cek ulang semua OLT untuk data terbaru. ONU adalah modem pelanggan, PON adalah jalur/port di OLT, RX adalah sinyal yang masuk ke modem. Klik Detail pada baris modem untuk riwayat sinyal dan jaraknya.')}</p>
+      <p class="page-help">${t('Cara pakai: klik Cek ulang semua OLT untuk data terbaru. ONU adalah modem pelanggan, PON adalah jalur/port di OLT, RX adalah sinyal yang masuk ke modem. Kolom RX menampilkan bacaan modem dan bacaan OLT berdampingan beserta jam datanya (WIB); selisih lebih dari 1 dB ditandai perlu cek mapping/konektor. Klik Detail pada baris modem untuk riwayat sinyal dan jaraknya.')}</p>
       <p class="page-help">${t(PON_SCORE_HELP)}</p>
     <div id="oltRes" class="result-text"></div>
     ${(() => { const seen = {}; const dup = []; for (const o of olts) { const k = `${o.host}:${o.port}`; if (seen[k]) dup.push(k); seen[k] = o; } const noComm = olts.filter((o) => dup.includes(`${o.host}:${o.port}`) && !o.community_set); return dup.length ? `<p class="text-danger">${t('Peringatan duplikat OLT')}: ${esc([...new Set(dup)].join(', '))} ${t('terdaftar lebih dari sekali')}${noComm.length ? `, ${esc(noComm.map((o) => o.name).join(', '))} ${t('tanpa kunci baca')}` : ''}. ${t('Hapus duplikat secara manual bila tidak dipakai.')}</p>` : ''; })()}
@@ -265,7 +265,7 @@ export async function renderOlt(view) {
         <button type="button" class="btn btn-ghost btn-sm" data-action="olt-filter-reset">${t('Hapus saringan')}</button>
         <span id="oltCount" class="muted olt-count">${items.length} ONU</span>
       </div>
-      ${items.length ? `<div class="table-wrap olt-table-wrap"><table class="olt-table"><thead><tr><th>OLT</th><th>${t('Nama')}</th><th>SN / MAC</th><th>${t('Jalur (PON)')}</th><th>Status</th><th>${t('Sinyal masuk (RX)')}</th><th>${t('Sinyal keluar (TX)')}</th><th>${t('Jarak OLT')}</th><th>${t('Akun modem di ACS')}</th><th>ODP</th><th></th></tr></thead><tbody id="oltRows">${rows}<tr id="oltEmptyRow" hidden><td colspan="11" class="empty-state">${t('Tidak ada modem yang cocok dengan saringan ini. Ubah pencarian atau klik Hapus saringan.')}</td></tr></tbody></table></div>
+      ${items.length ? `<div class="table-wrap olt-table-wrap"><table class="olt-table"><thead><tr><th>OLT</th><th>${t('Nama')}</th><th>SN / MAC</th><th>${t('Jalur (PON)')}</th><th>Status</th><th>${t('Sinyal masuk RX (Modem | OLT)')}</th><th>${t('Sinyal keluar (TX)')}</th><th>${t('Jarak OLT')}</th><th>${t('Akun modem di ACS')}</th><th>ODP</th><th></th></tr></thead><tbody id="oltRows">${rows}<tr id="oltEmptyRow" hidden><td colspan="11" class="empty-state">${t('Tidak ada modem yang cocok dengan saringan ini. Ubah pencarian atau klik Hapus saringan.')}</td></tr></tbody></table></div>
       <div class="olt-pager row-between gap-top" id="oltPager" hidden>
         <span class="muted fs-115" id="oltPagerInfo"></span>
         <span class="row-wrap">

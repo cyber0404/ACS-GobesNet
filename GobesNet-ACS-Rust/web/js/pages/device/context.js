@@ -1,14 +1,14 @@
-import { icon } from '../../core/icons.js?v=0.3.19';
-import { esc } from '../../core/utils.js?v=0.3.19';
-import { t } from '../../core/i18n.js?v=0.3.19';
-import { state } from '../../core/state.js?v=0.3.19';
+import { icon } from '../../core/icons.js?v=0.3.20';
+import { esc } from '../../core/utils.js?v=0.3.20';
+import { t } from '../../core/i18n.js?v=0.3.20';
+import { state } from '../../core/state.js?v=0.3.20';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.3.19';
+} from './derive.js?v=0.3.20';
 
 // Nilai sensitif (password WLAN/PPPoE/akun, preshared key, secret) tidak
 // pernah masuk DOM sebagai plaintext: tampilan ••••••, data-value kosong,
@@ -114,6 +114,7 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
     rxHistory,
     note,
     olt: extra.olt || null,
+    rxCompare: extra.rx_compare || device.rx_compare || extra.olt?.rx_compare || null,
     odp: extra.odp || {},
     statusHistory: extra.status_history || [],
   };

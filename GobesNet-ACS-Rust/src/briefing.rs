@@ -185,10 +185,134 @@ fn fmt_rx(rx: f64) -> String {
     format!("{rx:.1}").replace('.', ",")
 }
 
+/// Pembanding RX modem vs RX OLT untuk briefing: angka + contoh yang
+/// sama persis dengan Pusat Kendali (`Db::insights` -> `rx_compare`),
+/// bukan hitungan kedua yang bisa beda. None = data pembanding gagal
+/// dibaca; briefing menyatakannya belum diketahui, bukan nol.
+/// WhatsApp tetap nonaktif/aktif sesuai pengaturan admin; struct ini
+/// hanya isi teks, tidak pernah mengirim apa pun.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RxCompareBriefing {
+    pub confirmed: i64,
+    pub unconfirmed: i64,
+    pub needs_check: i64,
+    pub examples: Vec<RxCompareExample>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RxCompareExample {
+    pub name: String,
+    pub rx_modem: Option<f64>,
+    pub rx_olt: Option<f64>,
+    pub rx_diff_db: Option<f64>,
+    pub modem_at: Option<String>,
+    pub olt_at: Option<String>,
+    pub modem_fresh: bool,
+    pub olt_fresh: bool,
+    pub classification: String,
+    pub needs_check: bool,
+}
+
+/// Ambil pembanding RX dari JSON insights yang sama dengan Pusat.
+/// Field hilang/bukan angka = None (belum diketahui), tidak dikarang.
+pub fn rx_compare_from_insights(data: &serde_json::Value) -> Option<RxCompareBriefing> {
+    let cmp = &data["rx_compare"];
+    let confirmed = cmp["rx_weak_confirmed"].as_i64()
+        .or_else(|| data["summary"]["rx_weak_confirmed"].as_i64())?;
+    let unconfirmed = cmp["rx_weak_unconfirmed"].as_i64()
+        .or_else(|| data["summary"]["rx_weak_unconfirmed"].as_i64())?;
+    let needs_check = cmp["rx_needs_check"].as_i64()
+        .or_else(|| data["summary"]["rx_needs_check"].as_i64())?;
+    if confirmed < 0 || unconfirmed < 0 || needs_check < 0 {
+        return None;
+    }
+    let examples = cmp["examples"].as_array().map(|rows| {
+        rows.iter().take(5).map(|r| RxCompareExample {
+            name: r["name"].as_str().unwrap_or("").to_string(),
+            rx_modem: r["rx_modem"].as_f64().filter(|v| v.is_finite()),
+            rx_olt: r["rx_olt"].as_f64().filter(|v| v.is_finite()),
+            rx_diff_db: r["rx_diff_db"].as_f64().filter(|v| v.is_finite()),
+            modem_at: r["modem_at"].as_str().map(|v| v.to_string()),
+            olt_at: r["olt_at"].as_str().map(|v| v.to_string()),
+            modem_fresh: r["modem_fresh"].as_bool().unwrap_or(false),
+            olt_fresh: r["olt_fresh"].as_bool().unwrap_or(false),
+            classification: r["classification"].as_str().unwrap_or("").to_string(),
+            needs_check: r["needs_check"].as_bool().unwrap_or(false),
+        }).filter(|e| !e.name.trim().is_empty()).collect()
+    }).unwrap_or_default();
+    Some(RxCompareBriefing { confirmed, unconfirmed, needs_check, examples })
+}
+
+/// Baca pembanding RX langsung dari Db lewat insights (satu sumber
+/// dengan Pusat/Cindy). Gagal baca = None, dinyatakan jujur di teks.
+fn rx_compare_from_db(db: &Db) -> Option<RxCompareBriefing> {
+    db.insights("viewer", None).ok()
+        .and_then(|v| rx_compare_from_insights(&v))
+}
+
+fn fmt_rx2(v: Option<f64>) -> String {
+    match v {
+        Some(v) => format!("{v:.2}").replace('.', ","),
+        None => "belum terbaca".to_string(),
+    }
+}
+
+/// Jam WIB "HH.MM" dari timestamp RFC3339; tidak terbaca = jujur.
+fn fmt_wib_hhmm(ts: Option<&str>) -> String {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    match ts.and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok()) {
+        Some(dt) => {
+            let wib = dt + time::Duration::hours(7);
+            format!("{:02}.{:02} WIB", wib.hour(), wib.minute())
+        }
+        None => "jam belum diketahui".to_string(),
+    }
+}
+
+/// Baris pembanding RX untuk briefing ringkas + laporan rinci.
+/// Teks hitungan persis format yang disetujui; contoh memuat nama,
+/// RX modem, RX OLT, selisih, dan jam kedua sumber.
+fn rx_compare_lines(rx: Option<&RxCompareBriefing>) -> String {
+    let Some(rx) = rx else {
+        return "\nSinyal lemah terkonfirmasi/belum terkonfirmasi dan selisih >1 dB: belum diketahui (data pembanding RX modem vs RX OLT gagal dibaca), bukan nol.".to_string();
+    };
+    let mut out = format!(
+        "\nSinyal lemah terkonfirmasi {} • belum terkonfirmasi {} • selisih >1 dB perlu cek {}",
+        fmt_int_id(rx.confirmed), fmt_int_id(rx.unconfirmed),
+        fmt_int_id(rx.needs_check));
+    if rx.unconfirmed > 0 {
+        out.push_str("\nYang belum terkonfirmasi bukan alarm: baru satu bacaan lemah atau sumber pembandingnya basi/hilang.");
+    }
+    for e in &rx.examples {
+        let label = match e.classification.as_str() {
+            "terkonfirmasi" => "lemah terkonfirmasi",
+            "belum_terkonfirmasi" => "lemah belum terkonfirmasi",
+            "perlu_cek" => "perlu cek mapping/konektor",
+            _ => "pembanding RX",
+        };
+        let stale = match (e.modem_fresh, e.olt_fresh) {
+            (true, true) => "",
+            (false, true) => " • data modem basi/hilang",
+            (true, false) => " • data OLT basi/hilang",
+            (false, false) => " • data modem dan OLT basi/hilang",
+        };
+        out.push_str(&format!(
+            "\n- {}: RX modem {} dBm ({}) • RX OLT {} dBm ({}) • selisih {} dB — {}{}{}",
+            e.name, fmt_rx2(e.rx_modem), fmt_wib_hhmm(e.modem_at.as_deref()),
+            fmt_rx2(e.rx_olt), fmt_wib_hhmm(e.olt_at.as_deref()),
+            fmt_rx2(e.rx_diff_db), label,
+            if e.needs_check && e.classification != "perlu_cek" {
+                "; perlu cek mapping/konektor"
+            } else { "" },
+            stale));
+    }
+    out
+}
+
 /// Isi pesan briefing ringkas lama, dipertahankan untuk kompatibilitas
 /// tes; jalur produksi memakai compose_hourly_report.
 #[allow(dead_code)]
-pub fn compose_message(data: &BriefingSnapshot, now: &WibNow) -> String {
+pub fn compose_message(data: &BriefingSnapshot, now: &WibNow, rx: Option<&RxCompareBriefing>) -> String {
     let offline_total = (data.total_devices - data.online_devices).max(0);
     let mut msg = format!(
         "*Briefing Gobes Net*\n{} • {} WIB\n\n*Modem*\nTotal {} • Online {} • Offline {}",
@@ -226,6 +350,8 @@ pub fn compose_message(data: &BriefingSnapshot, now: &WibNow) -> String {
             msg.push_str(&format!("\n...dan {sisa} modem lainnya"));
         }
     }
+
+    msg.push_str(&rx_compare_lines(rx));
 
     if let Some(onu) = &data.onu {
         msg.push_str(&format!(
@@ -397,7 +523,7 @@ fn mt_totals(data: &BriefingReportData) -> Option<MtTotals> {
 
 /// Metrik angka untuk snapshot per jam + pembanding. Null = belum
 /// diketahui/basi, tidak pernah diganti 0.
-pub fn report_metrics(data: &BriefingReportData) -> serde_json::Value {
+pub fn report_metrics(data: &BriefingReportData, rx: Option<&RxCompareBriefing>) -> serde_json::Value {
     let b = &data.base;
     let mt = mt_totals(data);
     let get = |f: &dyn Fn(&MtTotals) -> Option<i64>| mt.as_ref().and_then(f);
@@ -407,6 +533,9 @@ pub fn report_metrics(data: &BriefingReportData) -> serde_json::Value {
         "modem_offline": (b.total_devices - b.online_devices).max(0),
         "rx_weak": b.rx_weak_count,
         "rx_critical": b.rx_critical_count,
+        "rx_weak_confirmed": rx.map(|r| r.confirmed),
+        "rx_weak_unconfirmed": rx.map(|r| r.unconfirmed),
+        "rx_needs_check": rx.map(|r| r.needs_check),
         "onu_total": b.onu.as_ref().map(|o| o.total),
         "onu_online": b.onu.as_ref().map(|o| o.online),
         "onu_offline": b.onu.as_ref().map(|o| o.offline),
@@ -449,6 +578,7 @@ pub fn compose_hourly_report(
     data: &BriefingReportData,
     now: &WibNow,
     previous: Option<&BriefingHourlySnapshot>,
+    rx: Option<&RxCompareBriefing>,
 ) -> String {
     let b = &data.base;
     let offline_total = (b.total_devices - b.online_devices).max(0);
@@ -484,6 +614,8 @@ pub fn compose_hourly_report(
         let sisa = b.rx_weak_count + b.rx_critical_count - b.rx_list.len() as i64;
         if sisa > 0 { msg.push_str(&format!("\n...dan {} modem lainnya", fmt_int_id(sisa))); }
     }
+
+    msg.push_str(&rx_compare_lines(rx));
 
     // ---- OLT / PON ----
     msg.push_str("\n\n*OLT & ONU (SmartOLT)*");
@@ -649,6 +781,17 @@ pub fn compose_hourly_report(
     if b.rx_critical_count > 0 {
         issues.push(format!("{} modem sinyal RX kritis", fmt_int_id(b.rx_critical_count)));
     }
+    if let Some(rx) = rx {
+        if rx.confirmed > 0 {
+            issues.push(format!("{} sinyal lemah terkonfirmasi (RX modem vs OLT)",
+                fmt_int_id(rx.confirmed)));
+        }
+        if rx.needs_check > 0 {
+            issues.push(format!("{} selisih RX modem vs OLT > 1 dB perlu cek mapping/konektor",
+                fmt_int_id(rx.needs_check)));
+        }
+        // Belum terkonfirmasi sengaja BUKAN gangguan/alarm.
+    }
     if let Some(onu) = &b.onu {
         if onu.offline > 0 {
             issues.push(format!("{} ONU offline", fmt_int_id(onu.offline)));
@@ -717,7 +860,7 @@ pub fn compose_hourly_report(
 
     // ---- Perubahan dari laporan sebelumnya ----
     msg.push_str("\n\n*Perubahan dari laporan sebelumnya*");
-    let current = report_metrics(data);
+    let current = report_metrics(data, rx);
     match previous {
         None => msg.push_str(
             "\nBelum ada laporan pembanding tersimpan; perubahan belum bisa dihitung. Pembanding ditangkap otomatis tiap jam, laporan berikutnya akan memuat perubahannya."),
@@ -746,6 +889,9 @@ pub fn compose_hourly_report(
                     ("modem_offline", "Modem offline"),
                     ("rx_weak", "RX modem lemah"),
                     ("rx_critical", "RX modem kritis"),
+                    ("rx_weak_confirmed", "Sinyal lemah terkonfirmasi"),
+                    ("rx_weak_unconfirmed", "Sinyal lemah belum terkonfirmasi"),
+                    ("rx_needs_check", "Selisih RX >1 dB perlu cek"),
                     ("onu_online", "ONU online"),
                     ("onu_offline", "ONU offline"),
                     ("onu_rx_weak", "ONU RX lemah"),
@@ -882,7 +1028,8 @@ pub fn capture_hourly_snapshot(db: &Db, now: &WibNow) -> Result<bool, String> {
         return Ok(false);
     }
     let data = db.briefing_report_data().map_err(|e| e.to_string())?;
-    let metrics = report_metrics(&data);
+    let rx = rx_compare_from_db(db);
+    let metrics = report_metrics(&data, rx.as_ref());
     db.claim_briefing_hourly_snapshot(&now.date, &slot, now.unix, &metrics)
         .map_err(|e| e.to_string())
 }
@@ -893,8 +1040,9 @@ pub fn capture_hourly_snapshot(db: &Db, now: &WibNow) -> Result<bool, String> {
 /// unduhan, tes, dan kiriman terjadwal.
 pub fn current_report(db: &Db, now: &WibNow) -> Result<String, String> {
     let data = db.briefing_report_data().map_err(|e| e.to_string())?;
+    let rx = rx_compare_from_db(db);
     let previous = db.briefing_hourly_snapshot_before(now.unix - 300);
-    Ok(compose_hourly_report(&data, now, previous.as_ref()))
+    Ok(compose_hourly_report(&data, now, previous.as_ref(), rx.as_ref()))
 }
 
 /// Pengaturan briefing dari tabel settings. `briefing_times` berisi CSV
@@ -1349,10 +1497,26 @@ mod tests {
         }
     }
 
+    fn sample_rx_compare() -> RxCompareBriefing {
+        RxCompareBriefing {
+            confirmed: 2, unconfirmed: 1, needs_check: 1,
+            examples: vec![RxCompareExample {
+                name: "SUSANTI".into(),
+                rx_modem: Some(-27.45), rx_olt: Some(-25.69),
+                rx_diff_db: Some(1.76),
+                modem_at: Some("2026-12-23T01:50:00Z".into()),
+                olt_at: Some("2026-12-23T01:52:00Z".into()),
+                modem_fresh: true, olt_fresh: true,
+                classification: "belum_terkonfirmasi".into(),
+                needs_check: true,
+            }],
+        }
+    }
+
     #[test]
     fn isi_briefing_dari_data() {
         let now = wib_from_unix(1_797_638_400);
-        let msg = compose_message(&sample_snapshot(), &now);
+        let msg = compose_message(&sample_snapshot(), &now, Some(&sample_rx_compare()));
         assert!(msg.contains("Sabtu, 19 Desember 2026 • 07.00 WIB"), "{msg}");
         assert!(msg.contains("Total 228 • Online 220 • Offline 8"), "{msg}");
         assert!(msg.contains("- budi@pppoe"), "{msg}");
@@ -1360,6 +1524,13 @@ mod tests {
         assert!(msg.contains("Lemah 3 • Kritis 1"), "{msg}");
         assert!(msg.contains("- sari@pppoe: -28,5 dBm"), "{msg}");
         assert!(msg.contains("Total 229 • Online 227 • Offline 2 • RX lemah 1"), "{msg}");
+        assert!(msg.contains(
+            "Sinyal lemah terkonfirmasi 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1"),
+            "{msg}");
+        assert!(msg.contains(
+            "- SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi; perlu cek mapping/konektor"),
+            "{msg}");
+        assert!(msg.contains("bukan alarm"), "{msg}");
         assert!(msg.contains("Fault aktif: 2"), "{msg}");
         assert!(msg.contains("1 menunggu, 0 berjalan, 3 gagal"), "{msg}");
 
@@ -1378,10 +1549,12 @@ mod tests {
             running_tasks: 0,
             failed_tasks: 0,
         };
-        let msg = compose_message(&sehat, &now);
+        let msg = compose_message(&sehat, &now, None);
         assert!(msg.contains("Semua modem online."), "{msg}");
         assert!(msg.contains("Sinyal semua modem aman."), "{msg}");
         assert!(!msg.contains("SmartOLT"), "{msg}");
+        // Pembanding gagal dibaca: belum diketahui, bukan nol.
+        assert!(msg.contains("belum diketahui (data pembanding RX modem vs RX OLT gagal dibaca), bukan nol"), "{msg}");
     }
 
     #[test]
@@ -1476,11 +1649,15 @@ mod tests {
     fn laporan_rinci_semua_bagian_dan_delta() {
         let now = wib_from_unix(1_797_638_400); // 07.00 WIB
         let data = sample_report();
-        let mut prev_metrics = report_metrics(&data);
+        let rx = sample_rx_compare();
+        let mut prev_metrics = report_metrics(&data, Some(&rx));
         prev_metrics["modem_online"] = serde_json::json!(218);
         prev_metrics["modem_offline"] = serde_json::json!(10);
         prev_metrics["ppp_active"] = serde_json::json!(230);
         prev_metrics["faults"] = serde_json::json!(1);
+        prev_metrics["rx_weak_confirmed"] = serde_json::json!(1);
+        prev_metrics["rx_weak_unconfirmed"] = serde_json::json!(3);
+        prev_metrics["rx_needs_check"] = serde_json::json!(0);
         prev_metrics["traffic_rx_bps"] = serde_json::json!(200_000_000.0);
         prev_metrics["usage_today_rx_bytes"] = serde_json::json!(4_000_000_000i64);
         let previous = BriefingHourlySnapshot {
@@ -1488,7 +1665,7 @@ mod tests {
             captured_at: String::new(), captured_unix: now.unix - 3600,
             metrics: prev_metrics,
         };
-        let msg = compose_hourly_report(&data, &now, Some(&previous));
+        let msg = compose_hourly_report(&data, &now, Some(&previous), Some(&rx));
         for needle in [
             "*Laporan Berkala Gobes Net*",
             "Total 228 • Online 220 • Offline 8",
@@ -1505,6 +1682,11 @@ mod tests {
             "Fault aktif total 2 (1 baru dalam 1 jam terakhir)",
             "Pembanding: laporan 06.00 WIB (1 jam lalu).",
             "Modem online +2", "Modem offline -2", "PPPoE aktif -1",
+            "Sinyal lemah terkonfirmasi 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1",
+            "- SUSANTI: RX modem -27,45 dBm (08.50 WIB)",
+            "Sinyal lemah terkonfirmasi +1",
+            "Sinyal lemah belum terkonfirmasi -2",
+            "Selisih RX >1 dB perlu cek +1",
             "Fault baru 1", "Download sekarang +50,0 Mbps",
             "Pemakaian tercatat bertambah 1,00 GB",
             "*Kesegaran data*", "OLT OLT Utama: basi",
@@ -1533,7 +1715,7 @@ mod tests {
         mt["routers"][0]["data_age_secs"] = serde_json::json!(45);
         mt["routers"][0]["traffic_fresh"] = serde_json::json!(false);
         mt["alerts"] = serde_json::json!([]);
-        let msg = compose_hourly_report(&data, &now, None);
+        let msg = compose_hourly_report(&data, &now, None, None);
         assert!(msg.contains(
             "Trafik data terakhir (basi, umur tertua 45 detik; poll gagal sesaat, belum dinyatakan offline): download 250,0 Mbps"),
             "{msg}");
@@ -1555,11 +1737,14 @@ mod tests {
         data.mikrotik.as_mut().unwrap()["totals"]["ppp_active"] = serde_json::Value::Null;
         data.mikrotik.as_mut().unwrap()["totals"]["hotspot_isolir"] = serde_json::Value::Null;
         data.mikrotik.as_mut().unwrap()["totals"]["hotspot_isolir_active"] = serde_json::Value::Null;
-        let metrics = report_metrics(&data);
+        let metrics = report_metrics(&data, None);
         assert!(metrics["ppp_active"].is_null(), "{metrics}");
         assert!(metrics["isolir_detected"].is_null(), "{metrics}");
         assert!(metrics["traffic_rx_bps"].is_null(), "{metrics}");
-        let msg = compose_hourly_report(&data, &now, None);
+        assert!(metrics["rx_weak_confirmed"].is_null(), "{metrics}");
+        assert!(metrics["rx_weak_unconfirmed"].is_null(), "{metrics}");
+        assert!(metrics["rx_needs_check"].is_null(), "{metrics}");
+        let msg = compose_hourly_report(&data, &now, None, None);
         assert!(msg.contains("Trafik sekarang belum diketahui lengkap"), "{msg}");
         assert!(msg.contains("PPPoE aktif belum diketahui"), "{msg}");
         assert!(msg.contains("Isolir terdeteksi total belum diketahui lengkap"), "{msg}");
@@ -1578,7 +1763,7 @@ mod tests {
             faults_last_hour: 0, modem_last_inform_age_secs: None,
             olts: vec![], mikrotik: None,
         };
-        let msg = compose_hourly_report(&kosong, &now, None);
+        let msg = compose_hourly_report(&kosong, &now, None, None);
         assert!(msg.contains("Belum ada OLT terdaftar"), "{msg}");
         assert!(msg.contains("Data MikroTik gagal dibaca"), "{msg}");
         assert!(msg.contains("bukan jaminan semua sehat"), "{msg}");
@@ -1614,4 +1799,33 @@ mod tests {
         assert_eq!(db.latest_briefing_hourly_snapshot().unwrap().slot, "07:00");
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn rx_compare_dari_insights_tidak_mengarang() {
+        let data = serde_json::json!({
+            "summary": {"rx_weak_confirmed": 2, "rx_weak_unconfirmed": 1,
+                        "rx_needs_check": 1},
+            "rx_compare": {
+                "rx_weak_confirmed": 2, "rx_weak_unconfirmed": 1,
+                "rx_needs_check": 1,
+                "examples": [{
+                    "name": "SUSANTI", "rx_modem": -27.45, "rx_olt": -25.69,
+                    "rx_diff_db": 1.76, "modem_at": "2026-12-23T01:50:00Z",
+                    "olt_at": "2026-12-23T01:52:00Z", "modem_fresh": true,
+                    "olt_fresh": true,
+                    "classification": "belum_terkonfirmasi",
+                    "needs_check": true
+                }]
+            }
+        });
+        let rx = rx_compare_from_insights(&data).unwrap();
+        assert_eq!((rx.confirmed, rx.unconfirmed, rx.needs_check), (2, 1, 1));
+        assert_eq!(rx.examples[0].name, "SUSANTI");
+        // Field hilang/negatif = belum diketahui, bukan nol.
+        assert!(rx_compare_from_insights(&serde_json::json!({})).is_none());
+        assert!(rx_compare_from_insights(&serde_json::json!({
+            "rx_compare": {"rx_weak_confirmed": -1, "rx_weak_unconfirmed": 0,
+                           "rx_needs_check": 0}
+        })).is_none());
+    }
+
 }

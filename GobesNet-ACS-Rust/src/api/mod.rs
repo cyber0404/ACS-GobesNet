@@ -829,8 +829,56 @@ async fn health() -> impl IntoResponse {
 
 async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
     let db = st.db.clone();
-    match run_blocking(move || db.stats()).await {
-        Ok(mut s) => { s.critical_devices = s.critical_devices.into_iter().map(sanitize_device).collect(); (StatusCode::OK, Json(serde_json::to_value(s).unwrap())) }
+    // Hitungan RX dua sumber sama definisinya dengan Pusat/Insights:
+    // pasangan cocok dihitung sekali dari sisi modem, ONU belum cocok
+    // dihitung dari sisi OLT. Gagal hitung = field tidak dikirim
+    // (frontend menampilkan belum diketahui), bukan nol karangan.
+    let work = move || -> anyhow::Result<(serde_json::Value, Option<(i64, i64, i64)>)> {
+        let mut s = db.stats()?;
+        let crit_ids: Vec<String> = s.critical_devices.iter().map(|d| d.id.clone()).collect();
+        s.critical_devices = s.critical_devices.into_iter().map(sanitize_device).collect();
+        let mut v = serde_json::to_value(&s).unwrap_or(serde_json::Value::Null);
+        let counts = (|| -> anyhow::Result<(i64, i64, i64)> {
+            let devs = db.list_devices(None)?;
+            let by_dev = db.rx_compare_bulk_devices(&devs)?;
+            let onus = db.list_olt_onus(None)?;
+            let by_onu = db.rx_compare_bulk_onus(&onus)?;
+            let mut confirmed = 0i64;
+            let mut unconfirmed = 0i64;
+            let mut needs_check = 0i64;
+            let mut tally = |c: &crate::rx_compare::RxCompare| {
+                if c.weak_confirmed_internal || c.critical_confirmed_internal {
+                    confirmed += 1;
+                } else if c.status == "weak_unconfirmed" || c.status == "critical_unconfirmed" {
+                    unconfirmed += 1;
+                }
+                if c.needs_check { needs_check += 1; }
+            };
+            for c in by_dev.values() { tally(c); }
+            for c in by_onu.values() {
+                if !c.matched { tally(c); }
+            }
+            if let Some(items) = v.get_mut("critical_devices").and_then(|x| x.as_array_mut()) {
+                for (item, id) in items.iter_mut().zip(crit_ids.iter()) {
+                    if let (Some(obj), Some(c)) = (item.as_object_mut(), by_dev.get(id)) {
+                        obj.insert("rx_compare".into(), serde_json::to_value(c).unwrap_or(serde_json::Value::Null));
+                    }
+                }
+            }
+            Ok((confirmed, unconfirmed, needs_check))
+        })()
+        .ok();
+        Ok((v, counts))
+    };
+    match run_blocking(work).await {
+        Ok((mut v, counts)) => {
+            if let (Some(obj), Some((confirmed, unconfirmed, needs_check))) = (v.as_object_mut(), counts) {
+                obj.insert("rx_weak_confirmed".into(), serde_json::json!(confirmed));
+                obj.insert("rx_weak_unconfirmed".into(), serde_json::json!(unconfirmed));
+                obj.insert("rx_needs_check".into(), serde_json::json!(needs_check));
+            }
+            (StatusCode::OK, Json(v))
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -919,8 +967,26 @@ async fn list_devices(
     Query(q): Query<DeviceListQuery>,
 ) -> impl IntoResponse {
     let db = st.db.clone();
-    match run_blocking(move || db.list_devices_page(&q)).await {
-        Ok(mut page) => { page.page.items = page.page.items.into_iter().map(sanitize_device).collect(); (StatusCode::OK, Json(serde_json::to_value(page).unwrap())) }
+    match run_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let mut page = db.list_devices_page(&q)?;
+        // Perbandingan RX modem vs OLT per item (kontrak rx_compare).
+        let compares = db.rx_compare_bulk_devices(&page.page.items)?;
+        page.page.items = page.page.items.into_iter().map(sanitize_device).collect();
+        let mut value = serde_json::to_value(page).unwrap();
+        if let Some(items) = value.get_mut("items").and_then(|v| v.as_array_mut()) {
+            for item in items.iter_mut() {
+                let compare = item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|id| compares.get(id));
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("rx_compare".into(), serde_json::json!(compare));
+                }
+            }
+        }
+        Ok(value)
+    }).await {
+        Ok(value) => (StatusCode::OK, Json(value)),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -965,8 +1031,10 @@ async fn get_device_detail(
         });
         let odp = db.device_odp(&device_id)?;
         let status_history = db.status_history(&device_id, Some(30))?;
+        let rx_compare = db.rx_compare_for_device(&dev)?;
         Ok(Some(serde_json::json!({
             "device": sanitize_device(dev),
+            "rx_compare": rx_compare,
             "note": note, "olt": olt, "odp": odp, "status_history": status_history,
             "parameters": params,
             "tasks": tasks,
@@ -1430,10 +1498,13 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         let threshold_of = |olt_id: i64| olts.iter().find(|o| o.id == olt_id)
             .map(|o| o.rx_weak_threshold).unwrap_or(-24.0);
         let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
+        // Perbandingan RX modem vs OLT per ONU (kontrak rx_compare).
+        let compares = db.rx_compare_bulk_onus(&onus)?;
         let mut items_json = Vec::new();
         for o in &onus {
             let matched = db.olt_device_match(o)?;
             items_json.push(serde_json::json!({
+                "rx_compare": compares.get(&format!("{}:{}", o.olt_id, o.idx)),
                 "olt_id": o.olt_id, "olt_name": o.olt_name,
                 "idx": o.idx, "name": o.name, "mac": o.mac, "pon_port": o.pon_port,
                 "status": o.status, "rx_power": o.rx_power, "tx_power": o.tx_power,
@@ -1511,7 +1582,8 @@ async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(
         let threshold = olt.as_ref().map(|o| o.rx_weak_threshold).unwrap_or(-24.0);
         let matched = db.olt_device_match(&onu)?;
         let history = db.olt_history(onu.olt_id, &onu.idx, Some(100))?;
-        Ok(Ok(serde_json::json!({ "ok": true, "onu": onu,
+        let rx_compare = db.rx_compare_for_onu(&onu)?;
+        Ok(Ok(serde_json::json!({ "ok": true, "onu": onu, "rx_compare": rx_compare,
             "olt": olt.as_ref().map(|o| serde_json::json!({ "id": o.id, "name": o.name,
                 "host": o.host, "port": o.port, "profile": o.profile })),
             "weak": onu.rx_power.map(|rx| rx <= threshold).unwrap_or(false),

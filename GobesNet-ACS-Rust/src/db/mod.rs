@@ -119,6 +119,25 @@ fn rx_thresholds_from_conn(conn: &Connection) -> Result<RxThresholds> {
     }
 }
 
+/// Konteks bersama perbandingan RX modem vs OLT (crate::rx_compare):
+/// ambang, jam sekarang, patokan polling tiap OLT, dan histori RX dua
+/// sumber yang dimuat sekali untuk satu atau banyak perangkat/ONU agar
+/// daftar perangkat/ONU tidak query histori satu per satu.
+struct RxCompareCtx {
+    thresholds: RxThresholds,
+    now_unix: i64,
+    /// olt_id -> (nama OLT, poll_secs ternormalisasi)
+    olts: HashMap<i64, (String, i64)>,
+    modem_history: HashMap<String, Vec<crate::rx_compare::HistorySample>>,
+    olt_history: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>>,
+}
+
+fn rfc3339_unix(ts: &str) -> Option<i64> {
+    OffsetDateTime::parse(ts.trim(), &Rfc3339)
+        .ok()
+        .map(|dt| dt.unix_timestamp())
+}
+
 pub fn now_rfc3339() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
@@ -1870,71 +1889,126 @@ impl Db {
     }
 
     pub fn alarm_candidates(&self) -> Result<Vec<AlarmCandidate>> {
-        let conn = self.conn();
-        let thresholds = rx_thresholds_from_conn(&conn)?;
-        let mut stmt = conn.prepare(
-            "SELECT id, serial_number, model_name, pppoe_username, rx_power, last_inform, \
-             CASE WHEN last_inform = '' OR julianday(last_inform) IS NULL OR julianday(last_inform) < julianday('now','-10 minutes') OR julianday(last_inform) > julianday('now','+1 minute') THEN 1 ELSE 0 END \
-             FROM devices ORDER BY id ASC")?;
-        let rows = stmt.query_map([], |r| Ok((
-            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?, r.get::<_, Option<f64>>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?,
-        )))?;
+        // Kumpulkan baris dulu dan lepaskan koneksi sebelum menilai
+        // rx_compare (yang memakai koneksi pool sendiri), agar tidak
+        // deadlock bila DB_POOL_SIZE=1.
+        let (thresholds, device_rows, olt_onus) = {
+            let conn = self.conn();
+            let thresholds = rx_thresholds_from_conn(&conn)?;
+            let device_rows: Vec<(String, String, String, String, Option<f64>, String, i64)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT id, serial_number, model_name, pppoe_username, rx_power, last_inform, \
+                     CASE WHEN last_inform = '' OR julianday(last_inform) IS NULL OR julianday(last_inform) < julianday('now','-10 minutes') OR julianday(last_inform) > julianday('now','+1 minute') THEN 1 ELSE 0 END \
+                     FROM devices ORDER BY id ASC")?;
+                let rows = stmt.query_map([], |r| Ok((
+                    r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?, r.get::<_, Option<f64>>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?,
+                )))?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            // Alarm SmartOLT per OLT gabung webhook yang sama: ONU offline /
+            // RX lemah (ambang milik OLT asal), hanya bila polling OLT itu
+            // aktif dan cache-nya segar (umur <= jeda cek OLT itu) agar cache basi tidak
+            // mengalarmkan terus. Kunci cooldown memuat olt_id supaya idx
+            // sama di OLT berbeda tidak saling menahan alarm.
+            let mut olt_onus: Vec<(OltRecord, Vec<OltOnuRecord>)> = Vec::new();
+            {
+                let olts: Vec<OltRecord> = {
+                    let mut stmt = conn.prepare(&format!("SELECT {OLT_COLUMNS} FROM olts ORDER BY id"))?;
+                    let rows = stmt.query_map([], map_olt_row)?;
+                    rows.collect::<std::result::Result<Vec<_>,_>>()?
+                };
+                for olt in olts.into_iter().filter(|o| o.polling_enabled && !olt_cache_stale(rfc3339_age_secs(&o.last_success_at), o.poll_secs)) {
+                    let onus: Vec<OltOnuRecord> = {
+                        let mut stmt = conn.prepare(
+                            "SELECT olt_id,idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen
+                             FROM olt_onus WHERE olt_id=?1 ORDER BY pon_port,idx")?;
+                        let rows = stmt.query_map(params![olt.id], |r| Ok(OltOnuRecord{
+                            olt_id:r.get(0)?,olt_name:olt.name.clone(),idx:r.get(1)?,name:r.get(2)?,mac:r.get(3)?,
+                            pon_port:r.get(4)?,status:r.get(5)?,rx_power:r.get(6)?,tx_power:r.get(7)?,
+                            distance_m:r.get(8)?,last_seen:r.get(9)?}))?;
+                        rows.collect::<std::result::Result<Vec<_>,_>>()?
+                    };
+                    olt_onus.push((olt, onus));
+                }
+            }
+            (thresholds, device_rows, olt_onus)
+        };
+
+        // Gating konfirmasi RX (disetujui Imam): alarm kritis/lemah
+        // hanya bila terkonfirmasi dua sumber segar sama-sama di bawah
+        // ambang, atau satu sumber segar dua sampel berturut-turut.
+        // Satu bacaan lemah/kritis = belum terkonfirmasi, tanpa alarm.
+        // Alarm offline tidak berubah.
+        let critical_devices: Vec<DeviceRecord> = {
+            let mut devs = Vec::new();
+            for (device_id, _, _, _, rx_power, _, _) in &device_rows {
+                if rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) {
+                    if let Some(dev) = self.get_device(device_id)? {
+                        devs.push(dev);
+                    }
+                }
+            }
+            devs
+        };
+        let critical_compare = self.rx_compare_bulk_devices(&critical_devices)?;
+        let weak_onus: Vec<OltOnuRecord> = olt_onus
+            .iter()
+            .flat_map(|(olt, onus)| {
+                onus.iter()
+                    .filter(|o| o.rx_power.map(|rx| rx <= olt.rx_weak_threshold).unwrap_or(false))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let weak_compare = self.rx_compare_bulk_onus(&weak_onus)?;
+
         let mut out = Vec::new();
-        for row in rows {
-            let (device_id, serial_number, model_name, pppoe_username, rx_power, last_inform, offline) = row?;
+        for (device_id, serial_number, model_name, pppoe_username, rx_power, last_inform, offline) in device_rows {
             if offline != 0 {
                 out.push(AlarmCandidate { device_id: device_id.clone(), kind: "offline".into(), serial_number: serial_number.clone(), model_name: model_name.clone(), pppoe_username: pppoe_username.clone(), rx_power, last_inform: last_inform.clone(), olt_id: 0, olt_name: String::new() });
             }
-            if rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false) {
+            if rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false)
+                && critical_compare
+                    .get(&device_id)
+                    .map(|c| c.critical_confirmed_internal)
+                    .unwrap_or(false)
+            {
                 out.push(AlarmCandidate { device_id, kind: "rx_critical".into(), serial_number, model_name, pppoe_username, rx_power, last_inform, olt_id: 0, olt_name: String::new() });
             }
         }
-        // Alarm SmartOLT per OLT gabung webhook yang sama: ONU offline /
-        // RX lemah (ambang milik OLT asal), hanya bila polling OLT itu
-        // aktif dan cache-nya segar (umur <= jeda cek OLT itu) agar cache basi tidak
-        // mengalarmkan terus. Kunci cooldown memuat olt_id supaya idx
-        // sama di OLT berbeda tidak saling menahan alarm.
-        {
-            let olts: Vec<OltRecord> = {
-                let mut stmt = conn.prepare(&format!("SELECT {OLT_COLUMNS} FROM olts ORDER BY id"))?;
-                let rows = stmt.query_map([], map_olt_row)?;
-                rows.collect::<std::result::Result<Vec<_>,_>>()?
-            };
-            for olt in olts.iter().filter(|o| o.polling_enabled && !olt_cache_stale(rfc3339_age_secs(&o.last_success_at), o.poll_secs)) {
-                let onus: Vec<OltOnuRecord> = {
-                    let mut stmt = conn.prepare(
-                        "SELECT olt_id,idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen
-                         FROM olt_onus WHERE olt_id=?1 ORDER BY pon_port,idx")?;
-                    let rows = stmt.query_map(params![olt.id], |r| Ok(OltOnuRecord{
-                        olt_id:r.get(0)?,olt_name:olt.name.clone(),idx:r.get(1)?,name:r.get(2)?,mac:r.get(3)?,
-                        pon_port:r.get(4)?,status:r.get(5)?,rx_power:r.get(6)?,tx_power:r.get(7)?,
-                        distance_m:r.get(8)?,last_seen:r.get(9)?}))?;
-                    rows.collect::<std::result::Result<Vec<_>,_>>()?
-                };
-                for o in onus {
-                    let base = AlarmCandidate { device_id: format!("olt:{}:{}", olt.id, o.idx), kind: String::new(),
-                        serial_number: o.mac.clone(),
-                        model_name: format!("SmartOLT {} PON {}", olt.name, o.pon_port),
-                        pppoe_username: o.name.clone(), rx_power: o.rx_power, last_inform: o.last_seen.clone(),
-                        olt_id: olt.id, olt_name: olt.name.clone() };
-                    if o.status != "online" {
-                        out.push(AlarmCandidate { kind: "olt_offline".into(), ..base.clone() });
-                    }
-                    if o.rx_power.map(|rx| rx <= olt.rx_weak_threshold).unwrap_or(false) {
-                        out.push(AlarmCandidate { kind: "olt_rx_weak".into(), ..base });
-                    }
+        for (olt, onus) in &olt_onus {
+            for o in onus {
+                let base = AlarmCandidate { device_id: format!("olt:{}:{}", olt.id, o.idx), kind: String::new(),
+                    serial_number: o.mac.clone(),
+                    model_name: format!("SmartOLT {} PON {}", olt.name, o.pon_port),
+                    pppoe_username: o.name.clone(), rx_power: o.rx_power, last_inform: o.last_seen.clone(),
+                    olt_id: olt.id, olt_name: olt.name.clone() };
+                if o.status != "online" {
+                    out.push(AlarmCandidate { kind: "olt_offline".into(), ..base.clone() });
+                }
+                if o.rx_power.map(|rx| rx <= olt.rx_weak_threshold).unwrap_or(false)
+                    && weak_compare
+                        .get(&format!("{}:{}", olt.id, o.idx))
+                        .map(|c| c.weak_confirmed_internal)
+                        .unwrap_or(false)
+                {
+                    out.push(AlarmCandidate { kind: "olt_rx_weak".into(), ..base });
                 }
             }
         }
         // Pulih = state dibersihkan, alarm berikutnya tidak tertahan cooldown lama.
-        let active: std::collections::HashSet<(String,String)> = out.iter().map(|c| (c.device_id.clone(), c.kind.clone())).collect();
-        let mut stmt = conn.prepare("SELECT device_id, kind FROM alarm_state")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?;
-        let stale: Vec<(String,String)> = rows.collect::<std::result::Result<Vec<_>,_>>()?.into_iter().filter(|k| !active.contains(k)).collect();
-        drop(stmt);
-        for (device_id, kind) in stale {
-            let _ = conn.execute("DELETE FROM alarm_state WHERE device_id=?1 AND kind=?2", params![device_id, kind]);
+        {
+            let conn = self.conn();
+            let active: std::collections::HashSet<(String,String)> = out.iter().map(|c| (c.device_id.clone(), c.kind.clone())).collect();
+            let stale: Vec<(String,String)> = {
+                let mut stmt = conn.prepare("SELECT device_id, kind FROM alarm_state")?;
+                let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?;
+                rows.collect::<std::result::Result<Vec<_>,_>>()?.into_iter().filter(|k| !active.contains(k)).collect()
+            };
+            for (device_id, kind) in stale {
+                let _ = conn.execute("DELETE FROM alarm_state WHERE device_id=?1 AND kind=?2", params![device_id, kind]);
+            }
         }
         Ok(out)
     }
@@ -2677,6 +2751,310 @@ impl Db {
         if strong.is_empty() && weak.len()==1 { return Ok(Some(weak[0].clone())); }
         Ok(None)
     }
+    /// Muat konteks rx_compare: ambang RX, patokan polling OLT, dan
+    /// histori RX (terbaru dulu, maks 50 sampel per sumber, 2 hari
+    /// terakhir; jendela bukti 24 jam ditegakkan logika murni) untuk
+    /// perangkat dan OLT yang disebut saja.
+    fn rx_compare_ctx(&self, device_ids: &[String], olt_ids: &[i64]) -> Result<RxCompareCtx> {
+        let conn = self.conn();
+        let thresholds = rx_thresholds_from_conn(&conn)?;
+        let mut olts: HashMap<i64, (String, i64)> = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT id,name,poll_secs FROM olts")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for row in rows {
+                let (id, name, poll_secs) = row?;
+                olts.insert(id, (name, normalize_olt_poll_secs(poll_secs)));
+            }
+        }
+        let mut modem_history: HashMap<String, Vec<crate::rx_compare::HistorySample>> = HashMap::new();
+        let mut unique_devices: Vec<String> = Vec::new();
+        for id in device_ids {
+            if !id.is_empty() && !unique_devices.contains(id) {
+                unique_devices.push(id.clone());
+            }
+        }
+        if !unique_devices.is_empty() {
+            let placeholders = (1..=unique_devices.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT device_id, rx_power, created_at FROM ( \
+                   SELECT device_id, rx_power, created_at, \
+                          ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY id DESC) AS rn \
+                   FROM rx_history \
+                   WHERE device_id IN ({placeholders}) \
+                     AND julianday(created_at) >= julianday('now','-2 days') \
+                 ) WHERE rn <= 50 ORDER BY device_id, rn"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let values: Vec<SqlValue> = unique_devices.iter().map(|id| SqlValue::Text(id.clone())).collect();
+            let rows = stmt.query_map(params_from_iter(values), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, String>(2)?))
+            })?;
+            for row in rows {
+                let (device_id, rx, created_at) = row?;
+                modem_history.entry(device_id).or_default().push(crate::rx_compare::HistorySample {
+                    rx,
+                    at_unix: rfc3339_unix(&created_at),
+                });
+            }
+        }
+        let mut olt_history: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>> = HashMap::new();
+        let mut unique_olts: Vec<i64> = Vec::new();
+        for id in olt_ids {
+            if *id > 0 && !unique_olts.contains(id) {
+                unique_olts.push(*id);
+            }
+        }
+        if !unique_olts.is_empty() {
+            let placeholders = (1..=unique_olts.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT olt_id, idx, rx_power, created_at FROM ( \
+                   SELECT olt_id, idx, rx_power, created_at, \
+                          ROW_NUMBER() OVER (PARTITION BY olt_id, idx ORDER BY id DESC) AS rn \
+                   FROM olt_history \
+                   WHERE olt_id IN ({placeholders}) \
+                     AND julianday(created_at) >= julianday('now','-2 days') \
+                 ) WHERE rn <= 50 ORDER BY olt_id, idx, rn"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let values: Vec<SqlValue> = unique_olts.iter().map(|id| SqlValue::Integer(*id)).collect();
+            let rows = stmt.query_map(params_from_iter(values), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, String>(3)?))
+            })?;
+            for row in rows {
+                let (olt_id, idx, rx, created_at) = row?;
+                olt_history.entry((olt_id, idx)).or_default().push(crate::rx_compare::HistorySample {
+                    rx,
+                    at_unix: rfc3339_unix(&created_at),
+                });
+            }
+        }
+        Ok(RxCompareCtx {
+            thresholds,
+            now_unix: OffsetDateTime::now_utc().unix_timestamp(),
+            olts,
+            modem_history,
+            olt_history,
+        })
+    }
+
+    /// Nilai satu pasangan (atau satu sisi tanpa pasangan) dengan
+    /// konteks yang sudah dimuat. `modem` = (device_id, rx, last_inform).
+    /// Jam data modem = last_inform (inform terakhir yang membawa RX
+    /// tersimpan), jam data OLT = last_seen ONU (polling terakhir).
+    fn rx_compare_eval(
+        &self,
+        ctx: &RxCompareCtx,
+        modem: Option<(&str, Option<f64>, &str)>,
+        onu: Option<&OltOnuRecord>,
+        matched: bool,
+        match_basis: Option<String>,
+    ) -> crate::rx_compare::RxCompare {
+        let modem_reading = modem.map(|(device_id, rx, last_inform)| crate::rx_compare::SourceReading {
+            rx,
+            at: rx.and_then(|_| {
+                let at = last_inform.trim();
+                (!at.is_empty()).then(|| at.to_string())
+            }),
+            at_unix: rx.and_then(|_| rfc3339_unix(last_inform)),
+            history: ctx.modem_history.get(device_id).cloned().unwrap_or_default(),
+        });
+        let olt_reading = onu.map(|o| {
+            let (olt_name, poll_secs) = ctx
+                .olts
+                .get(&o.olt_id)
+                .map(|(name, poll)| (Some(name.clone()), *poll))
+                .unwrap_or_else(|| {
+                    let name = o.olt_name.trim();
+                    ((!name.is_empty()).then(|| name.to_string()), 300)
+                });
+            crate::rx_compare::OltReading {
+                reading: crate::rx_compare::SourceReading {
+                    rx: o.rx_power,
+                    at: o.rx_power.and_then(|_| {
+                        let at = o.last_seen.trim();
+                        (!at.is_empty()).then(|| at.to_string())
+                    }),
+                    at_unix: o.rx_power.and_then(|_| rfc3339_unix(&o.last_seen)),
+                    history: ctx
+                        .olt_history
+                        .get(&(o.olt_id, o.idx.clone()))
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+                olt_name,
+                onu_name: {
+                    let name = o.name.trim();
+                    (!name.is_empty()).then(|| name.to_string())
+                },
+                pon_port: (o.pon_port > 0).then_some(o.pon_port),
+                poll_secs,
+            }
+        });
+        crate::rx_compare::evaluate(&crate::rx_compare::RxCompareInput {
+            matched,
+            match_basis,
+            modem: modem_reading,
+            olt: olt_reading,
+            weak_threshold: ctx.thresholds.good,
+            critical_threshold: ctx.thresholds.alarm,
+            now_unix: ctx.now_unix,
+        })
+    }
+
+    /// Basis kecocokan modem->ONU dari olt_device_match (ONU->modem)
+    /// yang sudah ada, hanya bila arah sebaliknya menunjuk modem yang
+    /// sama; bila tidak, basis dinyatakan tidak diketahui (null),
+    /// bukan ditebak.
+    fn rx_compare_basis_for_device(&self, dev: &DeviceRecord, onu: &OltOnuRecord) -> Result<Option<String>> {
+        let matched = self.olt_device_match(onu)?;
+        Ok(matched.and_then(|m| {
+            if m.get("id").and_then(|v| v.as_str()) == Some(dev.id.as_str()) {
+                m.get("match_basis").and_then(|v| v.as_str()).map(|s| s.to_string())
+            } else {
+                None
+            }
+        }))
+    }
+
+    /// Perbandingan RX untuk satu modem: pasangannya dari
+    /// olt_for_device_full yang sudah ada (manual > MAC/serial > nama,
+    /// ambigu = belum cocok). Tanpa pasangan, sisi OLT null.
+    pub fn rx_compare_for_device(&self, dev: &DeviceRecord) -> Result<crate::rx_compare::RxCompare> {
+        let onu = self.olt_for_device_full(dev)?;
+        let basis = match &onu {
+            Some(o) => self.rx_compare_basis_for_device(dev, o)?,
+            None => None,
+        };
+        let olt_ids: Vec<i64> = onu.as_ref().map(|o| vec![o.olt_id]).unwrap_or_default();
+        let ctx = self.rx_compare_ctx(std::slice::from_ref(&dev.id), &olt_ids)?;
+        Ok(self.rx_compare_eval(
+            &ctx,
+            Some((dev.id.as_str(), dev.rx_power, dev.last_inform.as_str())),
+            onu.as_ref(),
+            onu.is_some(),
+            basis,
+        ))
+    }
+
+    /// Perbandingan RX untuk satu ONU: pasangannya dari
+    /// olt_device_match yang sudah ada. Tanpa pasangan, sisi modem null.
+    pub fn rx_compare_for_onu(&self, onu: &OltOnuRecord) -> Result<crate::rx_compare::RxCompare> {
+        let matched = self.olt_device_match(onu)?;
+        let (dev, basis) = match &matched {
+            Some(m) => {
+                let basis = m.get("match_basis").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let dev = match m.get("id").and_then(|v| v.as_str()) {
+                    Some(id) => self.get_device(id)?,
+                    None => None,
+                };
+                (dev, basis)
+            }
+            None => (None, None),
+        };
+        let device_ids: Vec<String> = dev.as_ref().map(|d| vec![d.id.clone()]).unwrap_or_default();
+        let ctx = self.rx_compare_ctx(&device_ids, &[onu.olt_id])?;
+        Ok(self.rx_compare_eval(
+            &ctx,
+            dev.as_ref().map(|d| (d.id.as_str(), d.rx_power, d.last_inform.as_str())),
+            Some(onu),
+            dev.is_some(),
+            if dev.is_some() { basis } else { None },
+        ))
+    }
+
+    /// Bulk untuk daftar perangkat: hasil per device_id. Pencocokan
+    /// tetap memakai olt_for_device_full/olt_device_match per perangkat
+    /// (aturan yang sama persis dengan detail), histori/ambang dimuat
+    /// sekali bersama.
+    pub fn rx_compare_bulk_devices(
+        &self,
+        devs: &[DeviceRecord],
+    ) -> Result<HashMap<String, crate::rx_compare::RxCompare>> {
+        let mut pairs: Vec<(&DeviceRecord, Option<OltOnuRecord>, Option<String>)> = Vec::with_capacity(devs.len());
+        for dev in devs {
+            let onu = self.olt_for_device_full(dev)?;
+            let basis = match &onu {
+                Some(o) => self.rx_compare_basis_for_device(dev, o)?,
+                None => None,
+            };
+            pairs.push((dev, onu, basis));
+        }
+        let device_ids: Vec<String> = devs.iter().map(|d| d.id.clone()).collect();
+        let olt_ids: Vec<i64> = pairs.iter().filter_map(|(_, o, _)| o.as_ref().map(|o| o.olt_id)).collect();
+        let ctx = self.rx_compare_ctx(&device_ids, &olt_ids)?;
+        let mut out = HashMap::with_capacity(pairs.len());
+        for (dev, onu, basis) in &pairs {
+            out.insert(
+                dev.id.clone(),
+                self.rx_compare_eval(
+                    &ctx,
+                    Some((dev.id.as_str(), dev.rx_power, dev.last_inform.as_str())),
+                    onu.as_ref(),
+                    onu.is_some(),
+                    basis.clone(),
+                ),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Bulk untuk daftar ONU: hasil per kunci "olt_id:idx" (idx sama
+    /// boleh ada di OLT berbeda). Pencocokan memakai olt_device_match
+    /// per ONU, histori/ambang/RX modem dimuat sekali bersama.
+    pub fn rx_compare_bulk_onus(
+        &self,
+        onus: &[OltOnuRecord],
+    ) -> Result<HashMap<String, crate::rx_compare::RxCompare>> {
+        let mut pairs: Vec<(&OltOnuRecord, Option<String>, Option<String>)> = Vec::with_capacity(onus.len());
+        for onu in onus {
+            let matched = self.olt_device_match(onu)?;
+            let (device_id, basis) = match &matched {
+                Some(m) => (
+                    m.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    m.get("match_basis").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                ),
+                None => (None, None),
+            };
+            pairs.push((onu, device_id, basis));
+        }
+        // RX + jam inform modem pasangan, satu query untuk semua.
+        let mut modems: HashMap<String, (Option<f64>, String)> = HashMap::new();
+        {
+            let conn = self.conn();
+            let mut stmt = conn.prepare("SELECT id, rx_power, last_inform FROM devices")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, String>(2)?))
+            })?;
+            for row in rows {
+                let (id, rx, last_inform) = row?;
+                modems.insert(id, (rx, last_inform));
+            }
+        }
+        let device_ids: Vec<String> = pairs.iter().filter_map(|(_, id, _)| id.clone()).collect();
+        let olt_ids: Vec<i64> = onus.iter().map(|o| o.olt_id).collect();
+        let ctx = self.rx_compare_ctx(&device_ids, &olt_ids)?;
+        let mut out = HashMap::with_capacity(pairs.len());
+        for (onu, device_id, basis) in &pairs {
+            let modem = device_id.as_ref().and_then(|id| {
+                modems.get(id).map(|(rx, last_inform)| (id.as_str(), *rx, last_inform.as_str()))
+            });
+            out.insert(
+                format!("{}:{}", onu.olt_id, onu.idx),
+                self.rx_compare_eval(&ctx, modem, Some(onu), modem.is_some(), basis.clone()),
+            );
+        }
+        Ok(out)
+    }
+
     pub fn device_odp(&self, device_id:&str)->Result<DeviceOdp>{
         let conn=self.conn();
         match conn.query_row("SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",params![device_id],|r|Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?})) {
@@ -3432,9 +3810,138 @@ mod tests {
             .filter(|c| c.kind.starts_with("olt_")).collect();
         let kinds: Vec<String> = cands.iter().map(|c| c.kind.clone()).collect();
         assert!(kinds.contains(&"olt_offline".to_string()));
-        assert!(kinds.contains(&"olt_rx_weak".to_string()));
+        // Perilaku baru yang disetujui Imam: satu bacaan lemah OLT
+        // (-29 sekali, modem pasangan RX-nya belum terbaca) = lemah
+        // belum terkonfirmasi, jadi belum alarm olt_rx_weak.
+        assert!(!kinds.contains(&"olt_rx_weak".to_string()),
+            "satu bacaan lemah belum terkonfirmasi tidak boleh alarm: {kinds:?}");
         assert!(cands.iter().all(|c| c.olt_id == olt_id && c.olt_name == "OLT Utama"
             && c.device_id == format!("olt:{olt_id}:16777472")));
+        // Sampel lemah kedua berturut-turut (polling berikutnya):
+        // mundurkan sampel lemah pertama 10 menit, lalu polling lagi.
+        {
+            let conn = db.conn();
+            let old = (OffsetDateTime::now_utc() - time::Duration::seconds(600))
+                .format(&Rfc3339).unwrap();
+            conn.execute(
+                "UPDATE olt_history SET created_at=?1 WHERE olt_id=?2 AND idx='16777472' AND rx_power=-29.0",
+                params![old, olt_id]).unwrap();
+        }
+        db.replace_olt_onus(olt_id, &[onu("offline", -29.4)]).unwrap();
+        db.set_olt_poll_result(olt_id, true, "").unwrap();
+        let kinds: Vec<String> = db.alarm_candidates().unwrap().into_iter()
+            .filter(|c| c.kind.starts_with("olt_")).map(|c| c.kind).collect();
+        assert!(kinds.contains(&"olt_offline".to_string()));
+        assert!(kinds.contains(&"olt_rx_weak".to_string()),
+            "dua sampel lemah berturut-turut harus alarm: {kinds:?}");
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn rx_compare_helper_dan_gating_alarm_kritis() {
+        let path = std::env::temp_dir().join(format!("rust-acs-rxcompare-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        // Ambang live Imam: lemah -26, kritis -27.
+        let mut settings = HashMap::new();
+        settings.insert("rx_good_threshold".to_string(), "-26".into());
+        settings.insert("rx_alarm_threshold".to_string(), "-27".into());
+        db.save_settings(&settings).unwrap();
+
+        // Kasus SUSANTI: modem -27,45 vs OLT -25,6864, cocok via MAC.
+        let mut dev = sample_device("dev-rx-susanti");
+        dev.serial_number = "SN-SUSANTI".into();
+        dev.wan_mac = "AA:BB:CC:DD:EE:10".into();
+        dev.pppoe_username = "SUSANTI".into();
+        dev.rx_power = Some(-27.45);
+        dev.last_inform = now_rfc3339();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+
+        let olt_id = db.list_olts().unwrap()[0].id;
+        let onu = OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: "16777473".into(),
+            name: "SUSANTI".into(), mac: "AA:BB:CC:DD:EE:10".into(),
+            pon_port: 1, status: "online".into(), rx_power: Some(-25.6864),
+            tx_power: Some(2.0), distance_m: Some(800), last_seen: now_rfc3339(),
+        };
+        let unmatched_onu = OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: "16777474".into(),
+            name: "ONU-TANPA-MODEM".into(), mac: "AA:BB:CC:DD:EE:99".into(),
+            pon_port: 1, status: "online".into(), rx_power: Some(-26.5),
+            tx_power: Some(2.0), distance_m: Some(900), last_seen: now_rfc3339(),
+        };
+        db.replace_olt_onus(olt_id, &[onu.clone(), unmatched_onu.clone()]).unwrap();
+        let olt = db.get_olt(olt_id).unwrap().unwrap();
+        db.update_olt(olt_id, &OltInput { name: olt.name.clone(), host: olt.host.clone(), port: olt.port,
+            community: None, profile: olt.profile.clone(), polling_enabled: true,
+            poll_secs: olt.poll_secs, rx_weak_threshold: -26.0 }).unwrap();
+        db.set_olt_poll_result(olt_id, true, "").unwrap();
+
+        let cmp = db.rx_compare_for_device(&dev).unwrap();
+        assert!(cmp.matched);
+        assert_eq!(cmp.match_basis.as_deref(), Some("mac_serial"));
+        assert_eq!(cmp.status, "critical_unconfirmed");
+        assert_eq!(cmp.diff_db, Some(1.76));
+        assert!(cmp.needs_check);
+        assert_eq!(cmp.weak_threshold, -26.0);
+        assert_eq!(cmp.critical_threshold, -27.0);
+        assert_eq!(cmp.olt_name.as_deref(), Some("OLT Utama"));
+        assert_eq!(cmp.pon_port, Some(1));
+
+        let cmp_onu = db.rx_compare_for_onu(&onu).unwrap();
+        assert!(cmp_onu.matched);
+        assert_eq!(cmp_onu.status, "critical_unconfirmed");
+        assert_eq!(cmp_onu.modem_rx, Some(-27.45));
+
+        // Bulk memberi hasil yang sama per kunci.
+        let bulk_dev = db.rx_compare_bulk_devices(std::slice::from_ref(&dev)).unwrap();
+        assert_eq!(bulk_dev["dev-rx-susanti"].status, "critical_unconfirmed");
+        let bulk_onu = db.rx_compare_bulk_onus(&[onu.clone(), unmatched_onu.clone()]).unwrap();
+        assert_eq!(bulk_onu[&format!("{olt_id}:16777473")].status, "critical_unconfirmed");
+        let unmatched = &bulk_onu[&format!("{olt_id}:16777474")];
+        assert!(!unmatched.matched);
+        assert_eq!(unmatched.modem_rx, None);
+        assert_eq!(unmatched.status, "weak_unconfirmed");
+
+        // Kritis sekali belum terkonfirmasi: tidak ada alarm rx_critical
+        // maupun olt_rx_weak, dan modem online tidak alarm offline.
+        let kinds: Vec<String> = db.alarm_candidates().unwrap().into_iter().map(|c| c.kind).collect();
+        assert!(!kinds.contains(&"rx_critical".to_string()), "{kinds:?}");
+        assert!(!kinds.contains(&"olt_rx_weak".to_string()), "{kinds:?}");
+        assert!(!kinds.contains(&"offline".to_string()), "{kinds:?}");
+
+        // Sampel kritis kedua berturut-turut dari modem yang sama:
+        // mundurkan sampel pertama 10 menit, inform lagi tetap kritis.
+        {
+            let conn = db.conn();
+            let old = (OffsetDateTime::now_utc() - time::Duration::seconds(600))
+                .format(&Rfc3339).unwrap();
+            conn.execute(
+                "UPDATE rx_history SET created_at=?1 WHERE device_id='dev-rx-susanti'",
+                params![old]).unwrap();
+        }
+        dev.rx_power = Some(-27.6);
+        dev.last_inform = now_rfc3339();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        let cmp = db.rx_compare_for_device(&dev).unwrap();
+        assert_eq!(cmp.modem_consecutive_weak, 2);
+        assert_eq!(cmp.status, "critical_confirmed");
+        let kinds: Vec<String> = db.alarm_candidates().unwrap().into_iter().map(|c| c.kind).collect();
+        assert!(kinds.contains(&"rx_critical".to_string()),
+            "kritis dua sampel berturut-turut harus alarm: {kinds:?}");
+
+        // Modem tanpa pasangan ONU: sisi OLT null, tidak ditebak.
+        let mut lone = sample_device("dev-rx-lone");
+        lone.serial_number = "SN-LONE".into();
+        lone.wan_mac = "AA:BB:CC:DD:EE:77".into();
+        lone.pppoe_username = "LONE".into();
+        lone.rx_power = Some(-20.5);
+        lone.last_inform = now_rfc3339();
+        db.upsert_device_inform(&lone, &HashMap::new()).unwrap();
+        let cmp = db.rx_compare_for_device(&lone).unwrap();
+        assert!(!cmp.matched);
+        assert_eq!(cmp.match_basis, None);
+        assert_eq!(cmp.olt_rx, None);
+        assert_eq!(cmp.diff_db, None);
+        assert_eq!(cmp.status, "normal");
         let _ = std::fs::remove_file(path);
     }
     #[test]

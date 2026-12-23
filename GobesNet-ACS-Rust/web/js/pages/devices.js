@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.19';
-import { icon } from '../core/icons.js?v=0.3.19';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.19';
-import { renderPagination } from '../core/pagination.js?v=0.3.19';
-import { state } from '../core/state.js?v=0.3.19';
-import { esc, onlineTag, rxMeter } from '../core/utils.js?v=0.3.19';
+import { api } from '../core/api.js?v=0.3.20';
+import { icon } from '../core/icons.js?v=0.3.20';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.20';
+import { renderPagination } from '../core/pagination.js?v=0.3.20';
+import { state } from '../core/state.js?v=0.3.20';
+import { esc, onlineTag, rxCompareHtml } from '../core/utils.js?v=0.3.20';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -78,7 +78,7 @@ function renderCards(devices, thresholds) {
             </div>
 
             <div class="device-card-signal">
-              ${rxMeter(device.rx_power, thresholds, device.id)}
+              ${rxCompareHtml(device.rx_compare, { fallbackModemRx: device.rx_power })}
               <div class="device-card-facts">
                 <span>${icon('therm', 'icon-sm')} ${device.temperature != null ? esc(formatNumber(device.temperature)) + '°C' : '-'}</span>
                 <span>${icon('users', 'icon-sm')} ${t('{count} perangkat terhubung', { count: esc(device.active_devices || 0) })}</span>
@@ -150,7 +150,7 @@ function renderTable(devices, thresholds) {
             <th>${t('Perangkat')}</th>
             <th>${t('Status')}</th>
             <th>${t('Akun internet (PPPoE)')}</th>
-            <th>${t('Sinyal masuk RX (laporan modem)')}</th>
+            <th>${t('Sinyal masuk RX (Modem | OLT)')}</th>
             <th>${t('WiFi')}</th>
             <th>${t('Suhu')}</th>
             <th>${t('Aksi')}</th>
@@ -186,7 +186,7 @@ function renderTable(devices, thresholds) {
                   <span class="device-cell-sub mono nowrap">${esc(device.pppoe_ip || device.ip_address || '-')}${device.vlan_id ? ` · ${t('VLAN {vlan}', { vlan: esc(device.vlan_id) })}` : ''}</span>
                 </div>
               </td>
-              <td data-label="${t('Sinyal masuk RX (laporan modem)')}">${rxMeter(device.rx_power, thresholds, device.id)}</td>
+              <td data-label="${t('Sinyal masuk RX (Modem | OLT)')}">${rxCompareHtml(device.rx_compare, { fallbackModemRx: device.rx_power })}</td>
               <td data-label="${t('WiFi')}">
                 <div class="device-cell">
                   ${wifiSsidsHtml(device)}
@@ -282,7 +282,7 @@ export async function renderDevices(view) {
           </button>
         </div>
       </header>
-      <p class="page-help">${t('Cara pakai: ketik akun internet (PPPoE), nama WiFi (SSID), atau nomor seri di kotak cari, lalu klik Detail pada modemnya. RX adalah kekuatan sinyal yang masuk ke modem; makin dekat ke 0 makin bagus, angka sangat negatif berarti sinyal lemah dan perlu dicek.')}</p>
+      <p class="page-help">${t('Cara pakai: ketik akun internet (PPPoE), nama WiFi (SSID), atau nomor seri di kotak cari, lalu klik Detail pada modemnya. RX adalah kekuatan sinyal yang masuk ke modem; makin dekat ke 0 makin bagus, angka sangat negatif berarti sinyal lemah dan perlu dicek. Kolom RX menampilkan dua sumber berdampingan: bacaan modem dan bacaan OLT beserta jam datanya (WIB); selisih lebih dari 1 dB ditandai perlu cek mapping/konektor, dan label lemah dibedakan terkonfirmasi atau belum terkonfirmasi.')}</p>
 
       <section class="panel devices-controls">
         <div class="devices-toolbar">

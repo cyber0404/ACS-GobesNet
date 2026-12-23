@@ -2275,3 +2275,56 @@ html,body{overflow-x:clip}
 
 .olt-pager{margin-top:12px}
 .olt-pager .btn{min-height:40px;padding-inline:14px}
+
+/* RX dua sumber (Modem | OLT): blok ringkas bersama semua halaman.
+   Warna pill: terkonfirmasi lemah/kritis tegas (kuning/merah penuh),
+   belum terkonfirmasi kuning redup garis putus-putus, perlu cek
+   oranye, normal hijau redup. Bukan semua emerald. */
+.rx-compare{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;max-width:100%;font-size:11.5px;line-height:1.45;text-align:left}
+.rx-line{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.rx-src{font-weight:700;color:var(--muted)}
+.rx-val{font-family:var(--font-mono);font-weight:700;color:var(--text);white-space:nowrap}
+.rx-line.is-weak .rx-val{color:var(--warn)}
+.rx-line.is-critical .rx-val{color:var(--danger)}
+.rx-when{color:var(--muted);white-space:normal}
+.rx-line.is-stale .rx-when{color:var(--warn);font-weight:700}
+.rx-line.is-missing{color:var(--muted)}
+.rx-diff.is-check,.rx-diff.is-check .rx-src,.rx-diff.is-check .rx-val{color:color-mix(in srgb,var(--warn) 45%,var(--danger))}
+.rx-check-note{font-weight:800}
+.rx-note{color:var(--muted);font-size:11px}
+.rx-pill{display:inline-flex;align-items:center;max-width:100%;margin-top:2px;padding:2px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface-2);color:var(--muted);font-size:11px;font-weight:700;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
+.rx-pill.is-normal{background:var(--accent-soft);border-color:transparent;color:color-mix(in srgb,var(--accent) 72%,var(--muted))}
+.rx-pill.is-weak-unconfirmed,.rx-pill.is-critical-unconfirmed{background:var(--warn-soft);border:1px dashed var(--warn);color:var(--warn)}
+.rx-pill.is-weak-confirmed{background:var(--warn);border-color:var(--warn);color:var(--bg);font-weight:800}
+.rx-pill.is-critical-confirmed{background:var(--danger);border-color:var(--danger);color:var(--bg);font-weight:800}
+.rx-pill.is-unknown{background:var(--surface-2);border-color:var(--border);color:var(--muted)}
+.rx-pill.is-needs-check{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--warn) 45%,var(--danger))}
+.rx-source-note{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
+.device-card-signal .rx-compare{flex:1 1 190px}
+.olt-table td.olt-cell-rx{white-space:normal}
+.olt-rx-compare{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
+.olt-rx-compare .rx-compare{font-size:12.5px}
+/* Kolom RX dua sumber butuh ruang lebih; ambil dari kolom tetangga,
+   total tetap 100% supaya tidak ada scroll horizontal baru. */
+@media(min-width:761px) and (max-width:1400px){
+  .device-table th:nth-child(2),.device-table td:nth-child(2){width:17%}
+  .device-table th:nth-child(5),.device-table td:nth-child(5){width:17%}
+  .device-table th:nth-child(6),.device-table td:nth-child(6){width:16%}
+}
+@media(min-width:1181px) and (max-width:1400px){
+  .olt-table th:nth-child(2),.olt-table td:nth-child(2){width:11%}
+  .olt-table th:nth-child(3),.olt-table td:nth-child(3){width:11%}
+  .olt-table th:nth-child(6),.olt-table td:nth-child(6){width:15%}
+  .olt-table th:nth-child(9),.olt-table td:nth-child(9){width:10%}
+}
+/* HP: blok RX rata kanan di sel label-kiri/nilai-kanan, tidak melebar;
+   target sentuh tombol aksi terkait minimal 44px. */
+@media(max-width:1180px){
+  .olt-table td .rx-compare{align-items:flex-end;text-align:right}
+}
+@media(max-width:760px){
+  .device-table td .rx-compare{align-items:flex-end;text-align:right}
+  .device-card-signal .rx-compare{flex-basis:100%}
+  .olt-cell-action .btn,.device-card-actions .btn,.attention-table td .btn{min-height:44px}
+  .olt-detail-close{width:44px;height:44px}
+}

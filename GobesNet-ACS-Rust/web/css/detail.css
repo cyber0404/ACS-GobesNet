@@ -656,3 +656,15 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* RX dua sumber di detail modem: blok rata kanan mengikuti nilai
+   lain; di HP sempit label di atas, blok di bawah rata kiri supaya
+   baris Modem/OLT/Selisih tidak terjepit kolom label. */
+.detail-info-value.rx-compare-cell{justify-content:flex-end}
+.detail-info-value .rx-compare{align-items:flex-end;text-align:right;font-size:12px}
+@media(max-width:560px){
+  .detail-info-row:has(>.rx-compare-cell){flex-direction:column;align-items:flex-start;gap:4px}
+  .detail-info-row:has(>.rx-compare-cell) .detail-info-label{max-width:100%}
+  .detail-info-value.rx-compare-cell{justify-content:flex-start;width:100%}
+  .detail-info-value .rx-compare{align-items:flex-start;text-align:left}
+}
