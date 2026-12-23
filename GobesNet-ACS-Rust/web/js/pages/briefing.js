@@ -1,8 +1,8 @@
-import { api, toast } from '../core/api.js?v=0.3.20';
-import { icon } from '../core/icons.js?v=0.3.20';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
-import { esc } from '../core/utils.js?v=0.3.20';
+import { api, toast, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.21';
+import { icon } from '../core/icons.js?v=0.3.21';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
+import { esc } from '../core/utils.js?v=0.3.21';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -266,8 +266,10 @@ export function briefingSnapshotStatusText(data) {
 }
 
 export async function renderBriefing(view) {
+  const seq = currentRenderSeq();
   stopBriefingPolling();
-  const data = await api('/api/briefing');
+  const data = await api('/api/briefing', { timeoutMs: 12000 }).catch((e) => ({ ok: false, error: e?.message }));
+  if (renderStale(seq)) return;
 
   if (!data || data.ok === false) {
     view.innerHTML = `

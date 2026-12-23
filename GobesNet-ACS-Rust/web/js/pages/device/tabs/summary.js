@@ -1,14 +1,14 @@
-import { esc, formatUptime, rxCompareHtml } from '../../../core/utils.js?v=0.3.20';
-import { icon } from '../../../core/icons.js?v=0.3.20';
-import { state } from '../../../core/state.js?v=0.3.20';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.20';
+import { esc, formatUptime, rxCompareHtml } from '../../../core/utils.js?v=0.3.21';
+import { icon } from '../../../core/icons.js?v=0.3.21';
+import { state } from '../../../core/state.js?v=0.3.21';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.21';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.20';
+} from '../derive.js?v=0.3.21';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -264,11 +264,16 @@ function rxHistoryHtml(items) {
   const values = (items || []).map((x) => Number(x.rx_power)).filter(Number.isFinite);
   if (values.length === 0) return `<span class="muted">${t('Belum ada data histori RX (laporan modem)')}</span>`;
   if (values.length === 1) return `<span class="rx-history"><svg viewBox="0 0 100 32" role="img" aria-label="${esc(t('Grafik histori RX'))}" style="width:220px;height:40px;vertical-align:middle"><circle cx="50" cy="16" r="3" fill="currentColor"/></svg> <span class="mono">${esc(t('1 titik · {value} dBm', { value: formatNumber(values[0], 1) }))}</span></span>`;
-  const min = Math.min(...values), max = Math.max(...values), span = Math.max(1, max - min);
-  const points = values.map((v, i) => `${(i / (values.length - 1) * 100).toFixed(1)},${(28 - ((v - min) / span * 24)).toFixed(1)}`).join(' ');
+  // Domain minimal 2 dB memuat ambang lemah -26: rentang sempit
+  // tidak datar di dasar dan skala tidak "-26,2 s/d -26,2".
+  let lo = Math.min(...values, -26), hi = Math.max(...values, -26);
+  if (hi - lo < 2) { const mid = (hi + lo) / 2; lo = mid - 1; hi = mid + 1; }
+  const span = hi - lo;
+  const y = (v) => (28 - ((v - lo) / span * 24)).toFixed(1);
+  const points = values.map((v, i) => `${(i / (values.length - 1) * 100).toFixed(1)},${y(v)}`).join(' ');
   const scaleText = t('{count} titik · skala {min} s/d {max} dBm · terakhir {last} dBm', {
-    count: values.length, min: formatNumber(min, 1), max: formatNumber(max, 1),
-    last: formatNumber(values[values.length - 1], 1),
-  });
-  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="${esc(t('Grafik histori RX'))}: ${esc(scaleText)}" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${esc(scaleText)}</span></span>`;
+    count: values.length, min: formatNumber(lo, 2), max: formatNumber(hi, 2),
+    last: formatNumber(values[values.length - 1], 2),
+  }) + ` · ${t('garis putus-putus = ambang lemah -26 dBm')}`;
+  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="${esc(t('Grafik histori RX'))}: ${esc(scaleText)}" style="width:220px;height:40px;vertical-align:middle"><line x1="0" x2="100" y1="${y(-26)}" y2="${y(-26)}" stroke="currentColor" stroke-width="0.7" stroke-dasharray="3 2" opacity="0.55"/><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${esc(scaleText)}</span></span>`;
 }

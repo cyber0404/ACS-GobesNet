@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.20';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.20';
-import { syncUrlFromState } from '../core/router.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
-import { esc } from '../core/utils.js?v=0.3.20';
+import { api } from '../core/api.js?v=0.3.21';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.21';
+import { syncUrlFromState } from '../core/router.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
+import { esc } from '../core/utils.js?v=0.3.21';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -364,7 +364,7 @@ function liveHtml(d) {
     ${stat(t('Voucher aktif'), fmtNumOrUnknown(totals.hotspot_active),
       totals.hotspot_total == null ? t('total voucher belum diketahui') : `${t('dari')} ${esc(totals.hotspot_total)} · offline ${fmtNumOrUnknown(totals.hotspot_offline)} · isolir ${totals.hotspot_isolir == null ? t('belum diketahui') : esc(totals.hotspot_isolir)}`)}
   </div>
-  <p class="muted mb-12">${t('PPPoE dan voucher dihitung terpisah dari MikroTik (ppp active / hotspot active). Isolir terdeteksi dari profil/address-list MikroTik, belum terverifikasi Billing; sebagian bisa masih aktif. Bila sumber tidak terbaca tampil belum diketahui, bukan nol karangan.')}</p>
+  <p class="muted mb-12">${t('PPPoE dan voucher dihitung terpisah dari MikroTik (ppp active / hotspot active). Isolir terdeteksi dari profil/address-list MikroTik, belum terverifikasi Billing; sebagian bisa masih aktif. Bila sumber tidak terbaca tampil belum diketahui, bukan nol karangan.')}${d.generated_at ? ` ${t('Angka di atas data {time}; halaman lain yang dimuat pada jam berbeda bisa beda sedikit karena voucher terus berubah.', { time: esc(formatDateTime(d.generated_at)) })}` : ''}</p>
 
   <section class="panel mb-12"><div class="panel-head"><div>
     <h2>${t('Grafik trafik')}</h2>
@@ -478,7 +478,7 @@ function liveHtml(d) {
       ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat, jadi puncak jam sibuk dan prediksi kapasitas belum diketahui.')}</p>`
         : `${peak.peak_hour && Number.isFinite(Number(peak.peak_hour.hour_wib)) ? `<p>${t('Jam tersibuk (rata-rata jam yang sama selama 7 hari terakhir):')} <strong>${esc(String(Number(peak.peak_hour.hour_wib)).padStart(2, '0'))}.00–${esc(String((Number(peak.peak_hour.hour_wib) + 1) % 24).padStart(2, '0'))}.00 WIB</strong> · ${t('Download')} ${esc(fmtMbps(peak.peak_hour.rx_bps))} · ${t('Upload')} ${esc(fmtMbps(peak.peak_hour.tx_bps))}</p>`
         : `<p class="muted">${t('Puncak jam sibuk belum diketahui: riwayat trafik belum cukup.')}</p>`}
-      ${pred.known ? `<p>${t('Puncak harian sekarang sekitar')} <strong>${esc(formatNumber(pred.peak_mbps_now))} Mbps</strong>,
+      ${pred.known ? `<p>${t('Puncak hari penuh terakhir sekitar')} <strong>${esc(formatNumber(pred.peak_mbps_now))} Mbps</strong>,
         ${t('tren')} ${esc(formatNumber(pred.growth_mbps_per_day))} Mbps/${t('hari')} (${esc(formatNumber(pred.days_of_data))} ${t('hari data')}).</p>
         ${pred.capacity_mbps > 0 ? `<p>${t('Kapasitas uplink')} ${esc(formatNumber(pred.capacity_mbps))} Mbps · ${t('terpakai')} ${esc(formatNumber(pred.capacity_used_pct))}%
           ${pred.eta_80pct_days != null ? (pred.eta_80pct_days <= 0 ? `· ${t('sudah mencapai 80% kapasitas')}` : `· ${t('perkiraan 80% dalam')} ${esc(formatNumber(pred.eta_80pct_days))} ${t('hari')}`) : ''}
@@ -531,7 +531,7 @@ function liveHtml(d) {
   ${isAdmin ? `<section class="panel mb-12 mt-no-print"><div class="panel-body">
     <h2>${t('Backup config MikroTik (.rsc)')}${selected ? ` · ${esc(selected.name)}` : ''}</h2>
     ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat. Backup config tampil di sini sesudah MikroTik ditambahkan; berkas tersimpan di server ACS dan hanya admin yang bisa mengunduh.')}</p>`
-      : `<p class="muted">${t('Jadwal:')} ${selected.backup_enabled ? `${t('aktif tiap hari jam')} ${esc(selected.backup_time)} WIB` : t('nonaktif (atur di Edit)')}.
+      : `<p class="muted">${t('Jadwal:')} ${selected.backup_enabled ? `${t('aktif tiap hari jam')} ${esc(selected.backup_time)} WIB` : t('Nonaktif (setelan Anda, tidak diubah aplikasi; atur di Edit bila ingin terjadwal)')}.
     ${t('Berkas tersimpan di server ACS dan hanya admin yang bisa mengunduh.')}</p>
     <button type="button" class="btn btn-sm" data-action="mt-backup" data-id="${selected.id}">${t('Backup config sekarang')}</button>
     ${(selected.backups || []).length ? `<div class="table-wrap mt-12"><table class="mt-table"><thead><tr><th>${t('Berkas')}</th><th>${t('Jenis')}</th><th>${t('Ukuran')}</th><th>${t('Dibuat')}</th><th></th></tr></thead><tbody>
@@ -721,6 +721,7 @@ export async function renderMikrotik(view) {
     d = await fetchData(seq);
     if (!d) return; // fetch lebih baru sudah mengambil alih tampilan
   } catch (error) {
+    if (state.page !== 'mikrotik' || !view.isConnected) return;
     // Gagal muat sesudah reload: tampilkan error jujur + tombol coba
     // lagi, bukan halaman kosong seolah belum ada MikroTik. Timer live
     // tetap jalan di bawah agar halaman pulih sendiri saat server
@@ -736,6 +737,7 @@ export async function renderMikrotik(view) {
     startLiveTimer(view);
     return;
   }
+  if (state.page !== 'mikrotik' || !view.isConnected) return;
   lastData = d;
   view.innerHTML = pageShell(isAdmin, liveHtml(d));
   if (keepScroll && scroller) { scroller.scrollLeft = keepScroll[0]; scroller.scrollTop = keepScroll[1]; }

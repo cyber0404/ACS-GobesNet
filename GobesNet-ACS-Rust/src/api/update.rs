@@ -70,7 +70,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.20.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.21.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -129,7 +129,9 @@ pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> imp
     let _guard = UpdateGuard;
     match apply_inner(&st).await {
         Ok(msg) => {
-            audit(&st, "update_acs", RELEASE_REPO, &msg);
+            // Audit sukses sudah ditulis apply_inner SEBELUM restart;
+            // menulisnya di sini bisa hilang karena proses keburu
+            // direstart penjaga rollback (temuan audit 0.3.20).
             (StatusCode::OK, Json(serde_json::json!({ "ok": true, "message": msg }))).into_response()
         }
         Err(e) => {
@@ -207,6 +209,9 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
     log_line(&backup_dir, &format!("Backup binary+DB selesai di {}", backup_dir.display()));
     std::fs::rename(&tmp, &exe).map_err(|e| format!("Pasang binary baru gagal: {e}"))?;
     log_line(&backup_dir, "Binary baru terpasang, restart + penjaga rollback dimulai");
+    audit(st, "update_acs", RELEASE_REPO, &format!(
+        "Update {} -> {version} terpasang (SHA256 cocok), backup di {}",
+        env!("CARGO_PKG_VERSION"), backup_dir.display()));
 
     // Penjaga rollback: sesudah restart, cek /api/health versi baru;
     // gagal -> kembalikan binary backup + restart lagi.

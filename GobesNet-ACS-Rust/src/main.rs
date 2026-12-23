@@ -98,6 +98,9 @@ async fn main() -> anyhow::Result<()> {
         auth_tokens: Arc::new(Mutex::new(std::collections::HashMap::new())),
         login_limits: Arc::new(Mutex::new(std::collections::HashMap::new())),
         briefing_wa: briefing_wa.clone(),
+        insights_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        insights_lock: Arc::new(tokio::sync::Mutex::new(())),
+        briefing_preview_cache: Arc::new(Mutex::new(None)),
     };
     let admin_app = api::admin_router(api_state);
     let nbi_app = nbi::nbi_router(nbi::NbiState {

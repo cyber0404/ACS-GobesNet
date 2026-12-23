@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.20';
-import { refresh } from '../core/actions.js?v=0.3.20';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.20';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
+import { $, api, toast } from '../core/api.js?v=0.3.21';
+import { refresh } from '../core/actions.js?v=0.3.21';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.21';
+import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -148,14 +148,22 @@ function sparkline(history, key, label) {
   const pts = [...history].reverse().filter((h) => h[key] != null);
   if (pts.length < 2) return `<span class="muted">${label}: ${t('histori belum cukup')}</span>`;
   const values = pts.map((h) => Number(h[key]));
-  const min = Math.min(...values); const max = Math.max(...values);
-  const span = Math.max(max - min, 0.5);
-  const points = values.map((v, i) => `${(i / (values.length - 1)) * 100},${30 - ((v - min) / span) * 26}`).join(' ');
+  // Domain grafik minimal 2 dB di tengah rentang nyata (dan memuat
+  // ambang lemah -26 untuk RX): rentang sempit tidak lagi tampil
+  // datar di dasar dengan skala "-26,2 s/d -26,2".
+  let lo = Math.min(...values); let hi = Math.max(...values);
+  if (key === 'rx_power') { lo = Math.min(lo, -26); hi = Math.max(hi, -26); }
+  if (hi - lo < 2) { const mid = (hi + lo) / 2; lo = mid - 1; hi = mid + 1; }
+  const span = hi - lo;
+  const y = (v) => (30 - ((v - lo) / span) * 26).toFixed(1);
+  const points = values.map((v, i) => `${(i / (values.length - 1)) * 100},${y(v)}`).join(' ');
+  const thresholdLine = key === 'rx_power'
+    ? `<line x1="0" x2="100" y1="${y(-26)}" y2="${y(-26)}" stroke="currentColor" stroke-width="0.7" stroke-dasharray="3 2" opacity="0.55"/>` : '';
   const scaleText = t('{count} titik · skala {min} s/d {max} dBm · terakhir {last} dBm', {
-    count: values.length, min: formatNumber(min, 1), max: formatNumber(max, 1),
-    last: formatNumber(values[values.length - 1], 1),
-  });
-  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="${esc(label)}: ${esc(scaleText)}" style="width:220px;height:40px;vertical-align:middle"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${esc(label)} ${esc(scaleText)}</span></span>`;
+    count: values.length, min: formatNumber(lo, 2), max: formatNumber(hi, 2),
+    last: formatNumber(values[values.length - 1], 2),
+  }) + (key === 'rx_power' ? ` · ${t('garis putus-putus = ambang lemah -26 dBm')}` : '');
+  return `<span class="rx-history"><svg viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="${esc(label)}: ${esc(scaleText)}" style="width:220px;height:40px;vertical-align:middle">${thresholdLine}<polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2"/></svg> <span class="mono">${esc(label)} ${esc(scaleText)}</span></span>`;
 }
 
 async function detail(idx, oltId) {

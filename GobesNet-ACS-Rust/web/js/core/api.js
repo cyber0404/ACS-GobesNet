@@ -1,8 +1,18 @@
-import { t, translateServerText } from './i18n.js?v=0.3.20';
+import { t, translateServerText } from './i18n.js?v=0.3.21';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.20';
+export const APP_VERSION = '0.3.21';
 let versionReloading = false;
+
+// Penjaga race navigasi: tiap renderPage menaikkan nomor render.
+// Renderer menangkap nomor saat mulai dan wajib memeriksa
+// renderStale() sesudah await sebelum menulis isi halaman, supaya
+// respons halaman lama (mis. Briefing lambat) tidak menimpa halaman
+// yang sedang dibuka (temuan audit live 0.3.20).
+let renderSeq = 0;
+export function beginRender() { return ++renderSeq; }
+export function currentRenderSeq() { return renderSeq; }
+export function renderStale(seq) { return seq !== renderSeq; }
 
 // SPA yang sudah terbuka sebelum deploy tidak memuat modul baru hanya
 // karena server berganti. Setiap respons API membawa X-App-Version;
@@ -126,7 +136,7 @@ function cloneData(data) {
 
 export async function api(url, options = {}) {
   const method = String(options.method || 'GET').toUpperCase();
-  const cacheable = method === 'GET' && !options.signal
+  const cacheable = method === 'GET' && !options.signal && !options.timeoutMs
     && !url.startsWith('/api/auth/') && options.cache !== 'no-store';
   // Data live (trafik MikroTik 5 detik, status update) tidak masuk
   // cache TTL: dedupe bersamaan tetap jalan, hasil tidak disimpan.
@@ -159,11 +169,32 @@ export async function api(url, options = {}) {
 }
 
 async function apiFetch(url, options = {}) {
-  const response = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    cache: 'no-store',
-    ...options,
-  });
+  const { timeoutMs, ...fetchOptions } = options;
+  let signal = fetchOptions.signal;
+  let timer = null;
+  if (timeoutMs > 0 && !signal) {
+    const controller = new AbortController();
+    signal = controller.signal;
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      ...fetchOptions,
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      return { ok: false, timeout: true,
+        error: t('Server belum menjawab dalam {n} detik. Data belum diketahui, bukan kosong. Coba lagi sebentar lagi.',
+          { n: Math.round((timeoutMs || 0) / 1000) }) };
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (checkServerVersion(response.headers.get('x-app-version'))) {
     return { ok: false, error: t('Memuat versi baru…') };

@@ -1,14 +1,16 @@
-import { api } from '../core/api.js?v=0.3.20';
-import { icon } from '../core/icons.js?v=0.3.20';
-import { t } from '../core/i18n.js?v=0.3.20';
-import { esc } from '../core/utils.js?v=0.3.20';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.21';
+import { icon } from '../core/icons.js?v=0.3.21';
+import { t } from '../core/i18n.js?v=0.3.21';
+import { esc } from '../core/utils.js?v=0.3.21';
 import {
   renderVendorDialog,
   setVendorProfilesCache,
-} from '../core/vendor-ui.js?v=0.3.20';
+} from '../core/vendor-ui.js?v=0.3.21';
 
 export async function renderProfiles(view) {
-  const profiles = await api('/api/profiles');
+  const seq = currentRenderSeq();
+  const profiles = await api('/api/profiles', { timeoutMs: 15000 });
+  if (renderStale(seq)) return;
   setVendorProfilesCache(profiles);
 
   const rows = profiles.map((profile) => `

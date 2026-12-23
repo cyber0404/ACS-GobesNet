@@ -1,12 +1,14 @@
-import { api } from '../core/api.js?v=0.3.20';
-import { icon } from '../core/icons.js?v=0.3.20';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
-import { esc, rxCompareHtml, rxMeter, rxWeakSummaryText } from '../core/utils.js?v=0.3.20';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.20';
+import { api, currentRenderSeq, renderStale } from '../core/api.js?v=0.3.21';
+import { icon } from '../core/icons.js?v=0.3.21';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
+import { esc, rxCompareHtml, rxMeter, rxWeakSummaryText } from '../core/utils.js?v=0.3.21';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.21';
 
 export async function renderDashboard(view) {
-  const [stats, healthResp] = await Promise.all([api('/api/stats'), api('/api/system-health').catch(() => null)]);
+  const seq = currentRenderSeq();
+  const [stats, healthResp] = await Promise.all([api('/api/stats', { timeoutMs: 15000 }), api('/api/system-health').catch(() => null)]);
+  if (renderStale(seq)) return;
   const health = healthResp?.health || {};
   const fmtBytes = (n) => n >= 1048576 ? formatNumber(n/1048576, 1)+' MB' : formatNumber(Math.round((n||0)/1024))+' KB';
   const fmtUptime = (sec) => { sec = sec||0; const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60); return d?`${d} hari ${h} jam`:h?`${h} jam ${m} menit`:`${m} menit`; };
@@ -91,7 +93,7 @@ export async function renderDashboard(view) {
         <div class="overview-cell">
           <span class="overview-label">${t('Antrean tugas')}</span>
           <strong class="overview-value">${esc(queue.pending + queue.running)}</strong>
-          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(queue.pending), running: esc(queue.running), failed: esc(queue.failed) })}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
+          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(queue.pending), running: esc(queue.running), failed: esc(queue.failed) })}${stats.generated_at ? ` · ${t('data {time}', { time: esc(formatDateTime(stats.generated_at)) })}` : ''}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
         </div>
       </section>
 

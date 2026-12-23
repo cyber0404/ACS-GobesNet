@@ -64,6 +64,9 @@ pub struct RxCompareInput {
     /// sumber/selisih tidak dihitung.
     pub matched: bool,
     pub match_basis: Option<String>,
+    /// Kandidat pasangan ambigu (lebih dari satu): belum cocok dan
+    /// perlu mapping manual, bukan ditebak.
+    pub ambiguous: bool,
     pub modem: Option<SourceReading>,
     pub olt: Option<OltReading>,
     /// Ambang lemah = thresholds.good (live -26).
@@ -80,6 +83,7 @@ pub struct RxCompareInput {
 pub struct RxCompare {
     pub matched: bool,
     pub match_basis: Option<String>,
+    pub ambiguous: bool,
     pub modem_rx: Option<f64>,
     pub modem_at: Option<String>,
     pub modem_age_secs: Option<i64>,
@@ -338,7 +342,9 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
     if olt.stale {
         label.push_str(" • data OLT basi");
     }
-    if !input.matched {
+    if input.ambiguous {
+        label.push_str(" • pasangan ambigu, perlu mapping manual");
+    } else if !input.matched {
         if input.modem.is_some() && input.olt.is_none() {
             label.push_str(" • belum cocok dengan ONU OLT");
         } else if input.olt.is_some() && input.modem.is_none() {
@@ -355,6 +361,7 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
 
     RxCompare {
         matched: input.matched,
+        ambiguous: input.ambiguous,
         match_basis: if input.matched {
             input.match_basis.clone().filter(|s| !s.trim().is_empty())
         } else {
@@ -437,6 +444,7 @@ mod tests {
     fn input(modem: Option<SourceReading>, olt: Option<OltReading>, matched: bool) -> RxCompareInput {
         RxCompareInput {
             matched,
+            ambiguous: false,
             match_basis: matched.then(|| "mac_serial".to_string()),
             modem,
             olt,
@@ -809,7 +817,7 @@ mod tests {
         let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
         keys.sort_unstable();
         let mut expected = vec![
-            "matched", "match_basis", "modem_rx", "modem_at", "modem_age_secs",
+            "matched", "match_basis", "ambiguous", "modem_rx", "modem_at", "modem_age_secs",
             "modem_stale", "modem_weak", "modem_critical", "modem_consecutive_weak",
             "olt_rx", "olt_at", "olt_age_secs", "olt_stale", "olt_weak",
             "olt_critical", "olt_consecutive_weak", "olt_name", "onu_name",

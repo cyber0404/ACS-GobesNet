@@ -28,7 +28,7 @@
 //!   untuk SATU modem yang cocok unik — hasil ambigu/tidak ketemu
 //!   tidak pernah ditebak.
 
-use super::{audit, current_actor, run_blocking, ApiState};
+use super::{audit, current_actor, insights_cached, insights_stale_peek, run_blocking, ApiState};
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
@@ -369,20 +369,34 @@ fn parse_intent(raw: &str) -> Intent {
     }
 
     // --- Pertanyaan status dari data nyata ---
-    let asks = has_word(&text, &["berapa", "jumlah", "total", "ringkasan", "ringkas", "status", "kondisi", "cek", "info"])
+    let asks = has_word(&text, &["berapa", "jumlah", "total", "ringkasan", "ringkas", "status", "kondisi", "cek", "info",
+            "terkonfirmasi", "selisih", "sumber", "mana", "apa", "bagaimana", "kenapa", "mengapa"])
         || has_phrase(&text, &["ringkasan jaringan", "status jaringan", "kondisi jaringan"]);
-    let topic = if has_word(&text, &["trafik", "traffic", "bandwidth", "kecepatan"]) {
+    // Sinyal didahulukan dari OLT/MikroTik: pertanyaan "sinyal lemah
+    // terkonfirmasi dari sumber OLT berapa" maksudnya sinyal, bukan
+    // status OLT umum (temuan audit live 0.3.20).
+    let topic = if has_word(&text, &["sinyal", "rx", "lemah", "kritis", "terkonfirmasi", "redaman"])
+        || has_phrase(&text, &["selisih rx", "rx modem", "rx olt", "perlu cek mapping", "cek konektor"])
+    {
+        Some("sinyal")
+    } else if has_word(&text, &["laporan", "briefing", "rekap"])
+        || has_phrase(&text, &["laporan berkala", "laporan jam", "briefing harian"])
+    {
+        Some("laporan")
+    } else if has_word(&text, &["spam", "notifikasi", "peringatan", "alarm"])
+        || has_phrase(&text, &["peringatan palsu", "alarm palsu", "notifikasi berisik"])
+    {
+        Some("spam")
+    } else if has_word(&text, &["trafik", "traffic", "bandwidth", "kecepatan"]) {
         Some("trafik")
     } else if has_word(&text, &["isolir", "terisolir"]) {
         Some("isolir")
+    } else if has_word(&text, &["antrean", "tugas", "gangguan", "fault"]) {
+        Some("antrean")
     } else if has_word(&text, &["mikrotik", "pppoe", "voucher", "router"]) {
         Some("mikrotik")
     } else if has_word(&text, &["olt", "onu", "pon", "smartolt"]) {
         Some("olt")
-    } else if has_word(&text, &["sinyal", "rx", "lemah", "kritis"]) {
-        Some("sinyal")
-    } else if has_word(&text, &["antrean", "tugas", "gangguan", "fault"]) {
-        Some("antrean")
     } else if has_word(&text, &["prioritas"]) {
         Some("prioritas")
     } else if has_word(&text, &["odp"]) {
@@ -396,7 +410,7 @@ fn parse_intent(raw: &str) -> Intent {
     };
     // Topik yang sendirian sudah jelas maksudnya ("trafik MikroTik",
     // "isolir hari ini") dijawab walau tanpa kata tanya.
-    if topic.is_some() && (asks || matches!(topic, Some("trafik") | Some("isolir"))) {
+    if topic.is_some() && (asks || matches!(topic, Some("trafik") | Some("isolir") | Some("sinyal") | Some("laporan") | Some("spam") | Some("antrean"))) {
         return Intent::Answer(topic.unwrap());
     }
     if text == "ringkasan" || text == "status" {
@@ -700,6 +714,20 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["weak"]), num(&s["rx_critical"]), num(&s["rx_unknown"]),
             rx_compare_text(data)
         ),
+        "laporan" => format!(
+            "Laporan berkala/Briefing Harian: isi terakhirnya sama dengan ringkasan ini. Modem online {} dari {}, sinyal lemah terkonfirmasi/belum dan selisih perlu cek ada di baris pembanding RX di bawah, antrean {} menunggu/{} berjalan/{} gagal, PPPoE aktif {}, voucher aktif {}, ONU online {} dari {}.\n{}\nPengiriman WhatsApp briefing mengikuti setelan menu Briefing Harian (saya tidak mengubah jadwal/penerima dan tidak mengirim pesan).",
+            num(&s["online"]), num(&s["total"]),
+            num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
+            num(&totals["ppp_active"]), num(&totals["hotspot_active"]),
+            num(&s["onu_online"]), num(&s["onu_total"]),
+            rx_compare_text(data)
+        ),
+        "spam" => format!(
+            "Peringatan sinyal hanya untuk yang terkonfirmasi (dua sumber segar sama-sama lemah, atau dua bacaan berturut-turut); yang belum terkonfirmasi bukan alarm.\n{}\nAntrean tugas sekarang: {} menunggu, {} berjalan, {} gagal. Gangguan 24 jam terakhir: {}. Bila ada peringatan berulang, sebutkan nama modem/jamnya, nanti dicek dari riwayatnya.",
+            rx_compare_text(data),
+            num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
+            num(&s["faults_24h"])
+        ),
         "antrean" => format!(
             "Antrean tugas: {} menunggu, {} berjalan, {} gagal. Gangguan (fault) 24 jam terakhir: {} dari total riwayat {}.",
             num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
@@ -832,17 +860,24 @@ pub async fn cindy_command(
                 .get("x-forwarded-proto")
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"));
-            let db = st.db.clone();
-            let role2 = role.clone();
-            // Timeout jujur: lewat ANSWER_TIMEOUT Cindy berhenti
-            // menunggu dan mengatakannya, bukan menggantung diam.
-            // (Tugas blocking bisa tetap selesai di latar; hasilnya
-            // tidak dipakai untuk jawaban ini.)
-            match tokio::time::timeout(
+            // Snapshot bersama Pusat/TV (cache maks 30 detik untuk
+            // Cindy): ringkasan jaringan tidak lagi menghitung ulang
+            // insights penuh sampai timeout. Lewat batas waktu,
+            // cache basi terakhir dipakai dan jam snapshot-nya tetap
+            // disebut di jawaban, bukan dikarang segar.
+            let answer_result = tokio::time::timeout(
                 ANSWER_TIMEOUT,
-                run_blocking(move || db.insights(&role2, https)),
-            ).await {
-                Ok(Ok(data)) => {
+                insights_cached(&st, &role, https, std::time::Duration::from_secs(30)),
+            ).await;
+            let answer_result = match answer_result {
+                Ok(result) => result,
+                Err(_) => match insights_stale_peek(&st, &role, https) {
+                    Some(stale) => Ok(stale),
+                    None => Err("timeout".to_string()),
+                },
+            };
+            match answer_result {
+                Ok(data) => {
                     let body = format!(
                         "{}\n{}",
                         answer_text(topic, &data),
@@ -852,7 +887,7 @@ pub async fn cindy_command(
                     out["snapshot_at"] = data["generated_at"].clone();
                     (StatusCode::OK, Json(out)).into_response()
                 }
-                Ok(Err(_)) => (StatusCode::OK, Json(reply_json(
+                Err(e) if e != "timeout" => (StatusCode::OK, Json(reply_json(
                     "answer",
                     "Data ringkasan belum tersedia dari server. Coba lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
                 ))).into_response(),
@@ -1216,6 +1251,26 @@ mod tests {
             "logout",
         ] {
             assert!(matches!(parse_intent(text), Intent::Blocked(_)), "{text}");
+        }
+    }
+
+    #[test]
+    fn intent_sinyal_laporan_spam_antrean_dipahami() {
+        // Temuan audit live 0.3.20: pertanyaan sinyal dijawab daftar
+        // kemampuan. Sinyal menang atas kata OLT di kalimat yang sama.
+        for (text, topic) in [
+            ("sinyal lemah terkonfirmasi berapa", "sinyal"),
+            ("berapa sinyal lemah yang belum terkonfirmasi dari sumber olt", "sinyal"),
+            ("selisih rx modem dan olt siapa yang perlu cek mapping", "sinyal"),
+            ("ringkasan jaringan", "umum"),
+            ("laporan berkala terakhir bagaimana", "laporan"),
+            ("briefing harian statusnya apa", "laporan"),
+            ("ada spam peringatan palsu tidak", "spam"),
+            ("notifikasi alarm kenapa berisik", "spam"),
+            ("antrean tugas berapa", "antrean"),
+        ] {
+            assert!(matches!(parse_intent(text), Intent::Answer(t) if t == topic),
+                "{text} -> {:?}", parse_intent(text));
         }
     }
 

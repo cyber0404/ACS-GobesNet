@@ -341,3 +341,19 @@ body.tv-mode .content { padding: 20px 22px 24px; }
 .sidebar-nav .sidebar-section-label:first-child { padding-top: 6px; }
 /* Tombol hapus gaya ghost tetap merah, tidak ikut gradasi emerald */
 .btn-danger-ghost { background: transparent; box-shadow: none; }
+
+/* ---- Kerapihan audit live 0.3.20 ---- */
+.sidebar-head { gap: 8px; }
+.brand { flex: 1 1 auto; min-width: 0; }
+.brand-text { min-width: 0; }
+.brand-text strong { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.2; }
+.sidebar-collapse-btn { flex: none; }
+.sidebar-section-label { color: color-mix(in srgb, var(--gold) 45%, var(--text)); font-weight: 800; }
+.endpoint-row strong { color: color-mix(in srgb, var(--gold) 45%, var(--text)); }
+.footer { padding-right: 176px; }
+.footer em { color: color-mix(in srgb, var(--gold) 45%, var(--text)); font-weight: 700; }
+body:not(.tv-mode):not(.auth-locked):not(.focus-mode) .app-main { padding-bottom: 76px; }
+@media (max-width: 760px) {
+  .footer { padding-right: 8px; }
+  body:not(.tv-mode):not(.auth-locked):not(.focus-mode) .app-main { padding-bottom: 150px; }
+}

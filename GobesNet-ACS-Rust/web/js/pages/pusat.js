@@ -1,7 +1,7 @@
-import { api, APP_VERSION } from '../core/api.js?v=0.3.20';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
-import { esc, rxCompareHtml, rxWeakSummaryText } from '../core/utils.js?v=0.3.20';
+import { api, APP_VERSION, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.21';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
+import { esc, rxCompareHtml, rxWeakSummaryText } from '../core/utils.js?v=0.3.21';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -1252,7 +1252,8 @@ function backupHtml(d) {
     [t('Nama berkas'), file || '-'],
     [t('Status'), status || '-'],
     [t('Restore terakhir'), restoreAt ? fmtWhen(restoreAt) : (restoreStatus || t('Belum pernah / belum ada catatan'))],
-    [t('Cadangan berikutnya'), next ? fmtWhen(next) : '-'],
+    [t('Cadangan berikutnya'), next ? (Number.isNaN(Date.parse(next)) ? t(String(next)) : fmtWhen(next)) : '-'],
+    ...(b.last_download_at ? [[t('Unduhan manual terakhir'), fmtWhen(b.last_download_at)]] : []),
     ...(b.auto_enabled !== undefined
       ? [[t('Cadangan otomatis'), truthy(b.auto_enabled) ? t('Aktif') : t('Nonaktif')]] : []),
     ...(num(b.retention_days) !== null
@@ -1271,6 +1272,8 @@ function backupHtml(d) {
       <div class="pusat-row-main"><strong>${esc((pickText(row, ['filename', 'file', 'name']) || t('Cadangan')).split('/').pop())}</strong>
       <small>${esc(fmtWhen(pick(row, ['created_at', 'at', 'last_backup_at'])))} · ${esc(fmtBytes(pick(row, ['size_bytes', 'size', 'bytes'])))}</small></div>
     </li>`).join('')}</ol>` : ''}
+    ${b.auto_enabled !== undefined && !truthy(b.auto_enabled)
+      ? `<p class="pusat-banner" role="alert">${esc(t('Cadangan otomatis Nonaktif (setelan Anda, tidak diubah aplikasi): cadangan berikutnya tidak dibuat sendiri. Aktifkan di Pengaturan bila ingin harian, atau unduh manual berkala.'))}</p>` : ''}
     <p class="pusat-note">${esc(t('Simpan salinan cadangan di luar STB. Restore hanya oleh admin dan jangan saat jam sibuk, karena data akan kembali ke waktu cadangan dibuat.'))}</p>
     ${state.role === 'admin' ? `<div class="pusat-actions"><a class="btn btn-ghost btn-sm" href="${esc(safeUrl)}" download>${esc(t('Unduh cadangan data'))}</a>
     <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-page="settings">${esc(t('Buka Pengaturan'))}</button></div>` : ''}`;
@@ -1826,7 +1829,7 @@ let pusatFreshTimer = null;
 export async function renderPusat(view) {
   const generation = ++pusatGeneration;
   if (pusatFreshTimer) { clearInterval(pusatFreshTimer); pusatFreshTimer = null; }
-  const raw = await api('/api/insights').catch(() => null);
+  const raw = await api('/api/insights', { timeoutMs: 12000 }).catch(() => null);
   // Pengguna bisa pindah menu selagi data dimuat; hasil lama tidak boleh
   // menimpa halaman yang sedang dibuka.
   if (generation !== pusatGeneration || state.page !== 'pusat') return;
@@ -1956,6 +1959,7 @@ export async function renderPusat(view) {
 
   // Umur data berjalan terus walau halaman Pusat dibiarkan terbuka:
   // label Segar berubah jadi Basi sendiri sesudah ambang 90 detik.
+  let pusatTicks = 0;
   pusatFreshTimer = setInterval(() => {
     if (generation !== pusatGeneration || state.page !== 'pusat' || !view.isConnected) {
       clearInterval(pusatFreshTimer);
@@ -1963,6 +1967,18 @@ export async function renderPusat(view) {
       return;
     }
     refreshFreshnessEl(view.querySelector('[data-freshness]'), d.generatedAt);
+    // Muat ulang data tiap 60 detik agar angka voucher/PPPoE Pusat
+    // tidak tertinggal jauh dari halaman MikroTik (audit 0.3.20:
+    // 160/4.797 vs 157/4.798 hanya beda jam snapshot). Jangan ganggu
+    // saat tab tersembunyi atau pengguna sedang mengetik/mencari.
+    pusatTicks += 1;
+    const active = document.activeElement;
+    const typing = active && view.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+    if (pusatTicks >= 60 && !document.hidden && !typing) {
+      clearInterval(pusatFreshTimer);
+      pusatFreshTimer = null;
+      renderPusat(view);
+    }
   }, 1000);
 }
 
@@ -2128,6 +2144,22 @@ function paintTv(view, d, unavailable) {
 
 }
 
+// Data TV terakhir disimpan di sesi browser: membuka Mode TV
+// langsung menampilkan angka terakhir berlabel jam datanya (basi
+// terlihat dari label kesegaran), bukan layar "Memuat data…" kosong
+// selama server sibuk. Data segar menggantikannya begitu tiba.
+const TV_CACHE_KEY = 'rust_acs_tv_last_insights';
+function tvCachedInsights() {
+  try {
+    const raw = sessionStorage.getItem(TV_CACHE_KEY);
+    const data = raw ? JSON.parse(raw) : null;
+    return data && data.ok !== false ? data : null;
+  } catch (_) { return null; }
+}
+function tvStoreInsights(data) {
+  try { sessionStorage.setItem(TV_CACHE_KEY, JSON.stringify(data)); } catch (_) {}
+}
+
 export async function renderTv(view) {
   const generation = ++tvGeneration;
   if (tvTimer) { clearInterval(tvTimer); tvTimer = null; }
@@ -2135,9 +2167,14 @@ export async function renderTv(view) {
   // dan timer coba-lagi dipasang SEBELUM data diminta: bila permintaan
   // gagal/menggantung, TV tetap mencoba lagi tiap 30 detik sejak awal.
   if (!view.querySelector('[data-tv-ready]')) {
-    view.innerHTML = tvSkeletonHtml();
-    view.querySelector('[data-tv-sound-test]')
-      ?.addEventListener('click', () => tvTestSound(view));
+    const cached = tvCachedInsights();
+    if (cached) {
+      paintTv(view, normalize(cached, true), false);
+    } else {
+      view.innerHTML = tvSkeletonHtml();
+      view.querySelector('[data-tv-sound-test]')
+        ?.addEventListener('click', () => tvTestSound(view));
+    }
   }
   let seconds = 0;
   tvTimer = setInterval(() => {
@@ -2157,9 +2194,10 @@ export async function renderTv(view) {
       renderTv(view).catch(() => {});
     }
   }, 1000);
-  const raw = await api('/api/insights').catch(() => null);
+  const raw = await api('/api/insights', { timeoutMs: 12000 }).catch(() => null);
   if (generation !== tvGeneration || state.page !== 'tv') return;
   const unavailable = !raw || raw.ok === false;
+  if (!unavailable) tvStoreInsights(raw);
   // Gagal sesudah pernah berhasil: data lama tetap tampil, banner tidak
   // menimpa; timer di atas yang mencoba lagi.
   if (unavailable && view.querySelector('[data-tv-ready]')) return;

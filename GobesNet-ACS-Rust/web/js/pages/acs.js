@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.20';
-import { icon } from '../core/icons.js?v=0.3.20';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.20';
-import { renderPagination } from '../core/pagination.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.20';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.21';
+import { icon } from '../core/icons.js?v=0.3.21';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.21';
+import { renderPagination } from '../core/pagination.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.21';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -484,6 +484,7 @@ function renderTasks(tasksPage) {
 }
 
 export async function renderAcs(view) {
+  const seq = currentRenderSeq();
   const [presets, provisions, vparams, files, tasksPage, settings] = await Promise.all([
     api('/api/acs/presets'),
     api('/api/acs/provisions'),
@@ -492,6 +493,7 @@ export async function renderAcs(view) {
     api(`/api/tasks?page=${state.acsTaskPage}&limit=${state.acsTaskLimit}`),
     api('/api/settings').catch(() => null),
   ]);
+  if (renderStale(seq)) return;
   const inform = informIntervalOf(settings);
 
   state.acsPresets = presets;

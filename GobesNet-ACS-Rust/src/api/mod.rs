@@ -33,6 +33,68 @@ pub struct ApiState {
     pub auth_tokens: Arc<Mutex<HashMap<String, SessionInfo>>>,
     pub login_limits: Arc<Mutex<HashMap<String, LoginAttempt>>>,
     pub briefing_wa: Arc<crate::briefing::WaManager>,
+    /// Cache snapshot insights per role+https: Pusat, Mode TV, dan
+    /// Cindy memakai bacaan yang sama; hitungan berat tidak diulang
+    /// tiap request dan tidak menumpuk antrean DB saat panel ramai
+    /// (temuan audit 0.3.20: Briefing/TV macet >1 menit, Cindy
+    /// timeout). Nilai basi tetap dilabeli lewat generated_at.
+    pub insights_cache: Arc<Mutex<HashMap<String, (Instant, serde_json::Value)>>>,
+    pub insights_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Cache pratinjau laporan briefing (isi sama, maks 45 detik).
+    pub briefing_preview_cache: Arc<Mutex<Option<(Instant, String)>>>,
+}
+
+/// Snapshot insights bersama: segar bila umur cache <= max_age,
+/// selain itu hitung ulang satu kali (single-flight); gagal hitung
+/// memakai cache basi terakhir bila ada, bukan error kosong.
+pub async fn insights_cached(
+    st: &ApiState,
+    role: &str,
+    https: Option<bool>,
+    max_age: Duration,
+) -> Result<serde_json::Value, String> {
+    let key = format!("{role}|{https:?}");
+    let peek = |st: &ApiState| -> Option<(Duration, serde_json::Value)> {
+        st.insights_cache.lock().ok()
+            .and_then(|cache| cache.get(&key).map(|(at, v)| (at.elapsed(), v.clone())))
+    };
+    if let Some((age, value)) = peek(st) {
+        if age <= max_age {
+            return Ok(value);
+        }
+    }
+    let _guard = st.insights_lock.lock().await;
+    if let Some((age, value)) = peek(st) {
+        if age <= max_age {
+            return Ok(value);
+        }
+    }
+    let db = st.db.clone();
+    let role_owned = role.to_string();
+    match run_blocking(move || db.insights(&role_owned, https)).await {
+        Ok(value) => {
+            if let Ok(mut cache) = st.insights_cache.lock() {
+                cache.insert(key, (Instant::now(), value.clone()));
+            }
+            Ok(value)
+        }
+        Err(e) => match peek(st) {
+            Some((_, stale)) => Ok(stale),
+            None => Err(e),
+        },
+    }
+}
+
+/// Cache basi terakhir tanpa menghitung (untuk Cindy saat hitung
+/// ulang melewati batas waktu jawabnya).
+pub fn insights_stale_peek(
+    st: &ApiState,
+    role: &str,
+    https: Option<bool>,
+) -> Option<serde_json::Value> {
+    let key = format!("{role}|{https:?}");
+    st.insights_cache.lock().ok()
+        .and_then(|cache| cache.get(&key).map(|(_, v)| v.clone()))
 }
 
 #[derive(Clone)]
@@ -393,7 +455,26 @@ fn briefing_json(st: &ApiState) -> Result<serde_json::Value, String> {
     let technicians = st.db.briefing_technicians().map_err(|e| e.to_string())?;
     let history = st.db.briefing_history(50).map_err(|e| e.to_string())?;
     // Pratinjau = isi persis laporan rinci yang dikirim WA/unduh/tes.
-    let preview = crate::briefing::current_report(&st.db, &crate::briefing::wib_now())?;
+    // Di-cache maks 45 detik: membangun laporan membaca ringkasan
+    // MikroTik penuh dan tidak boleh membuat halaman Briefing macet
+    // saat DB ramai; jam data di dalam laporan tetap jam aslinya.
+    let preview = {
+        let cached = st.briefing_preview_cache.lock().ok()
+            .and_then(|c| c.as_ref()
+                .filter(|(at, _)| at.elapsed() <= Duration::from_secs(45))
+                .map(|(_, text)| text.clone()));
+        match cached {
+            Some(text) => text,
+            None => {
+                let text = crate::briefing::current_report(
+                    &st.db, &crate::briefing::wib_now())?;
+                if let Ok(mut c) = st.briefing_preview_cache.lock() {
+                    *c = Some((Instant::now(), text.clone()));
+                }
+                text
+            }
+        }
+    };
     let (wa_status, qr_svg) = st.briefing_wa.snapshot();
     let hourly_snapshot = st.db.latest_briefing_hourly_snapshot().map(|s| {
         serde_json::json!({
@@ -877,6 +958,10 @@ async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
                 obj.insert("rx_weak_unconfirmed".into(), serde_json::json!(unconfirmed));
                 obj.insert("rx_needs_check".into(), serde_json::json!(needs_check));
             }
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("generated_at".into(),
+                    serde_json::json!(crate::db::now_rfc3339()));
+            }
             (StatusCode::OK, Json(v))
         }
         Err(e) => (
@@ -898,8 +983,7 @@ async fn get_insights(State(st): State<ApiState>, headers: HeaderMap) -> impl In
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
         .map(|v| v.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"));
-    let db = st.db.clone();
-    match run_blocking(move || db.insights(&role, https)).await {
+    match insights_cached(&st, &role, https, Duration::from_secs(10)).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1281,7 +1365,7 @@ fn olt_json(olt: &OltRecord, onus: &[OltOnuRecord]) -> serde_json::Value {
         "last_poll_at": olt.last_poll_at, "last_success_at": olt.last_success_at,
         "last_error": olt.last_error, "created_at": olt.created_at, "updated_at": olt.updated_at,
         "cache_age_secs": cache_age_secs,
-        "cache_stale": crate::db::olt_cache_stale(cache_age_secs, olt.poll_secs),
+        "cache_stale": crate::db::olt_data_stale(cache_age_secs, olt.poll_secs),
         "polling_now": crate::olt::is_polling(olt.id),
         "total": mine.len(),
         "online": mine.iter().filter(|o| o.status == "online").count(),
@@ -1500,9 +1584,10 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
         // Perbandingan RX modem vs OLT per ONU (kontrak rx_compare).
         let compares = db.rx_compare_bulk_onus(&onus)?;
+        let match_infos = db.olt_match_info_bulk(&onus)?;
         let mut items_json = Vec::new();
         for o in &onus {
-            let matched = db.olt_device_match(o)?;
+            let matched = match_infos.get(&(o.olt_id, o.idx.clone()));
             items_json.push(serde_json::json!({
                 "rx_compare": compares.get(&format!("{}:{}", o.olt_id, o.idx)),
                 "olt_id": o.olt_id, "olt_name": o.olt_name,
@@ -1528,7 +1613,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         let oldest_success = olts.iter().map(|o| o.last_success_at.clone()).min().unwrap_or_default();
         let cache_age_secs = crate::db::rfc3339_age_secs(&oldest_success);
         let cache_stale = olts.is_empty() || olts.iter().any(|o| {
-            crate::db::olt_cache_stale(crate::db::rfc3339_age_secs(&o.last_success_at), o.poll_secs)
+            crate::db::olt_data_stale(crate::db::rfc3339_age_secs(&o.last_success_at), o.poll_secs)
         });
         Ok(Some(serde_json::json!({
             "ok": true,
@@ -1545,6 +1630,7 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             "last_poll_at": olts.iter().map(|o| o.last_poll_at.clone()).max().unwrap_or_default(),
             "last_error": first.map(|o| o.last_error.clone()).unwrap_or_default(),
             "last_success_at": last_success,
+            "oldest_success_at": oldest_success,
             "cache_age_secs": cache_age_secs,
             "cache_stale": cache_stale,
             "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-24.0),
@@ -1675,9 +1761,10 @@ async fn export_olt_csv(State(st): State<ApiState>, Query(q): Query<OltExportQue
                 }
         });
         sort_onus(&mut onus, q.sort.as_deref().unwrap_or("rx_asc"));
+        let match_infos = db.olt_match_info_bulk(&onus)?;
         let mut out = String::from("olt_id,olt,nama,sn_mac,pon,status,rx_lemah,rx_dbm,tx_dbm,jarak_olt_m,modem_acs,pppoe,odp,jarak_odp_m,terakhir_terlihat,peringatan_nama\r\n");
         for o in &onus {
-            let matched = db.olt_device_match(o)?;
+            let matched = match_infos.get(&(o.olt_id, o.idx.clone()));
             if !needle.is_empty() {
                 let extra = matched.as_ref().map(|m| format!("{} {}",
                     m.get("pppoe_username").and_then(|v| v.as_str()).unwrap_or(""),

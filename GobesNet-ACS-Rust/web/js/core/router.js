@@ -1,4 +1,4 @@
-import { state } from './state.js?v=0.3.20';
+import { state } from './state.js?v=0.3.21';
 
 const FILTERS = new Set(['all', 'online', 'offline', 'crit', 'incomplete', 'zte', 'ciot', 'huawei', 'zicg', 'nokia', 'fiberhome', 'other']);
 const SORTS = new Set(['pppoe_asc', 'serial_asc', 'online_first', 'rx_worst', 'inform_desc']);

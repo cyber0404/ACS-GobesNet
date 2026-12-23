@@ -2304,6 +2304,79 @@ impl Db {
             "routers_expected": routers_expected, "partial": partial}))
     }
 
+    /// Prediksi dari puncak harian (x=hari kalender, y=Mbps) yang
+    /// tahan artefak: hari berjalan parsial tidak dipakai pemanggil,
+    /// puncak >5x median dibuang sebagai artefak counter lama,
+    /// tren = median kemiringan antar pasangan hari (Theil-Sen),
+    /// puncak sekarang = puncak hari penuh terakhir (bukan
+    /// ekstrapolasi regresi yang bisa 0/negatif), tren dijepit
+    /// sebesar puncak terakhir per hari. Kurang dari 3 hari penuh
+    /// bersih = belum cukup data, bukan angka mustahil.
+    fn prediction_from_daily(daily_peak: &[(f64, f64)], capacity_mbps: f64) -> Value {
+        let mut days: Vec<(f64, f64)> = daily_peak.iter()
+            .copied()
+            .filter(|(x, y)| x.is_finite() && y.is_finite() && *y > 0.0)
+            .collect();
+        days.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let median = |mut values: Vec<f64>| -> f64 {
+            values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n = values.len();
+            if n == 0 { 0.0 }
+            else if n % 2 == 1 { values[n / 2] }
+            else { (values[n / 2 - 1] + values[n / 2]) / 2.0 }
+        };
+        if days.len() >= 3 {
+            let med = median(days.iter().map(|p| p.1).collect());
+            if med > 0.0 {
+                let clean: Vec<(f64, f64)> = days.iter()
+                    .copied().filter(|p| p.1 <= 5.0 * med).collect();
+                if clean.len() >= 3 {
+                    days = clean;
+                }
+            }
+        }
+        if days.len() < 3 {
+            return json!({"known": false,
+                "note": "Prediksi belum bisa dihitung: riwayat puncak hari penuh baru kurang dari 3 hari. Data belum cukup, bukan berarti kapasitas aman.",
+                "days_of_data": days.len()});
+        }
+        let mut slopes: Vec<f64> = Vec::new();
+        for i in 0..days.len() {
+            for j in (i + 1)..days.len() {
+                let dx = days[j].0 - days[i].0;
+                if dx > 0.0 {
+                    slopes.push((days[j].1 - days[i].1) / dx);
+                }
+            }
+        }
+        let current_peak = days.last().map(|p| p.1).unwrap_or(0.0);
+        let slope = median(slopes).clamp(-current_peak, current_peak);
+        let eta = |target: f64| -> Option<f64> {
+            if current_peak >= target {
+                Some(0.0)
+            } else if slope > 0.01 {
+                Some(((target - current_peak) / slope).ceil())
+            } else { None }
+        };
+        json!({
+            "known": true,
+            "days_of_data": days.len(),
+            "peak_mbps_now": (current_peak * 10.0).round() / 10.0,
+            "growth_mbps_per_day": (slope * 100.0).round() / 100.0,
+            "capacity_mbps": capacity_mbps,
+            "capacity_used_pct": if capacity_mbps > 0.0 {
+                json!(((current_peak / capacity_mbps) * 1000.0).round() / 10.0)
+            } else { Value::Null },
+            "eta_80pct_days": if capacity_mbps > 0.0 { json!(eta(capacity_mbps * 0.8)) } else { Value::Null },
+            "eta_100pct_days": if capacity_mbps > 0.0 { json!(eta(capacity_mbps)) } else { Value::Null },
+            "note": if capacity_mbps > 0.0 {
+                "Perkiraan kasar dari tren puncak hari penuh terakhir; bukan janji. Isi kapasitas uplink yang benar agar persennya bermakna."
+            } else {
+                "Kapasitas uplink belum diisi di form MikroTik, jadi persen kapasitas dan perkiraan penuh belum diketahui."
+            },
+        })
+    }
+
     fn mikrotik_peak_prediction(&self, conn: &Connection, m: &MikrotikRecord) -> Value {
         let ts = now_ts();
         // Awal hari WIB hari ini; jendela 7/14 hari sejajar tanggal,
@@ -2335,8 +2408,8 @@ impl Db {
             "SELECT CAST((hour_ts+25200)/86400 AS INTEGER) AS d,
                     MAX(CASE WHEN total_bps_max>0 AND total_bps_max<=50000000000 THEN total_bps_max
                              ELSE rx_bps_max+tx_bps_max END)
-             FROM mikrotik_hourly WHERE mikrotik_id=?1 AND hour_ts>=?2 AND rx_bps_max<=25000000000 AND tx_bps_max<=25000000000 GROUP BY d ORDER BY d") {
-            if let Ok(rows) = stmt.query_map(params![m.id, today_start - 13 * 86400],
+             FROM mikrotik_hourly WHERE mikrotik_id=?1 AND hour_ts>=?2 AND hour_ts<?3 AND rx_bps_max<=25000000000 AND tx_bps_max<=25000000000 GROUP BY d ORDER BY d") {
+            if let Ok(rows) = stmt.query_map(params![m.id, today_start - 14 * 86400, today_start],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?))) {
                 let rows: Vec<(i64, f64)> = rows.flatten().collect();
                 if let Some(&(first_day, _)) = rows.first() {
@@ -2345,44 +2418,7 @@ impl Db {
                 }
             }
         }
-        let prediction = if daily_peak.len() < 3 {
-            json!({"known": false,
-                   "note": "Prediksi belum bisa dihitung: riwayat puncak harian baru kurang dari 3 hari. Data belum cukup, bukan berarti kapasitas aman.",
-                   "days_of_data": daily_peak.len()})
-        } else {
-            let n = daily_peak.len() as f64;
-            let (sx, sy) = daily_peak.iter().fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
-            let (sxx, sxy) = daily_peak.iter().fold((0.0, 0.0), |(xx, xy), p| (xx + p.0 * p.0, xy + p.0 * p.1));
-            let denom = n * sxx - sx * sx;
-            let slope = if denom.abs() > f64::EPSILON { (n * sxy - sx * sy) / denom } else { 0.0 };
-            let intercept = (sy - slope * sx) / n;
-            let last_x = daily_peak.last().map(|p| p.0).unwrap_or(0.0);
-            let current_peak = (intercept + slope * last_x).max(0.0);
-            let eta = |target: f64| -> Option<f64> {
-                if current_peak >= target {
-                    Some(0.0) // sudah mencapai/melewati ambang
-                } else if slope > 0.01 {
-                    Some(((target - current_peak) / slope).ceil())
-                } else { None }
-            };
-            json!({
-                "known": true,
-                "days_of_data": daily_peak.len(),
-                "peak_mbps_now": (current_peak * 10.0).round() / 10.0,
-                "growth_mbps_per_day": (slope * 100.0).round() / 100.0,
-                "capacity_mbps": m.capacity_mbps,
-                "capacity_used_pct": if m.capacity_mbps > 0.0 {
-                    json!(((current_peak / m.capacity_mbps) * 1000.0).round() / 10.0)
-                } else { Value::Null },
-                "eta_80pct_days": if m.capacity_mbps > 0.0 { json!(eta(m.capacity_mbps * 0.8)) } else { Value::Null },
-                "eta_100pct_days": if m.capacity_mbps > 0.0 { json!(eta(m.capacity_mbps)) } else { Value::Null },
-                "note": if m.capacity_mbps > 0.0 {
-                    "Perkiraan kasar dari tren puncak harian; bukan janji. Isi kapasitas uplink yang benar agar persennya bermakna."
-                } else {
-                    "Kapasitas uplink belum diisi di form MikroTik, jadi persen kapasitas dan perkiraan penuh belum diketahui."
-                },
-            })
-        };
+        let prediction = Self::prediction_from_daily(&daily_peak, m.capacity_mbps);
         json!({"peak_days": by_hour.len(), "peak_hour": peak_hour, "by_hour": by_hour.iter()
             .map(|(h, rx, txb)| json!({"hour_wib":h,"rx_bps":rx,"tx_bps":txb})).collect::<Vec<_>>(),
             "prediction": prediction})
@@ -3182,12 +3218,12 @@ mod tests {
             capacity_mbps: 1000.0, backup_time: "03:00".into(), ..Default::default()
         };
         let r = db.create_mikrotik(&input).unwrap();
-        // Puncak hari -13: 100 Mbps, hari -6: 170, hari ini: 230.
-        // Tren benar 10 Mbps/hari; bila x=nomor urut hasilnya 65/hari.
+        // Puncak hari penuh -14: 100 Mbps, -7: 170, -1: 230.
+        // Hari berjalan parsial tidak dipakai. Tren benar 10/hari.
         let now = now_ts();
         {
             let conn = db.conn();
-            for (days_ago, peak_mbps) in [(13i64, 100.0f64), (6, 170.0), (0, 230.0)] {
+            for (days_ago, peak_mbps) in [(14i64, 100.0f64), (7, 170.0), (1, 230.0), (0, 9999.0)] {
                 let hour = now - days_ago * 86400;
                 let hour = hour - (hour % 3600);
                 conn.execute(
@@ -3204,6 +3240,20 @@ mod tests {
         assert_eq!(pred["peak_mbps_now"], json!(230.0), "{pred}");
         assert_eq!(pred["eta_100pct_days"], json!(77.0), "{pred}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn prediksi_artefak_puncak_tidak_mustahil() {
+        // Temuan audit 0.3.20: "puncak sekarang 0, tren -679/hari"
+        // karena puncak artefak lama menarik regresi. Artefak
+        // >5x median dibuang, puncak = hari penuh terakhir.
+        let pred = Db::prediction_from_daily(
+            &[(0.0, 9000.0), (1.0, 120.0), (2.0, 130.0), (3.0, 140.0)], 1000.0);
+        assert_eq!(pred["known"], json!(true), "{pred}");
+        assert_eq!(pred["peak_mbps_now"], json!(140.0), "{pred}");
+        assert_eq!(pred["growth_mbps_per_day"], json!(10.0), "{pred}");
+        let kurang = Db::prediction_from_daily(&[(0.0, 100.0), (1.0, 110.0)], 1000.0);
+        assert_eq!(kurang["known"], json!(false), "{kurang}");
     }
 
     #[test]

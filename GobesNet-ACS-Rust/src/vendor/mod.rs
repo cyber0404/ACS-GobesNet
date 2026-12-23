@@ -779,4 +779,14 @@ mod tests {
         let tel = engine.extract_telemetry("", "TidakDikenal", "X", &zero);
         assert_eq!(tel.rx_power, None);
     }
+
+    #[test]
+    fn rx_mentah_minus_2602_jadi_minus_26_02_bukan_placeholder() {
+        // Tiga modem persis -26,02 di audit live: raw sensor -2602
+        // dibagi 100 dan dibulatkan 2 desimal; tidak ada konstanta
+        // placeholder -26,02 di kode.
+        assert_eq!(normalize_rx_power("-2602"), Some(-26.02));
+        assert_eq!(normalize_rx_power("-26.0206"), Some(-26.02));
+        assert_eq!(normalize_rx_power("-26.4"), Some(-26.4));
+    }
 }

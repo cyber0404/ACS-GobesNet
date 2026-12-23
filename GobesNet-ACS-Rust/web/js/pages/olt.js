@@ -1,7 +1,7 @@
-import { api } from '../core/api.js?v=0.3.20';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.20';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.21';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
+import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.21';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -36,8 +36,11 @@ function oltPollSecs(olt) {
 }
 
 function oltStale(olt, now = Date.now()) {
+  // Label BASI satu definisi dengan server/rx_compare: segar sampai
+  // max(15 menit, 2x jeda cek). Jadwal polling jatuh tempo lebih
+  // dulu bukan berarti data sudah basi.
   const age = oltAgeSecs(olt, now);
-  return age === null || age >= oltPollSecs(olt);
+  return age === null || age > Math.max(900, 2 * oltPollSecs(olt));
 }
 
 function cacheAge(olt, now = Date.now()) {
@@ -94,6 +97,16 @@ function bindOltFreshness(view, olts) {
     });
     const head = view.querySelector('[data-olt-header-freshness]');
     if (head) head.textContent = headerFreshness(olts, now);
+    // Polling berkala jatuh tempo + kelonggaran walk SNMP lewat:
+    // muat ulang halaman sekali agar daftar tidak menampilkan
+    // snapshot lama berlabel BASI padahal data baru sudah masuk
+    // (detail ONU fetch segar, daftar lama tertinggal).
+    const due = olts.some((o) => o.polling_enabled !== false
+      && (oltAgeSecs(o, now) ?? 0) >= oltPollSecs(o) + 60);
+    if (due && !document.hidden && !view.querySelector('#oltDetail:not([hidden])')) {
+      clearInterval(oltFreshnessTimer); oltFreshnessTimer = null;
+      renderOlt(view).catch(() => {});
+    }
   };
   oltFreshnessTimer = setInterval(tick, 1000);
 }
@@ -192,7 +205,9 @@ function oltForm() {
 }
 
 export async function renderOlt(view) {
-  const d = await api('/api/olt');
+  const seq = currentRenderSeq();
+  const d = await api('/api/olt', { timeoutMs: 15000 });
+  if (renderStale(seq)) return;
   // Error server jangan dirender seolah belum ada OLT/ONU.
   if (!d || d.ok === false) throw new Error(d?.error || t('Data SmartOLT gagal dimuat dari server.'));
   const olts = d.olts || [];
@@ -222,7 +237,7 @@ export async function renderOlt(view) {
       <h1>SmartOLT</h1>
       <p>${olts.length} OLT · ${t('gabungan semua OLT')}: ${t('Total modem (ONU)')} ${d.total || 0} · Online ${d.online || 0}
       · Offline ${d.offline || 0} · ${t('Sinyal lemah (bacaan OLT)')} ${d.weak || 0} (${t('bisa beda dari Dasbor yang memakai laporan modem')})
-      · ${t('sukses terakhir')} ${d.last_success_at ? esc(formatDateTime(d.last_success_at)) : t('belum pernah')}
+      · ${t('sukses terakhir (OLT tertua)')} ${(d.oldest_success_at || d.last_success_at) ? esc(formatDateTime(d.oldest_success_at || d.last_success_at)) : t('belum pernah')}
       · <span data-olt-header-freshness>${esc(headerFreshness(olts))}</span></p>
     </div>
     <div class="row-wrap">

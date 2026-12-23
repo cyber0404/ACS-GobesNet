@@ -1,18 +1,18 @@
-import { api } from '../../core/api.js?v=0.3.20';
-import { icon } from '../../core/icons.js?v=0.3.20';
-import { state } from '../../core/state.js?v=0.3.20';
-import { esc, formatUptime, isOnline, rxLevel } from '../../core/utils.js?v=0.3.20';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.20';
-import { createDeviceContext } from './context.js?v=0.3.20';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.20';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.20';
-import { renderWanTab } from './tabs/wan.js?v=0.3.20';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.20';
-import { renderLanTab } from './tabs/lan.js?v=0.3.20';
-import { renderUserTab } from './tabs/user.js?v=0.3.20';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.20';
-import { renderParamsTab } from './tabs/params.js?v=0.3.20';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.20';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.21';
+import { icon } from '../../core/icons.js?v=0.3.21';
+import { state } from '../../core/state.js?v=0.3.21';
+import { esc, formatUptime, isOnline, rxLevel } from '../../core/utils.js?v=0.3.21';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.21';
+import { createDeviceContext } from './context.js?v=0.3.21';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.21';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.21';
+import { renderWanTab } from './tabs/wan.js?v=0.3.21';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.21';
+import { renderLanTab } from './tabs/lan.js?v=0.3.21';
+import { renderUserTab } from './tabs/user.js?v=0.3.21';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.21';
+import { renderParamsTab } from './tabs/params.js?v=0.3.21';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.21';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -54,6 +54,7 @@ function actionButton(action, label, iconName, id, extraClass = '', title = '') 
 }
 
 export async function renderDeviceDetail(view) {
+  const seq = currentRenderSeq();
   if (!state.deviceId) {
     view.innerHTML = `
       <div class="detail-shell">
@@ -71,6 +72,7 @@ export async function renderDeviceDetail(view) {
     api('/api/devices/' + encodeURIComponent(state.deviceId)),
     api('/api/devices/' + encodeURIComponent(state.deviceId) + '/rx-history?limit=288').catch(() => ({ items: [] })),
   ]);
+  if (renderStale(seq)) return;
   const device = response.device;
   const params = response.parameters || [];
   const tasks = response.tasks || [];

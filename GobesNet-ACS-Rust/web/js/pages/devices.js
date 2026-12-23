@@ -1,9 +1,9 @@
-import { api } from '../core/api.js?v=0.3.20';
-import { icon } from '../core/icons.js?v=0.3.20';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.20';
-import { renderPagination } from '../core/pagination.js?v=0.3.20';
-import { state } from '../core/state.js?v=0.3.20';
-import { esc, onlineTag, rxCompareHtml } from '../core/utils.js?v=0.3.20';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.21';
+import { icon } from '../core/icons.js?v=0.3.21';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.21';
+import { renderPagination } from '../core/pagination.js?v=0.3.21';
+import { state } from '../core/state.js?v=0.3.21';
+import { esc, onlineTag, rxCompareHtml } from '../core/utils.js?v=0.3.21';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -231,7 +231,9 @@ function renderTable(devices, thresholds) {
 }
 
 export async function renderDevices(view) {
-  const response = await api('/api/devices?' + buildQuery());
+  const seq = currentRenderSeq();
+  const response = await api('/api/devices?' + buildQuery(), { timeoutMs: 15000 });
+  if (renderStale(seq)) return;
   // Error server jangan dirender seolah daftar modem kosong.
   if (!response || response.ok === false) throw new Error(response?.error || t('Daftar modem gagal dimuat dari server.'));
   const devices = response.items || [];
@@ -242,7 +244,8 @@ export async function renderDevices(view) {
   let counts = response.counts || {};
   if (state.devSearch.trim()) {
     try {
-      const all = await api('/api/devices?page=1&limit=1');
+      const all = await api('/api/devices?page=1&limit=1', { timeoutMs: 15000 });
+      if (renderStale(seq)) return;
       if (all.counts) counts = all.counts;
     } catch (_) { /* label di bawah tetap menjelaskan */ }
   }

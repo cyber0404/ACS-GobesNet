@@ -3,7 +3,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -187,6 +187,189 @@ pub fn normalize_olt_poll_secs(poll_secs: i64) -> i64 {
 /// melewati jeda cek berkala OLT itu sendiri (bukan patokan 1 jam tetap).
 pub fn olt_cache_stale(age_secs: Option<i64>, poll_secs: i64) -> bool {
     age_secs.map(|age| age >= normalize_olt_poll_secs(poll_secs)).unwrap_or(true)
+}
+
+/// Label BASI data OLT untuk tampilan: satu definisi dengan
+/// kesegaran rx_compare (segar sampai max(15 menit, 2x jeda cek)).
+/// Beda dari `olt_cache_stale` yang adalah patokan jadwal polling
+/// jatuh tempo; memakai patokan jadwal untuk label membuat kartu
+/// SmartOLT bilang BASI padahal baris RX-nya masih segar.
+pub fn olt_data_stale(age_secs: Option<i64>, poll_secs: i64) -> bool {
+    let limit = crate::rx_compare::OLT_FRESH_MIN_SECS
+        .max(2 * normalize_olt_poll_secs(poll_secs));
+    age_secs.map(|age| age > limit).unwrap_or(true)
+}
+
+// ---------------------------------------------------------------------------
+// Resolver pasangan modem <-> ONU: SATU sumber kebenaran untuk semua
+// permukaan (Perangkat, detail modem, SmartOLT, detail ONU, Pusat,
+// Dasbor, Briefing, Cindy). Sebelumnya ada tiga implementasi beda
+// arah: modem->ONU bisa bilang "belum cocok" (ambigu satu-ke-banyak)
+// sementara ONU->modem memasangkannya, sehingga angka antarhalaman
+// bertentangan (temuan audit live 0.3.20: TMP5-PAYUNG/PNG-PAKADE).
+// Aturan simetris di sini:
+// - Mapping manual menang. Banyak ONU manual ke satu modem: semua
+//   ONU tampil berpasangan, sisi modem memakai ONU pertama menurut
+//   urutan tetap (OLT, PON, idx) dan ditandai ambigu.
+// - Manual menunjuk modem yang sudah hilang: ONU tidak dialihkan ke
+//   tebakan otomatis.
+// - Otomatis kuat (MAC/serial) lalu lemah (nama = PPPoE tanpa
+//   @domain): pasangan hanya diterima bila kedua sisi sama-sama
+//   tunggal pada kekuatan itu. Ambigu di satu sisi = ambigu di
+//   kedua sisi, tidak ditebak, ditandai perlu mapping manual.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct MatchDevice {
+    pub id: String,
+    pub wan_mac: String,
+    pub serial: String,
+    pub pppoe: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchOnu {
+    pub olt_id: i64,
+    pub idx: String,
+    pub name: String,
+    pub mac: String,
+    pub pon_port: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct OnuDevicePair {
+    pub device_id: String,
+    pub olt_id: i64,
+    pub idx: String,
+    /// "manual" | "mac_serial" | "name"
+    pub basis: &'static str,
+}
+
+#[derive(Debug, Default)]
+pub struct PairResolution {
+    pub by_device: HashMap<String, OnuDevicePair>,
+    pub by_onu: HashMap<(i64, String), OnuDevicePair>,
+    pub ambiguous_devices: HashSet<String>,
+    pub ambiguous_onus: HashSet<(i64, String)>,
+}
+
+fn match_norm(v: &str) -> String {
+    v.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase()
+}
+
+fn match_norm_acct(v: &str) -> String {
+    match_norm(v.split('@').next().unwrap_or(v))
+}
+
+pub fn resolve_onu_device_pairs(
+    devices: &[MatchDevice],
+    onus: &[MatchOnu],
+    manual: &HashMap<(i64, String), String>,
+) -> PairResolution {
+    let mut out = PairResolution::default();
+    let device_ids: HashSet<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+    let mut sorted_onus: Vec<&MatchOnu> = onus.iter().collect();
+    sorted_onus.sort_by(|a, b| (a.olt_id, a.pon_port, &a.idx).cmp(&(b.olt_id, b.pon_port, &b.idx)));
+
+    // --- Manual ---
+    let mut manual_per_device: HashMap<String, usize> = HashMap::new();
+    let mut blocked_onus: HashSet<(i64, String)> = HashSet::new();
+    for onu in &sorted_onus {
+        let key = (onu.olt_id, onu.idx.clone());
+        let Some(device_id) = manual.get(&key) else { continue };
+        if !device_ids.contains(device_id.as_str()) {
+            blocked_onus.insert(key);
+            continue;
+        }
+        let pair = OnuDevicePair {
+            device_id: device_id.clone(),
+            olt_id: onu.olt_id,
+            idx: onu.idx.clone(),
+            basis: "manual",
+        };
+        *manual_per_device.entry(device_id.clone()).or_default() += 1;
+        out.by_device.entry(device_id.clone()).or_insert_with(|| pair.clone());
+        out.by_onu.insert(key, pair);
+    }
+    for (device_id, count) in manual_per_device {
+        if count > 1 {
+            out.ambiguous_devices.insert(device_id);
+        }
+    }
+
+    // --- Otomatis kuat lalu lemah, simetris ---
+    let free_devices: Vec<&MatchDevice> = devices
+        .iter()
+        .filter(|d| !out.by_device.contains_key(&d.id))
+        .collect();
+    let free_onus: Vec<&MatchOnu> = sorted_onus
+        .iter()
+        .copied()
+        .filter(|o| {
+            let key = (o.olt_id, o.idx.clone());
+            !out.by_onu.contains_key(&key) && !blocked_onus.contains(&key)
+        })
+        .collect();
+    // Tepi (kekuatan, indeks modem, indeks ONU).
+    let mut edges: Vec<(u8, usize, usize)> = Vec::new();
+    for (oi, onu) in free_onus.iter().enumerate() {
+        let (om, on, on_acct) = (match_norm(&onu.mac), match_norm(&onu.name), match_norm_acct(&onu.name));
+        for (di, dev) in free_devices.iter().enumerate() {
+            let (m, sn) = (match_norm(&dev.wan_mac), match_norm(&dev.serial));
+            let (pp, pp_acct, idn) = (match_norm(&dev.pppoe), match_norm_acct(&dev.pppoe), match_norm(&dev.id));
+            let strength = if (!om.is_empty() && (om == m || om == sn || idn.ends_with(&om)))
+                || (!on.is_empty() && (on == sn || on == m))
+            {
+                2
+            } else if !on_acct.is_empty() && (on_acct == pp_acct || on == pp) {
+                1
+            } else {
+                0
+            };
+            if strength > 0 {
+                edges.push((strength, di, oi));
+            }
+        }
+    }
+    let mut taken_devices: HashSet<usize> = HashSet::new();
+    let mut taken_onus: HashSet<usize> = HashSet::new();
+    for strength in [2u8, 1u8] {
+        let level: Vec<&(u8, usize, usize)> = edges
+            .iter()
+            .filter(|e| e.0 == strength && !taken_devices.contains(&e.1) && !taken_onus.contains(&e.2))
+            .collect();
+        let mut per_device: HashMap<usize, usize> = HashMap::new();
+        let mut per_onu: HashMap<usize, usize> = HashMap::new();
+        for e in &level {
+            *per_device.entry(e.1).or_default() += 1;
+            *per_onu.entry(e.2).or_default() += 1;
+        }
+        for e in &level {
+            let (di, oi) = (e.1, e.2);
+            if per_device[&di] == 1 && per_onu[&oi] == 1 {
+                let dev = free_devices[di];
+                let onu = free_onus[oi];
+                let pair = OnuDevicePair {
+                    device_id: dev.id.clone(),
+                    olt_id: onu.olt_id,
+                    idx: onu.idx.clone(),
+                    basis: if strength == 2 { "mac_serial" } else { "name" },
+                };
+                out.by_device.insert(dev.id.clone(), pair.clone());
+                out.by_onu.insert((onu.olt_id, onu.idx.clone()), pair);
+                taken_devices.insert(di);
+                taken_onus.insert(oi);
+            } else {
+                // Ambigu di kekuatan ini: kedua sisi ditandai dan
+                // tidak turun ke kekuatan lebih lemah untuk ditebak.
+                out.ambiguous_devices.insert(free_devices[di].id.clone());
+                out.ambiguous_onus.insert((free_onus[oi].olt_id, free_onus[oi].idx.clone()));
+                taken_devices.insert(di);
+                taken_onus.insert(oi);
+            }
+        }
+    }
+    out
 }
 
 /// Cek berkala OLT jatuh tempo tepat saat umur cek terakhir mencapai
@@ -1097,7 +1280,27 @@ impl Db {
                     }
                 }
             }
-            let _guard = self.inner.available.wait(idle).expect("sqlite pool wait");
+            // Tunggu terbatas: fungsi yang memegang koneksi lalu
+            // memanggil fungsi lain yang butuh koneksi kedua (insights
+            // -> mikrotik_summary) tidak boleh buntu selamanya bila
+            // semua koneksi pool sedang dipegang pemanggil bersarang
+            // (temuan audit 0.3.20: Briefing/TV macet >1 menit).
+            // Lewat 15 detik, buka koneksi limpahan sementara; pool
+            // hanya tumbuh saat benar-benar macet.
+            let (guard, timeout) = self.inner.available
+                .wait_timeout(idle, std::time::Duration::from_secs(15))
+                .expect("sqlite pool wait");
+            if timeout.timed_out() {
+                drop(guard);
+                self.inner.total.fetch_add(1, Ordering::SeqCst);
+                match open_connection(&self.inner.path) {
+                    Ok(conn) => return PooledConn { pool: self.inner.clone(), conn: Some(conn) },
+                    Err(err) => {
+                        self.inner.total.fetch_sub(1, Ordering::SeqCst);
+                        panic!("failed to open sqlite overflow connection: {err}");
+                    }
+                }
+            }
         }
     }
 
@@ -2634,67 +2837,121 @@ impl Db {
         }
         Ok(true)
     }
-    pub fn olt_device_match(&self, onu:&OltOnuRecord)->Result<Option<serde_json::Value>>{
-        // Mapping manual admin/teknisi menang atas tebakan otomatis.
-        {
-            let conn=self.conn();
-            let manual:Option<String>=match conn.query_row("SELECT device_id FROM onu_device_map WHERE olt_id=?1 AND idx=?2",params![onu.olt_id,onu.idx],|r|r.get(0)) {
-                Ok(v) => Some(v),
-                Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(e.into()),
-            };
-            if let Some(mid)=manual {
-                if let Ok((id,pppoe,serial,model,last,wan_mac))=conn.query_row("SELECT id,pppoe_username,serial_number,model_name,last_inform,wan_mac FROM devices WHERE id=?1",params![mid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))) {
-                    let odp: DeviceOdp = conn.query_row("SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",params![id],|r|Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?})).unwrap_or_default();
-                    let mismatch = onu_name_mismatch(&onu.name, &pppoe, &serial, &wan_mac, &onu.mac);
-                    return Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,"model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),"odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m,"manual":true,"match_basis":"manual","name_mismatch":mismatch,"name_warning":onu_name_warning(&onu.name,&pppoe,mismatch)})));
-                }
-                // Mapping manual menunjuk modem yang sudah tidak ada:
-                // jangan diam-diam beralih ke tebakan otomatis.
-                return Ok(None);
-            }
-        }
-        let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
-        let (om,on)=(norm(&onu.mac),norm(&onu.name));
-        let conn=self.conn();
-        let mut candidates: Vec<(u8,String,String,String,String,String,String)> = Vec::new();
-        {
-            let mut stmt=conn.prepare("SELECT id,wan_mac,serial_number,pppoe_username,model_name,last_inform FROM devices")?;
-            let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))?;
-            for row in rows {
-                let (id,wan_mac,serial,pppoe,model,last)=row?;
-                let (m,sn)=(norm(&wan_mac),norm(&serial));
-                let (pp,idn)=(norm(&pppoe),norm(&id));
-                // Kuat: MAC/serial ONU sama persis. Lemah: nama ONU = PPPoE.
-                let strength = if (!om.is_empty() && (om==m || om==sn || idn.ends_with(&om)))
-                    || (!on.is_empty() && (on==sn || on==m)) { 2 }
-                    else if !on.is_empty() && (on==pp || norm(onu.name.split('@').next().unwrap_or(&onu.name))==norm(pppoe.split('@').next().unwrap_or(&pppoe))) { 1 } else { 0 };
-                if strength > 0 { candidates.push((strength,id,pppoe,serial,model,last,wan_mac)); }
-            }
-        }
-        let Some(best) = candidates.iter().map(|c| c.0).max() else { return Ok(None) };
-        let mut winners: Vec<_> = candidates.into_iter().filter(|c| c.0 == best).collect();
-        // Ambigu (mis. serial/MAC duplikat): jangan tebak modem pertama;
-        // tampil belum cocok agar admin memetakan manual.
-        if winners.len() != 1 { return Ok(None); }
-        let (strength,id,pppoe,serial,model,last,wan_mac) = winners.remove(0);
-        let odp: DeviceOdp = match conn.query_row(
-            "SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",
-            params![id], |r| Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?})) {
-            Ok(v) => v,
-            Err(rusqlite::Error::QueryReturnedNoRows) => DeviceOdp::default(),
-            Err(e) => return Err(e.into()),
+
+    /// Resolusi pasangan modem<->ONU sekali muat untuk semua
+    /// permukaan (satu sumber kebenaran, lihat
+    /// `resolve_onu_device_pairs`).
+    pub fn pair_resolution(&self) -> Result<PairResolution> {
+        let devices: Vec<MatchDevice> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id, wan_mac, serial_number, pppoe_username FROM devices")?;
+            let rows = stmt.query_map([], |r| Ok(MatchDevice {
+                id: r.get(0)?, wan_mac: r.get(1)?,
+                serial: r.get(2)?, pppoe: r.get(3)?,
+            }))?;
+            let mut out = Vec::new();
+            for row in rows { out.push(row?); }
+            out
         };
-        // Cocok kuat lewat MAC/serial tetapi nama beda (MDM6 vs MDM1)
-        // wajib diperingatkan, bukan ditampilkan seolah nama sama.
+        let onus: Vec<MatchOnu> = self.list_olt_onus(None)?.iter().map(|o| MatchOnu {
+            olt_id: o.olt_id, idx: o.idx.clone(), name: o.name.clone(),
+            mac: o.mac.clone(), pon_port: o.pon_port,
+        }).collect();
+        let manual: HashMap<(i64, String), String> = {
+            let conn = self.conn();
+            let mut map = HashMap::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT olt_id, idx, device_id FROM onu_device_map") {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                }) {
+                    for row in rows.flatten() {
+                        map.insert((row.0, row.1), row.2);
+                    }
+                }
+            }
+            map
+        };
+        Ok(resolve_onu_device_pairs(&devices, &onus, &manual))
+    }
+
+    pub fn olt_device_match(&self, onu:&OltOnuRecord)->Result<Option<serde_json::Value>>{
+        let resolution = self.pair_resolution()?;
+        let Some(pair) = resolution.by_onu.get(&(onu.olt_id, onu.idx.clone())) else {
+            return Ok(None);
+        };
+        let conn = self.conn();
+        let Ok((id,pppoe,serial,model,last,wan_mac)) = conn.query_row(
+            "SELECT id,pppoe_username,serial_number,model_name,last_inform,wan_mac FROM devices WHERE id=?1",
+            params![pair.device_id],
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))
+        else { return Ok(None) };
+        let odp: DeviceOdp = conn.query_row(
+            "SELECT odp_name,odp_distance_m FROM device_odp WHERE device_id=?1",
+            params![id], |r|Ok(DeviceOdp{odp_name:r.get(0)?,odp_distance_m:r.get(1)?}))
+            .unwrap_or_default();
         let mismatch = onu_name_mismatch(&onu.name, &pppoe, &serial, &wan_mac, &onu.mac);
         Ok(Some(serde_json::json!({"id":id,"pppoe_username":pppoe,"serial_number":serial,
             "model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),
             "odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m,
-            "match_basis": if strength == 2 { "mac_serial" } else { "name" },
-            "name_mismatch": mismatch,
-            "name_warning": onu_name_warning(&onu.name, &pppoe, mismatch)})))
+            "manual":pair.basis=="manual","match_basis":pair.basis,
+            "ambiguous":resolution.ambiguous_devices.contains(&pair.device_id),
+            "name_mismatch":mismatch,
+            "name_warning":onu_name_warning(&onu.name,&pppoe,mismatch)})))
     }
+    /// Info pasangan banyak ONU sekaligus: resolver dimuat sekali,
+    /// bukan per ONU (daftar 229 ONU sebelumnya memindai ulang
+    /// semua modem/ONU 229 kali).
+    pub fn olt_match_info_bulk(
+        &self,
+        onus: &[OltOnuRecord],
+    ) -> Result<HashMap<(i64, String), serde_json::Value>> {
+        let resolution = self.pair_resolution()?;
+        let mut devices: HashMap<String, (String, String, String, String, String, String)> =
+            HashMap::new();
+        {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT d.id, d.pppoe_username, d.serial_number, d.model_name, \
+                        d.last_inform, d.wan_mac, COALESCE(o.odp_name,''), o.odp_distance_m \
+                 FROM devices d LEFT JOIN device_odp o ON o.device_id = d.id")?;
+            let rows = stmt.query_map([], |r| Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?, r.get::<_, Option<i64>>(7)?,
+            )))?;
+            for row in rows {
+                let (id, pppoe, serial, model, last, wan_mac, odp_name, odp_dist) = row?;
+                devices.insert(id.clone(), (pppoe, serial, model, last, wan_mac,
+                    serde_json::json!({"odp_name": odp_name, "odp_distance_m": odp_dist})
+                        .to_string()));
+            }
+        }
+        let mut out = HashMap::new();
+        for onu in onus {
+            let key = (onu.olt_id, onu.idx.clone());
+            let Some(pair) = resolution.by_onu.get(&key) else { continue };
+            let Some((pppoe, serial, model, last, wan_mac, odp_json)) =
+                devices.get(&pair.device_id) else { continue };
+            let odp: serde_json::Value =
+                serde_json::from_str(odp_json).unwrap_or_default();
+            let mismatch = onu_name_mismatch(&onu.name, pppoe, serial, wan_mac, &onu.mac);
+            out.insert(key, serde_json::json!({
+                "id": pair.device_id, "pppoe_username": pppoe,
+                "serial_number": serial, "model_name": model,
+                "last_inform": last, "online": is_recent_rfc3339(last, 600),
+                "odp_name": odp["odp_name"], "odp_distance_m": odp["odp_distance_m"],
+                "manual": pair.basis == "manual", "match_basis": pair.basis,
+                "ambiguous": resolution.ambiguous_devices.contains(&pair.device_id),
+                "name_mismatch": mismatch,
+                "name_warning": onu_name_warning(&onu.name, pppoe, mismatch),
+            }));
+        }
+        Ok(out)
+    }
+
     /// Cache ONU gabungan semua OLT, atau satu OLT bila olt_id diisi.
     /// Nama OLT asal ikut terbawa agar UI/detail/export bisa menyebutnya.
     pub fn list_olt_onus(&self, olt_id:Option<i64>)->Result<Vec<OltOnuRecord>>{
@@ -2718,38 +2975,12 @@ impl Db {
     /// bisa bilang "belum cocok" padahal SmartOLT/pencarian global
     /// menemukan ONU-nya (mis. nama ONU sama dengan akun PPPoE).
     pub fn olt_for_device_full(&self, dev:&DeviceRecord)->Result<Option<OltOnuRecord>>{
-        let onus = self.list_olt_onus(None)?;
-        // Mapping manual: onu_device_map menunjuk device ini.
-        {
-            let conn=self.conn();
-            let mut stmt=conn.prepare("SELECT olt_id,idx FROM onu_device_map WHERE device_id=?1")?;
-            let rows=stmt.query_map(params![dev.id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?;
-            for row in rows {
-                let (olt_id,idx)=row?;
-                if let Some(o)=onus.iter().find(|o|o.olt_id==olt_id && o.idx==idx) { return Ok(Some(o.clone())); }
-            }
-        }
-        let norm=|v:&str|v.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
-        // Nama akun tanpa domain: "nama@isp" dan "nama" dianggap sama.
-        let norm_acct=|v:&str|norm(v.split('@').next().unwrap_or(v));
-        let (m,s)=(norm(&dev.wan_mac),norm(&dev.serial_number));
-        let pppoe=norm_acct(&dev.pppoe_username);
-        let idn=norm(&dev.id);
-        let mut strong:Vec<&OltOnuRecord>=Vec::new();
-        let mut weak:Vec<&OltOnuRecord>=Vec::new();
-        for o in &onus {
-            let (om,on)=(norm(&o.mac),norm(&o.name));
-            let on_acct=norm_acct(&o.name);
-            if (!m.is_empty()&&(om==m||on==m)) || (!s.is_empty()&&(om==s||on==s)) || (!om.is_empty()&&idn.ends_with(&om)) {
-                strong.push(o);
-            } else if !pppoe.is_empty() && (on_acct==pppoe || on==norm(&dev.pppoe_username)) {
-                weak.push(o);
-            }
-        }
-        // Ambigu: jangan tebak; hanya hasil tunggal yang ditampilkan.
-        if strong.len()==1 { return Ok(Some(strong[0].clone())); }
-        if strong.is_empty() && weak.len()==1 { return Ok(Some(weak[0].clone())); }
-        Ok(None)
+        let resolution = self.pair_resolution()?;
+        let Some(pair) = resolution.by_device.get(&dev.id) else {
+            return Ok(None);
+        };
+        Ok(self.list_olt_onus(None)?.into_iter()
+            .find(|o| o.olt_id == pair.olt_id && o.idx == pair.idx))
     }
     /// Muat konteks rx_compare: ambang RX, patokan polling OLT, dan
     /// histori RX (terbaru dulu, maks 50 sampel per sumber, 2 hari
@@ -2857,6 +3088,7 @@ impl Db {
         onu: Option<&OltOnuRecord>,
         matched: bool,
         match_basis: Option<String>,
+        ambiguous: bool,
     ) -> crate::rx_compare::RxCompare {
         let modem_reading = modem.map(|(device_id, rx, last_inform)| crate::rx_compare::SourceReading {
             rx,
@@ -2902,6 +3134,7 @@ impl Db {
         crate::rx_compare::evaluate(&crate::rx_compare::RxCompareInput {
             matched,
             match_basis,
+            ambiguous,
             modem: modem_reading,
             olt: olt_reading,
             weak_threshold: ctx.thresholds.good,
@@ -2910,28 +3143,14 @@ impl Db {
         })
     }
 
-    /// Basis kecocokan modem->ONU dari olt_device_match (ONU->modem)
-    /// yang sudah ada, hanya bila arah sebaliknya menunjuk modem yang
-    /// sama; bila tidak, basis dinyatakan tidak diketahui (null),
-    /// bukan ditebak.
-    fn rx_compare_basis_for_device(&self, dev: &DeviceRecord, onu: &OltOnuRecord) -> Result<Option<String>> {
-        let matched = self.olt_device_match(onu)?;
-        Ok(matched.and_then(|m| {
-            if m.get("id").and_then(|v| v.as_str()) == Some(dev.id.as_str()) {
-                m.get("match_basis").and_then(|v| v.as_str()).map(|s| s.to_string())
-            } else {
-                None
-            }
-        }))
-    }
-
-    /// Perbandingan RX untuk satu modem: pasangannya dari
-    /// olt_for_device_full yang sudah ada (manual > MAC/serial > nama,
-    /// ambigu = belum cocok). Tanpa pasangan, sisi OLT null.
+    /// Perbandingan RX untuk satu modem dari resolver pasangan yang
+    /// sama dengan semua permukaan lain.
     pub fn rx_compare_for_device(&self, dev: &DeviceRecord) -> Result<crate::rx_compare::RxCompare> {
-        let onu = self.olt_for_device_full(dev)?;
-        let basis = match &onu {
-            Some(o) => self.rx_compare_basis_for_device(dev, o)?,
+        let resolution = self.pair_resolution()?;
+        let pair = resolution.by_device.get(&dev.id);
+        let onu = match pair {
+            Some(pair) => self.list_olt_onus(None)?.into_iter()
+                .find(|o| o.olt_id == pair.olt_id && o.idx == pair.idx),
             None => None,
         };
         let olt_ids: Vec<i64> = onu.as_ref().map(|o| vec![o.olt_id]).unwrap_or_default();
@@ -2941,24 +3160,18 @@ impl Db {
             Some((dev.id.as_str(), dev.rx_power, dev.last_inform.as_str())),
             onu.as_ref(),
             onu.is_some(),
-            basis,
+            pair.map(|p| p.basis.to_string()),
+            resolution.ambiguous_devices.contains(&dev.id),
         ))
     }
 
-    /// Perbandingan RX untuk satu ONU: pasangannya dari
-    /// olt_device_match yang sudah ada. Tanpa pasangan, sisi modem null.
+    /// Perbandingan RX untuk satu ONU dari resolver yang sama.
     pub fn rx_compare_for_onu(&self, onu: &OltOnuRecord) -> Result<crate::rx_compare::RxCompare> {
-        let matched = self.olt_device_match(onu)?;
-        let (dev, basis) = match &matched {
-            Some(m) => {
-                let basis = m.get("match_basis").and_then(|v| v.as_str()).map(|s| s.to_string());
-                let dev = match m.get("id").and_then(|v| v.as_str()) {
-                    Some(id) => self.get_device(id)?,
-                    None => None,
-                };
-                (dev, basis)
-            }
-            None => (None, None),
+        let resolution = self.pair_resolution()?;
+        let pair = resolution.by_onu.get(&(onu.olt_id, onu.idx.clone()));
+        let dev = match pair {
+            Some(pair) => self.get_device(&pair.device_id)?,
+            None => None,
         };
         let device_ids: Vec<String> = dev.as_ref().map(|d| vec![d.id.clone()]).unwrap_or_default();
         let ctx = self.rx_compare_ctx(&device_ids, &[onu.olt_id])?;
@@ -2967,66 +3180,50 @@ impl Db {
             dev.as_ref().map(|d| (d.id.as_str(), d.rx_power, d.last_inform.as_str())),
             Some(onu),
             dev.is_some(),
-            if dev.is_some() { basis } else { None },
+            if dev.is_some() { pair.map(|p| p.basis.to_string()) } else { None },
+            resolution.ambiguous_onus.contains(&(onu.olt_id, onu.idx.clone())),
         ))
     }
 
-    /// Bulk untuk daftar perangkat: hasil per device_id. Pencocokan
-    /// tetap memakai olt_for_device_full/olt_device_match per perangkat
-    /// (aturan yang sama persis dengan detail), histori/ambang dimuat
-    /// sekali bersama.
+    /// Bulk daftar perangkat: resolver dimuat SEKALI (sebelumnya tiap
+    /// modem memindai ulang semua ONU + semua modem, lambat dan bisa
+    /// beda arah), histori/ambang dimuat sekali bersama.
     pub fn rx_compare_bulk_devices(
         &self,
         devs: &[DeviceRecord],
     ) -> Result<HashMap<String, crate::rx_compare::RxCompare>> {
-        let mut pairs: Vec<(&DeviceRecord, Option<OltOnuRecord>, Option<String>)> = Vec::with_capacity(devs.len());
-        for dev in devs {
-            let onu = self.olt_for_device_full(dev)?;
-            let basis = match &onu {
-                Some(o) => self.rx_compare_basis_for_device(dev, o)?,
-                None => None,
-            };
-            pairs.push((dev, onu, basis));
-        }
+        let resolution = self.pair_resolution()?;
+        let onus = self.list_olt_onus(None)?;
+        let onu_by_key: HashMap<(i64, String), &OltOnuRecord> = onus.iter()
+            .map(|o| ((o.olt_id, o.idx.clone()), o)).collect();
         let device_ids: Vec<String> = devs.iter().map(|d| d.id.clone()).collect();
-        let olt_ids: Vec<i64> = pairs.iter().filter_map(|(_, o, _)| o.as_ref().map(|o| o.olt_id)).collect();
+        let olt_ids: Vec<i64> = resolution.by_device.values().map(|p| p.olt_id).collect();
         let ctx = self.rx_compare_ctx(&device_ids, &olt_ids)?;
-        let mut out = HashMap::with_capacity(pairs.len());
-        for (dev, onu, basis) in &pairs {
+        let mut out = HashMap::with_capacity(devs.len());
+        for dev in devs {
+            let pair = resolution.by_device.get(&dev.id);
+            let onu = pair.and_then(|p| onu_by_key.get(&(p.olt_id, p.idx.clone())).copied());
             out.insert(
                 dev.id.clone(),
                 self.rx_compare_eval(
                     &ctx,
                     Some((dev.id.as_str(), dev.rx_power, dev.last_inform.as_str())),
-                    onu.as_ref(),
+                    onu,
                     onu.is_some(),
-                    basis.clone(),
+                    pair.map(|p| p.basis.to_string()),
+                    resolution.ambiguous_devices.contains(&dev.id),
                 ),
             );
         }
         Ok(out)
     }
 
-    /// Bulk untuk daftar ONU: hasil per kunci "olt_id:idx" (idx sama
-    /// boleh ada di OLT berbeda). Pencocokan memakai olt_device_match
-    /// per ONU, histori/ambang/RX modem dimuat sekali bersama.
+    /// Bulk daftar ONU: resolver sekali, hasil per kunci "olt_id:idx".
     pub fn rx_compare_bulk_onus(
         &self,
         onus: &[OltOnuRecord],
     ) -> Result<HashMap<String, crate::rx_compare::RxCompare>> {
-        let mut pairs: Vec<(&OltOnuRecord, Option<String>, Option<String>)> = Vec::with_capacity(onus.len());
-        for onu in onus {
-            let matched = self.olt_device_match(onu)?;
-            let (device_id, basis) = match &matched {
-                Some(m) => (
-                    m.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                    m.get("match_basis").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                ),
-                None => (None, None),
-            };
-            pairs.push((onu, device_id, basis));
-        }
-        // RX + jam inform modem pasangan, satu query untuk semua.
+        let resolution = self.pair_resolution()?;
         let mut modems: HashMap<String, (Option<f64>, String)> = HashMap::new();
         {
             let conn = self.conn();
@@ -3039,17 +3236,24 @@ impl Db {
                 modems.insert(id, (rx, last_inform));
             }
         }
-        let device_ids: Vec<String> = pairs.iter().filter_map(|(_, id, _)| id.clone()).collect();
+        let device_ids: Vec<String> = resolution.by_onu.values()
+            .map(|p| p.device_id.clone()).collect();
         let olt_ids: Vec<i64> = onus.iter().map(|o| o.olt_id).collect();
         let ctx = self.rx_compare_ctx(&device_ids, &olt_ids)?;
-        let mut out = HashMap::with_capacity(pairs.len());
-        for (onu, device_id, basis) in &pairs {
-            let modem = device_id.as_ref().and_then(|id| {
-                modems.get(id).map(|(rx, last_inform)| (id.as_str(), *rx, last_inform.as_str()))
+        let mut out = HashMap::with_capacity(onus.len());
+        for onu in onus {
+            let pair = resolution.by_onu.get(&(onu.olt_id, onu.idx.clone()));
+            let modem = pair.and_then(|p| {
+                modems.get(&p.device_id)
+                    .map(|(rx, last_inform)| (p.device_id.as_str(), *rx, last_inform.as_str()))
             });
             out.insert(
                 format!("{}:{}", onu.olt_id, onu.idx),
-                self.rx_compare_eval(&ctx, modem, Some(onu), modem.is_some(), basis.clone()),
+                self.rx_compare_eval(
+                    &ctx, modem, Some(onu), modem.is_some(),
+                    if modem.is_some() { pair.map(|p| p.basis.to_string()) } else { None },
+                    resolution.ambiguous_onus.contains(&(onu.olt_id, onu.idx.clone())),
+                ),
             );
         }
         Ok(out)
@@ -3473,6 +3677,62 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn match_dev(id: &str, mac: &str, serial: &str, pppoe: &str) -> MatchDevice {
+        MatchDevice { id: id.into(), wan_mac: mac.into(), serial: serial.into(), pppoe: pppoe.into() }
+    }
+    fn match_onu(idx: &str, name: &str, mac: &str) -> MatchOnu {
+        MatchOnu { olt_id: 1, idx: idx.into(), name: name.into(), mac: mac.into(), pon_port: 1 }
+    }
+
+    #[test]
+    fn resolver_simetris_onu_dobel_ambigu_di_kedua_sisi() {
+        // Kasus TMP5/PNG audit 0.3.20: dua ONU cocok ke modem yang
+        // sama. Dulu sisi modem bilang belum cocok, sisi ONU
+        // memasangkan; sekarang keduanya ambigu, tidak ditebak.
+        let devices = vec![match_dev("d1", "AA:BB:CC:DD:EE:01", "SN1", "TMP5-PAYUNG")];
+        let onus = vec![
+            match_onu("1", "TMP5-PAYUNG", "AA:BB:CC:DD:EE:01"),
+            match_onu("2", "TMP5-PAYUNG", "AA:BB:CC:DD:EE:01"),
+        ];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert!(r.by_device.is_empty());
+        assert!(r.by_onu.is_empty());
+        assert!(r.ambiguous_devices.contains("d1"));
+        assert_eq!(r.ambiguous_onus.len(), 2);
+    }
+
+    #[test]
+    fn resolver_nama_domain_dan_manual_menang() {
+        let devices = vec![
+            match_dev("d1", "", "SN1", "PNG-PAKADE@gobes"),
+            match_dev("d2", "AA:BB:CC:DD:EE:02", "SN2", "LAIN"),
+        ];
+        let onus = vec![
+            match_onu("1", "PNG-PAKADE", "11:22:33:44:55:66"),
+            match_onu("2", "NAMA-BEDA", "AA:BB:CC:DD:EE:02"),
+        ];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert_eq!(r.by_device["d1"].basis, "name");
+        assert_eq!(r.by_device["d2"].basis, "mac_serial");
+        assert_eq!(r.by_onu.len(), 2);
+        // Manual ke modem hilang: tidak dialihkan ke tebakan otomatis.
+        let mut manual = HashMap::new();
+        manual.insert((1i64, "2".to_string()), "hilang".to_string());
+        let r2 = resolve_onu_device_pairs(&devices, &onus, &manual);
+        assert!(!r2.by_onu.contains_key(&(1, "2".to_string())));
+        assert!(!r2.by_device.contains_key("d2"));
+    }
+
+    #[test]
+    fn label_basi_olt_satu_definisi_dengan_rx_compare() {
+        // Poll 300 dtk: umur 6 menit belum BASI (segar s/d 15 menit),
+        // umur 16 menit BASI. Jadwal polling tetap jatuh tempo 300.
+        assert!(!olt_data_stale(Some(360), 300));
+        assert!(olt_data_stale(Some(960), 300));
+        assert!(olt_data_stale(None, 300));
+        assert!(olt_cache_stale(Some(360), 300));
+    }
 
     fn sample_device(id: &str) -> DeviceRecord {
         DeviceRecord {

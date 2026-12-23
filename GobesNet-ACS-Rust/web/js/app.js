@@ -1,37 +1,37 @@
-import { $, setPageLoading, toast } from './core/api.js?v=0.3.20';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.20';
-import { checkAuth, login } from './core/auth.js?v=0.3.20';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.3.20';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.20';
-import { pageTitles, state } from './core/state.js?v=0.3.20';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.20';
-import { esc } from './core/utils.js?v=0.3.20';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.20';
-import { handleUiEscape, initUiPrefs, openPalette, syncUiPrefsAfterAuth, uiActions } from './core/ui-prefs.js?v=0.3.20';
+import { $, beginRender, currentRenderSeq as currentSeq, setPageLoading, toast } from './core/api.js?v=0.3.21';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.21';
+import { checkAuth, login } from './core/auth.js?v=0.3.21';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.3.21';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.21';
+import { pageTitles, state } from './core/state.js?v=0.3.21';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.21';
+import { esc } from './core/utils.js?v=0.3.21';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.21';
+import { handleUiEscape, initUiPrefs, openPalette, syncUiPrefsAfterAuth, uiActions } from './core/ui-prefs.js?v=0.3.21';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.3.20';
-import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.20';
-import { renderDevices } from './pages/devices.js?v=0.3.20';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.3.20';
-import { renderAcs } from './pages/acs.js?v=0.3.20';
-import { renderFaults } from './pages/faults.js?v=0.3.20';
-import { renderOlt } from './pages/olt.js?v=0.3.20';
-import { renderMikrotik } from './pages/mikrotik.js?v=0.3.20';
-import { renderBriefing } from './pages/briefing.js?v=0.3.20';
-import { renderSettings } from './pages/settings/index.js?v=0.3.20';
-import { renderImport } from './pages/import.js?v=0.3.20';
-import { renderProfiles } from './pages/profiles.js?v=0.3.20';
+import { renderDashboard } from './pages/dashboard.js?v=0.3.21';
+import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.21';
+import { renderDevices } from './pages/devices.js?v=0.3.21';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.3.21';
+import { renderAcs } from './pages/acs.js?v=0.3.21';
+import { renderFaults } from './pages/faults.js?v=0.3.21';
+import { renderOlt } from './pages/olt.js?v=0.3.21';
+import { renderMikrotik } from './pages/mikrotik.js?v=0.3.21';
+import { renderBriefing } from './pages/briefing.js?v=0.3.21';
+import { renderSettings } from './pages/settings/index.js?v=0.3.21';
+import { renderImport } from './pages/import.js?v=0.3.21';
+import { renderProfiles } from './pages/profiles.js?v=0.3.21';
 
-import { acsActions } from './actions/acs.js?v=0.3.20';
-import { appActions } from './actions/app.js?v=0.3.20';
-import { deviceActions } from './actions/devices.js?v=0.3.20';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.3.20';
-import { faultsActions, importActions } from './actions/misc.js?v=0.3.20';
-import { settingsActions } from './actions/settings.js?v=0.3.20';
-import { oltActions } from './actions/olt.js?v=0.3.20';
-import { mikrotikActions } from './actions/mikrotik.js?v=0.3.20';
-import { briefingActions } from './actions/briefing.js?v=0.3.20';
-import { initCindy } from './cindy.js?v=0.3.20';
+import { acsActions } from './actions/acs.js?v=0.3.21';
+import { appActions } from './actions/app.js?v=0.3.21';
+import { deviceActions } from './actions/devices.js?v=0.3.21';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.3.21';
+import { faultsActions, importActions } from './actions/misc.js?v=0.3.21';
+import { settingsActions } from './actions/settings.js?v=0.3.21';
+import { oltActions } from './actions/olt.js?v=0.3.21';
+import { mikrotikActions } from './actions/mikrotik.js?v=0.3.21';
+import { briefingActions } from './actions/briefing.js?v=0.3.21';
+import { initCindy } from './cindy.js?v=0.3.21';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -50,7 +50,6 @@ const PAGES = {
 };
 
 let focusSnapshot = null;
-let renderGeneration = 0;
 
 function captureFocusState() {
   const element = document.activeElement;
@@ -95,7 +94,8 @@ function updateChrome() {
   });
 
   const title = $('#pageTitle');
-  if (title) title.textContent = pageTitles[state.page] || 'Rust-ACS';
+  if (title) title.textContent = pageTitles[state.page] || 'Gobes Net ACS';
+  document.title = `${pageTitles[state.page] || 'Gobes Net ACS'} · Gobes Net ACS`;
 
   document.body.classList.remove('sidebar-open');
   const sidebarToggle = $('#sidebarToggle');
@@ -103,7 +103,7 @@ function updateChrome() {
 }
 
 async function renderPage(options = {}) {
-  const generation = ++renderGeneration;
+  const generation = beginRender();
   syncUrlFromState();
   captureFocusState();
   updateChrome();
@@ -117,12 +117,12 @@ async function renderPage(options = {}) {
   try {
     if (options.skeleton) {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      if (generation !== renderGeneration) return;
+      if (generation !== currentSeq()) return;
     }
     await renderer(view);
-    if (generation !== renderGeneration) return;
+    if (generation !== currentSeq()) return;
   } catch (error) {
-    if (generation !== renderGeneration) return;
+    if (generation !== currentSeq()) return;
     console.error(error);
     view.innerHTML = `
       <section class="card">
@@ -132,9 +132,9 @@ async function renderPage(options = {}) {
   } finally {
     // Loading selalu hilang untuk render terakhir (data tampil maupun error);
     // render lama tidak menghapus loading milik render yang lebih baru.
-    if (generation === renderGeneration) setPageLoading(false);
+    if (generation === currentSeq()) setPageLoading(false);
   }
-  if (generation !== renderGeneration) return;
+  if (generation !== currentSeq()) return;
   syncUrlFromState();
   restoreFocusState();
   updateAutoPollUi();

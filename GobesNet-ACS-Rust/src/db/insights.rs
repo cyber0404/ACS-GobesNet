@@ -562,53 +562,31 @@ impl Db {
             map
         };
 
-        // Kecocokan ONU->modem meniru olt_device_match: manual menang,
-        // lalu MAC/serial persis (kuat), lalu nama ONU = PPPoE (lemah).
-        // Ambigu (lebih dari satu pemenang) = belum cocok, tidak ditebak.
-        let mut matched_device_ids: HashSet<String> = HashSet::new();
-        // Pasangan ONU-modem yang cocok, untuk rekonsiliasi sinyal
-        // lemah bacaan OLT vs laporan modem pada pelanggan yang sama.
+        // Kecocokan modem<->ONU: resolver yang sama persis dengan
+        // Perangkat/detail/SmartOLT/Dasbor (satu sumber kebenaran).
+        // Ambigu simetris = belum cocok di semua permukaan.
+        let resolution = super::resolve_onu_device_pairs(
+            &devices.iter().map(|d| super::MatchDevice {
+                id: d.id.clone(), wan_mac: d.wan_mac.clone(),
+                serial: d.serial.clone(), pppoe: d.pppoe.clone(),
+            }).collect::<Vec<_>>(),
+            &onus.iter().map(|o| super::MatchOnu {
+                olt_id: o.olt_id, idx: o.idx.clone(), name: o.name.clone(),
+                mac: o.mac.clone(), pon_port: o.pon_port,
+            }).collect::<Vec<_>>(),
+            &manual_map,
+        );
+        let matched_device_ids: HashSet<String> =
+            resolution.by_device.keys().cloned().collect();
         let mut matched_pairs: Vec<(&OnuRow, String)> = Vec::new();
         let mut unmatched_onus: Vec<&OnuRow> = Vec::new();
-        let mut ambiguous_onus = 0i64;
         for onu in &onus {
-            if let Some(device_id) = manual_map.get(&(onu.olt_id, onu.idx.clone())) {
-                if dev_by_id.contains_key(device_id.as_str()) {
-                    matched_device_ids.insert(device_id.clone());
-                    matched_pairs.push((onu, device_id.clone()));
-                } else {
-                    unmatched_onus.push(onu);
-                }
-                continue;
-            }
-            let om = norm_alnum(&onu.mac);
-            let on = norm_alnum(&onu.name);
-            let mut strong: Vec<&DevRow> = Vec::new();
-            let mut weak_match: Vec<&DevRow> = Vec::new();
-            for d in &devices {
-                let m = norm_alnum(&d.wan_mac);
-                let sn = norm_alnum(&d.serial);
-                let pp = norm_alnum(&d.pppoe);
-                let idn = norm_alnum(&d.id);
-                if (!om.is_empty() && (om == m || om == sn || idn.ends_with(&om)))
-                    || (!on.is_empty() && (on == sn || on == m))
-                {
-                    strong.push(d);
-                } else if !on.is_empty() && on == pp {
-                    weak_match.push(d);
-                }
-            }
-            let winners = if !strong.is_empty() { &strong } else { &weak_match };
-            if winners.len() == 1 {
-                matched_device_ids.insert(winners[0].id.clone());
-                matched_pairs.push((onu, winners[0].id.clone()));
-            } else {
-                if winners.len() > 1 {
-                    ambiguous_onus += 1;
-                }
-                unmatched_onus.push(onu);
+            match resolution.by_onu.get(&(onu.olt_id, onu.idx.clone())) {
+                Some(pair) => matched_pairs.push((onu, pair.device_id.clone())),
+                None => unmatched_onus.push(onu),
             }
         }
+        let ambiguous_onus = resolution.ambiguous_onus.len() as i64;
         let onu_total = onus.len() as i64;
         let onu_online = onus.iter().filter(|o| o.status == "online").count() as i64;
         let onu_weak = onus
@@ -622,10 +600,11 @@ impl Db {
             .max()
             .unwrap_or("")
             .to_string();
-        // Kesegaran per OLT: basi bila umur melewati jeda cek OLT itu.
+        // Kesegaran per OLT: label basi satu definisi dengan rx_compare
+        // (max 15 menit / 2x jeda cek), bukan patokan jadwal polling.
         let olt_freshness: Vec<(i64, Option<i64>, bool)> = olts.iter().map(|o| {
             let age = rfc3339_age_secs(&o.last_success_at);
-            (o.id, age, olt_cache_stale(age, o.poll_secs))
+            (o.id, age, super::olt_data_stale(age, o.poll_secs))
         }).collect();
         let olts_stale = olt_freshness.iter().filter(|(_, _, stale)| *stale).count() as i64;
         let olts_fresh = olt_freshness.len() as i64 - olts_stale;
@@ -1202,7 +1181,9 @@ impl Db {
                 "SELECT device_id, rx_power, created_at FROM (\
                      SELECT device_id, rx_power, created_at, \
                             ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY id DESC) AS rn \
-                     FROM rx_history) WHERE rn <= 4 ORDER BY device_id, rn",
+                     FROM rx_history \
+                     WHERE julianday(created_at) >= julianday('now','-2 days')) \
+                 WHERE rn <= 50 ORDER BY device_id, rn",
             ) {
                 if let Ok(rows) = stmt.query_map([], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
@@ -1224,17 +1205,18 @@ impl Db {
                 "SELECT olt_id, idx, rx_power, created_at FROM (\
                      SELECT olt_id, idx, rx_power, created_at, \
                             ROW_NUMBER() OVER (PARTITION BY olt_id, idx ORDER BY id DESC) AS rn \
-                     FROM olt_history WHERE rx_power IS NOT NULL) \
-                 WHERE rn <= 4 ORDER BY olt_id, idx, rn",
+                     FROM olt_history \
+                     WHERE julianday(created_at) >= julianday('now','-2 days')) \
+                 WHERE rn <= 50 ORDER BY olt_id, idx, rn",
             ) {
                 if let Ok(rows) = stmt.query_map([], |r| {
                     Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
-                        r.get::<_, f64>(2)?, r.get::<_, String>(3)?))
+                        r.get::<_, Option<f64>>(2)?, r.get::<_, String>(3)?))
                 }) {
                     for row in rows.flatten() {
                         map.entry((row.0, row.1)).or_default().push(
                             crate::rx_compare::HistorySample {
-                                rx: Some(row.2),
+                                rx: row.2,
                                 at_unix: rfc3339_unix(&row.3),
                             });
                     }
@@ -1329,9 +1311,21 @@ impl Db {
             // membuat definisi kedua yang bisa bertentangan dengan
             // detail perangkat/ONU dan gating alarm.
             let matched = dev.is_some() && onu.is_some();
+            let pair_basis = match (dev, onu) {
+                (Some(d), Some(o)) => resolution.by_onu
+                    .get(&(o.olt_id, o.idx.clone()))
+                    .filter(|p| p.device_id == d.id)
+                    .map(|p| p.basis.to_string()),
+                _ => None,
+            };
+            let ambiguous = dev.map(|d| resolution.ambiguous_devices.contains(&d.id))
+                .unwrap_or(false)
+                || onu.map(|o| resolution.ambiguous_onus
+                    .contains(&(o.olt_id, o.idx.clone()))).unwrap_or(false);
             let cmp = crate::rx_compare::evaluate(&crate::rx_compare::RxCompareInput {
                 matched,
-                match_basis: None,
+                match_basis: pair_basis,
+                ambiguous,
                 modem: dev.map(|d| crate::rx_compare::SourceReading {
                     rx: d.rx,
                     at: d.rx.and_then(|_| {
@@ -1397,13 +1391,19 @@ impl Db {
             }
         };
         let mut rx_compare_rows: Vec<RxCompareRow> = Vec::new();
-        let mut compared_device_ids: HashSet<String> = HashSet::new();
-        let mut duplicate_matched_pairs = 0i64;
-        for (onu, device_id) in &matched_pairs {
-            if !compared_device_ids.insert(device_id.clone()) {
-                duplicate_matched_pairs += 1;
-                continue;
-            }
+        // Satu baris per modem memakai ONU pilihan resolver yang sama
+        // dengan sisi modem di Perangkat/detail (urutan tetap), bukan
+        // ONU pertama menurut urutan nama di daftar ini.
+        let onu_by_key: HashMap<(i64, String), &OnuRow> = onus.iter()
+            .map(|o| ((o.olt_id, o.idx.clone()), o)).collect();
+        let mut chosen: Vec<(&OnuRow, String)> = resolution.by_device.values()
+            .filter_map(|pair| onu_by_key.get(&(pair.olt_id, pair.idx.clone()))
+                .map(|onu| (*onu, pair.device_id.clone())))
+            .collect();
+        chosen.sort_by(|a, b| a.1.cmp(&b.1));
+        let duplicate_matched_pairs =
+            (matched_pairs.len() as i64 - chosen.len() as i64).max(0);
+        for (onu, device_id) in &chosen {
             if let Some(dev) = dev_by_id.get(device_id.as_str()) {
                 rx_compare_rows.push(build_row(dev.label(), Some(dev), Some(onu)));
             }
@@ -2811,8 +2811,9 @@ mod tests {
             let conn = db.conn();
             conn.execute("UPDATE tasks SET status='running' WHERE task_type='set_params'", []).unwrap();
             conn.execute("UPDATE tasks SET status='failed' WHERE task_type='get_params'", []).unwrap();
-            // OLT basi menurut jeda ceknya sendiri: umur 301 dtk > 300 dtk.
-            let old = (OffsetDateTime::now_utc() - time::Duration::seconds(301)).format(&Rfc3339).unwrap();
+            // OLT basi satu definisi dgn label kartu/rx_compare:
+            // umur > maks(900, 2x jeda cek); 901 dtk > 900 dtk.
+            let old = (OffsetDateTime::now_utc() - time::Duration::seconds(901)).format(&Rfc3339).unwrap();
             conn.execute("UPDATE olts SET polling_enabled=1, poll_secs=300, last_success_at=?1 WHERE id=?2", params![old, olt_id]).unwrap();
         }
         db.add_audit_log_role("admin", "admin", "login_failed", "panel", "Login gagal dari 10.0.0.9")
