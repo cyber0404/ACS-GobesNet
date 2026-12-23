@@ -114,8 +114,116 @@ fn validate(req: &MikrotikReq) -> Result<MikrotikInput, String> {
     })
 }
 
+
+/// Semua error yang keluar API MikroTik bahasa sederhana Indonesia:
+/// kode mentah sistem/router diterjemahkan di satu pintu ini, dan
+/// error lama yang tersimpan di DB (last_error/alert/event) ikut
+/// dibersihkan saat dibaca, bukan hanya error baru.
+fn friendly(msg: &str) -> String { crate::mikrotik::friendly_mikrotik_error(msg) }
+
+fn sanitize_router_json(router: &mut serde_json::Value) {
+    if let Some(err) = router.get("last_error").and_then(|v| v.as_str()) {
+        if !err.trim().is_empty() {
+            let clean = friendly(err);
+            router["last_error"] = serde_json::json!(clean);
+        }
+    }
+    for key in ["alerts", "events"] {
+        if let Some(rows) = router.get_mut(key).and_then(|v| v.as_array_mut()) {
+            for row in rows {
+                for field in ["title", "detail"] {
+                    if let Some(text) = row.get(field).and_then(|v| v.as_str()) {
+                        if !text.trim().is_empty() {
+                            let clean = friendly(text);
+                            row[field] = serde_json::json!(clean);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(pred) = router.pointer_mut("/peak_prediction/prediction") {
+        sanitize_prediction(pred);
+    }
+}
+
+/// Prediksi kapasitas tidak boleh mustahil/menyesatkan di permukaan
+/// API: data hari penuh < 7 hari = belum cukup data (tanpa angka
+/// prediksi), tren yang besarnya mencapai/melebihi puncak terakhir
+/// (besok nol/negatif atau berlipat dalam sehari) = tren belum
+/// stabil, bukan angka. Kapasitas belum diisi dinyatakan jujur.
+pub(crate) fn sanitize_prediction(pred: &mut serde_json::Value) {
+    let days = pred.get("days_of_data").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let peak = pred.get("peak_mbps_now").and_then(|v| v.as_f64());
+    let growth = pred.get("growth_mbps_per_day").and_then(|v| v.as_f64());
+    let capacity = pred.get("capacity_mbps").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let known = pred.get("known").and_then(|v| v.as_bool()).unwrap_or(false);
+    let unstable = match (peak, growth) {
+        (Some(p), Some(g)) => !p.is_finite() || !g.is_finite() || p <= 0.0 || g.abs() >= p,
+        _ => known,
+    };
+    if known && (days < 7.0 || unstable) {
+        let note = if days < 7.0 {
+            format!("Prediksi belum bisa dihitung: riwayat puncak hari penuh baru {} hari, belum cukup data (perlu minimal 7 hari). Ini bukan berarti kapasitas aman.", days.max(0.0) as i64)
+        } else {
+            "Prediksi belum bisa dihitung: tren puncak harian belum stabil (naik/turunnya terlalu tajam dibanding puncak terakhir), jadi angka tren tidak ditampilkan agar tidak menyesatkan.".to_string()
+        };
+        *pred = serde_json::json!({
+            "known": false,
+            "days_of_data": days,
+            "capacity_mbps": capacity,
+            "capacity_known": capacity > 0.0,
+            "note": note,
+        });
+        return;
+    }
+    if known {
+        pred["capacity_known"] = serde_json::json!(capacity > 0.0);
+        if capacity <= 0.0 {
+            pred["capacity_used_pct"] = serde_json::Value::Null;
+            pred["eta_80pct_days"] = serde_json::Value::Null;
+            pred["eta_100pct_days"] = serde_json::Value::Null;
+            pred["note"] = serde_json::json!(
+                "Kapasitas uplink belum diketahui (belum diisi di form MikroTik), jadi persen kapasitas dan perkiraan penuh belum bisa dihitung.");
+        }
+    } else if pred.get("capacity_known").is_none() {
+        pred["capacity_known"] = serde_json::json!(capacity > 0.0);
+        if capacity <= 0.0 {
+            let note = pred.get("note").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            if !note.contains("Kapasitas uplink belum diketahui") {
+                pred["note"] = serde_json::json!(format!(
+                    "{note} Kapasitas uplink belum diketahui (belum diisi di form MikroTik).").trim().to_string());
+            }
+        }
+    }
+}
+
+fn sanitized_router_json(m: &MikrotikRecord) -> serde_json::Value {
+    let mut r = m.to_api_json();
+    sanitize_router_json(&mut r);
+    r
+}
+
+fn sanitize_summary(summary: &mut serde_json::Value) {
+    if let Some(routers) = summary.get_mut("routers").and_then(|v| v.as_array_mut()) {
+        for router in routers { sanitize_router_json(router); }
+    }
+    if let Some(alerts) = summary.get_mut("alerts").and_then(|v| v.as_array_mut()) {
+        for alert in alerts {
+            for field in ["title", "detail"] {
+                if let Some(text) = alert.get(field).and_then(|v| v.as_str()) {
+                    if !text.trim().is_empty() {
+                        let clean = friendly(text);
+                        alert[field] = serde_json::json!(clean);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn err_json(status: StatusCode, msg: &str) -> axum::response::Response {
-    (status, Json(serde_json::json!({ "ok": false, "error": msg }))).into_response()
+    (status, Json(serde_json::json!({ "ok": false, "error": friendly(msg) }))).into_response()
 }
 
 pub async fn list_mikrotiks(
@@ -140,6 +248,7 @@ pub async fn list_mikrotiks(
             }));
         }
         summary["compare"] = serde_json::json!(compare);
+        sanitize_summary(&mut summary);
         Ok(summary)
     }).await;
     match result {
@@ -174,7 +283,7 @@ pub async fn create_mikrotik(
             let id = m.id;
             let _ = tokio::task::spawn_blocking(move || crate::mikrotik::poll_one(&db2, id)).await;
             let fresh = st.db.get_mikrotik(m.id).ok().flatten().unwrap_or(m);
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "router": fresh.to_api_json() }))).into_response()
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "router": sanitized_router_json(&fresh) }))).into_response()
         }
         Err(e) if e.contains("duplikat") => err_json(StatusCode::CONFLICT, &e),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -202,7 +311,7 @@ pub async fn update_mikrotik(
             let db2 = st.db.clone();
             let _ = tokio::task::spawn_blocking(move || crate::mikrotik::poll_one(&db2, id)).await;
             let fresh = st.db.get_mikrotik(id).ok().flatten().unwrap_or(m);
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "router": fresh.to_api_json() }))).into_response()
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "router": sanitized_router_json(&fresh) }))).into_response()
         }
         Ok(None) => err_json(StatusCode::NOT_FOUND, "MikroTik tidak ditemukan"),
         Err(e) if e.contains("duplikat") => err_json(StatusCode::CONFLICT, &e),
@@ -300,7 +409,7 @@ pub async fn poll_mikrotik(
             // Gagal sesaat (<2 menit beruntun) bukan offline:
             // data terakhir ditahan berlabel basi+umur.
             let router = st.db.get_mikrotik(id).ok().flatten()
-                .map(|m| m.to_api_json());
+                .map(|m| { let mut r = m.to_api_json(); sanitize_router_json(&mut r); r });
             if let Some(r) = &router {
                 if r["poll_state"].as_str() == Some("gagal_sesaat") {
                     let age = r["data_age_secs"].as_i64()
@@ -309,12 +418,12 @@ pub async fn poll_mikrotik(
                     return (StatusCode::OK, Json(serde_json::json!({
                         "ok": true, "held": true, "router": r,
                         "warning": format!(
-                            "Poll MikroTik gagal sesaat, belum dinyatakan offline (offline hanya sesudah gagal beruntun minimal 2 menit).{age} Penyebab: {e}"),
+                            "Poll MikroTik gagal sesaat, belum dinyatakan offline (offline hanya sesudah gagal beruntun minimal 2 menit).{age} Penyebab: {}", friendly(&e)),
                     }))).into_response();
                 }
             }
             (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({
-                "ok": false, "error": e, "router": router,
+                "ok": false, "error": friendly(&e), "router": router,
                 "offline_confirmed": router.as_ref()
                     .map(|r| r["offline_confirmed"].as_bool().unwrap_or(false))
                     .unwrap_or(false),
@@ -524,5 +633,63 @@ pub async fn export_mikrotik_xls(State(st): State<ApiState>) -> impl IntoRespons
             (StatusCode::OK, h, out).into_response()
         }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prediksi_data_kurang_dan_tren_mustahil_tidak_ditampilkan() {
+        // Temuan audit 0.3.21: 3 hari data, puncak 294,9, tren
+        // -294,9/hari (besok nol) + kapasitas belum diketahui.
+        let mut pred = serde_json::json!({"known": true, "days_of_data": 3,
+            "peak_mbps_now": 294.9, "growth_mbps_per_day": -294.9,
+            "capacity_mbps": 0.0, "capacity_used_pct": null,
+            "eta_80pct_days": null, "eta_100pct_days": null, "note": "x"});
+        sanitize_prediction(&mut pred);
+        assert_eq!(pred["known"], serde_json::json!(false), "{pred}");
+        assert!(pred.get("growth_mbps_per_day").is_none(), "{pred}");
+        assert!(pred.get("peak_mbps_now").is_none(), "{pred}");
+        assert_eq!(pred["capacity_known"], serde_json::json!(false));
+        assert!(pred["note"].as_str().unwrap().contains("belum cukup data"), "{pred}");
+
+        // Data cukup tetapi tren mustahil tetap disembunyikan.
+        let mut pred = serde_json::json!({"known": true, "days_of_data": 14,
+            "peak_mbps_now": 100.0, "growth_mbps_per_day": -100.0,
+            "capacity_mbps": 1000.0});
+        sanitize_prediction(&mut pred);
+        assert_eq!(pred["known"], serde_json::json!(false), "{pred}");
+        assert!(pred["note"].as_str().unwrap().contains("belum stabil"), "{pred}");
+
+        // Data cukup + tren wajar + kapasitas kosong: angka tren
+        // boleh tampil, kapasitas jujur belum diketahui, ETA kosong.
+        let mut pred = serde_json::json!({"known": true, "days_of_data": 14,
+            "peak_mbps_now": 230.0, "growth_mbps_per_day": 10.0,
+            "capacity_mbps": 0.0, "eta_100pct_days": 77.0});
+        sanitize_prediction(&mut pred);
+        assert_eq!(pred["known"], serde_json::json!(true), "{pred}");
+        assert_eq!(pred["capacity_known"], serde_json::json!(false));
+        assert!(pred["eta_100pct_days"].is_null(), "{pred}");
+        assert!(pred["note"].as_str().unwrap().contains("belum diketahui"), "{pred}");
+    }
+
+    #[test]
+    fn summary_error_lama_dan_prediksi_dibersihkan() {
+        let mut summary = serde_json::json!({"routers": [{
+            "last_error": "Tidak bisa terhubung (Connection timed out (os error 110))",
+            "alerts": [{"title": "Offline", "detail": "Resource temporarily unavailable (os error 11)"}],
+            "events": [{"detail": "Connection refused (os error 111)"}],
+            "peak_prediction": {"prediction": {"known": true, "days_of_data": 3,
+                "peak_mbps_now": 294.9, "growth_mbps_per_day": -294.9, "capacity_mbps": 0.0}}
+        }], "alerts": [{"detail": "os error 110"}]});
+        sanitize_summary(&mut summary);
+        let text = summary.to_string();
+        for bad in ["os error", "Resource temporarily", "Connection refused", "-294.9"] {
+            assert!(!text.contains(bad), "{text} masih memuat {bad}");
+        }
+        assert_eq!(summary["routers"][0]["peak_prediction"]["prediction"]["known"],
+                   serde_json::json!(false));
     }
 }

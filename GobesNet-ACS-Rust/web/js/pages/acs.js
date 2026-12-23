@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.21';
-import { icon } from '../core/icons.js?v=0.3.21';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.21';
-import { renderPagination } from '../core/pagination.js?v=0.3.21';
-import { state } from '../core/state.js?v=0.3.21';
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.21';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.22';
+import { icon } from '../core/icons.js?v=0.3.22';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.22';
+import { renderPagination } from '../core/pagination.js?v=0.3.22';
+import { state } from '../core/state.js?v=0.3.22';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.22';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -20,14 +20,57 @@ function informIntervalOf(settings) {
 // (password/secret/token/community) disensor. Script utuh tetap ada
 // di editor saat tombol Edit diklik; data tersimpan tidak diubah.
 const SENSITIVE_RE = /pass(word|phrase)?|presharedkey|wpa.?key|secret|community|token/i;
+
+// Nilai kosong/null tidak pernah tampil mentah: selalu bahasa biasa.
+export function acsDisplayValue(value) {
+  if (value === null || value === undefined) return t('belum ada');
+  const text = String(value).trim();
+  if (!text || /^(null|undefined|nan)$/i.test(text)) return t('belum ada');
+  if (value === true || text === 'true') return t('Aktif');
+  if (value === false || text === 'false') return t('Nonaktif');
+  return String(value);
+}
+
+// Label manusiawi parameter TR-069 untuk ringkasan; path penuh
+// tetap bisa dilihat admin di Detail teknis, bukan di ringkasan.
+const PARAM_LABELS = {
+  PeriodicInformInterval: 'Jeda laporan berkala modem (detik)',
+  PeriodicInformEnable: 'Laporan berkala modem',
+  ConnectionRequestURL: 'Alamat permintaan koneksi modem',
+  ConnectionRequestUsername: 'Username permintaan koneksi',
+  Manufacturer: 'Merek modem',
+  ModelName: 'Model modem',
+  SerialNumber: 'Nomor seri modem',
+  SoftwareVersion: 'Versi perangkat lunak modem',
+  HardwareVersion: 'Versi perangkat keras modem',
+  SSID: 'Nama WiFi (SSID)',
+  Enable: 'Aktif/nonaktif',
+  Username: 'Username',
+  ExternalIPAddress: 'IP luar modem',
+  RXPower: 'Sinyal masuk (RX)',
+  TxPower: 'Sinyal keluar (TX)',
+  Temperature: 'Suhu modem',
+};
+export function acsParamLabel(path) {
+  const parts = String(path || '').split('.').filter(Boolean);
+  const leaf = parts[parts.length - 1] || '';
+  if (PARAM_LABELS[leaf]) return t(PARAM_LABELS[leaf]);
+  if (!leaf) return t('parameter belum terbaca');
+  // CamelCase -> kata terpisah, singkatan tetap kapital.
+  return leaf.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+}
+
 function scriptPreview(script) {
-  const raw = String(script || '');
+  const raw = String(script ?? '').trim();
+  if (!raw || /^(null|undefined)$/i.test(raw)) return t('Script kosong / belum ada isi');
   const masked = raw
     .replace(/declare\(\s*(["'])([^"']+)\1/g, (m, quote, path) => {
       const leaf = path.split('.').filter(Boolean).pop() || path;
       return `declare(${quote}…/${leaf}${quote}`;
     })
     .replace(/\bwritable\s*:\s*(true|false)\b/gi, 'writable: ••••••')
+    .replace(/\b(null|undefined)\b/g, t('belum ada'))
     .replace(/((?:pass(?:word|phrase)?|presharedkey|wpa.?key|secret|community|token)\w*\s*[:=]\s*)(["'`])[^"'`]*\2/gi, '$1"••••••"')
     .replace(/\s+/g, ' ')
     .trim();
@@ -177,22 +220,18 @@ function presetActionsLabel(configurations) {
       const target = c.name || c.path || c.parameter || '';
       const sensitive = SENSITIVE_RE.test(String(target));
       const shown = sensitive ? '••••••'
-        : c.value === true || c.value === 'true' ? t('Aktif')
-        : c.value === false || c.value === 'false' ? t('Nonaktif')
-        : c.value == null ? '-'
-        : typeof c.value === 'object' ? t('nilai terstruktur (lihat Detail teknis)')
-        : c.value;
-      return `Set ${target || 'parameter'} = ${shown}`;
+        : typeof c.value === 'object' && c.value !== null ? t('nilai terstruktur (lihat Detail teknis)')
+        : acsDisplayValue(c.value);
+      return `${t('Atur')} ${acsParamLabel(target)} = ${shown}`;
     }
-    if (type === 'provision') return `Jalankan provision ${c.name || ''}`;
-    if (type === 'add_tag') return `Tambah tag ${c.tag || c.name || ''}`;
-    if (type === 'delete_tag') return `Hapus tag ${c.tag || c.name || ''}`;
+    if (type === 'provision') return `${t('Jalankan perintah otomatis')} ${acsDisplayValue(c.name)}`;
+    if (type === 'add_tag') return `${t('Tambah tag')} ${acsDisplayValue(c.tag || c.name)}`;
+    if (type === 'delete_tag') return `${t('Hapus tag')} ${acsDisplayValue(c.tag || c.name)}`;
     const target = c.name || c.path || c.parameter || '';
     const shownValue = SENSITIVE_RE.test(String(target)) ? '••••••'
-      : c.value === true || c.value === 'true' ? t('Aktif')
-      : c.value === false || c.value === 'false' ? t('Nonaktif') : c.value;
-    return [type, target, shownValue]
-      .filter((x) => x !== undefined && x !== null && x !== '').join(' ') || t('Aksi tidak dikenal');
+      : c.value === undefined ? '' : acsDisplayValue(c.value);
+    return [type ? acsParamLabel(type) : '', target ? acsParamLabel(target) : '', shownValue]
+      .filter((x) => x !== '').join(' ') || t('Aksi tidak dikenal');
   }).join('; ');
 }
 
@@ -207,9 +246,14 @@ function redactSensitiveJson(value, keyHint = '') {
         : redactSensitiveJson(item, key),
     ]));
   }
-  // Boolean di detail teknis tampil sebagai Aktif/Nonaktif, bukan
-  // true/false mentah.
+  // Boolean/null/kosong di detail teknis tampil bahasa biasa,
+  // bukan true/false/null mentah. Path penuh tetap utuh di sini
+  // (rincian teknis admin), hanya nilainya yang dirapikan.
   if (typeof value === 'boolean') return value ? t('Aktif') : t('Nonaktif');
+  if (value === null || value === undefined
+    || (typeof value === 'string' && /^(|null|undefined)$/i.test(value.trim()))) {
+    return t('belum ada');
+  }
   return value;
 }
 
@@ -223,10 +267,8 @@ function presetPreconditionLabel(precondition) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return t('Prasyarat tidak dikenal');
     const parts = Object.entries(parsed).map(([key, value]) => {
-      const leaf = key.split('.').filter(Boolean).pop() || key;
-      const shown = SENSITIVE_RE.test(key) ? '••••••'
-        : value === true ? t('Aktif') : value === false ? t('Nonaktif') : String(value);
-      return `${leaf} = ${shown}`;
+      const shown = SENSITIVE_RE.test(key) ? '••••••' : acsDisplayValue(value);
+      return `${acsParamLabel(key)} = ${shown}`;
     });
     return parts.length ? `${t('Prasyarat')}: ${parts.join(', ')}` : '';
   } catch (_) {
@@ -261,7 +303,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
         </div>
       </td>
       <td class="mono"><strong>${esc(preset._id)}</strong></td>
-      <td class="mono">${preset.weight == null ? '-' : esc(preset.weight)}</td>
+      <td class="mono">${esc(acsDisplayValue(preset.weight))}</td>
       <td>${esc(presetEventsLabel(preset.events))}</td>
       <td>${esc(presetActionsLabel(preset.configurations))}${presetPreconditionLabel(preset.precondition) ? `<br><small class="muted">${esc(presetPreconditionLabel(preset.precondition))}</small>` : ''}
         <details class="advanced-box"><summary>${t('Detail teknis')}</summary>
@@ -421,10 +463,10 @@ function renderFiles(files) {
                       </button>
                     </td>
                     <td class="mono"><strong>${esc(file._id)}</strong></td>
-                    <td>${esc(file.file_type || '-')}</td>
-                    <td class="mono">${esc([file.oui, file.product_class].filter(Boolean).join(' ') || '-')}</td>
-                    <td class="mono">${esc(file.version || '-')}</td>
-                    <td class="mono">${file.size == null ? '-' : t('{size} B', { size: esc(file.size) })}</td>
+                    <td>${esc(acsDisplayValue(file.file_type))}</td>
+                    <td class="mono">${esc(acsDisplayValue([file.oui, file.product_class].filter((v) => v && !/^(null|undefined)$/i.test(String(v).trim())).join(' ')))}</td>
+                    <td class="mono">${esc(acsDisplayValue(file.version))}</td>
+                    <td class="mono">${file.size == null || /^(null|undefined)$/i.test(String(file.size).trim()) ? esc(t('belum ada')) : t('{size} B', { size: esc(file.size) })}</td>
                   </tr>`).join('')}
           </tbody>
         </table>
@@ -470,10 +512,10 @@ function renderTasks(tasksPage) {
               : tasks.map((task) => `
                   <tr>
                     <td class="mono">${esc(formatDateTime(task.created_at))}</td>
-                    <td class="mono">${esc(task.device_id)}</td>
-                    <td><strong>${esc(task.task_type)}</strong></td>
+                    <td class="mono">${esc(acsDisplayValue(task.device_id))}</td>
+                    <td><strong>${esc(acsDisplayValue(task.task_type))}</strong></td>
                     <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span></td>
-                    <td class="task-result">${esc(cleanDisplayText(task.result || '-'))}</td>
+                    <td class="task-result">${esc(cleanDisplayText(acsDisplayValue(task.result)))}</td>
                     <td class="task-action">${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                   </tr>`).join('')}
           </tbody>

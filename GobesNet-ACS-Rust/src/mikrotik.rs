@@ -49,6 +49,105 @@ fn encode_sentence(words: &[String]) -> Vec<u8> {
     out
 }
 
+
+/// Terjemahan error MikroTik ke bahasa sederhana Indonesia untuk
+/// permukaan UI/API. Kode mentah sistem (mis. "os error 110",
+/// "Resource temporarily unavailable") dan pesan Inggris dari
+/// router/sistem tidak pernah diteruskan apa adanya; penyebabnya
+/// dijelaskan dengan kata biasa + langkah cek yang masuk akal.
+/// Pesan Indonesia yang sudah jelas diteruskan (dibersihkan dari
+/// sisa kode mentah bila ada).
+pub(crate) fn friendly_mikrotik_error(raw: &str) -> String {
+    let text = raw.trim();
+    if text.is_empty() {
+        return "MikroTik belum bisa dibaca, penyebabnya belum diketahui. Coba Cek sekarang lagi.".into();
+    }
+    let low = text.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| low.contains(n));
+    // Login ditolak router (pesan RouterOS bahasa Inggris).
+    if has(&["invalid user name or password", "cannot log in", "login failure",
+             "authentication failed", "not allowed (9)", "permission denied"]) {
+        return "Login MikroTik ditolak: username/kata sandi salah, atau user tidak punya izin API. Cek user di MikroTik (System > Users) dan kata sandi yang tersimpan di ACS.".into();
+    }
+    if has(&["timed out", "timeout", "os error 110", "os error 10060"]) {
+        return "MikroTik tidak menjawab (waktu tunggu habis). Cek router hidup, alamat IP benar, port API aktif, dan jalur dari ACS ke router tidak terputus.".into();
+    }
+    if has(&["connection refused", "os error 111", "os error 10061"]) {
+        return "MikroTik menolak koneksi: port API kemungkinan mati atau alamat/port salah. Aktifkan IP > Services > api di MikroTik dan cek port yang tersimpan di ACS.".into();
+    }
+    if has(&["resource temporarily unavailable", "would block", "wouldblock",
+             "os error 11", "os error 10035"]) {
+        return "Jalur ke MikroTik sedang sibuk/tidak siap sesaat. Tunggu sebentar lalu coba Cek sekarang lagi; bila berulang, cek beban router dan jalur jaringan ACS.".into();
+    }
+    if has(&["no route to host", "network is unreachable", "host is unreachable",
+             "os error 113", "os error 101"]) {
+        return "Alamat MikroTik tidak terjangkau dari ACS. Cek IP router, kabel/jalur jaringan, dan aturan firewall yang mungkin memblokir ACS.".into();
+    }
+    if has(&["connection reset", "broken pipe", "connection aborted",
+             "os error 104", "os error 32", "os error 10054", "unexpected end of file",
+             "failed to fill whole buffer"]) {
+        return "Koneksi ke MikroTik terputus di tengah jalan. Coba Cek sekarang lagi; bila berulang, cek kestabilan jalur dan beban router.".into();
+    }
+    if has(&["no such item", "no such object", "does not exist"]) {
+        return "Data yang diminta tidak ditemukan di MikroTik (mungkin sudah dihapus/berubah di router). Muat ulang halaman lalu coba lagi.".into();
+    }
+    if has(&["already have such", "already exists", "duplicate"]) {
+        return "Data yang sama sudah ada di MikroTik, jadi tidak dibuat ulang.".into();
+    }
+    if has(&["not enough permissions", "insufficient permissions", "not permitted"]) {
+        return "User MikroTik tidak punya izin untuk perintah ini. Beri izin api/read yang cukup di System > Users MikroTik.".into();
+    }
+    if has(&["syntax error", "bad command", "unknown parameter", "invalid value"]) {
+        return "MikroTik menolak perintah karena isian tidak dikenali router ini (beda versi/fitur RouterOS). Periksa isian lalu coba lagi.".into();
+    }
+    // Sisa kode mentah di pesan yang sebenarnya sudah Indonesia:
+    // buang potongan "(... os error N)" / "(...)" Inggris di ujung.
+    let raw_marker = has(&["os error", "error 1", "errno"]);
+    if !raw_marker && !looks_english_technical(&low) {
+        return text.to_string();
+    }
+    // Pesan Indonesia + kode mentah: pertahankan kalimat Indonesianya.
+    if let Some(idx) = text.find('(') {
+        let head = text[..idx].trim().trim_end_matches([':', ',']);
+        if head.chars().count() >= 12 && !looks_english_technical(&head.to_lowercase()) {
+            return format!("{head}. Coba lagi; bila berulang, cek koneksi dan setelan API MikroTik.");
+        }
+    }
+    "MikroTik belum bisa dibaca saat ini. Coba Cek sekarang lagi; bila berulang, cek alamat/port API, user/kata sandi, dan jalur jaringan dari ACS ke router.".into()
+}
+
+fn looks_english_technical(low: &str) -> bool {
+    // Kata penanda pesan teknis Inggris yang tidak boleh tampil mentah.
+    ["connection", "failed", "error", "unable", "invalid", "denied",
+     "unavailable", "refused", "reset", "broken", "no such", "cannot",
+     "permission", "timeout", "timed out", "unreachable", "database is locked",
+     "no such table", "unique constraint", "foreign key", "disk i/o",
+     "readonly database", "attempt to write", "interrupted", "task panicked",
+     "join error", "channel closed"]
+        .iter().any(|n| low.contains(n))
+}
+
+/// Penyebab dari error I/O sistem, diterjemahkan tanpa kode mentah.
+fn friendly_io_cause(e: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        TimedOut => "router tidak menjawab (waktu tunggu habis)",
+        ConnectionRefused => "port API menolak koneksi (kemungkinan service api mati atau port salah)",
+        ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof =>
+            "koneksi terputus di tengah jalan",
+        WouldBlock => "jalur sedang sibuk sesaat, coba lagi sebentar lagi",
+        PermissionDenied => "koneksi ditolak izin/firewall",
+        AddrNotAvailable | NotConnected => "alamat router tidak terjangkau dari ACS",
+        _ => match e.raw_os_error() {
+            Some(110) | Some(10060) => "router tidak menjawab (waktu tunggu habis)",
+            Some(111) | Some(10061) => "port API menolak koneksi (kemungkinan service api mati atau port salah)",
+            Some(11) | Some(10035) => "jalur sedang sibuk sesaat, coba lagi sebentar lagi",
+            Some(101) | Some(113) => "alamat router tidak terjangkau dari ACS",
+            _ => "koneksi ke router gagal",
+        },
+    }
+}
+
 struct ApiClient {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
@@ -65,17 +164,17 @@ impl ApiClient {
             .next()
             .ok_or_else(|| format!("Alamat MikroTik {host} tidak bisa dikenali"))?;
         let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-            .map_err(|e| format!("Tidak bisa terhubung ke MikroTik {host}:{port} ({e}). Cek IP, port API 8728 aktif, dan izin sumber ACS."))?;
+            .map_err(|e| format!("Tidak bisa terhubung ke MikroTik {host}:{port}: {}. Cek IP, port API 8728 aktif, dan izin sumber ACS.", friendly_io_cause(&e)))?;
         stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
         stream.set_write_timeout(Some(Duration::from_secs(8))).ok();
         stream.set_nodelay(true).ok();
-        let writer = stream.try_clone().map_err(|e| e.to_string())?;
+        let writer = stream.try_clone().map_err(|e| format!("Koneksi MikroTik gagal disiapkan: {}", friendly_io_cause(&e)))?;
         Ok(Self { reader: BufReader::new(stream), writer })
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), String> {
         self.reader.read_exact(buf)
-            .map_err(|e| format!("Koneksi API MikroTik terputus saat membaca ({e})"))
+            .map_err(|e| format!("Koneksi API MikroTik terputus saat membaca: {}", friendly_io_cause(&e)))
     }
     fn read_length(&mut self) -> Result<usize, String> {
         let mut first = [0u8; 1];
@@ -121,7 +220,7 @@ impl ApiClient {
     }
     fn send(&mut self, words: &[String]) -> Result<(), String> {
         self.writer.write_all(&encode_sentence(words))
-            .map_err(|e| format!("Gagal mengirim perintah ke MikroTik ({e})"))
+            .map_err(|e| format!("Gagal mengirim perintah ke MikroTik: {}", friendly_io_cause(&e)))
     }
 
     /// Jalankan satu perintah, kembalikan baris !re. !trap = error jujur.
@@ -146,7 +245,7 @@ impl ApiClient {
                 "!trap" | "!fatal" => {
                     let row = parse_row(&sentence[1..]);
                     let msg = row.get("message").cloned().unwrap_or_else(|| "perintah ditolak router".into());
-                    return Err(format!("MikroTik menolak perintah: {msg}"));
+                    return Err(friendly_mikrotik_error(&format!("MikroTik menolak perintah: {msg}")));
                 }
                 _ => {}
             }
@@ -789,7 +888,7 @@ fn poll_lock(id: i64) -> Arc<Mutex<()>> {
 pub fn poll_one(db: &Db, id: i64) -> Result<PollSnapshot, String> {
     let lock = poll_lock(id);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let m = db.get_mikrotik(id).map_err(|e| e.to_string())?
+    let m = db.get_mikrotik(id).map_err(|e| friendly_mikrotik_error(&e.to_string()))?
         .ok_or_else(|| "MikroTik tidak ditemukan".to_string())?;
     // Jeda ping dihitung dari percobaan terakhir, bukan hanya hasil
     // konklusif: ping yang error/tidak konklusif tidak dicoba ulang
@@ -798,10 +897,13 @@ pub fn poll_one(db: &Db, id: i64) -> Result<PollSnapshot, String> {
     let do_ping = now_ts() - last_ping_try >= 30;
     match fetch_snapshot(&m, do_ping) {
         Ok(snap) => {
-            db.record_mikrotik_poll(id, &snap).map_err(|e| e.to_string())?;
+            db.record_mikrotik_poll(id, &snap).map_err(|e| friendly_mikrotik_error(&e.to_string()))?;
             Ok(snap)
         }
         Err(e) => {
+            // Yang disimpan/ditampilkan selalu bahasa sederhana,
+            // tidak pernah kode mentah sistem/router.
+            let e = friendly_mikrotik_error(&e);
             let _ = db.record_mikrotik_failure(id, &e);
             Err(e)
         }
@@ -844,7 +946,7 @@ pub fn poll_all(db: &Db) {
 /// simpan di folder mikrotik-backups di samping DB. Admin saja yang
 /// bisa mengunduhnya dari panel (diatur lapisan API).
 pub fn backup_config(db: &Db, id: i64, kind: &str) -> Result<String, String> {
-    let m = db.get_mikrotik(id).map_err(|e| e.to_string())?
+    let m = db.get_mikrotik(id).map_err(|e| friendly_mikrotik_error(&e.to_string()))?
         .ok_or_else(|| "MikroTik tidak ditemukan".to_string())?;
     let stamp = format!("{}-{}", wib_day(now_ts()), wib_hhmm(now_ts()).replace(':', ""));
     let remote_name = format!("gobesnet-acs-{}", m.id);
@@ -852,7 +954,7 @@ pub fn backup_config(db: &Db, id: i64, kind: &str) -> Result<String, String> {
         let mut client = ApiClient::connect(&m.host, m.port.clamp(1, 65535) as u16)?;
         client.login(&m.username, &m.password)?;
         client.command(&["/export", &format!("=file={remote_name}")])
-            .map_err(|e| format!("Export config di router gagal: {e}"))?;
+            .map_err(|e| format!("Export config di router gagal. {}", friendly_mikrotik_error(&e)))?;
     }
     let content = ftp_retr(&m.host, &m.username, &m.password, &format!("{remote_name}.rsc"))
         .map_err(|e| format!("{e} Backup config butuh service FTP aktif di MikroTik untuk mengambil berkas .rsc dari router."))?;
@@ -872,15 +974,15 @@ pub fn backup_config(db: &Db, id: i64, kind: &str) -> Result<String, String> {
         }
     }
     let dir = db.db_dir().join("mikrotik-backups");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Folder backup tidak bisa dibuat: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Folder backup tidak bisa dibuat di server ACS: {}", friendly_io_cause(&e)))?;
     let safe_name: String = m.name.chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect();
     let filename = format!("mikrotik-{}-{}.rsc", safe_name.trim_matches('-'), stamp);
     let path = dir.join(&filename);
-    std::fs::write(&path, &content).map_err(|e| format!("Berkas backup tidak bisa disimpan: {e}"))?;
+    std::fs::write(&path, &content).map_err(|e| format!("Berkas backup tidak bisa disimpan di server ACS: {}", friendly_io_cause(&e)))?;
     db.add_mikrotik_backup(id, &filename, &path.to_string_lossy(), content.len() as i64, kind)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| friendly_mikrotik_error(&e.to_string()))?;
     Ok(filename)
 }
 
@@ -889,16 +991,16 @@ fn ftp_retr(host: &str, username: &str, password: &str, filename: &str) -> Resul
         .map_err(|_| "Alamat FTP MikroTik tidak bisa dikenali".to_string())?
         .next().ok_or_else(|| "Alamat FTP MikroTik tidak bisa dikenali".to_string())?;
     let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-        .map_err(|e| format!("Tidak bisa terhubung FTP ke MikroTik ({e})."))?;
+        .map_err(|e| format!("Tidak bisa terhubung FTP ke MikroTik: {}.", friendly_io_cause(&e)))?;
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("Koneksi FTP MikroTik gagal disiapkan: {}", friendly_io_cause(&e)))?);
     let mut writer = stream;
     let read_reply = |reader: &mut BufReader<TcpStream>| -> Result<(u16, String), String> {
         let mut text = String::new();
         loop {
             let mut line = String::new();
             let n = reader.read_line(&mut line)
-                .map_err(|e| format!("FTP MikroTik terputus ({e})"))?;
+                .map_err(|e| format!("FTP MikroTik terputus: {}", friendly_io_cause(&e)))?;
             if n == 0 { return Err("FTP MikroTik menutup koneksi".into()); }
             text.push_str(&line);
             // Baris akhir: 3 angka + spasi.
@@ -912,7 +1014,7 @@ fn ftp_retr(host: &str, username: &str, password: &str, filename: &str) -> Resul
     let cmd = |writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, text: &str|
         -> Result<(u16, String), String> {
         writer.write_all(format!("{text}\r\n").as_bytes())
-            .map_err(|e| format!("FTP MikroTik gagal kirim perintah ({e})"))?;
+            .map_err(|e| format!("FTP MikroTik gagal kirim perintah: {}", friendly_io_cause(&e)))?;
         read_reply(reader)
     };
     read_reply(&mut reader)?;
@@ -942,16 +1044,16 @@ fn ftp_retr(host: &str, username: &str, password: &str, filename: &str) -> Resul
     let data_stream = TcpStream::connect_timeout(
         &data_addr.parse().map_err(|_| "Alamat data FTP tidak valid".to_string())?,
         Duration::from_secs(5))
-        .map_err(|e| format!("Koneksi data FTP MikroTik gagal ({e})"))?;
+        .map_err(|e| format!("Koneksi data FTP MikroTik gagal: {}", friendly_io_cause(&e)))?;
     data_stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
     let (code, _) = cmd(&mut writer, &mut reader, &format!("RETR {filename}"))?;
     if code != 150 && code != 125 {
-        return Err(format!("Berkas {filename} tidak bisa diambil dari router (FTP {code})"));
+        return Err(format!("Berkas {filename} tidak bisa diambil dari router (FTP menolak, kode {code}). Cek izin ftp user MikroTik."));
     }
     let mut content = Vec::new();
     let mut data_reader = BufReader::new(data_stream);
     data_reader.read_to_end(&mut content)
-        .map_err(|e| format!("Unduh berkas backup dari router gagal ({e})"))?;
+        .map_err(|e| format!("Unduh berkas backup dari router gagal: {}", friendly_io_cause(&e)))?;
     let _ = read_reply(&mut reader);
     let _ = cmd(&mut writer, &mut reader, "QUIT");
     if content.is_empty() {
@@ -1467,5 +1569,32 @@ mod tests {
         assert_eq!(summary["routers"][0]["ppp_active"], serde_json::json!(0));
         assert_eq!(summary["routers"][0]["ppp_fresh"], serde_json::json!(true));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn error_mikrotik_diterjemahkan_tanpa_kode_mentah() {
+        for (raw, must) in [
+            ("Tidak bisa terhubung ke MikroTik 10.0.0.1:8728 (Connection timed out (os error 110)). Cek IP", "tidak menjawab"),
+            ("Resource temporarily unavailable (os error 11)", "sibuk"),
+            ("Connection refused (os error 111)", "menolak koneksi"),
+            ("MikroTik menolak perintah: invalid user name or password (6)", "Login MikroTik ditolak"),
+            ("MikroTik menolak perintah: no such item (4)", "tidak ditemukan"),
+            ("failed to fill whole buffer", "terputus"),
+            ("database is locked", "belum bisa dibaca"),
+        ] {
+            let out = friendly_mikrotik_error(raw);
+            assert!(out.contains(must), "{raw} -> {out}");
+            for bad in ["os error", "Resource temporarily", "Connection timed out",
+                        "invalid user name", "no such item", "database is locked"] {
+                assert!(!out.contains(bad), "{raw} -> {out} masih memuat {bad}");
+            }
+        }
+        // Pesan Indonesia yang sudah jelas tidak diubah maknanya.
+        assert_eq!(friendly_mikrotik_error("MikroTik tidak ditemukan"), "MikroTik tidak ditemukan");
+        assert!(friendly_mikrotik_error("").contains("belum diketahui"));
+        // Error I/O asli diterjemahkan dari jenisnya, tanpa kode.
+        let io = std::io::Error::from_raw_os_error(110);
+        assert!(friendly_io_cause(&io).contains("tidak menjawab"));
+        assert!(!friendly_io_cause(&io).contains("110"));
     }
 }

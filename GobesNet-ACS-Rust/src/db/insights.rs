@@ -1428,6 +1428,11 @@ impl Db {
         }
         let rx_weak_confirmed = rx_compare_rows.iter()
             .filter(|r| r.class.confirmed).count() as i64;
+        // Rincian kritis dari populasi terkonfirmasi yang sama, agar
+        // wording "total (lemah + kritis)" tidak memakai hitungan
+        // kritis laporan modem yang populasinya berbeda.
+        let rx_critical_confirmed = rx_compare_rows.iter()
+            .filter(|r| r.status == "critical_confirmed").count() as i64;
         let rx_weak_unconfirmed = rx_compare_rows.iter()
             .filter(|r| r.class.unconfirmed).count() as i64;
         let rx_needs_check = rx_compare_rows.iter()
@@ -1492,6 +1497,7 @@ impl Db {
             "threshold_dbm": thresholds.good,
             "diff_threshold_db": 1.0,
             "rx_weak_confirmed": rx_weak_confirmed,
+            "rx_critical_confirmed": rx_critical_confirmed,
             "rx_weak_unconfirmed": rx_weak_unconfirmed,
             "rx_needs_check": rx_needs_check,
             "compared_pairs": rx_compare_pairs,
@@ -1501,7 +1507,7 @@ impl Db {
             "stale_or_missing_among_flagged": rx_compare_stale_or_missing,
             "definition": rx_compare_definition,
             "note": format!(
-                "Sinyal lemah terkonfirmasi {rx_weak_confirmed} • belum terkonfirmasi {rx_weak_unconfirmed} • selisih >1 dB perlu cek {rx_needs_check}. Yang belum terkonfirmasi bukan alarm; yang perlu cek adalah selisih bacaan modem vs OLT, cek mapping/konektor dulu sebelum menyimpulkan kabel pelanggan rusak."),
+                "Sinyal lemah/kritis terkonfirmasi total {rx_weak_confirmed} ({} lemah + {rx_critical_confirmed} kritis) • belum terkonfirmasi {rx_weak_unconfirmed} • selisih >1 dB perlu cek {rx_needs_check}. Yang belum terkonfirmasi bukan alarm; yang perlu cek adalah selisih bacaan modem vs OLT, cek mapping/konektor dulu sebelum menyimpulkan kabel pelanggan rusak.", rx_weak_confirmed - rx_critical_confirmed),
             "examples_confirmed": rx_examples_confirmed,
             "examples_unconfirmed": rx_examples_unconfirmed,
             "examples_needs_check": rx_examples_needs_check,
@@ -1531,6 +1537,7 @@ impl Db {
             "weak_olt_only": weak_olt_only,
             "weak_neither": weak_neither,
             "rx_weak_confirmed": rx_weak_confirmed,
+            "rx_critical_confirmed": rx_critical_confirmed,
             "rx_weak_unconfirmed": rx_weak_unconfirmed,
             "rx_needs_check": rx_needs_check,
             "note": weak_note,
@@ -2639,6 +2646,7 @@ impl Db {
         // Hitungan pembanding RX di luar makro json! besar (batas
         // rekursi makro), dekat hitungan weak lama secara makna.
         out["summary"]["rx_weak_confirmed"] = json!(rx_weak_confirmed);
+        out["summary"]["rx_critical_confirmed"] = json!(rx_critical_confirmed);
         out["summary"]["rx_weak_unconfirmed"] = json!(rx_weak_unconfirmed);
         out["summary"]["rx_needs_check"] = json!(rx_needs_check);
         Ok(out)

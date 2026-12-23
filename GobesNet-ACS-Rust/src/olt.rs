@@ -396,6 +396,19 @@ pub fn snmp_walk(
 /// Profil generic memakai pohon MIB HSGQ 50224 yang sama (satu-satunya
 /// MIB yang terbukti); label profil membedakan pencatatan saja.
 /// Community tidak pernah masuk error/log.
+
+/// Error pencatatan DB untuk permukaan UI: bahasa sederhana, tanpa
+/// pesan mentah database/sistem.
+fn friendly_olt_db_error(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    if ["database is locked", "no such table", "unique constraint",
+        "foreign key", "disk i/o", "readonly", "os error"]
+        .iter().any(|n| low.contains(n)) {
+        return "Hasil polling OLT gagal dicatat di server ACS. Coba Cek ulang; bila berulang, periksa ruang disk server.".into();
+    }
+    raw.trim().to_string()
+}
+
 pub fn poll_olt(db: &Db, olt_id: i64) -> Result<usize, String> {
     let olt = db.get_olt(olt_id).ok().flatten()
         .ok_or_else(|| "OLT tidak ditemukan".to_string())?;
@@ -410,7 +423,7 @@ pub fn poll_olt(db: &Db, olt_id: i64) -> Result<usize, String> {
     if let Err(e) = db.set_olt_poll_result(olt_id, result.is_ok(),
         result.as_ref().err().map(|e| e.as_str()).unwrap_or_default()) {
         if result.is_ok() {
-            return Err(format!("Polling berhasil tetapi hasil gagal dicatat: {e}"));
+            return Err(format!("Polling berhasil tetapi hasil gagal dicatat. {}", friendly_olt_db_error(&e.to_string())));
         }
     }
     result
@@ -504,16 +517,23 @@ fn poll_one_with(
     match db.get_olt(olt.id) {
         Ok(Some(_)) => {}
         Ok(None) => return Err("OLT sudah dihapus saat polling berjalan; cache tidak ditulis".into()),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(friendly_olt_db_error(&e.to_string())),
     }
-    db.replace_olt_onus(olt.id, &onus).map_err(|e| e.to_string())?;
+    // Kontrak jam: last_seen tiap ONU (diisi merge_onus) adalah jam
+    // bacaan polling ini dan menjadi created_at sampel histori bila
+    // sampel dicatat. Histori disampling di lapisan DB (status
+    // berubah / RX-TX berubah >=0,5 dB / sampel terakhir >5 menit),
+    // jadi baris histori teratas boleh lebih lama dari last_seen;
+    // UI wajib melabeli ketertinggalan itu (oltHistoryLagNote),
+    // bukan menyamakan jamnya dengan mengarang sampel.
+    db.replace_olt_onus(olt.id, &onus).map_err(|e| friendly_olt_db_error(&e.to_string()))?;
     Ok(onus.len())
 }
 
 /// Refresh semua OLT berurutan (SNMP berat, STB kecil: jangan paralel).
 /// Kegagalan satu OLT tidak menghentikan OLT berikutnya.
 pub fn poll_all_olts(db: &Db) -> Result<Vec<(OltRecord, Result<usize, String>)>, String> {
-    Ok(db.list_olts().map_err(|e| e.to_string())?.into_iter()
+    Ok(db.list_olts().map_err(|e| friendly_olt_db_error(&e.to_string()))?.into_iter()
         .map(|olt| {
             let result = poll_olt(db, olt.id);
             (olt, result)
@@ -689,6 +709,47 @@ mod tests {
         let err = poll_one_with(&db, &olt, &walk).unwrap_err();
         assert!(err.contains("tidak lengkap"), "{err}");
         assert!(db.list_olt_onus(Some(olt.id)).unwrap().is_empty());
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn jam_histori_sampel_pertama_sama_dengan_detail() {
+        use crate::db::OltInput;
+        let path = std::env::temp_dir().join(format!("rust-acs-hist-{}-{}.db",
+            std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let olt = db.create_olt(&OltInput {
+            name: "OLT H".into(), host: "10.0.0.7".into(), port: 161,
+            community: Some("x".into()), profile: "HSGQ_E04ID_50224".into(),
+            polling_enabled: true, poll_secs: 300, rx_weak_threshold: -24.0,
+        }).unwrap();
+        let walk = |_h: &str, _p: u16, _c: &str, base: &str|
+            -> Result<HashMap<String, String>, String> {
+            let mut m = HashMap::new();
+            let idx = "16777472".to_string();
+            if base.ends_with(".2.1.3") { m.insert(idx, "1".into()); }
+            else if base.ends_with(".2.1.2") { m.insert(idx, "TMP5".into()); }
+            else if base.ends_with(".2.1.7") { m.insert(idx, "AA:BB:CC:DD:EE:05".into()); }
+            else if base.ends_with(".2.1.15") { m.insert(idx, "700".into()); }
+            else if base.ends_with(".3.1.4") { m.insert(format!("{idx}.0.0"), "-2315".into()); }
+            else if base.ends_with(".3.1.5") { m.insert(format!("{idx}.0.0"), "212".into()); }
+            Ok(m)
+        };
+        assert_eq!(poll_one_with(&db, &olt, &walk).unwrap(), 1);
+        let detail = &db.list_olt_onus(Some(olt.id)).unwrap()[0];
+        let history = db.olt_history(olt.id, &detail.idx, Some(10)).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].created_at, detail.last_seen,
+            "sampel histori yang dicatat memakai jam bacaan detail yang sama");
+        // Poll kedua tanpa perubahan dalam <5 menit: detail maju,
+        // histori tidak ditambah sampel karangan (UI melabelinya).
+        assert_eq!(poll_one_with(&db, &olt, &walk).unwrap(), 1);
+        assert_eq!(db.olt_history(olt.id, &detail.idx, Some(10)).unwrap().len(), 1,
+            "histori tertinggal karena sampling, bukan sampel palsu");
+        assert!(friendly_olt_db_error("database is locked").contains("gagal dicatat"));
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));

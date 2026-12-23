@@ -914,12 +914,12 @@ async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
     // pasangan cocok dihitung sekali dari sisi modem, ONU belum cocok
     // dihitung dari sisi OLT. Gagal hitung = field tidak dikirim
     // (frontend menampilkan belum diketahui), bukan nol karangan.
-    let work = move || -> anyhow::Result<(serde_json::Value, Option<(i64, i64, i64)>)> {
+    let work = move || -> anyhow::Result<(serde_json::Value, Option<(i64, i64, i64, i64)>)> {
         let mut s = db.stats()?;
         let crit_ids: Vec<String> = s.critical_devices.iter().map(|d| d.id.clone()).collect();
         s.critical_devices = s.critical_devices.into_iter().map(sanitize_device).collect();
         let mut v = serde_json::to_value(&s).unwrap_or(serde_json::Value::Null);
-        let counts = (|| -> anyhow::Result<(i64, i64, i64)> {
+        let counts = (|| -> anyhow::Result<(i64, i64, i64, i64)> {
             let devs = db.list_devices(None)?;
             let by_dev = db.rx_compare_bulk_devices(&devs)?;
             let onus = db.list_olt_onus(None)?;
@@ -927,8 +927,12 @@ async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
             let mut confirmed = 0i64;
             let mut unconfirmed = 0i64;
             let mut needs_check = 0i64;
+            let mut critical_confirmed = 0i64;
             let mut tally = |c: &crate::rx_compare::RxCompare| {
-                if c.weak_confirmed_internal || c.critical_confirmed_internal {
+                if c.critical_confirmed_internal {
+                    confirmed += 1;
+                    critical_confirmed += 1;
+                } else if c.weak_confirmed_internal {
                     confirmed += 1;
                 } else if c.status == "weak_unconfirmed" || c.status == "critical_unconfirmed" {
                     unconfirmed += 1;
@@ -946,17 +950,18 @@ async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
                     }
                 }
             }
-            Ok((confirmed, unconfirmed, needs_check))
+            Ok((confirmed, unconfirmed, needs_check, critical_confirmed))
         })()
         .ok();
         Ok((v, counts))
     };
     match run_blocking(work).await {
         Ok((mut v, counts)) => {
-            if let (Some(obj), Some((confirmed, unconfirmed, needs_check))) = (v.as_object_mut(), counts) {
+            if let (Some(obj), Some((confirmed, unconfirmed, needs_check, critical_confirmed))) = (v.as_object_mut(), counts) {
                 obj.insert("rx_weak_confirmed".into(), serde_json::json!(confirmed));
                 obj.insert("rx_weak_unconfirmed".into(), serde_json::json!(unconfirmed));
                 obj.insert("rx_needs_check".into(), serde_json::json!(needs_check));
+                obj.insert("rx_critical_confirmed".into(), serde_json::json!(critical_confirmed));
             }
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("generated_at".into(),

@@ -612,3 +612,13 @@ body.auth-locked .app-shell {
 @media (prefers-reduced-motion: reduce) {
   .btn, .chip, .tab { transition: none !important; }
 }
+
+/* Area menu sidebar selalu bisa digulir dengan indikator jelas,
+   termasuk layar pendek: scrollbar tipis tidak disembunyikan. */
+.sidebar-nav { scrollbar-width: thin; }
+.sidebar-nav::-webkit-scrollbar { width: 6px; }
+.sidebar-nav::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+@media (max-height: 720px) {
+  .sidebar-nav { overflow-y: auto; min-height: 0; }
+  .sidebar-head, .sidebar-foot { flex: none; }
+}

@@ -1,6 +1,23 @@
 /* Cindy — panel chat/suara aman. Token tema yang sama dengan panel
    (Gelap/Redup/Terang), tanpa warna hardcode selain bayangan. */
-.cindy-root{position:fixed;right:14px;bottom:14px;z-index:500;font-family:var(--font-sans)}
+/* z-index 240: di atas menu bawah/topbar (100-120), tetapi DI
+   BAWAH drawer detail ONU (300), saran pencarian global (400),
+   toast (999), dan overlay login (9999). Audit live 0.3.21:
+   Cindy z-500 menimpa dialog detail ONU. Dialog native
+   (<dialog> showModal) memang selalu di lapisan teratas browser. */
+.cindy-root{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:240;font-family:var(--font-sans);transition:bottom .2s ease}
+/* Drawer detail ONU / dialog modal terbuka: Cindy minggir total
+   (panel + tombol) supaya isi dan tombol dialog tidak tertutup;
+   percakapan tetap utuh dan Cindy muncul lagi sesudah dialog
+   ditutup. */
+body:has(.olt-detail-overlay:not([hidden])) .cindy-root,
+body:has(dialog[open]) .cindy-root{display:none}
+/* Toast (web/css/base.css, z-999, kanan bawah) tidak boleh
+   menutup tombol Cindy: selama toast tampil, Cindy bergeser ke
+   atas toast. Ini perbaikan sisi Cindy saja; file toast tidak
+   diubah dari sini. */
+body:has(.toast.visible) .cindy-root{bottom:calc(84px + env(safe-area-inset-bottom))}
+body:has(.toast.visible) .cindy-panel{height:min(480px,calc(100dvh - 180px))}
 /* Cindy hanya untuk pengguna yang sudah masuk; Mode TV wallboard
    tidak menampilkan tombol chat. */
 body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-root{display:none}
@@ -11,7 +28,7 @@ body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-r
 .cindy-fab svg,.cindy-icon-btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .cindy-root.is-open .cindy-fab{display:none}
 
-.cindy-panel{position:absolute;right:0;bottom:0;display:flex;flex-direction:column;width:min(360px,calc(100vw - 24px));height:min(520px,calc(100dvh - 96px));background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow);overflow:hidden}
+.cindy-panel{position:absolute;right:0;bottom:0;display:flex;flex-direction:column;width:min(344px,calc(100vw - 24px));height:min(480px,calc(100dvh - 96px));background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow);overflow:hidden}
 .cindy-panel[hidden]{display:none}
 .cindy-head{display:flex;align-items:center;gap:6px;padding:12px 14px;border-bottom:1px solid var(--border);background:var(--surface-2)}
 .cindy-head-text{display:flex;flex-direction:column;flex:1;min-width:0}
@@ -52,7 +69,12 @@ body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-r
 /* HP: tombol/panel di atas navigasi bawah, panel hampir selebar layar. */
 @media(max-width:760px){
   .cindy-root{right:12px;bottom:calc(68px + env(safe-area-inset-bottom))}
-  .cindy-panel{width:calc(100vw - 24px);height:min(62dvh,520px)}
+  /* Toast HP selebar layar di atas menu bawah (pages.css):
+     Cindy naik ke atasnya, panel dipendekkan agar tidak keluar
+     layar atas. */
+  body:has(.toast.visible) .cindy-root{bottom:calc(140px + env(safe-area-inset-bottom))}
+  body:has(.toast.visible) .cindy-panel{height:min(56dvh,calc(100dvh - 236px))}
+  .cindy-panel{width:calc(100vw - 24px);height:min(56dvh,480px)}
   .cindy-chips{flex-wrap:nowrap;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
   .cindy-chips::-webkit-scrollbar{display:none}
   .cindy-chip{flex:none}
@@ -62,6 +84,7 @@ body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-r
 }
 @media(prefers-reduced-motion:reduce){
   .cindy-mic.is-listening{animation:none}
+  .cindy-root{transition:none}
 }
 
 /* Wake "Halo Cindy" + kartu konfirmasi berisiko */
@@ -77,10 +100,13 @@ body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-r
 .cindy-panel.is-minimized .cindy-log,
 .cindy-panel.is-minimized .cindy-chips,
 .cindy-panel.is-minimized .cindy-form{display:none}
-/* Ruang gulir tambahan saat panel terbuka supaya footer bisa
-   digulir keluar dari belakang panel. */
-body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:110px}
-@media(max-width:760px){body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:150px}}
+/* Ruang gulir tambahan saat panel terbuka supaya footer dan
+   tombol di ujung halaman bisa digulir keluar dari belakang
+   panel (panel desktop 480px + jarak bawah; HP 56dvh + menu
+   bawah). Ruang lama 110/150px tidak cukup: footer tetap di
+   belakang panel walau sudah digulir mentok. */
+body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:520px}
+@media(max-width:760px){body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:calc(56dvh + 160px)}}
 
 /* Progres menunggu server: bar tak tentu (tanpa persen karangan),
    detik berjalan + batas tunggu ditulis JS apa adanya. */

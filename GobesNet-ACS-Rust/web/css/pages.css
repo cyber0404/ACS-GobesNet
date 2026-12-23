@@ -2104,6 +2104,12 @@ html,body{overflow-x:clip}
   border-left:4px solid var(--accent);border-radius:var(--radius-lg);
   overflow-wrap:anywhere;
 }
+/* Data terakhir (basi) saat server lambat: label jujur, bukan 0 palsu. */
+.stale-data-banner{
+  margin:0;padding:12px 14px;border-radius:var(--radius-lg);
+  background:var(--warn-soft);border:1px solid var(--warn);color:var(--text);
+  font-size:14px;line-height:1.55;overflow-wrap:anywhere;
+}
 .page-header p{font-size:13.5px;line-height:1.5}
 .panel-head p{font-size:12.5px}
 /* Tombol utama (bukan ghost/danger) di kepala halaman: besar, jelas, 1 klik */

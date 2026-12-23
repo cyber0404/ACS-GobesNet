@@ -19,9 +19,9 @@
 // - TTS hanya untuk balasan penting (field `speak` pendek dari
 //   server + prompt konfirmasi), bisa dimatikan, tidak menumpuk.
 
-import { api } from './core/api.js?v=0.3.21';
-import { refresh } from './core/actions.js?v=0.3.21';
-import { state } from './core/state.js?v=0.3.21';
+import { api } from './core/api.js?v=0.3.22';
+import { refresh } from './core/actions.js?v=0.3.22';
+import { state } from './core/state.js?v=0.3.22';
 
 const VOICE_KEY = 'rust_acs_cindy_voice';
 const WAKE_KEY = 'rust_acs_cindy_wake';
@@ -305,22 +305,44 @@ async function postCindy(body, { timeoutMs = ANSWER_TIMEOUT_MS, progressLabel = 
     ? showProgress(progressLabel, timeoutMs, { cancellableAction })
     : null;
   if (progress) activeRequest = request;
+  const startedAt = Date.now();
+  // Detik nyata yang sudah ditunggu; untuk timeout tidak pernah
+  // kurang dari batasnya. Akar bug audit "0 detik": api() di
+  // core/api.js mengubah AbortError menjadi balasan
+  // { ok:false, timeout:true, error:"...dalam 0 detik" } karena
+  // pemanggil ber-signal tidak mengirim timeoutMs, dan balasan itu
+  // tidak pernah masuk catch di sini. Perbaikannya di sisi Cindy:
+  // kirim timeoutMs juga, dan balasan timeout/batal apa pun
+  // diubah jadi error berdetik benar di bawah.
+  const waitedSecs = () => Math.max(
+    Math.round(timeoutMs / 1000),
+    Math.round((Date.now() - startedAt) / 1000),
+    1,
+  );
+  const wrapReason = (reason) => {
+    const wrapped = new Error(reason);
+    wrapped.cindyReason = reason;
+    wrapped.timeoutSecs = waitedSecs();
+    return wrapped;
+  };
   const timer = setTimeout(() => {
     request.reason = 'timeout';
     controller.abort();
   }, timeoutMs);
   try {
-    return await api('/api/cindy/command', {
+    const data = await api('/api/cindy/command', {
       method: 'POST',
       body: JSON.stringify(body),
       signal: controller.signal,
+      timeoutMs,
     });
+    if (request.reason) throw wrapReason(request.reason);
+    if (data?.ok === false && data?.timeout) throw wrapReason('timeout');
+    return data;
   } catch (err) {
+    if (err?.cindyReason) throw err;
     if (request.reason === 'timeout' || request.reason === 'cancelled') {
-      const wrapped = new Error(request.reason);
-      wrapped.cindyReason = request.reason;
-      wrapped.timeoutSecs = Math.round(timeoutMs / 1000);
-      throw wrapped;
+      throw wrapReason(request.reason);
     }
     throw err;
   } finally {
@@ -451,7 +473,9 @@ async function handleCommand(rawText) {
   setBusyUi(true);
   const progressLabel = /trafik|traffic|bandwidth/.test(normalized)
     ? 'Mengecek trafik dari snapshot panel terakhir…'
-    : 'Mengecek data panel…';
+    : /sinyal|rx|lemah|kritis|spam|notifikasi|alarm|laporan|briefing/.test(normalized)
+      ? 'Mengecek snapshot panel terakhir…'
+      : 'Mengecek data panel…';
   try {
     const data = await postCindy({ text }, { progressLabel });
     if (!data || data.ok === false) {
@@ -820,7 +844,7 @@ export function initCindy() {
   testBtn.title = 'Ucapkan kalimat tes bahasa Indonesia';
   testBtn.addEventListener('click', testVoice);
   chipsEl.appendChild(testBtn);
-  ['Ringkasan jaringan', 'Trafik MikroTik', 'Berapa yang terisolir?', 'Status OLT', 'Refresh halaman', 'Bantuan']
+  ['Ringkasan jaringan', 'Sinyal lemah siapa saja?', 'Trafik MikroTik', 'Berapa yang terisolir?', 'Status OLT', 'Refresh halaman', 'Bantuan']
     .forEach((label) => {
       const chip = el('button', 'cindy-chip', label);
       chip.type = 'button';

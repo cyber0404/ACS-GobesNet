@@ -269,15 +269,29 @@ fn fmt_wib_hhmm(ts: Option<&str>) -> String {
     }
 }
 
+/// Total sinyal RX modem satu definisi dengan Cindy/Dasbor/Pusat:
+/// total = lemah non-kritis + kritis. `rx_weak_count` di snapshot
+/// briefing adalah lemah NON-kritis saja (kritis dihitung terpisah
+/// di DB), jadi label lama "lemah 3 • kritis 1" di samping
+/// "terkonfirmasi 4" terbaca tidak nyambung. Sekarang totalnya
+/// disebut dulu: "total 4 (3 lemah + 1 kritis)".
+fn rx_modem_total_text(weak_non_critical: i64, critical: i64) -> String {
+    let weak = weak_non_critical.max(0);
+    let critical = critical.max(0);
+    format!(
+        "total {} ({} lemah + {} kritis)",
+        fmt_int_id(weak + critical), fmt_int_id(weak), fmt_int_id(critical))
+}
+
 /// Baris pembanding RX untuk briefing ringkas + laporan rinci.
 /// Teks hitungan persis format yang disetujui; contoh memuat nama,
 /// RX modem, RX OLT, selisih, dan jam kedua sumber.
 fn rx_compare_lines(rx: Option<&RxCompareBriefing>) -> String {
     let Some(rx) = rx else {
-        return "\nSinyal lemah terkonfirmasi/belum terkonfirmasi dan selisih >1 dB: belum diketahui (data pembanding RX modem vs RX OLT gagal dibaca), bukan nol.".to_string();
+        return "\nSinyal lemah/kritis terkonfirmasi total/belum terkonfirmasi dan selisih >1 dB: belum diketahui (data pembanding RX modem vs RX OLT gagal dibaca), bukan nol.".to_string();
     };
     let mut out = format!(
-        "\nSinyal lemah terkonfirmasi {} • belum terkonfirmasi {} • selisih >1 dB perlu cek {}",
+        "\nSinyal lemah/kritis terkonfirmasi total {} • belum terkonfirmasi {} • selisih >1 dB perlu cek {}",
         fmt_int_id(rx.confirmed), fmt_int_id(rx.unconfirmed),
         fmt_int_id(rx.needs_check));
     if rx.unconfirmed > 0 {
@@ -336,11 +350,13 @@ pub fn compose_message(data: &BriefingSnapshot, now: &WibNow, rx: Option<&RxComp
     }
 
     msg.push_str(&format!(
-        "\n\n*Sinyal RX*\nLemah {} • Kritis {}",
-        data.rx_weak_count, data.rx_critical_count
+        "\n\n*Sinyal RX modem*\n{} (laporan modem ke ACS)",
+        rx_modem_total_text(data.rx_weak_count, data.rx_critical_count)
     ));
-    if data.rx_list.is_empty() {
+    if data.rx_list.is_empty() && data.rx_weak_count + data.rx_critical_count <= 0 {
         msg.push_str("\nSinyal semua modem aman.");
+    } else if data.rx_list.is_empty() {
+        msg.push_str("\nNama modem sinyal lemah belum tersedia di data ini.");
     } else {
         for (name, rx) in &data.rx_list {
             msg.push_str(&format!("\n- {name}: {} dBm", fmt_rx(*rx)));
@@ -603,10 +619,12 @@ pub fn compose_hourly_report(
         if sisa > 0 { msg.push_str(&format!("\n...dan {} modem lainnya", fmt_int_id(sisa))); }
     }
     msg.push_str(&format!(
-        "\nSinyal RX modem: lemah {} • kritis {}",
-        fmt_int_id(b.rx_weak_count), fmt_int_id(b.rx_critical_count)));
-    if b.rx_list.is_empty() {
+        "\nSinyal RX modem {} (laporan modem ke ACS)",
+        rx_modem_total_text(b.rx_weak_count, b.rx_critical_count)));
+    if b.rx_list.is_empty() && b.rx_weak_count + b.rx_critical_count <= 0 {
         msg.push_str("\nSinyal semua modem aman.");
+    } else if b.rx_list.is_empty() {
+        msg.push_str("\nNama modem sinyal lemah belum tersedia di data ini.");
     } else {
         for (name, rx) in &b.rx_list {
             msg.push_str(&format!("\n- {name}: {} dBm", fmt_rx(*rx)));
@@ -779,11 +797,13 @@ pub fn compose_hourly_report(
         issues.push(format!("{} modem offline", fmt_int_id(offline_total)));
     }
     if b.rx_critical_count > 0 {
-        issues.push(format!("{} modem sinyal RX kritis", fmt_int_id(b.rx_critical_count)));
+        issues.push(format!("{} modem sinyal RX kritis (laporan modem)",
+            fmt_int_id(b.rx_critical_count)));
     }
     if let Some(rx) = rx {
         if rx.confirmed > 0 {
-            issues.push(format!("{} sinyal lemah terkonfirmasi (RX modem vs OLT)",
+            issues.push(format!(
+                "{} sinyal lemah/kritis terkonfirmasi total (RX modem vs OLT)",
                 fmt_int_id(rx.confirmed)));
         }
         if rx.needs_check > 0 {
@@ -887,9 +907,9 @@ pub fn compose_hourly_report(
                 for (key, label) in [
                     ("modem_online", "Modem online"),
                     ("modem_offline", "Modem offline"),
-                    ("rx_weak", "RX modem lemah"),
+                    ("rx_weak", "RX modem lemah non-kritis"),
                     ("rx_critical", "RX modem kritis"),
-                    ("rx_weak_confirmed", "Sinyal lemah terkonfirmasi"),
+                    ("rx_weak_confirmed", "Sinyal lemah/kritis terkonfirmasi total"),
                     ("rx_weak_unconfirmed", "Sinyal lemah belum terkonfirmasi"),
                     ("rx_needs_check", "Selisih RX >1 dB perlu cek"),
                     ("onu_online", "ONU online"),
@@ -1521,11 +1541,14 @@ mod tests {
         assert!(msg.contains("Total 228 • Online 220 • Offline 8"), "{msg}");
         assert!(msg.contains("- budi@pppoe"), "{msg}");
         assert!(msg.contains("...dan 6 modem lainnya"), "{msg}");
-        assert!(msg.contains("Lemah 3 • Kritis 1"), "{msg}");
+        // Total satu definisi: 4 = 3 lemah non-kritis + 1 kritis.
+        assert!(msg.contains(
+            "*Sinyal RX modem*\ntotal 4 (3 lemah + 1 kritis)"), "{msg}");
+        assert!(!msg.contains("Lemah 3 • Kritis 1"), "{msg}");
         assert!(msg.contains("- sari@pppoe: -28,5 dBm"), "{msg}");
         assert!(msg.contains("Total 229 • Online 227 • Offline 2 • RX lemah 1"), "{msg}");
         assert!(msg.contains(
-            "Sinyal lemah terkonfirmasi 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1"),
+            "Sinyal lemah/kritis terkonfirmasi total 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1"),
             "{msg}");
         assert!(msg.contains(
             "- SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi; perlu cek mapping/konektor"),
@@ -1682,9 +1705,10 @@ mod tests {
             "Fault aktif total 2 (1 baru dalam 1 jam terakhir)",
             "Pembanding: laporan 06.00 WIB (1 jam lalu).",
             "Modem online +2", "Modem offline -2", "PPPoE aktif -1",
-            "Sinyal lemah terkonfirmasi 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1",
+            "Sinyal RX modem total 4 (3 lemah + 1 kritis)",
+            "Sinyal lemah/kritis terkonfirmasi total 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1",
             "- SUSANTI: RX modem -27,45 dBm (08.50 WIB)",
-            "Sinyal lemah terkonfirmasi +1",
+            "Sinyal lemah/kritis terkonfirmasi total +1",
             "Sinyal lemah belum terkonfirmasi -2",
             "Selisih RX >1 dB perlu cek +1",
             "Fault baru 1", "Download sekarang +50,0 Mbps",
@@ -1799,6 +1823,36 @@ mod tests {
         assert_eq!(db.latest_briefing_hourly_snapshot().unwrap().slot, "07:00");
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn wording_total_lemah_kritis_terkonfirmasi_satu_definisi() {
+        // Audit live 0.3.21: "lemah 3 + kritis 1" di samping
+        // "terkonfirmasi 4" terbaca beda definisi. Sekarang total
+        // modem = lemah non-kritis + kritis disebut eksplisit, dan
+        // terkonfirmasi dilabeli total (termasuk kritis).
+        assert_eq!(rx_modem_total_text(3, 1), "total 4 (3 lemah + 1 kritis)");
+        assert_eq!(rx_modem_total_text(0, 0), "total 0 (0 lemah + 0 kritis)");
+        let now = wib_from_unix(1_797_638_400);
+        let rx = RxCompareBriefing {
+            confirmed: 4, unconfirmed: 2, needs_check: 5, examples: vec![],
+        };
+        let msg = compose_message(&sample_snapshot(), &now, Some(&rx));
+        assert!(msg.contains("total 4 (3 lemah + 1 kritis)"), "{msg}");
+        assert!(msg.contains(
+            "Sinyal lemah/kritis terkonfirmasi total 4 • belum terkonfirmasi 2 • selisih >1 dB perlu cek 5"),
+            "{msg}");
+        let report = compose_hourly_report(&sample_report(), &now, None, Some(&rx));
+        assert!(report.contains(
+            "Sinyal RX modem total 4 (3 lemah + 1 kritis)"), "{report}");
+        assert!(report.contains(
+            "Sinyal lemah/kritis terkonfirmasi total 4 • belum terkonfirmasi 2 • selisih >1 dB perlu cek 5"),
+            "{report}");
+        assert!(report.contains(
+            "4 sinyal lemah/kritis terkonfirmasi total (RX modem vs OLT)"),
+            "{report}");
+        assert!(report.contains("1 modem sinyal RX kritis (laporan modem)"),
+            "{report}");
+    }
+
     #[test]
     fn rx_compare_dari_insights_tidak_mengarang() {
         let data = serde_json::json!({

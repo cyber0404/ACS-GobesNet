@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.21';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.21';
-import { syncUrlFromState } from '../core/router.js?v=0.3.21';
-import { state } from '../core/state.js?v=0.3.21';
-import { esc } from '../core/utils.js?v=0.3.21';
+import { api } from '../core/api.js?v=0.3.22';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.22';
+import { syncUrlFromState } from '../core/router.js?v=0.3.22';
+import { state } from '../core/state.js?v=0.3.22';
+import { esc } from '../core/utils.js?v=0.3.22';
 
 // Halaman MikroTik (0.3.5): grafik trafik live Download (RX, oranye) /
 // Upload (TX, biru), PPPoE & voucher terpisah, top pengguna, per
@@ -58,6 +58,90 @@ export function mtDeleteConfirmHtml(router) {
       <button type="button" class="btn btn-ghost btn-sm" data-action="mt-delete-cancel" data-id="${esc(router.id)}">${esc(t('Batal'))}</button>
     </div>
   </div>`;
+}
+
+
+// Error MikroTik di permukaan UI selalu bahasa sederhana Indonesia.
+// Server sudah menerjemahkan, tetapi error lama tersimpan di DB dan
+// error jaringan browser (Failed to fetch dll) tetap dibersihkan di
+// sini agar kode mentah tidak pernah tampil ke pengguna.
+export function friendlyMtError(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return t('penyebabnya belum diketahui');
+  const low = text.toLowerCase();
+  const has = (...needles) => needles.some((n) => low.includes(n));
+  if (has('invalid user name or password', 'cannot log in', 'login failure', 'authentication failed')) {
+    return t('Login MikroTik ditolak: username/kata sandi salah, atau user tidak punya izin API. Cek user di MikroTik (System > Users) dan kata sandi yang tersimpan di ACS.');
+  }
+  if (has('timed out', 'timeout', 'os error 110')) {
+    return t('MikroTik tidak menjawab (waktu tunggu habis). Cek router hidup, alamat IP benar, port API aktif, dan jalur dari ACS ke router tidak terputus.');
+  }
+  if (has('connection refused', 'os error 111')) {
+    return t('MikroTik menolak koneksi: port API kemungkinan mati atau alamat/port salah. Aktifkan IP > Services > api di MikroTik dan cek port yang tersimpan di ACS.');
+  }
+  if (has('resource temporarily unavailable', 'would block', 'wouldblock', 'os error 11')) {
+    return t('Jalur ke MikroTik sedang sibuk/tidak siap sesaat. Tunggu sebentar lalu coba Cek sekarang lagi; bila berulang, cek beban router dan jalur jaringan ACS.');
+  }
+  if (has('no route to host', 'network is unreachable', 'host is unreachable', 'os error 113', 'os error 101')) {
+    return t('Alamat MikroTik tidak terjangkau dari ACS. Cek IP router, kabel/jalur jaringan, dan aturan firewall yang mungkin memblokir ACS.');
+  }
+  if (has('connection reset', 'broken pipe', 'connection aborted', 'failed to fill whole buffer', 'os error 104')) {
+    return t('Koneksi ke MikroTik terputus di tengah jalan. Coba Cek sekarang lagi; bila berulang, cek kestabilan jalur dan beban router.');
+  }
+  if (has('failed to fetch', 'networkerror', 'load failed')) {
+    return t('Server ACS tidak terjangkau dari browser. Cek koneksi perangkat ini, lalu coba lagi.');
+  }
+  if (has('no such item', 'no such object')) {
+    return t('Data yang diminta tidak ditemukan di MikroTik (mungkin sudah dihapus/berubah di router). Muat ulang halaman lalu coba lagi.');
+  }
+  const english = has('os error', 'connection', 'failed', 'unable', 'invalid',
+    'denied', 'unavailable', 'refused', 'broken', 'cannot', 'permission',
+    'unreachable', 'database is locked', 'no such table', 'unique constraint');
+  if (!english) return text;
+  const head = text.split('(')[0].trim().replace(/[:\s]+$/, '');
+  if (head.length >= 12 && !/connection|failed|invalid|denied|unavailable|refused|cannot|permission|unreachable/i.test(head)) {
+    return `${head}. ${t('Coba lagi; bila berulang, cek koneksi dan setelan API MikroTik.')}`;
+  }
+  return t('MikroTik belum bisa dibaca saat ini. Coba Cek sekarang lagi; bila berulang, cek alamat/port API, user/kata sandi, dan jalur jaringan dari ACS ke router.');
+}
+
+// Prediksi kapasitas yang aman ditampilkan: data hari penuh < 7 hari
+// = belum cukup data (tanpa angka prediksi); tren sebesar/melebihi
+// puncak terakhir (besok nol/negatif atau berlipat sehari) = tren
+// belum stabil, angka disembunyikan. Kapasitas belum diisi selalu
+// dinyatakan belum diketahui, persen/ETA tidak dikarang.
+export function predictionView(pred) {
+  const p = pred || {};
+  const days = Number(p.days_of_data);
+  const peak = Number(p.peak_mbps_now);
+  const growth = Number(p.growth_mbps_per_day);
+  const capacity = Number(p.capacity_mbps) || 0;
+  const capacityKnown = capacity > 0;
+  if (!p.known) {
+    return { known: false, days: Number.isFinite(days) ? days : 0, capacity, capacityKnown,
+      note: p.note || t('Prediksi belum bisa dihitung.') };
+  }
+  if (!Number.isFinite(days) || days < 7) {
+    return { known: false, days: Number.isFinite(days) ? Math.max(0, Math.floor(days)) : 0,
+      capacity, capacityKnown,
+      note: t('Prediksi belum bisa dihitung: riwayat puncak hari penuh baru {days} hari, belum cukup data (perlu minimal 7 hari). Ini bukan berarti kapasitas aman.',
+        { days: Number.isFinite(days) ? Math.max(0, Math.floor(days)) : 0 }) };
+  }
+  if (!Number.isFinite(peak) || !Number.isFinite(growth) || peak <= 0 || Math.abs(growth) >= peak) {
+    return { known: false, days, capacity, capacityKnown,
+      note: t('Prediksi belum bisa dihitung: tren puncak harian belum stabil (naik/turunnya terlalu tajam dibanding puncak terakhir), jadi angka tren tidak ditampilkan agar tidak menyesatkan.') };
+  }
+  return { known: true, days, peak, growth, capacity, capacityKnown,
+    capacityUsedPct: capacityKnown && Number.isFinite(Number(p.capacity_used_pct)) ? Number(p.capacity_used_pct) : null,
+    eta80: capacityKnown && p.eta_80pct_days != null && Number.isFinite(Number(p.eta_80pct_days)) ? Number(p.eta_80pct_days) : null,
+    eta100: capacityKnown && p.eta_100pct_days != null && Number.isFinite(Number(p.eta_100pct_days)) ? Number(p.eta_100pct_days) : null,
+    note: p.note || '' };
+}
+
+
+function mtText(value) {
+  const text = String(value ?? '').trim();
+  return !text || /^(null|undefined|-)$/i.test(text) ? t('belum terbaca') : String(value);
 }
 
 export function fmtMbps(bps) {
@@ -342,7 +426,7 @@ function liveHtml(d) {
   const selIfaces = selected?.interfaces || [];
   const usage = selected?.usage || {};
   const peak = selected?.peak_prediction || {};
-  const pred = peak.prediction || {};
+  const pred = predictionView(peak.prediction || {});
   const topSession = (selected?.top_users || []).slice(0, 10);
   const topToday = selected?.top_users_today || [];
 
@@ -352,7 +436,7 @@ function liveHtml(d) {
   return `
   ${alerts.length ? `<section class="panel mb-12"><div class="panel-body">
     <h2>${t('Peringatan MikroTik')}</h2>
-    ${alerts.map((a) => `<div class="mt-alert ${esc(a.level || '')}"><strong>${esc(a.title)}</strong><div class="muted">${esc(a.detail || '')}</div></div>`).join('')}
+    ${alerts.map((a) => `<div class="mt-alert ${esc(a.level || '')}"><strong>${esc(a.title)}</strong><div class="muted">${esc(a.detail ? friendlyMtError(a.detail) : '')}</div></div>`).join('')}
   </div></section>` : ''}
 
   <div class="mt-stat-grid">
@@ -397,7 +481,7 @@ function liveHtml(d) {
       ${stat(t('Pemakaian minggu ini'), usageBreakdown(usage.week), usage.week?.since ? `${t('sejak')} ${esc(usage.week.since)}` : t('belum ada data tercatat'))}
       ${stat(t('Pemakaian bulan ini'), usageBreakdown(usage.month), usage.month?.since ? `${t('sejak')} ${esc(usage.month.since)}` : t('belum ada data tercatat'))}
       ${stat('CPU / RAM', `${selected.cpu_load == null ? t('belum diketahui') : esc(formatNumber(selected.cpu_load)) + '%'} / ${selected.ram_pct == null ? t('belum diketahui') : esc(formatNumber(selected.ram_pct)) + '%'}`,
-        `${t('suhu')} ${selected.temperature == null ? t('belum terbaca') : esc(formatNumber(selected.temperature)) + ' °C'} · uptime ${esc(selected.uptime || '-')}`)}
+        `${t('suhu')} ${selected.temperature == null ? t('belum terbaca') : esc(formatNumber(selected.temperature)) + ' °C'} · uptime ${esc(mtText(selected.uptime))}`)}
       ${stat(t('Ping gateway/target'), selected.ping_ms == null ? t('belum diketahui') : `${esc(formatNumber(selected.ping_ms, 1))} ms`,
         `${t('hilang')} ${selected.ping_loss == null ? t('belum diketahui') : esc(formatNumber(selected.ping_loss)) + '%'} · ${esc(selected.ping_target_used || selected.gateway || t('target belum terbaca'))}`)}
     </div>
@@ -412,15 +496,15 @@ function liveHtml(d) {
     <th>Uptime</th><th>${t('Suhu')}</th><th>PPPoE</th><th>Voucher</th><th>Ping</th><th>${t('Pemakaian hari ini')}</th><th class="mt-action-head mt-no-print">${t('Aksi')}</th>
   </tr></thead><tbody>
   ${routers.map((r) => `<tr>
-    <td data-label="${t('Nama')}"><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(r.host)}:${esc(r.port)} · ${esc(r.board || '-')} · ${esc(r.version || '-')}</small>
-      ${r.last_error && r.last_status === 'offline' ? `<small class="text-danger" style="display:block">${esc(r.last_error)}</small>` : ''}
+    <td data-label="${t('Nama')}"><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(r.host)}:${esc(r.port)} · ${esc(mtText(r.board))} · ${esc(mtText(r.version))}</small>
+      ${r.last_error && r.last_status === 'offline' ? `<small class="text-danger" style="display:block">${esc(friendlyMtError(r.last_error))}</small>` : ''}
       ${r.data_stale ? `<small class="muted" style="display:block">${esc(t('Poll gagal sesaat, belum dinyatakan offline. Data terakhir berumur {n} detik.', { n: r.data_age_secs ?? 0 }))}</small>` : ''}</td>
     <td data-label="Status">${statusTag(r)}<small class="muted" style="display:block">${r.last_seen_at ? esc(formatDateTime(r.last_seen_at)) : t('belum pernah terbaca')}</small></td>
     <td data-label="${t('Download')}" class="mt-rx"><strong>${esc(fmtMbps(r.rx_bps))}</strong></td>
     <td data-label="${t('Upload')}" class="mt-tx"><strong>${esc(fmtMbps(r.tx_bps))}</strong></td>
     <td data-label="CPU">${r.cpu_load == null ? t('belum diketahui') : esc(formatNumber(r.cpu_load)) + '%'}</td>
     <td data-label="RAM">${r.ram_pct == null ? t('belum diketahui') : esc(formatNumber(r.ram_pct)) + '%'}</td>
-    <td data-label="Uptime">${esc(r.uptime || '-')}</td>
+    <td data-label="Uptime">${esc(mtText(r.uptime))}</td>
     <td data-label="${t('Suhu')}">${r.temperature == null ? t('belum terbaca') : esc(formatNumber(r.temperature)) + ' °C'}</td>
     <td data-label="PPPoE">${fmtNumOrUnknown(r.ppp_active)}${r.ppp_total == null ? '' : ` / ${esc(formatNumber(r.ppp_total))}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.ppp_offline)} · isolir ${r.ppp_isolir == null ? t('belum diketahui') : esc(formatNumber(r.ppp_isolir))}</small></td>
     <td data-label="Voucher">${fmtNumOrUnknown(r.hotspot_active)}${r.hotspot_total == null ? '' : ` / ${esc(formatNumber(r.hotspot_total))}`}<small class="muted" style="display:block">offline ${fmtNumOrUnknown(r.hotspot_offline)} · isolir ${r.hotspot_isolir == null ? t('belum diketahui') : esc(formatNumber(r.hotspot_isolir))}</small></td>
@@ -455,18 +539,18 @@ function liveHtml(d) {
       ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat, jadi pengguna trafik terbesar belum diketahui.')}</p>`
         : selected.top_users_usable === false ? `<p class="empty-state">${t('Router offline atau data basi: sesi pengguna terakhir tidak ditampilkan sebagai sesi sekarang. Catatan terbesar hari ini di bawah tetap data historis tercatat ACS.')}</p>`
         : selected.top_users_stale ? `<p class="muted">${esc(t('Data sesi terakhir basi, berumur {n} detik (poll gagal sesaat, belum dinyatakan offline).', { n: selected.data_age_secs ?? 0 }))}</p>` + (topSession.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>${t('Pengguna')}</th><th>${t('Jenis')}</th><th>${t('Download sejak login')}</th><th>${t('Upload sejak login')}</th><th>${t('Total sejak login')}</th><th>Uptime</th></tr></thead><tbody>
-        ${topSession.map((u) => `<tr><td data-label="${t('Pengguna')}"><strong>${esc(u.username || '-')}</strong><small class="muted" style="display:block">${esc([u.address,u.mac].filter(Boolean).join(' · '))}</small></td>
+        ${topSession.map((u) => `<tr><td data-label="${t('Pengguna')}"><strong>${esc(mtText(u.username))}</strong><small class="muted" style="display:block">${esc([u.address,u.mac].filter(Boolean).join(' · '))}</small></td>
           <td data-label="${t('Jenis')}">${esc(u.kind)}</td>
           <td data-label="${t('Download sejak login')}">${esc(fmtBytes(u.rx_bytes))}</td>
           <td data-label="${t('Upload sejak login')}">${esc(fmtBytes(u.tx_bytes))}</td><td data-label="${t('Total sejak login')}"><strong>${esc(fmtTotalBytes(u.rx_bytes, u.tx_bytes))}</strong></td>
-          <td data-label="Uptime">${esc(u.uptime || '-')}</td></tr>`).join('')}
+          <td data-label="Uptime">${esc(mtText(u.uptime))}</td></tr>`).join('')}
       </tbody></table></div>` : `<p class="empty-state">${t('Pengguna aktif belum terbaca dari router ini.')}</p>`)
         : topSession.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>${t('Pengguna')}</th><th>${t('Jenis')}</th><th>${t('Download sejak login')}</th><th>${t('Upload sejak login')}</th><th>${t('Total sejak login')}</th><th>Uptime</th></tr></thead><tbody>
-        ${topSession.map((u) => `<tr><td data-label="${t('Pengguna')}"><strong>${esc(u.username || '-')}</strong><small class="muted" style="display:block">${esc([u.address,u.mac].filter(Boolean).join(' · '))}</small></td>
+        ${topSession.map((u) => `<tr><td data-label="${t('Pengguna')}"><strong>${esc(mtText(u.username))}</strong><small class="muted" style="display:block">${esc([u.address,u.mac].filter(Boolean).join(' · '))}</small></td>
           <td data-label="${t('Jenis')}">${esc(u.kind)}</td>
           <td data-label="${t('Download sejak login')}">${esc(fmtBytes(u.rx_bytes))}</td>
           <td data-label="${t('Upload sejak login')}">${esc(fmtBytes(u.tx_bytes))}</td><td data-label="${t('Total sejak login')}"><strong>${esc(fmtTotalBytes(u.rx_bytes, u.tx_bytes))}</strong></td>
-          <td data-label="Uptime">${esc(u.uptime || '-')}</td></tr>`).join('')}
+          <td data-label="Uptime">${esc(mtText(u.uptime))}</td></tr>`).join('')}
       </tbody></table></div>` : `<p class="empty-state">${t('Pengguna aktif belum terbaca dari router ini.')}</p>`}
       <h3>${t('Pemakaian terbesar hari ini (tercatat ACS, bukan sejak login)')}</h3>
       ${topToday.length ? `<ol>${topToday.map((u) => `<li><strong>${esc(u.username)}</strong> (${esc(u.kind)}) · ${t('Download')} ${esc(fmtBytes(u.rx_bytes))} · ${t('Upload')} ${esc(fmtBytes(u.tx_bytes))} · Total ${esc(fmtTotalBytes(u.rx_bytes, u.tx_bytes, u.total_bytes))}</li>`).join('')}</ol>`
@@ -478,18 +562,20 @@ function liveHtml(d) {
       ${!selected ? `<p class="empty-state">${t('Belum ada MikroTik tercatat, jadi puncak jam sibuk dan prediksi kapasitas belum diketahui.')}</p>`
         : `${peak.peak_hour && Number.isFinite(Number(peak.peak_hour.hour_wib)) ? `<p>${t('Jam tersibuk (rata-rata jam yang sama selama 7 hari terakhir):')} <strong>${esc(String(Number(peak.peak_hour.hour_wib)).padStart(2, '0'))}.00–${esc(String((Number(peak.peak_hour.hour_wib) + 1) % 24).padStart(2, '0'))}.00 WIB</strong> · ${t('Download')} ${esc(fmtMbps(peak.peak_hour.rx_bps))} · ${t('Upload')} ${esc(fmtMbps(peak.peak_hour.tx_bps))}</p>`
         : `<p class="muted">${t('Puncak jam sibuk belum diketahui: riwayat trafik belum cukup.')}</p>`}
-      ${pred.known ? `<p>${t('Puncak hari penuh terakhir sekitar')} <strong>${esc(formatNumber(pred.peak_mbps_now))} Mbps</strong>,
-        ${t('tren')} ${esc(formatNumber(pred.growth_mbps_per_day))} Mbps/${t('hari')} (${esc(formatNumber(pred.days_of_data))} ${t('hari data')}).</p>
-        ${pred.capacity_mbps > 0 ? `<p>${t('Kapasitas uplink')} ${esc(formatNumber(pred.capacity_mbps))} Mbps · ${t('terpakai')} ${esc(formatNumber(pred.capacity_used_pct))}%
-          ${pred.eta_80pct_days != null ? (pred.eta_80pct_days <= 0 ? `· ${t('sudah mencapai 80% kapasitas')}` : `· ${t('perkiraan 80% dalam')} ${esc(formatNumber(pred.eta_80pct_days))} ${t('hari')}`) : ''}
-          ${pred.eta_100pct_days != null ? (pred.eta_100pct_days <= 0 ? `· ${t('sudah mencapai kapasitas penuh')}` : `· ${t('perkiraan penuh dalam')} ${esc(formatNumber(pred.eta_100pct_days))} ${t('hari')}`) : ''}</p>` : ''}`
-        : `<p class="muted">${esc(pred.note || t('Prediksi belum bisa dihitung.'))}</p>`}
-      ${pred.known && pred.note ? `<p class="muted">${esc(pred.note)}</p>` : ''}`}
+      ${pred.known ? `<p>${t('Puncak hari penuh terakhir sekitar')} <strong>${esc(formatNumber(pred.peak))} Mbps</strong>,
+        ${t('tren')} ${esc(formatNumber(pred.growth))} Mbps/${t('hari')} (${esc(formatNumber(pred.days))} ${t('hari data')}).</p>
+        ${pred.capacityKnown ? `<p>${t('Kapasitas uplink')} ${esc(formatNumber(pred.capacity))} Mbps${pred.capacityUsedPct != null ? ` · ${t('terpakai')} ${esc(formatNumber(pred.capacityUsedPct))}%` : ''}
+          ${pred.eta80 != null ? (pred.eta80 <= 0 ? `· ${t('sudah mencapai 80% kapasitas')}` : `· ${t('perkiraan 80% dalam')} ${esc(formatNumber(pred.eta80))} ${t('hari')}`) : ''}
+          ${pred.eta100 != null ? (pred.eta100 <= 0 ? `· ${t('sudah mencapai kapasitas penuh')}` : `· ${t('perkiraan penuh dalam')} ${esc(formatNumber(pred.eta100))} ${t('hari')}`) : ''}</p>`
+        : `<p class="muted">${t('Kapasitas uplink belum diketahui (belum diisi di form MikroTik), jadi persen kapasitas dan perkiraan penuh belum bisa dihitung.')}</p>`}`
+        : `<p class="muted">${esc(pred.note)}</p>
+        ${pred.capacityKnown ? '' : `<p class="muted">${t('Kapasitas uplink belum diketahui (belum diisi di form MikroTik).')}</p>`}`}
+      ${pred.known && pred.capacityKnown && pred.note ? `<p class="muted">${esc(pred.note)}</p>` : ''}`}
       <h3>${t('Riwayat offline')}${selected ? ` · ${esc(selected.name)}` : ''}</h3>
       ${!selected ? `<p class="muted">${t('Belum diketahui: belum ada MikroTik tercatat.')}</p>`
         : (selected.events || []).length ? `<ol>${selected.events.slice(0, 10).map((e) => `<li>
         <strong>${esc(formatDateTime(e.started_at))}</strong> s/d ${e.ended_at ? esc(formatDateTime(e.ended_at)) : t('sekarang (masih offline)')}
-        <small class="muted" style="display:block">${esc(e.detail || '')}</small></li>`).join('')}</ol>`
+        <small class="muted" style="display:block">${esc(e.detail ? friendlyMtError(e.detail) : '')}</small></li>`).join('')}</ol>`
         : `<p class="muted">${t('Belum ada riwayat offline tercatat untuk router ini.')}</p>`}
     </div></section>
 
@@ -500,7 +586,7 @@ function liveHtml(d) {
         : selIfaces.length ? `<div class="table-wrap"><table class="mt-table"><thead><tr><th>Interface</th><th>${t('Jenis')}</th><th>Status</th><th>${t('RX masuk router (kumulatif)')}</th><th>${t('TX keluar router (kumulatif)')}</th><th>${t('Total (kumulatif)')}</th><th></th></tr></thead><tbody>
         ${selIfaces.map((i) => `<tr>
           <td data-label="Interface"><strong>${esc(i.name)}</strong>${(selected.selected_interfaces || []).includes(i.name) ? ` <span class="tag tag-on">${t('uplink terpilih')}</span>` : ''}${state.mtInterface === i.name ? ` <span class="tag tag-warn">${t('grafik aktif')}</span>` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}</td>
-          <td data-label="${t('Jenis')}">${esc(i.type || '-')}</td>
+          <td data-label="${t('Jenis')}">${esc(mtText(i.type))}</td>
           <td data-label="Status">${i.disabled ? t('nonaktif di router') : i.running ? t('berjalan') : t('tidak berjalan')}</td>
           <td data-label="${t('RX masuk router (kumulatif)')}">${esc(fmtBytes(i.rx_bytes))}</td>
           <td data-label="${t('TX keluar router (kumulatif)')}">${esc(fmtBytes(i.tx_bytes))}</td>
@@ -614,7 +700,7 @@ async function fetchOnce() {
   // seolah "belum ada MikroTik" dan semua bagian analitik hilang diam-
   // diam. Sekarang gagal muat harus jujur tampil sebagai error.
   if (!d || d.ok !== true || !Array.isArray(d.routers)) {
-    throw new Error(d?.error || t('Data MikroTik gagal dimuat dari server.'));
+    throw new Error(d?.error ? friendlyMtError(d.error) : t('Data MikroTik gagal dimuat dari server.'));
   }
   return d;
 }
@@ -729,7 +815,7 @@ export async function renderMikrotik(view) {
     if (liveTimer) clearInterval(liveTimer);
     view.innerHTML = pageShell(isAdmin, `<section class="panel mb-12"><div class="panel-body">
       <h2>${t('Data MikroTik gagal dimuat')}</h2>
-      <p class="text-danger">${esc(error?.message || t('kesalahan tidak diketahui'))}</p>
+      <p class="text-danger">${esc(error?.message ? friendlyMtError(error.message) : t('kesalahan tidak diketahui'))}</p>
       <p class="muted">${t('Bagian analitik (pengguna terbesar, puncak, prediksi, banding, per interface, PPPoE/voucher, ping, riwayat offline, peta) belum bisa ditampilkan karena data dari server belum terbaca, bukan karena datanya kosong. Halaman mencoba lagi otomatis tiap 5 detik.')}</p>
       <button type="button" class="btn btn-sm" data-action="reload-page">${t('Coba lagi sekarang')}</button>
     </div></section>`);
@@ -774,7 +860,7 @@ function startLiveTimer(view) {
       // Jangan diam: data lama (bila ada) tetap tampil, tetapi beri
       // tahu bahwa pembaruan terakhir gagal; coba lagi 5 detik lagi.
       setLiveError(t('Pembaruan data MikroTik gagal: {error}. Menampilkan data terakhir yang terbaca, mencoba lagi otomatis.', {
-        error: error?.message || t('kesalahan tidak diketahui'),
+        error: error?.message ? friendlyMtError(error.message) : t('kesalahan tidak diketahui'),
       }));
     }
   }, 5000);
@@ -799,7 +885,7 @@ export async function refreshMtLive() {
   } catch (error) {
     clearMtLiveBusy(live, seq);
     setLiveError(t('Pembaruan data MikroTik gagal: {error}. Menampilkan data terakhir yang terbaca, mencoba lagi otomatis.', {
-      error: error?.message || t('kesalahan tidak diketahui'),
+      error: error?.message ? friendlyMtError(error.message) : t('kesalahan tidak diketahui'),
     }));
     throw error;
   }

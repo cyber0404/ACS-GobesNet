@@ -50,6 +50,44 @@ const MAX_TEXT_CHARS: usize = 200;
 /// Pekerjaan blocking-nya sendiri bisa tetap berjalan di latar.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Topik yang wajib dijawab dari snapshot insights yang sudah ada
+/// bila cache tersedia (temuan audit live 0.3.21: pertanyaan rinci
+/// sinyal lemah, spam/notifikasi, dan laporan/briefing timeout
+/// karena memicu hitung insights berat baru padahal snapshot Pusat
+/// sudah ada). Topik ini tidak pernah memicu hitung ulang selama
+/// snapshot ada; umur snapshot selalu disebut di jawaban supaya
+/// data lama tidak terkesan segar. Hitung baru hanya bila snapshot
+/// belum pernah ada sama sekali (mis. baru restart dan Pusat belum
+/// pernah dibuka), karena tanpa itu tidak ada angka jujur untuk
+/// dijawab.
+const SNAPSHOT_TOPICS: &[&str] = &["sinyal", "spam", "laporan"];
+
+#[derive(Debug, PartialEq)]
+enum SnapshotPlan {
+    /// Jawab langsung dari cache, tanpa hitung berat baru.
+    UseCached,
+    /// Jalur biasa: cache segar <=30 detik atau hitung ulang.
+    Compute,
+}
+
+fn snapshot_plan(topic: &str, has_cached_snapshot: bool) -> SnapshotPlan {
+    if has_cached_snapshot && SNAPSHOT_TOPICS.contains(&topic) {
+        SnapshotPlan::UseCached
+    } else {
+        SnapshotPlan::Compute
+    }
+}
+
+/// Detik yang disebut di pesan timeout: lama menunggu nyata
+/// (dibulatkan), tidak pernah kurang dari batas tunggunya dan
+/// tidak pernah 0 untuk batas yang memang >0. Akar bug "0 detik"
+/// ada di frontend (lihat cindy.js), perhitungan ini menjaga sisi
+/// server tetap jujur bila timer terlambat jalan.
+fn timeout_secs(limit: Duration, elapsed: Duration) -> u64 {
+    let elapsed_rounded = (elapsed.as_millis() as u64 + 500) / 1000;
+    elapsed_rounded.max(limit.as_secs()).max(1)
+}
+
 #[derive(Deserialize, Default)]
 pub struct CindyReq {
     pub text: Option<String>,
@@ -368,9 +406,16 @@ fn parse_intent(raw: &str) -> Intent {
         return Intent::RefreshPage;
     }
 
+    // Navigasi Briefing menang atas topik laporan: "buka briefing"
+    // membuka halaman, sedangkan "briefing harian statusnya apa"
+    // tetap pertanyaan laporan di bawah.
+    if has_phrase(&text, &["buka briefing", "pergi ke briefing", "menu briefing", "halaman briefing"]) {
+        return Intent::Navigate { page: "briefing", label: "Briefing Harian", admin_only: true };
+    }
+
     // --- Pertanyaan status dari data nyata ---
     let asks = has_word(&text, &["berapa", "jumlah", "total", "ringkasan", "ringkas", "status", "kondisi", "cek", "info",
-            "terkonfirmasi", "selisih", "sumber", "mana", "apa", "bagaimana", "kenapa", "mengapa"])
+            "terkonfirmasi", "selisih", "sumber", "mana", "apa", "bagaimana", "kenapa", "mengapa", "siapa"])
         || has_phrase(&text, &["ringkasan jaringan", "status jaringan", "kondisi jaringan"]);
     // Sinyal didahulukan dari OLT/MikroTik: pertanyaan "sinyal lemah
     // terkonfirmasi dari sumber OLT berapa" maksudnya sinyal, bukan
@@ -560,7 +605,7 @@ fn bytes(v: &Value) -> String {
 }
 
 const HELP: &str = "Saya Cindy. Saya bisa:\n\
-1. Menjawab status dari data nyata — \"ringkasan jaringan\", \"berapa modem online?\", \"status OLT\", \"trafik MikroTik\", \"berapa yang terisolir?\".\n\
+1. Menjawab status dari data nyata — \"ringkasan jaringan\", \"berapa modem online?\", \"sinyal lemah siapa saja?\", \"ada spam alarm?\", \"laporan briefing bagaimana?\", \"status OLT\", \"trafik MikroTik\", \"berapa yang terisolir?\".\n\
 2. Perintah aman — \"buka MikroTik\", \"cari modem budi\", \"tampilkan modem offline\", \"refresh halaman\".\n\
 3. Aksi berisiko terbatas — \"refresh modem budi\", \"refresh OLT\", \"reboot modem budi\". Ini hanya jalan sesudah konfirmasi eksplisit Anda, untuk satu modem yang cocok jelas.\n\
 Hapus, factory reset, ganti kata sandi/WiFi, isolir, update, dan kirim pesan tidak saya jalankan — silakan lewat menu panel langsung.";
@@ -583,42 +628,201 @@ fn rx_wib_hhmm(v: &Value) -> String {
     }
 }
 
-/// Kalimat pembanding RX modem vs RX OLT dari `rx_compare` Insights
-/// (satu sumber dengan Pusat/Briefing). Hanya-baca: Cindy tidak
-/// mengubah apa pun untuk menjawab ini. Field hilang dinyatakan
-/// belum diketahui, tidak diganti nol dan tidak dikarang.
-fn rx_compare_text(data: &Value) -> String {
-    let s = &data["summary"];
+/// Rincian total sinyal RX modem satu definisi dengan Briefing/
+/// Dasbor/Pusat: total = lemah non-kritis + kritis. `summary.weak`
+/// di insights SUDAH total (warning+kritis), jadi tidak boleh
+/// ditambah kritis lagi; rincian diambil dari `rx_warning`/
+/// `rx_critical`, atau diturunkan dari total-kritis bila
+/// `rx_warning` tidak ada. Field hilang = belum diketahui.
+fn weak_total_text(s: &Value) -> String {
+    let warning = s["rx_warning"].as_i64().filter(|v| *v >= 0);
+    let critical = s["rx_critical"].as_i64().filter(|v| *v >= 0);
+    let weak = s["weak"].as_i64().filter(|v| *v >= 0);
+    match (warning, critical, weak) {
+        (Some(w), Some(c), _) => format!(
+            "total {} ({} lemah + {} kritis)", num(&json!(w + c)),
+            num(&json!(w)), num(&json!(c))),
+        (None, Some(c), Some(total)) if total >= c => format!(
+            "total {} ({} lemah + {} kritis)", num(&json!(total)),
+            num(&json!(total - c)), num(&json!(c))),
+        (_, _, Some(total)) => format!(
+            "total {} (rincian lemah/kritis belum diketahui)",
+            num(&json!(total))),
+        _ => "total belum diketahui".to_string(),
+    }
+}
+
+fn rx_count(data: &Value, key: &str) -> Option<i64> {
+    data["rx_compare"][key].as_i64().filter(|v| *v >= 0)
+        .or_else(|| data["summary"][key].as_i64().filter(|v| *v >= 0))
+}
+
+fn rx_count_text(data: &Value, key: &str) -> String {
+    match rx_count(data, key) {
+        Some(n) => num(&json!(n)),
+        None => "belum diketahui".to_string(),
+    }
+}
+
+/// Baris nama per kategori dari snapshot insights yang sama dengan
+/// Pusat (`examples_confirmed`/`examples_unconfirmed`/
+/// `examples_needs_check`, maks 5 per kategori dari backend).
+/// Snapshot lama yang hanya punya daftar gabungan `examples`
+/// dipilah menurut classification/flag-nya, bukan ditebak.
+fn rx_rows(data: &Value, key: &str, classification: &str) -> Vec<Value> {
     let cmp = &data["rx_compare"];
-    let pick = |key: &str| {
-        if cmp[key].is_i64() { num(&cmp[key]) } else { num(&s[key]) }
+    let flag = match classification {
+        "terkonfirmasi" => "confirmed",
+        "belum_terkonfirmasi" => "unconfirmed",
+        _ => "needs_check",
     };
-    let mut out = format!(
-        "Pembanding RX modem vs RX OLT: sinyal lemah terkonfirmasi {} • belum terkonfirmasi {} • selisih >1 dB perlu cek {}. Yang belum terkonfirmasi bukan alarm (baru satu bacaan lemah atau sumber pembandingnya basi/hilang); yang perlu cek, periksa mapping/konektor dulu.",
-        pick("rx_weak_confirmed"), pick("rx_weak_unconfirmed"),
-        pick("rx_needs_check"));
-    if let Some(e) = cmp["examples"].as_array().and_then(|rows| rows.first()) {
-        let name = e["name"].as_str().unwrap_or("");
-        if !name.trim().is_empty() {
-            let label = match e["classification"].as_str().unwrap_or("") {
-                "terkonfirmasi" => "lemah terkonfirmasi",
-                "belum_terkonfirmasi" => "lemah belum terkonfirmasi",
-                "perlu_cek" => "perlu cek mapping/konektor",
-                _ => "pembanding RX",
-            };
-            let stale = match (e["modem_fresh"].as_bool(), e["olt_fresh"].as_bool()) {
-                (Some(true), Some(true)) => "",
-                (Some(false), Some(true)) => " Data modem basi/hilang.",
-                (Some(true), Some(false)) => " Data OLT basi/hilang.",
-                (Some(false), Some(false)) => " Data modem dan OLT basi/hilang.",
-                _ => "",
-            };
-            out.push_str(&format!(
-                "\nContoh {name}: RX modem {} dBm ({}) • RX OLT {} dBm ({}) • selisih {} dB — {label}.{stale}",
-                rx_dbm(&e["rx_modem"]), rx_wib_hhmm(&e["modem_at"]),
-                rx_dbm(&e["rx_olt"]), rx_wib_hhmm(&e["olt_at"]),
-                rx_dbm(&e["rx_diff_db"])));
+    let source: Vec<Value> = match cmp[key].as_array() {
+        Some(rows) => rows.clone(),
+        None => cmp["examples"].as_array().map(|rows| {
+            rows.iter()
+                .filter(|r| r["classification"].as_str() == Some(classification)
+                    || r[flag].as_bool() == Some(true))
+                .cloned().collect()
+        }).unwrap_or_default(),
+    };
+    let mut out: Vec<Value> = Vec::new();
+    for row in source {
+        if row["name"].as_str().unwrap_or("").trim().is_empty() {
+            continue;
         }
+        let key = format!("{}|{}|{}",
+            row["name"].as_str().unwrap_or(""),
+            row["device_id"].as_str().unwrap_or(""),
+            row["onu_name"].as_str().unwrap_or(""));
+        if out.iter().any(|v: &Value| format!("{}|{}|{}",
+            v["name"].as_str().unwrap_or(""),
+            v["device_id"].as_str().unwrap_or(""),
+            v["onu_name"].as_str().unwrap_or("")) == key) {
+            continue;
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// Satu baris nama: RX modem, RX OLT, selisih, sumber, dan jam
+/// data kedua sumber. Bacaan hilang/basi dan pasangan belum cocok
+/// dinyatakan apa adanya, selisih tidak dikarang.
+fn rx_row_line(e: &Value) -> String {
+    let name = e["name"].as_str().unwrap_or("").trim();
+    let nested = &e["rx_compare"];
+    let critical = matches!(nested["status"].as_str(),
+            Some("critical_confirmed") | Some("critical_unconfirmed"))
+        || nested["modem_critical"].as_bool() == Some(true)
+        || nested["olt_critical"].as_bool() == Some(true);
+    let diff = if e["rx_diff_db"].as_f64().filter(|v| v.is_finite()).is_some() {
+        format!("selisih {} dB", rx_dbm(&e["rx_diff_db"]))
+    } else if nested["matched"].as_bool() == Some(false) {
+        "selisih belum dihitung (modem-ONU belum cocok)".to_string()
+    } else {
+        "selisih belum bisa dihitung (satu sumber belum terbaca)".to_string()
+    };
+    let stale = match (e["modem_fresh"].as_bool(), e["olt_fresh"].as_bool()) {
+        (Some(true), Some(true)) => "",
+        (Some(false), Some(true)) => " Data modem basi/belum terbaca.",
+        (Some(true), Some(false)) => " Data OLT basi/belum terbaca.",
+        (Some(false), Some(false)) => " Data modem dan OLT basi/belum terbaca.",
+        _ => "",
+    };
+    let unit = |v: &Value| match v.as_f64().filter(|n| n.is_finite()) {
+        Some(_) => format!("{} dBm", rx_dbm(v)),
+        None => "belum terbaca".to_string(),
+    };
+    format!(
+        "- {name}{}: RX modem {} ({}, sumber modem ACS) • RX OLT {} ({}, sumber OLT SmartOLT) • {diff}.{}",
+        if critical { " (kritis)" } else { "" },
+        unit(&e["rx_modem"]), rx_wib_hhmm(&e["modem_at"]),
+        unit(&e["rx_olt"]), rx_wib_hhmm(&e["olt_at"]), stale)
+}
+
+fn rx_section(title: &str, count: Option<i64>, rows: &[Value]) -> String {
+    match count {
+        Some(0) => format!("\n{title}: tidak ada."),
+        _ => {
+            let count_text = count.map(|n| num(&json!(n)))
+                .unwrap_or_else(|| "belum diketahui".to_string());
+            let mut out = format!("\n{title} ({count_text}):");
+            if rows.is_empty() {
+                out.push_str(
+                    "\n- Nama belum tersedia di snapshot ini; lihat Pusat Kendali/SmartOLT.");
+                return out;
+            }
+            let shown = rows.iter().take(10).collect::<Vec<_>>();
+            for row in &shown {
+                out.push('\n');
+                out.push_str(&rx_row_line(row));
+            }
+            if let Some(total) = count {
+                let sisa = total - shown.len() as i64;
+                if sisa > 0 {
+                    out.push_str(&format!(
+                        "\n- ...dan {} lainnya (snapshot hanya memuat sebagian nama; daftar lengkap di Pusat Kendali/SmartOLT).",
+                        num(&json!(sisa))));
+                }
+            }
+            out
+        }
+    }
+}
+
+fn rx_names_compact(rows: &[Value], count: Option<i64>) -> String {
+    if rows.is_empty() {
+        return match count {
+            Some(0) => "tidak ada".to_string(),
+            Some(_) => "nama belum tersedia di snapshot ini".to_string(),
+            None => "belum diketahui".to_string(),
+        };
+    }
+    let mut names: Vec<String> = rows.iter().take(10)
+        .map(|r| r["name"].as_str().unwrap_or("").trim().to_string())
+        .collect();
+    if let Some(total) = count {
+        let sisa = total - names.len() as i64;
+        if sisa > 0 {
+            names.push(format!("+{} lainnya", num(&json!(sisa))));
+        }
+    }
+    names.join(", ")
+}
+
+/// Pembanding RX modem vs RX OLT dari `rx_compare` Insights (satu
+/// sumber dengan Pusat/Briefing). Hanya-baca. `detailed` (topik
+/// sinyal) mendaftar nama terkonfirmasi + belum terkonfirmasi +
+/// perlu cek beserta RX/selisih/sumber/jamnya, bukan satu contoh;
+/// topik lain cukup hitungan + nama ringkas supaya ringkasan tidak
+/// kepanjangan. Field hilang dinyatakan belum diketahui.
+fn rx_compare_text(data: &Value, detailed: bool) -> String {
+    let confirmed = rx_count(data, "rx_weak_confirmed");
+    let unconfirmed = rx_count(data, "rx_weak_unconfirmed");
+    let needs_check = rx_count(data, "rx_needs_check");
+    let mut out = format!(
+        "Pembanding RX modem vs RX OLT: terkonfirmasi total {} • belum terkonfirmasi {} • perlu cek selisih >1 dB {}. Yang belum terkonfirmasi bukan alarm (baru satu bacaan lemah atau sumber pembandingnya basi/hilang); yang perlu cek, periksa mapping/konektor dulu.",
+        rx_count_text(data, "rx_weak_confirmed"),
+        rx_count_text(data, "rx_weak_unconfirmed"),
+        rx_count_text(data, "rx_needs_check"));
+    let confirmed_rows = rx_rows(data, "examples_confirmed", "terkonfirmasi");
+    let unconfirmed_rows =
+        rx_rows(data, "examples_unconfirmed", "belum_terkonfirmasi");
+    if detailed {
+        out.push_str(&rx_section(
+            "Lemah terkonfirmasi", confirmed, &confirmed_rows));
+        out.push_str(&rx_section(
+            "Lemah belum terkonfirmasi (bukan alarm)",
+            unconfirmed, &unconfirmed_rows));
+        let needs_rows = rx_rows(data, "examples_needs_check", "perlu_cek");
+        out.push_str(&rx_section(
+            "Perlu cek mapping/konektor (selisih >1 dB, bisa nama yang sama dengan di atas)",
+            needs_check, &needs_rows));
+    } else {
+        out.push_str(&format!(
+            "\nTerkonfirmasi: {}. Belum terkonfirmasi: {}.",
+            rx_names_compact(&confirmed_rows, confirmed),
+            rx_names_compact(&unconfirmed_rows, unconfirmed)));
     }
     out
 }
@@ -707,24 +911,24 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["onu_online"]), num(&s["onu_total"]), num(&s["onu_offline"]),
             num(&s["onu_weak"]), num(&s["onu_unmatched"]),
             num(&s["olts_fresh"]), num(&s["olts_stale"]),
-            rx_compare_text(data)
+            rx_compare_text(data, false)
         ),
         "sinyal" => format!(
-            "Sinyal modem lemah (laporan modem): {}, kritis {}. Modem tanpa data sinyal: {}.\n{}",
-            num(&s["weak"]), num(&s["rx_critical"]), num(&s["rx_unknown"]),
-            rx_compare_text(data)
+            "Sinyal RX modem {}, laporan modem ke ACS. Modem tanpa data sinyal: {}.\n{}",
+            weak_total_text(s), num(&s["rx_unknown"]),
+            rx_compare_text(data, true)
         ),
         "laporan" => format!(
-            "Laporan berkala/Briefing Harian: isi terakhirnya sama dengan ringkasan ini. Modem online {} dari {}, sinyal lemah terkonfirmasi/belum dan selisih perlu cek ada di baris pembanding RX di bawah, antrean {} menunggu/{} berjalan/{} gagal, PPPoE aktif {}, voucher aktif {}, ONU online {} dari {}.\n{}\nPengiriman WhatsApp briefing mengikuti setelan menu Briefing Harian (saya tidak mengubah jadwal/penerima dan tidak mengirim pesan).",
-            num(&s["online"]), num(&s["total"]),
+            "Laporan berkala/Briefing Harian dari snapshot panel terakhir: modem online {} dari {}, sinyal RX modem {}, antrean {} menunggu/{} berjalan/{} gagal, PPPoE aktif {}, voucher aktif {}, ONU online {} dari {}.\n{}\nPengiriman WhatsApp briefing mengikuti setelan menu Briefing Harian (saya tidak mengubah jadwal/penerima dan tidak mengirim pesan).",
+            num(&s["online"]), num(&s["total"]), weak_total_text(s),
             num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
             num(&totals["ppp_active"]), num(&totals["hotspot_active"]),
             num(&s["onu_online"]), num(&s["onu_total"]),
-            rx_compare_text(data)
+            rx_compare_text(data, false)
         ),
         "spam" => format!(
-            "Peringatan sinyal hanya untuk yang terkonfirmasi (dua sumber segar sama-sama lemah, atau dua bacaan berturut-turut); yang belum terkonfirmasi bukan alarm.\n{}\nAntrean tugas sekarang: {} menunggu, {} berjalan, {} gagal. Gangguan 24 jam terakhir: {}. Bila ada peringatan berulang, sebutkan nama modem/jamnya, nanti dicek dari riwayatnya.",
-            rx_compare_text(data),
+            "Peringatan/alarm sinyal hanya untuk yang terkonfirmasi (dua sumber segar sama-sama lemah, atau dua bacaan berturut-turut); yang belum terkonfirmasi bukan alarm.\n{}\nAntrean tugas sekarang: {} menunggu, {} berjalan, {} gagal. Gangguan 24 jam terakhir: {}. Saya hanya membaca snapshot ini, tidak mengirim/menghentikan notifikasi dari sini. Bila ada peringatan berulang, sebutkan nama modem/jamnya, nanti dicek dari riwayatnya.",
+            rx_compare_text(data, false),
             num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
             num(&s["faults_24h"])
         ),
@@ -746,10 +950,10 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["firmware_old_devices"])
         ),
         _ => format!(
-            "Modem online {} dari {} ({} offline). Sinyal lemah {} (kritis {}), perlu tindakan {}.\n{}\nAntrean tugas: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
+            "Modem online {} dari {} ({} offline). Sinyal RX modem {}, perlu tindakan {}.\n{}\nAntrean tugas: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
             num(&s["online"]), num(&s["total"]), num(&s["offline"]),
-            num(&s["weak"]), num(&s["rx_critical"]), num(&s["priorities"]),
-            rx_compare_text(data),
+            weak_total_text(s), num(&s["priorities"]),
+            rx_compare_text(data, false),
             num(&s["pending_tasks"]), num(&s["running_tasks"]),
             num(&s["failed_tasks"]), num(&totals["ppp_active"]),
             num(&totals["hotspot_active"]), num(&s["isolated"]),
@@ -765,14 +969,44 @@ fn answer_text(topic: &str, data: &Value) -> String {
 /// satu salah. `generated_at` adalah waktu hitung server (UTC),
 /// ditampilkan sebagai WIB; kesegaran sumber MikroTik/OLT tetap
 /// dilabeli terpisah di dalam jawaban (basi/belum diketahui).
+/// Umur snapshot dari `generated_at` terhadap jam server sekarang.
+/// Negatif (jam server mundur) atau tidak terbaca = None, tidak
+/// dikarang; label tetap menyebut jam snapshot-nya.
+fn snapshot_age_secs(data: &Value, now_unix: i64) -> Option<i64> {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    let raw = data["generated_at"].as_str()?;
+    let dt = OffsetDateTime::parse(raw, &Rfc3339).ok()?;
+    let age = now_unix - dt.unix_timestamp();
+    (age >= 0).then_some(age)
+}
+
+fn age_text(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        format!("{secs} detik")
+    } else if secs < 3600 {
+        format!("{} menit", secs / 60)
+    } else if secs < 86_400 {
+        let (h, m) = (secs / 3600, (secs % 3600) / 60);
+        if m > 0 { format!("{h} jam {m} menit") } else { format!("{h} jam") }
+    } else {
+        let (d, h) = (secs / 86_400, (secs % 86_400) / 3600);
+        if h > 0 { format!("{d} hari {h} jam") } else { format!("{d} hari") }
+    }
+}
+
 fn snapshot_label(data: &Value) -> String {
     use time::{format_description::well_known::Rfc3339, OffsetDateTime};
     let raw = data["generated_at"].as_str().unwrap_or("");
     match OffsetDateTime::parse(raw, &Rfc3339) {
         Ok(dt) => {
             let wib = dt + time::Duration::hours(7);
+            let age = snapshot_age_secs(
+                data, OffsetDateTime::now_utc().unix_timestamp())
+                .map(|secs| format!(" Umur snapshot {}.", age_text(secs)))
+                .unwrap_or_default();
             format!(
-                "Snapshot panel {:02}/{:02}/{} {:02}:{:02}:{:02} WIB — semua angka di atas dari satu bacaan yang sama; halaman yang dimuat pada waktu lain bisa beda angka. Sumber yang basi tetap dilabeli basi/belum diketahui, bukan nol.",
+                "Snapshot panel {:02}/{:02}/{} {:02}:{:02}:{:02} WIB — semua angka di atas dari satu bacaan yang sama; halaman yang dimuat pada waktu lain bisa beda angka.{age} Sumber yang basi tetap dilabeli basi/belum diketahui, bukan nol.",
                 wib.day(), u8::from(wib.month()), wib.year(),
                 wib.hour(), wib.minute(), wib.second()
             )
@@ -860,21 +1094,42 @@ pub async fn cindy_command(
                 .get("x-forwarded-proto")
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"));
-            // Snapshot bersama Pusat/TV (cache maks 30 detik untuk
-            // Cindy): ringkasan jaringan tidak lagi menghitung ulang
-            // insights penuh sampai timeout. Lewat batas waktu,
-            // cache basi terakhir dipakai dan jam snapshot-nya tetap
-            // disebut di jawaban, bukan dikarang segar.
-            let answer_result = tokio::time::timeout(
-                ANSWER_TIMEOUT,
-                insights_cached(&st, &role, https, std::time::Duration::from_secs(30)),
-            ).await;
-            let answer_result = match answer_result {
-                Ok(result) => result,
-                Err(_) => match insights_stale_peek(&st, &role, https) {
-                    Some(stale) => Ok(stale),
-                    None => Err("timeout".to_string()),
-                },
+            // Sinyal/spam/laporan: jawab cepat dari snapshot yang
+            // sudah ada, tanpa memicu hitung insights berat baru
+            // (audit 0.3.21: tiga topik ini timeout). Umur snapshot
+            // disebut di label jawaban. Topik lain tetap jalur
+            // biasa (cache segar <=30 detik atau hitung ulang;
+            // ringkasan/antrean tidak diubah perilakunya). Lewat
+            // batas waktu, cache basi terakhir dipakai dan jam
+            // snapshot-nya tetap disebut, bukan dikarang segar.
+            // Peek hanya untuk topik snapshot; topik lain tidak
+            // mengkloning snapshot besar tanpa perlu (fallback
+            // timeout-nya tetap peek di bawah).
+            let cached_snapshot = if SNAPSHOT_TOPICS.contains(&topic) {
+                insights_stale_peek(&st, &role, https)
+            } else {
+                None
+            };
+            let started = Instant::now();
+            let answer_result = match snapshot_plan(topic, cached_snapshot.is_some()) {
+                SnapshotPlan::UseCached => Ok(cached_snapshot
+                    .expect("plan UseCached hanya bila snapshot ada")),
+                SnapshotPlan::Compute => {
+                    let computed = tokio::time::timeout(
+                        ANSWER_TIMEOUT,
+                        insights_cached(&st, &role, https,
+                            std::time::Duration::from_secs(30)),
+                    ).await;
+                    match computed {
+                        Ok(result) => result,
+                        Err(_) => match cached_snapshot
+                            .or_else(|| insights_stale_peek(&st, &role, https))
+                        {
+                            Some(stale) => Ok(stale),
+                            None => Err("timeout".to_string()),
+                        },
+                    }
+                }
             };
             match answer_result {
                 Ok(data) => {
@@ -895,7 +1150,7 @@ pub async fn cindy_command(
                     "answer",
                     &format!(
                         "Maaf, membaca data panel belum selesai dalam {} detik (server/DB sedang sibuk), jadi saya berhenti menunggu dan tidak mengarang angka. Coba lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
-                        ANSWER_TIMEOUT.as_secs()
+                        timeout_secs(ANSWER_TIMEOUT, started.elapsed())
                     ),
                 ))).into_response(),
             }
@@ -1384,8 +1639,9 @@ mod tests {
     #[test]
     fn sinyal_dan_ringkasan_menyebut_terkonfirmasi_belum_dan_jam_sumber() {
         let data = json!({
-            "summary": { "online": 227, "total": 227, "offline": 0, "weak": 3,
-                "rx_critical": 1, "rx_unknown": 0, "priorities": 4,
+            "summary": { "online": 227, "total": 227, "offline": 0, "weak": 4,
+                "rx_warning": 3, "rx_critical": 1, "rx_unknown": 0,
+                "priorities": 4,
                 "rx_weak_confirmed": 2, "rx_weak_unconfirmed": 1,
                 "rx_needs_check": 1,
                 "pending_tasks": 0, "running_tasks": 0, "failed_tasks": 0,
@@ -1410,20 +1666,160 @@ mod tests {
         for topic in ["sinyal", "umum", "olt"] {
             let jawab = answer_text(topic, &data);
             assert!(jawab.contains(
-                "sinyal lemah terkonfirmasi 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1"),
+                "terkonfirmasi total 2 • belum terkonfirmasi 1 • perlu cek selisih >1 dB 1"),
                 "{topic}: {jawab}");
             assert!(jawab.contains("bukan alarm"), "{topic}: {jawab}");
-            assert!(jawab.contains(
-                "Contoh SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi."),
-                "{topic}: {jawab}");
+            assert!(jawab.contains("SUSANTI"), "{topic}: {jawab}");
+            if topic == "sinyal" {
+                // Rinci hanya topik sinyal; umum/OLT nama ringkas.
+                assert!(jawab.contains("-27,45 dBm (08.50 WIB"),
+                    "{topic}: {jawab}");
+            }
+            assert!(!jawab.contains("Contoh SUSANTI"), "{topic}: {jawab}");
         }
+        // Total satu definisi: 4 = 3 lemah non-kritis + 1 kritis,
+        // bukan 4 lemah ditambah 1 kritis lagi.
+        let sinyal = answer_text("sinyal", &data);
+        assert!(sinyal.contains(
+            "Sinyal RX modem total 4 (3 lemah + 1 kritis)"), "{sinyal}");
         // Field pembanding hilang: belum diketahui, bukan nol karangan.
         let kosong = answer_text("sinyal", &json!({
             "summary": { "weak": 0, "rx_critical": 0, "rx_unknown": 0 },
             "mikrotik": { "totals": {}, "routers": [] }
         }));
-        assert!(kosong.contains("terkonfirmasi belum diketahui"), "{kosong}");
-        assert!(!kosong.contains("terkonfirmasi 0"), "{kosong}");
+        assert!(kosong.contains("terkonfirmasi total belum diketahui"), "{kosong}");
+        assert!(!kosong.contains("terkonfirmasi total 0"), "{kosong}");
+    }
+
+    #[test]
+    fn sinyal_rinci_daftar_nama_bukan_contoh_dan_spam_laporan_cepat() {
+        // Audit live 0.3.21: "sinyal lemah" hanya menjawab satu
+        // contoh. Sekarang daftar nama terkonfirmasi + belum
+        // terkonfirmasi + perlu cek, lengkap RX/selisih/sumber/jam.
+        let row = |name: &str, rxm: f64, rxo: Option<f64>, class: &str| {
+            json!({
+                "name": name, "rx_modem": rxm, "rx_olt": rxo,
+                "rx_diff_db": rxo.map(|o| (rxm - o).abs()),
+                "modem_at": "2026-12-23T04:00:00Z",
+                "olt_at": "2026-12-23T04:02:00Z",
+                "modem_fresh": true, "olt_fresh": rxo.is_some(),
+                "classification": class, "needs_check": false,
+                "rx_compare": { "matched": rxo.is_some(),
+                    "status": if rxm <= -27.0 && class == "terkonfirmasi" {
+                        "critical_confirmed" } else { "weak_confirmed" } }
+            })
+        };
+        let data = json!({
+            "generated_at": "2026-12-23T04:05:00Z",
+            "summary": { "online": 226, "total": 226, "offline": 0,
+                "weak": 4, "rx_warning": 3, "rx_critical": 1,
+                "rx_unknown": 0, "priorities": 5,
+                "pending_tasks": 0, "running_tasks": 0, "failed_tasks": 0,
+                "faults_24h": 0, "isolated": 0,
+                "onu_online": 229, "onu_total": 229 },
+            "rx_compare": {
+                "rx_weak_confirmed": 4, "rx_weak_unconfirmed": 2,
+                "rx_needs_check": 1,
+                "examples_confirmed": [
+                    row("ANI", -26.40, Some(-26.10), "terkonfirmasi"),
+                    row("BUDI", -26.80, Some(-26.50), "terkonfirmasi"),
+                    row("CITRA", -26.20, Some(-26.60), "terkonfirmasi"),
+                    row("DEDI", -29.79, Some(-28.90), "terkonfirmasi"),
+                ],
+                "examples_unconfirmed": [
+                    row("EKA", -26.30, Some(-24.00), "belum_terkonfirmasi"),
+                    row("FAJAR", -26.90, None, "belum_terkonfirmasi"),
+                ],
+                "examples_needs_check": [
+                    row("EKA", -26.30, Some(-24.00), "perlu_cek"),
+                ],
+                "examples": []
+            },
+            "mikrotik": { "totals": { "ppp_active": 228, "hotspot_active": 150 },
+                "routers": [] }
+        });
+        assert_eq!(parse_intent("sinyal lemah"), Intent::Answer("sinyal"));
+        assert_eq!(parse_intent("sinyal lemah terkonfirmasi siapa saja"),
+            Intent::Answer("sinyal"));
+        assert_eq!(parse_intent("ada spam notifikasi alarm tidak"),
+            Intent::Answer("spam"));
+        assert_eq!(parse_intent("laporan briefing bagaimana"),
+            Intent::Answer("laporan"));
+        // Navigasi briefing tidak tertelan topik laporan.
+        assert!(matches!(parse_intent("buka briefing"),
+            Intent::Navigate { page: "briefing", .. }));
+
+        let sinyal = answer_text("sinyal", &data);
+        for needle in [
+            "Sinyal RX modem total 4 (3 lemah + 1 kritis)",
+            "terkonfirmasi total 4 • belum terkonfirmasi 2 • perlu cek selisih >1 dB 1",
+            "Lemah terkonfirmasi (4):",
+            "- ANI: RX modem -26,40 dBm (11.00 WIB, sumber modem ACS) • RX OLT -26,10 dBm (11.02 WIB, sumber OLT SmartOLT) • selisih 0,30 dB.",
+            "- DEDI (kritis): RX modem -29,79 dBm",
+            "Lemah belum terkonfirmasi (bukan alarm) (2):",
+            "- FAJAR: RX modem -26,90 dBm",
+            "RX OLT belum terbaca (11.02 WIB, sumber OLT SmartOLT)",
+            "selisih belum dihitung (modem-ONU belum cocok)",
+            "Perlu cek mapping/konektor",
+            "- EKA: RX modem -26,30 dBm",
+        ] {
+            assert!(sinyal.contains(needle), "hilang {needle}\n{sinyal}");
+        }
+        assert!(!sinyal.contains("Contoh"), "{sinyal}");
+
+        // Spam/laporan: hitungan sama + nama ringkas, tanpa daftar
+        // panjang, dan tetap hanya-baca soal notifikasi/WA.
+        let spam = answer_text("spam", &data);
+        assert!(spam.contains("Terkonfirmasi: ANI, BUDI, CITRA, DEDI"), "{spam}");
+        assert!(spam.contains("Belum terkonfirmasi: EKA, FAJAR"), "{spam}");
+        assert!(spam.contains("tidak mengirim/menghentikan notifikasi"), "{spam}");
+        let laporan = answer_text("laporan", &data);
+        assert!(laporan.contains("sinyal RX modem total 4 (3 lemah + 1 kritis)"),
+            "{laporan}");
+        assert!(laporan.contains("Terkonfirmasi: ANI, BUDI, CITRA, DEDI"),
+            "{laporan}");
+        assert!(laporan.contains("tidak mengirim pesan"), "{laporan}");
+        // Ringkasan/antrean tidak regresi.
+        let umum = answer_text("umum", &data);
+        assert!(umum.contains("Antrean tugas: 0 menunggu, 0 berjalan, 0 gagal."),
+            "{umum}");
+    }
+
+    #[test]
+    fn snapshot_cache_cepat_dan_timeout_detik_benar() {
+        // Sinyal/spam/laporan dari cache yang sudah ada, tanpa
+        // hitung berat baru; topik lain jalur biasa; tanpa cache
+        // tetap hitung sekali (tidak ada angka jujur lain).
+        for topic in ["sinyal", "spam", "laporan"] {
+            assert_eq!(snapshot_plan(topic, true), SnapshotPlan::UseCached,
+                "{topic}");
+            assert_eq!(snapshot_plan(topic, false), SnapshotPlan::Compute,
+                "{topic}");
+        }
+        for topic in ["umum", "antrean", "trafik", "olt", "mikrotik"] {
+            assert_eq!(snapshot_plan(topic, true), SnapshotPlan::Compute,
+                "{topic}");
+        }
+        // Detik timeout: batas 20 tidak pernah disebut 0, timer
+        // terlambat disebut apa adanya.
+        assert_eq!(timeout_secs(Duration::from_secs(20),
+            Duration::from_millis(19_960)), 20);
+        assert_eq!(timeout_secs(Duration::from_secs(20),
+            Duration::from_millis(20_040)), 20);
+        assert_eq!(timeout_secs(Duration::from_secs(20),
+            Duration::from_millis(21_400)), 21);
+        assert_eq!(timeout_secs(Duration::from_secs(25),
+            Duration::from_millis(24_960)), 25);
+        // Umur snapshot jujur; jam mundur/tidak terbaca = None.
+        let data = json!({ "generated_at": "2026-12-23T04:05:00Z" });
+        use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+        let unix = OffsetDateTime::parse("2026-12-23T04:05:00Z", &Rfc3339)
+            .unwrap().unix_timestamp();
+        assert_eq!(snapshot_age_secs(&data, unix + 125), Some(125));
+        assert_eq!(snapshot_age_secs(&data, unix - 5), None);
+        assert_eq!(age_text(45), "45 detik");
+        assert_eq!(age_text(125), "2 menit");
+        assert_eq!(age_text(3_900), "1 jam 5 menit");
     }
 
 }

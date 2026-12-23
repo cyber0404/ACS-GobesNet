@@ -1,15 +1,90 @@
-import { esc, taskStatusLabel } from '../../../core/utils.js?v=0.3.21';
-import { icon } from '../../../core/icons.js?v=0.3.21';
-import { t } from '../../../core/i18n.js?v=0.3.21';
+import { esc, taskStatusLabel } from '../../../core/utils.js?v=0.3.22';
+import { icon } from '../../../core/icons.js?v=0.3.22';
+import { t } from '../../../core/i18n.js?v=0.3.22';
 import {
   collectPortMappings,
   collectWanSlots,
   isPortMappingEnabled,
   pickLeaf,
-} from '../derive.js?v=0.3.21';
+} from '../derive.js?v=0.3.22';
 
 const WAN_SLOTS = [1, 2, 3, 4];
 const WLAN_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
+
+
+// Tampilan Internet memakai bahasa biasa; path TR-069 penuh hanya
+// di Rincian teknis (admin tetap bisa melihat/mengeditnya).
+export function wanSlotLabel(base) {
+  const text = String(base || '');
+  const m = text.match(/WANConnectionDevice\.(\d+)\.WAN(PPP|IP)Connection\.(\d+)/);
+  if (m) {
+    return m[2] === 'PPP'
+      ? t('Koneksi internet PPPoE {n} (slot WAN {slot})', { n: m[3], slot: m[1] })
+      : t('Koneksi internet IP {n} (slot WAN {slot})', { n: m[3], slot: m[1] });
+  }
+  const leaf = text.split('.').filter(Boolean).pop();
+  return leaf ? t('Koneksi WAN {name}', { name: leaf }) : t('Koneksi WAN belum terbaca');
+}
+export function wanStatusLabel(status) {
+  const raw = String(status ?? '').trim();
+  if (!raw || /^(null|undefined|-)$/i.test(raw)) return t('belum terbaca');
+  const labels = {
+    connected: 'Terhubung', disconnected: 'Terputus',
+    connecting: 'Sedang menghubungkan', authenticating: 'Sedang login PPPoE',
+    unconfigured: 'Belum diatur', error: 'Gagal terhubung',
+  };
+  return labels[raw.toLowerCase()] ? t(labels[raw.toLowerCase()]) : raw;
+}
+export function wanDisplayValue(value) {
+  if (value === null || value === undefined) return t('belum terbaca');
+  const text = String(value).trim();
+  if (!text || /^(null|undefined|nan|-)$/i.test(text)) return t('belum terbaca');
+  return String(value);
+}
+function cleanWanValue(value) {
+  return wanDisplayValue(value) === t('belum terbaca') && String(value ?? '').trim() !== t('belum terbaca')
+    ? '' : value;
+}
+// editCell menampilkan '-'/'null' untuk kosong: rapikan tampilannya
+// saja, tombol edit + nilai aslinya tidak diubah.
+function humanEditCell(html) {
+  return String(html)
+    .replace('<span class="mono">-</span>', `<span class="muted">${t('belum terbaca')}</span>`)
+    .replace('<span class="mono">null</span>', `<span class="muted">${t('belum terbaca')}</span>`)
+    .replace('<span class="mono">undefined</span>', `<span class="muted">${t('belum terbaca')}</span>`);
+}
+function wanModeLabel(value) {
+  const labels = {
+    IP_Routed: 'Internet routed (PPPoE)', PPPoE_Routed: 'Internet routed PPPoE (FiberHome)',
+    PPPoE_Bridged: 'Bridge PPPoE', IP_Bridged: 'Bridge IP',
+  };
+  return labels[String(value || '').trim()] ? t(labels[String(value).trim()]) : null;
+}
+function wanServiceLabel(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  return raw.split(',').map((part) => {
+    const key = part.trim().toUpperCase();
+    if (key === 'INTERNET') return t('Internet');
+    if (key === 'TR069') return t('ACS/TR-069');
+    if (key === 'VOIP') return t('Telepon (VoIP)');
+    if (key === 'OTHER') return t('Lainnya');
+    return part.trim();
+  }).join(', ');
+}
+// Daftar port terikat: path LAN/WLAN jadi "LAN 1, WiFi (SSID) 2".
+export function wanBindLabel(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw || /^(null|undefined)$/i.test(raw)) return t('belum terbaca');
+  return raw.split(',').map((part) => {
+    const text = part.trim();
+    const lan = text.match(/LANEthernetInterfaceConfig\.(\d+)/);
+    if (lan) return `LAN ${lan[1]}`;
+    const wlan = text.match(/WLANConfiguration\.(\d+)/);
+    if (wlan) return t('WiFi (SSID) {n}', { n: wlan[1] });
+    return text.split('.').filter(Boolean).slice(-2).join(' ') || text;
+  }).join(', ');
+}
 
 export function renderWanTab({ device, params, editCell, tasks = [] }) {
   const wans = collectWanSlots(params);
@@ -66,9 +141,14 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
       'X_FH_LanInterface', 'X_CT-COM_LanInterface',
     ]);
 
-    const shortSlot = wan.base.replace('InternetGatewayDevice.WANDevice.1.', '');
-    const status = wan.leaves.ConnectionStatus || '-';
+    const status = wanStatusLabel(wan.leaves.ConnectionStatus);
     const isPpp = wan.kind === 'WANPPPConnection';
+    const cell = (path, value, display) => {
+      const html = humanEditCell(editCell(path, cleanWanValue(value)));
+      return display ? html.replace(/<span class="mono">[^<]*<\/span>/,
+        `<span>${esc(display)}</span>`) : html;
+    };
+    const emptyCell = `<span class="muted">${t('belum terbaca')}</span>`;
 
     return `
       <tr>
@@ -84,34 +164,37 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
             ${icon('trash', 'icon-sm')}
           </button>
         </td>
-        <td class="mono"><strong>${esc(shortSlot)}</strong></td>
+        <td><strong>${esc(wanSlotLabel(wan.base))}</strong>
+          <details class="advanced-box"><summary>${t('Rincian teknis')}</summary>
+          <span class="mono muted wrap-anywhere">${esc(wan.base)}</span></details></td>
         <td>
-          ${status === 'Connected'
-            ? `<span class="tag tag-on">${t('Connected')}</span>`
+          ${status === t('Terhubung')
+            ? `<span class="tag tag-on">${esc(status)}</span>`
             : `<span class="tag tag-warn">${esc(status)}</span>`}
         </td>
-        <td>${editCell(wan.base + '.Enable', wan.leaves.Enable)}</td>
-        <td>${editCell(wan.base + '.ConnectionType', wan.leaves.ConnectionType)}</td>
-        <td>${svcKey ? editCell(wan.base + '.' + svcKey, svcValue) : '-'}</td>
-        <td>${vlanKey ? editCell(wan.base + '.' + vlanKey, vlanValue) : '-'}</td>
-        <td>${dhcpValue !== '' ? editCell(wan.base + '.' + dhcpKey, dhcpValue) : '-'}</td>
-        <td>${isPpp ? editCell(wan.base + '.Username', wan.leaves.Username) : '-'}</td>
-        <td>${isPpp ? editCell(wan.base + '.Password', wan.leaves.Password || '') : '-'}</td>
-        <td class="mono">${esc(wan.leaves.ExternalIPAddress || '-')}</td>
-        <td class="mono">${esc(wan.leaves.MACAddress || '-')}</td>
-        <td>${bindKey ? editCell(wan.base + '.' + bindKey, bindValue) : '-'}</td>
+        <td>${cell(wan.base + '.Enable', wan.leaves.Enable)}</td>
+        <td>${cell(wan.base + '.ConnectionType', wan.leaves.ConnectionType, wanModeLabel(wan.leaves.ConnectionType))}</td>
+        <td>${svcKey ? cell(wan.base + '.' + svcKey, svcValue, wanServiceLabel(svcValue)) : emptyCell}</td>
+        <td>${vlanKey ? cell(wan.base + '.' + vlanKey, vlanValue) : emptyCell}</td>
+        <td>${dhcpKey && dhcpValue !== '' ? cell(wan.base + '.' + dhcpKey, dhcpValue) : emptyCell}</td>
+        <td>${isPpp ? cell(wan.base + '.Username', wan.leaves.Username) : emptyCell}</td>
+        <td>${isPpp ? humanEditCell(editCell(wan.base + '.Password', cleanWanValue(wan.leaves.Password || ''))) : emptyCell}</td>
+        <td class="mono">${esc(wanDisplayValue(wan.leaves.ExternalIPAddress))}</td>
+        <td class="mono">${esc(wanDisplayValue(wan.leaves.MACAddress))}</td>
+        <td>${bindKey ? `<span>${esc(wanBindLabel(bindValue))}</span>
+          <details class="advanced-box"><summary>${t('Rincian teknis / edit')}</summary>
+          ${cell(wan.base + '.' + bindKey, bindValue)}</details>` : emptyCell}</td>
       </tr>`;
   }).join('');
 
   const wanOptions = sortedWans.length > 0
     ? sortedWans.map((wan) => {
-        const shortSlot = wan.base.replace('InternetGatewayDevice.WANDevice.1.', '');
-        const status = wan.leaves.ConnectionStatus || '-';
-        const ip = wan.leaves.ExternalIPAddress || '';
-        const svc = wanService(wan);
-        return `<option value="${esc(wan.base)}">${esc(shortSlot)} · ${esc(status)}${svc ? ` · ${esc(svc)}` : ''}${ip ? ` · ${esc(ip)}` : ''}</option>`;
+        const status = wanStatusLabel(wan.leaves.ConnectionStatus);
+        const ip = wanDisplayValue(wan.leaves.ExternalIPAddress);
+        const svc = wanServiceLabel(wanService(wan));
+        return `<option value="${esc(wan.base)}">${esc(wanSlotLabel(wan.base))} · ${esc(status)}${svc ? ` · ${esc(svc)}` : ''}${ip !== t('belum terbaca') ? ` · ${esc(ip)}` : ''}</option>`;
       }).join('')
-    : '<option value="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1">WANPPPConnection 1</option>';
+    : `<option value="InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1">${esc(wanSlotLabel('InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1'))}</option>`;
 
   const lastMappingTask = tasks.find((task) => (task.payload || '').includes('PortMapping'));
   const mappingTaskNotice = lastMappingTask && ['pending', 'running', 'failed'].includes(lastMappingTask.status)
@@ -129,12 +212,12 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
     const name = leaves['X_ZTE-COM_Name'] || leaves.PortMappingDescription || t('Mapping {index}', { index: mapping.idx });
     const externalEnd = leaves.ExternalPortEndRange;
     const externalPort = externalEnd && externalEnd !== leaves.ExternalPort
-      ? `${leaves.ExternalPort || '-'}-${externalEnd}`
-      : (leaves.ExternalPort || '-');
+      ? `${leaves.ExternalPort || ''}-${externalEnd}`
+      : (leaves.ExternalPort || '');
     const internalEnd = leaves['X_ZTE-COM_InternalPortEndRange'];
     const internalPort = internalEnd && internalEnd !== leaves.InternalPort
-      ? `${leaves.InternalPort || '-'}-${internalEnd}`
-      : (leaves.InternalPort || '-');
+      ? `${leaves.InternalPort || ''}-${internalEnd}`
+      : (leaves.InternalPort || '');
 
     const objectPath = `${mapping.wanBase}.PortMapping.${mapping.idx}.`;
     const extEndRaw = leaves.ExternalPortEndRange && leaves.ExternalPortEndRange !== leaves.ExternalPort
@@ -145,10 +228,12 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
     return `
       <tr>
         <td><strong>${esc(name)}</strong></td>
-        <td class="mono">${esc(mapping.wanBase.replace(/^InternetGatewayDevice\.WANDevice\.\d+\./, ''))}</td>
-        <td class="mono">${esc(leaves.PortMappingProtocol || '-')}</td>
-        <td class="mono">${esc(externalPort)}</td>
-        <td class="mono">${esc(leaves.InternalClient || '-')}:${esc(internalPort)}</td>
+        <td><strong>${esc(wanSlotLabel(mapping.wanBase))}</strong>
+          <details class="advanced-box"><summary>${t('Rincian teknis')}</summary>
+          <span class="mono muted wrap-anywhere">${esc(mapping.wanBase)}</span></details></td>
+        <td class="mono">${esc(wanDisplayValue(leaves.PortMappingProtocol))}</td>
+        <td class="mono">${esc(wanDisplayValue(externalPort))}</td>
+        <td class="mono">${esc(wanDisplayValue(leaves.InternalClient))}:${esc(wanDisplayValue(internalPort))}</td>
         <td>
           ${enabled
             ? `<span class="tag tag-on">${t('Aktif')}</span>`
@@ -218,23 +303,23 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
 
       <div class="form-grid gap-bottom">
         <div class="field">
-          <label for="aw_slot_type">${t('Tipe slot WAN')}</label>
+          <label for="aw_slot_type">${t('Jenis koneksi WAN')}</label>
           <select id="aw_slot_type">
-            <option value="WANPPPConnection">${t('WANPPPConnection (PPP)')}</option>
-            <option value="WANIPConnection">${t('WANIPConnection (IP)')}</option>
+            <option value="WANPPPConnection">${t('Koneksi PPPoE (PPP)')}</option>
+            <option value="WANIPConnection">${t('Koneksi IP')}</option>
           </select>
         </div>
         <div class="field">
-          <label for="aw_mode">${t('Connection Mode')}</label>
+          <label for="aw_mode">${t('Mode koneksi')}</label>
           <select id="aw_mode">
-            <option value="IP_Routed">${t('IP_Routed (PPPoE/Route standar)')}</option>
-            <option value="PPPoE_Routed">${t('PPPoE_Routed (FiberHome)')}</option>
-            <option value="PPPoE_Bridged">${t('PPPoE_Bridged (Bridge PPP)')}</option>
-            <option value="IP_Bridged">${t('IP_Bridged (Bridge IP)')}</option>
+            <option value="IP_Routed">${t('Internet routed (PPPoE standar)')}</option>
+            <option value="PPPoE_Routed">${t('Internet routed PPPoE (FiberHome)')}</option>
+            <option value="PPPoE_Bridged">${t('Bridge PPPoE')}</option>
+            <option value="IP_Bridged">${t('Bridge IP')}</option>
           </select>
         </div>
         <div class="field">
-          <label for="aw_svc">${t('Service List')}</label>
+          <label for="aw_svc">${t('Layanan')}</label>
           <select id="aw_svc">
             <option value="INTERNET">INTERNET</option>
             <option value="TR069,INTERNET">TR069,INTERNET</option>
@@ -243,7 +328,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
           </select>
         </div>
         <div class="field">
-          <label>${t('WANConnDev / Slot Index')}</label>
+          <label>${t('Nomor slot WAN')}</label>
           <div class="row">
             <input id="aw_wcd" type="number" value="1">
             <input id="aw_idx" type="number" value="${wans.length + 1}">
@@ -254,7 +339,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
           <input id="aw_vlan" class="mono" placeholder="${t('mis. 100')}">
         </div>
         <div class="field">
-          <label for="aw_dhcp">${t('DHCP Service (Bridge/LAN)')}</label>
+          <label for="aw_dhcp">${t('DHCP untuk LAN')}</label>
           <select id="aw_dhcp">
             <option value="">${t('Default modem')}</option>
             <option value="false">${t('Nonaktif (Bridge / Hotspot)')}</option>
@@ -272,7 +357,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
         <div class="field field-stack">
           <label class="checkbox-row">
             <input type="checkbox" id="aw_create" checked>
-            ${t('Kirim RPC AddObject')}
+            ${t('Buat slot WAN baru di modem')}
           </label>
           <label class="checkbox-row">
             <input type="checkbox" id="aw_f670l">
@@ -282,13 +367,13 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
       </div>
 
       <div class="field mb-10">
-        <label>${t('Bind LAN & WLAN interface (SSID 5-8 = 5 GHz)')}</label>
+        <label>${t('Ikat ke port LAN & WiFi (SSID 5-8 = 5 GHz)')}</label>
         <div class="bind-group">${bindCheckboxes}</div>
       </div>
 
       <div class="row">
         <button type="button" class="btn btn-sm" data-action="submit-add-wan" data-id="${esc(device.id)}">
-          ${t('Kirim Add WAN & Summon')}
+          ${t('Kirim WAN baru ke modem')}
         </button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-panel" data-target="addWanBox">
           ${t('Batal')}
@@ -301,18 +386,18 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
         <thead>
           <tr>
             <th>${t('Hapus')}</th>
-            <th>${t('Slot WAN')}</th>
+            <th>${t('Koneksi WAN')}</th>
             <th>${t('Status')}</th>
-            <th>${t('Enable')}</th>
-            <th>${t('Conn Mode')}</th>
-            <th>${t('Service List')}</th>
+            <th>${t('Aktif')}</th>
+            <th>${t('Mode koneksi')}</th>
+            <th>${t('Layanan')}</th>
             <th>${t('VLAN ID')}</th>
             <th>${t('DHCP')}</th>
             <th>${t('PPPoE Username')}</th>
             <th>${t('PPPoE Password')}</th>
-            <th>${t('External IP')}</th>
+            <th>${t('IP luar')}</th>
             <th>${t('MAC')}</th>
-            <th>${t('Port Binding')}</th>
+            <th>${t('Port terikat (LAN/WiFi)')}</th>
           </tr>
         </thead>
         <tbody>
@@ -338,7 +423,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
       <input type="hidden" id="pf_edit_object" value="">
       <div class="form-grid gap-bottom">
         <div class="field">
-          <label for="pf_wan">${t('Slot WAN tujuan')}</label>
+          <label for="pf_wan">${t('Koneksi WAN tujuan')}</label>
           <select id="pf_wan">${wanOptions}</select>
           <p class="field-hint">${t('Pilih WAN yang dipakai internet (biasanya PPPoE dengan Service INTERNET).')}</p>
         </div>
@@ -385,7 +470,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
       </div>
       <div class="row">
         <button type="button" id="pf_submit_btn" class="btn btn-sm" data-action="submit-add-port-mapping" data-id="${esc(device.id)}">
-          ${t('Kirim Add Port Forwarding & Summon')}
+          ${t('Kirim port forwarding ke modem')}
         </button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-panel" data-target="addPortForwardBox">
           ${t('Batal')}
@@ -398,7 +483,7 @@ export function renderWanTab({ device, params, editCell, tasks = [] }) {
         <thead>
           <tr>
             <th>${t('Nama')}</th>
-            <th>${t('Slot WAN')}</th>
+            <th>${t('Koneksi WAN')}</th>
             <th>${t('Protokol')}</th>
             <th>${t('Port Eksternal')}</th>
             <th>${t('Target Internal')}</th>
