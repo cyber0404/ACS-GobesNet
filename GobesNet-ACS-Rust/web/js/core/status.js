@@ -1,7 +1,7 @@
-import { $ } from './api.js?v=0.3.22';
-import { refresh } from './actions.js?v=0.3.22';
-import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.22';
-import { t } from './i18n.js?v=0.3.22';
+import { $ } from './api.js?v=0.3.23';
+import { refresh } from './actions.js?v=0.3.23';
+import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.23';
+import { t } from './i18n.js?v=0.3.23';
 
 let autoPollTimer = null;
 
@@ -32,7 +32,12 @@ export function updateAutoPollUi() {
   if (button) {
     const held = state.page === 'devices' && state.selectedDeviceIds.size > 0;
     button.setAttribute('aria-pressed', String(state.autoPollOn && !held));
-    const labelText = !state.autoPollOn
+    // Mode TV adalah wallboard: selalu muat ulang otomatis 30 detik
+    // dan tidak ikut Mode Manual. Label topbar wajib mengatakan itu,
+    // bukan "Manual" yang bertabrakan dengan label TV (audit 0.3.22).
+    const labelText = state.page === 'tv'
+      ? t('Mode TV selalu muat ulang otomatis tiap 30 detik, tidak ikut Mode Manual. Pengaturan manual/otomatis berlaku untuk halaman lain.')
+      : !state.autoPollOn
       ? t('Mode manual: halaman tidak muat ulang otomatis, data bisa basi. Klik untuk mengaktifkan muat ulang otomatis ({interval}).', { interval: intervalLabel })
       : held
         ? t('Muat ulang otomatis dijeda selama perangkat dipilih: data bisa basi. Klik untuk mematikan muat ulang otomatis.')
@@ -53,7 +58,10 @@ export function updateAutoPollUi() {
 
   button.classList.toggle('paused', paused);
 
-  if (!state.autoPollOn) {
+  if (state.page === 'tv') {
+    label.textContent = t('TV otomatis 30 dtk');
+    button.classList.remove('paused');
+  } else if (!state.autoPollOn) {
     label.textContent = t('Manual');
   } else if (heldBySelection) {
     label.textContent = t('Dijeda ({count} dipilih)', { count: selectedCount });

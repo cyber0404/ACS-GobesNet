@@ -11,11 +11,11 @@
 //   (/api/insights): lencana + panel, toast hanya untuk anomali baru
 //   dengan jeda anti-spam, tanpa bunyi dan tanpa endpoint tambahan.
 // - urutan kartu dasbor naik/turun (diingat)
-import { $, api, toast } from './api.js?v=0.3.22';
-import { getAction, refresh } from './actions.js?v=0.3.22';
-import { state } from './state.js?v=0.3.22';
-import { t } from './i18n.js?v=0.3.22';
-import { esc } from './utils.js?v=0.3.22';
+import { $, api, toast } from './api.js?v=0.3.23';
+import { getAction, refresh } from './actions.js?v=0.3.23';
+import { state } from './state.js?v=0.3.23';
+import { t } from './i18n.js?v=0.3.23';
+import { esc, searchMatches } from './utils.js?v=0.3.23';
 
 const KEY = {
   collapsed: 'rust_acs_sidebar_collapsed',
@@ -493,9 +493,9 @@ function paletteCatalog(query) {
     actions.push({ label: t('Keluar'), keywords: 'logout keluar sign out', run: () => getAction('logout')?.() });
   }
   const all = [...pages, ...actions.map((a) => ({ kind: t('Aksi'), hint: '', ...a }))];
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
   const filtered = q
-    ? all.filter((item) => `${item.label} ${item.hint || ''} ${item.keywords || ''}`.toLowerCase().includes(q))
+    ? all.filter((item) => searchMatches(q, [item.label, item.hint, item.keywords]))
     : all;
   // Jalan pintas pencarian modem tetap tersedia dari palet.
   if (q) {

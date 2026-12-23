@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.22';
-import { icon } from '../../../core/icons.js?v=0.3.22';
-import { t } from '../../../core/i18n.js?v=0.3.22';
+import { esc } from '../../../core/utils.js?v=0.3.23';
+import { icon } from '../../../core/icons.js?v=0.3.23';
+import { t } from '../../../core/i18n.js?v=0.3.23';
 
 const REFRESH_MODULES = [
   ['wan', t('<strong>WAN & optik</strong> (RX/TX, suhu, PPPoE, IP)')],
@@ -51,7 +51,7 @@ export function renderAutoRefreshSection(settings) {
             <label for="s_ar_enabled">${t('Status cek ulang otomatis saat modem melapor')}</label>
             <select id="s_ar_enabled">
               <option value="true" ${autoRefreshOn ? 'selected' : ''}>${t('Aktif (tarik data otomatis)')}</option>
-              <option value="false" ${!autoRefreshOn ? 'selected' : ''}>${t('Nonaktif (hanya manual refresh)')}</option>
+              <option value="false" ${!autoRefreshOn ? 'selected' : ''}>${t('Nonaktif (hanya muat ulang manual)')}</option>
             </select>
           </div>
           <div class="field">
@@ -78,12 +78,12 @@ export function renderAutoRefreshSection(settings) {
           ? t('Modem melapor tiap {n} detik. Template laporan berkala di menu ACS mengikuti angka ini.', { n: intervalValue })
           : t('Nilai tersimpan kosong/tidak valid, jadi ditampilkan bawaan 60 detik. Klik Simpan untuk menetapkannya; template ACS memakai 60 detik sampai tersimpan.')}</p>
         <div class="form-grid mb-12"><div class="field">
-          <label for="s_refresh_jitter">${t('Jitter refresh terjadwal (detik)')}</label>
+          <label for="s_refresh_jitter">${t('Geser acak jadwal cek ulang (detik)')}</label>
           <input id="s_refresh_jitter" class="mono" type="number" min="0" max="900" value="${esc(settings.refresh_jitter_secs || '120')}">
-          <p class="field-hint">${t('Refresh rutin tiap modem digeser acak tetap 0 sampai nilai ini, biar tidak menumpuk bersamaan.')}</p>
+          <p class="field-hint">${t('Cek rutin tiap modem digeser acak tetap 0 sampai nilai ini, biar tidak menumpuk bersamaan.')}</p>
         </div></div>
         <div class="mb-12">
-          <span class="section-label">${t('Data yang di-refresh otomatis')}</span>
+          <span class="section-label">${t('Data yang dicek ulang otomatis')}</span>
           <div class="check-grid">
             ${REFRESH_MODULES.map(([value, label]) => `
               <label class="check-option">
@@ -109,19 +109,19 @@ export function renderAutoRefreshSection(settings) {
         </div>
 
         <div class="subpanel settings-subpanel">
-          <div class="panel-subtitle">${t('Kredensial Connection Request global')}</div>
+          <div class="panel-subtitle">${t('Nama pengguna & kata sandi panggilan modem (semua modem)')}</div>
           <div class="form-grid">
             <div class="field">
-              <label for="s_cr_user">${t('Connection Request Username')}</label>
+              <label for="s_cr_user">${t('Nama pengguna panggilan modem')}</label>
               <input id="s_cr_user" class="mono" placeholder="acs" value="${esc(settings.cr_username || 'acs')}">
             </div>
             <div class="field">
-              <label for="s_cr_pass">${t('Connection Request Password')}</label>
+              <label for="s_cr_pass">${t('Kata sandi panggilan modem')}</label>
               <input id="s_cr_pass" class="mono" type="password" autocomplete="new-password" placeholder="••••••••" value="">
             </div>
           </div>
           <p class="field-hint">
-            ${t('Jika modem sudah memiliki kredensial Connection Request sendiri, isi di sini lalu hapus centang auto-sync agar pengaturan modem tidak ditimpa.')}
+            ${t('Jika modem sudah punya nama pengguna/kata sandi panggilan sendiri, isi di sini lalu hapus centang samakan otomatis agar pengaturan modem tidak ditimpa.')}
           </p>
         </div>
 

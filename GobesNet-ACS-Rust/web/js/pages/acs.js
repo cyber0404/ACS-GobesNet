@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.22';
-import { icon } from '../core/icons.js?v=0.3.22';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.22';
-import { renderPagination } from '../core/pagination.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.22';
+import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.23';
+import { icon } from '../core/icons.js?v=0.3.23';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.23';
+import { renderPagination } from '../core/pagination.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { cleanDisplayText, esc, searchMatches, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.23';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -63,13 +63,13 @@ export function acsParamLabel(path) {
 
 function scriptPreview(script) {
   const raw = String(script ?? '').trim();
-  if (!raw || /^(null|undefined)$/i.test(raw)) return t('Script kosong / belum ada isi');
+  if (!raw || /^(null|undefined)$/i.test(raw)) return t('Kosong / belum ada isi');
   const masked = raw
     .replace(/declare\(\s*(["'])([^"']+)\1/g, (m, quote, path) => {
       const leaf = path.split('.').filter(Boolean).pop() || path;
-      return `declare(${quote}…/${leaf}${quote}`;
+      return `${t('ambil')} …/${leaf}`;
     })
-    .replace(/\bwritable\s*:\s*(true|false)\b/gi, 'writable: ••••••')
+    .replace(/\bwritable\s*:\s*(true|false)\b/gi, t('bisa diubah: ••••••'))
     .replace(/\b(null|undefined)\b/g, t('belum ada'))
     .replace(/((?:pass(?:word|phrase)?|presharedkey|wpa.?key|secret|community|token)\w*\s*[:=]\s*)(["'`])[^"'`]*\2/gi, '$1"••••••"')
     .replace(/\s+/g, ' ')
@@ -79,10 +79,10 @@ function scriptPreview(script) {
 
 function renderScriptManager(items, tab, inform = { seconds: 60, known: false }) {
   const isVp = tab === 'vparams';
-  const label = isVp ? t('Virtual Parameter') : t('Provision');
+  const label = isVp ? t('Data buatan') : t('Perintah otomatis');
   const filtered = items.filter((item) => {
     if (!state.acsSearch) return true;
-    return item._id.toLowerCase().includes(state.acsSearch.toLowerCase());
+    return searchMatches(state.acsSearch, [item._id, item.channel]);
   });
 
   const templates = isVp
@@ -101,32 +101,32 @@ function renderScriptManager(items, tab, inform = { seconds: 60, known: false })
         <div class="acs-pane-head">
           <div>
             <h2>${t('Editor {label}', { label })}</h2>
-            <p>${t('Pilih template cepat atau tulis script sendiri.')}</p>
+            <p>${t('Pilih contoh cepat atau tulis sendiri.')}</p>
           </div>
         </div>
         <div class="acs-pane-body">
           <div class="template-group">
-            <span class="section-label">${t('Template cepat')}</span>
+            <span class="section-label">${t('Contoh cepat')}</span>
             <div class="template-list">${templates}</div>
           </div>
 
           <div class="field mb-10">
-            <label for="acs_s_id">${t('Nama {label} (_id)', { label })}</label>
+            <label for="acs_s_id">${t('Nama {label}', { label })}</label>
             <input id="acs_s_id" class="mono" placeholder="${isVp ? t('mis. RXPower') : t('mis. bootstrap')}">
           </div>
           <div class="field mb-12">
-            <label for="acs_s_code">${t('Script {label}', { label })}</label>
+            <label for="acs_s_code">${t('Isi {label}', { label })}</label>
             <textarea
               id="acs_s_code"
               class="mono template-textarea"
               rows="8"
-              placeholder="${t('Pilih template atau tulis script...')}"></textarea>
+              placeholder="${t('Pilih contoh cepat atau tulis isinya...')}"></textarea>
           </div>
           <div class="row-wrap">
             <button type="button" class="btn btn-sm" data-action="save-acs-script" data-kind="${tab}">
               ${icon('save', 'icon-sm')} ${t('Simpan {label}', { label })}
             </button>
-            <button type="button" class="btn btn-ghost btn-sm" data-action="reset-acs-form">${t('Reset form')}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="reset-acs-form">${t('Kosongkan form')}</button>
           </div>
         </div>
       </section>
@@ -152,8 +152,8 @@ function renderScriptManager(items, tab, inform = { seconds: 60, known: false })
             <thead>
               <tr>
                 <th>${t('Aksi')}</th>
-                <th>${t('Nama (_id)')}</th>
-                <th>${t('Cuplikan script')}</th>
+                <th>${t('Nama')}</th>
+                <th>${t('Cuplikan isi')}</th>
               </tr>
             </thead>
             <tbody>
@@ -321,7 +321,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
         </div>
         <div class="acs-pane-body">
           <div class="template-group">
-            <span class="section-label">${t('Template cepat')}</span>
+            <span class="section-label">${t('Contoh cepat')}</span>
             <div class="template-list">
               <button type="button" class="template-chip" data-action="apply-preset-template" data-template="inform" data-interval="${inform.seconds}">${t('Laporan berkala {n} detik', { n: inform.seconds })}${inform.known ? '' : ` (${t('bawaan')})`}</button>
               <button type="button" class="template-chip" data-action="apply-preset-template" data-template="bootstrap">${t('Bootstrap awal')}</button>
@@ -331,7 +331,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
 
           <div class="form-grid">
             <div class="field">
-              <label for="pr_id">${t('Nama preset (_id)')}</label>
+              <label for="pr_id">${t('Nama aturan siap pakai')}</label>
               <input id="pr_id" class="mono" placeholder="${t('mis.')} inform-${inform.seconds}s">
             </div>
             <div class="field">
@@ -347,13 +347,13 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
             <div class="field">
               <label for="pr_act_type">${t('Jenis aksi otomatis')}</label>
               <select id="pr_act_type" data-change="sync-preset-visual">
-                <option value="value">${t('Set parameter value')}</option>
-                <option value="provision">${t('Jalankan provision')}</option>
-                <option value="add_tag">${t('Tambah tag ke ONT')}</option>
+                <option value="value">${t('Atur nilai di modem')}</option>
+                <option value="provision">${t('Jalankan perintah otomatis')}</option>
+                <option value="add_tag">${t('Tambah tanda (tag) ke modem')}</option>
               </select>
             </div>
             <div class="field">
-              <label for="pr_act_name">${t('Target parameter / provision / tag')}</label>
+              <label for="pr_act_name">${t('Sasaran (pengaturan / perintah / tanda)')}</label>
               <input
                 id="pr_act_name"
                 class="mono"
@@ -361,7 +361,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
                 data-input="sync-preset-visual">
             </div>
             <div class="field">
-              <label for="pr_act_val">${t('Nilai (khusus set parameter)')}</label>
+              <label for="pr_act_val">${t('Nilai (khusus atur nilai)')}</label>
               <input id="pr_act_val" class="mono" value="${inform.seconds}" data-input="sync-preset-visual">
             </div>
             <div class="field">
@@ -389,7 +389,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
           </details>
 
           <button type="button" class="btn btn-sm" data-action="save-acs-preset">
-            ${icon('save', 'icon-sm')} ${t('Simpan preset')}
+            ${icon('save', 'icon-sm')} ${t('Simpan aturan siap pakai')}
           </button>
         </div>
       </section>
@@ -398,7 +398,7 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
         <div class="acs-pane-head">
           <div>
             <h2>${t('Aturan siap pakai tersimpan')}</h2>
-            <p>${t('{count} preset terdaftar', { count: presets.length })}</p>
+            <p>${t('{count} aturan siap pakai terdaftar', { count: presets.length })}</p>
           </div>
         </div>
         <div class="table-wrap">
@@ -406,15 +406,15 @@ function renderPresetsManager(presets, inform = { seconds: 60, known: false }) {
             <thead>
               <tr>
                 <th>${t('Aksi')}</th>
-                <th>${t('ID Preset')}</th>
+                <th>${t('Nama aturan')}</th>
                 <th>${t('Bobot')}</th>
                 <th>${t('Peristiwa')}</th>
-                <th>${t('Konfigurasi')}</th>
+                <th>${t('Yang dilakukan')}</th>
               </tr>
             </thead>
             <tbody>
               ${presets.length === 0
-                ? `<tr><td colspan="5" class="empty-state">${t('Belum ada preset.')}</td></tr>`
+                ? `<tr><td colspan="5" class="empty-state">${t('Belum ada aturan siap pakai.')}</td></tr>`
                 : rows}
             </tbody>
           </table>
@@ -439,15 +439,15 @@ function renderFiles(files) {
             <tr>
               <th>${t('Aksi')}</th>
               <th>${t('Nama berkas')}</th>
-              <th>${t('Tipe')}</th>
-              <th>${t('OUI / Product')}</th>
+              <th>${t('Jenis')}</th>
+              <th>${t('Merek / model modem')}</th>
               <th>${t('Versi')}</th>
               <th>${t('Ukuran')}</th>
             </tr>
           </thead>
           <tbody>
             ${files.length === 0
-              ? `<tr><td colspan="6" class="empty-state">${t('Unggah firmware melalui NBI:')} <code>PUT http://&lt;ip&gt;:7557/files/&lt;namafile&gt;</code></td></tr>`
+              ? `<tr><td colspan="6" class="empty-state">${t('Belum ada file pembaruan tersimpan. File pembaruan diunggah admin lewat jalur aplikasi lain (NBI), lalu muncul di sini dan siap dikirim ke modem.')}</td></tr>`
               : files.map((file) => `
                   <tr>
                     <td>
@@ -513,9 +513,9 @@ function renderTasks(tasksPage) {
                   <tr>
                     <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                     <td class="mono">${esc(acsDisplayValue(task.device_id))}</td>
-                    <td><strong>${esc(acsDisplayValue(task.task_type))}</strong></td>
+                    <td><strong>${esc(taskTypeLabel(task.task_type))}</strong></td>
                     <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span></td>
-                    <td class="task-result">${esc(cleanDisplayText(acsDisplayValue(task.result)))}</td>
+                    <td class="task-result">${esc(plainServerText(cleanDisplayText(acsDisplayValue(task.result))))}</td>
                     <td class="task-action">${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                   </tr>`).join('')}
           </tbody>
@@ -566,7 +566,7 @@ export async function renderAcs(view) {
           <p>${t('Aturan yang berjalan sendiri ke modem. Jarang perlu diubah; untuk cek perintah yang sudah jalan, buka Riwayat perintah.')}</p>
         </div>
         <div class="page-header-actions">
-          <span class="tag tag-on">${t('Jalur aplikasi lain (NBI :7557) aktif')}</span>
+          <span class="tag tag-on">${t('Jalur aplikasi lain aktif')}</span>
         </div>
       </header>
       <p class="page-help">${t('Menu ini untuk aturan otomatis dan jarang perlu diubah. Preset adalah aturan siap pakai, provision adalah perintah otomatis, parameter virtual adalah data buatan dari data modem, firmware adalah file pembaruan modem. Kalau ragu, jangan ubah apa pun — cukup lihat Riwayat perintah.')}</p>

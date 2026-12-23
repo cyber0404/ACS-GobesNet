@@ -210,7 +210,8 @@ pub fn olt_data_stale(age_secs: Option<i64>, poll_secs: i64) -> bool {
 // Aturan simetris di sini:
 // - Mapping manual menang. Banyak ONU manual ke satu modem: semua
 //   ONU tampil berpasangan, sisi modem memakai ONU pertama menurut
-//   urutan tetap (OLT, PON, idx) dan ditandai ambigu.
+//   urutan tetap (OLT, PON, idx); modem DAN semua ONU itu ditandai
+//   ambigu (perlu mapping manual), bukan hanya sisi modem.
 // - Manual menunjuk modem yang sudah hilang: ONU tidak dialihkan ke
 //   tebakan otomatis.
 // - Otomatis kuat (MAC/serial) lalu lemah (nama = PPPoE tanpa
@@ -253,6 +254,32 @@ pub struct PairResolution {
     pub ambiguous_onus: HashSet<(i64, String)>,
 }
 
+impl PairResolution {
+    /// Ambigu dari sisi modem: modemnya sendiri ambigu ATAU ONU
+    /// pasangannya ambigu. Satu definisi untuk semua permukaan,
+    /// supaya label ambigu tidak hilang di satu sisi saja.
+    pub fn device_ambiguous(&self, device_id: &str) -> bool {
+        self.ambiguous_devices.contains(device_id)
+            || self.by_device.get(device_id)
+                .map(|pair| self.ambiguous_onus
+                    .contains(&(pair.olt_id, pair.idx.clone())))
+                .unwrap_or(false)
+    }
+    /// Ambigu dari sisi ONU: ONU-nya sendiri ambigu ATAU modem
+    /// pasangannya ambigu.
+    pub fn onu_ambiguous(&self, olt_id: i64, idx: &str) -> bool {
+        self.ambiguous_onus.contains(&(olt_id, idx.to_string()))
+            || self.by_onu.get(&(olt_id, idx.to_string()))
+                .map(|pair| self.ambiguous_devices.contains(&pair.device_id))
+                .unwrap_or(false)
+    }
+}
+
+/// Label ambigu bahasa biasa; kosong bila tidak ambigu.
+pub fn ambiguous_label(ambiguous: bool) -> &'static str {
+    if ambiguous { "Pasangan ambigu, perlu mapping manual" } else { "" }
+}
+
 fn match_norm(v: &str) -> String {
     v.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase()
 }
@@ -272,7 +299,7 @@ pub fn resolve_onu_device_pairs(
     sorted_onus.sort_by(|a, b| (a.olt_id, a.pon_port, &a.idx).cmp(&(b.olt_id, b.pon_port, &b.idx)));
 
     // --- Manual ---
-    let mut manual_per_device: HashMap<String, usize> = HashMap::new();
+    let mut manual_per_device: HashMap<String, Vec<(i64, String)>> = HashMap::new();
     let mut blocked_onus: HashSet<(i64, String)> = HashSet::new();
     for onu in &sorted_onus {
         let key = (onu.olt_id, onu.idx.clone());
@@ -287,13 +314,17 @@ pub fn resolve_onu_device_pairs(
             idx: onu.idx.clone(),
             basis: "manual",
         };
-        *manual_per_device.entry(device_id.clone()).or_default() += 1;
+        manual_per_device.entry(device_id.clone()).or_default()
+            .push((onu.olt_id, onu.idx.clone()));
         out.by_device.entry(device_id.clone()).or_insert_with(|| pair.clone());
         out.by_onu.insert(key, pair);
     }
-    for (device_id, count) in manual_per_device {
-        if count > 1 {
+    for (device_id, onu_keys) in manual_per_device {
+        if onu_keys.len() > 1 {
             out.ambiguous_devices.insert(device_id);
+            for key in onu_keys {
+                out.ambiguous_onus.insert(key);
+            }
         }
     }
 
@@ -366,6 +397,79 @@ pub fn resolve_onu_device_pairs(
                 out.ambiguous_onus.insert((free_onus[oi].olt_id, free_onus[oi].idx.clone()));
                 taken_devices.insert(di);
                 taken_onus.insert(oi);
+            }
+        }
+    }
+
+    // --- Identitas dobel yang terpasang ke dua pihak ---
+    // Satu ONU fisik bisa muncul sebagai dua baris ONU (idx/PON
+    // berbeda) dengan MAC atau nama yang sama, lalu masing-masing
+    // terpasang ke modem berbeda (kasus UKUN-AP/PNG-PAKADE sama-sama
+    // memakai RX OLT yang sama). Pasangannya tidak ditebak ulang,
+    // tetapi kedua modem dan kedua baris ONU wajib berlabel ambigu
+    // + perlu mapping manual, bukan tampil seolah pasti benar.
+    // Hal yang sama untuk satu modem fisik (MAC/serial sama) yang
+    // tercatat dua kali dan terpasang ke ONU berbeda.
+    let mut onu_groups: HashMap<String, Vec<&MatchOnu>> = HashMap::new();
+    for onu in onus {
+        let mac = match_norm(&onu.mac);
+        if mac.len() >= 12 && mac.chars().any(|c| c != '0') {
+            onu_groups.entry(format!("mac:{mac}")).or_default().push(onu);
+        }
+        let name = match_norm_acct(&onu.name);
+        if !name.is_empty() {
+            onu_groups.entry(format!("name:{name}")).or_default().push(onu);
+        }
+    }
+    for group in onu_groups.values() {
+        let mut keys: Vec<(i64, String)> = group.iter()
+            .map(|o| (o.olt_id, o.idx.clone())).collect();
+        keys.sort();
+        keys.dedup();
+        if keys.len() < 2 {
+            continue;
+        }
+        let paired_devices: HashSet<&str> = keys.iter()
+            .filter_map(|k| out.by_onu.get(k))
+            .map(|pair| pair.device_id.as_str())
+            .collect();
+        if paired_devices.len() >= 2 {
+            for device_id in paired_devices {
+                out.ambiguous_devices.insert(device_id.to_string());
+            }
+            for key in keys {
+                out.ambiguous_onus.insert(key);
+            }
+        }
+    }
+    let mut device_groups: HashMap<String, Vec<&MatchDevice>> = HashMap::new();
+    for dev in devices {
+        let mac = match_norm(&dev.wan_mac);
+        if mac.len() >= 12 && mac.chars().any(|c| c != '0') {
+            device_groups.entry(format!("mac:{mac}")).or_default().push(dev);
+        }
+        let serial = match_norm(&dev.serial);
+        if !serial.is_empty() {
+            device_groups.entry(format!("serial:{serial}")).or_default().push(dev);
+        }
+    }
+    for group in device_groups.values() {
+        let mut ids: Vec<&str> = group.iter().map(|d| d.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() < 2 {
+            continue;
+        }
+        let paired_onus: HashSet<(i64, String)> = ids.iter()
+            .filter_map(|id| out.by_device.get(*id))
+            .map(|pair| (pair.olt_id, pair.idx.clone()))
+            .collect();
+        if paired_onus.len() >= 2 {
+            for id in ids {
+                out.ambiguous_devices.insert(id.to_string());
+            }
+            for key in paired_onus {
+                out.ambiguous_onus.insert(key);
             }
         }
     }
@@ -555,15 +659,31 @@ pub struct ParamRecord {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskRecord {
     pub id: String,
     pub device_id: String,
     pub task_type: String,
+    #[serde(default)]
+    pub task_type_label: String,
     pub payload: String,
     pub status: String,
+    #[serde(default)]
+    pub status_label: String,
     pub result: String,
+    #[serde(default)]
+    pub result_label: String,
     pub created_at: String,
+}
+
+impl TaskRecord {
+    /// Isi label bahasa biasa dari kode mentahnya; kode mentah
+    /// tetap ada untuk rincian teknis/filter.
+    pub fn fill_labels(&mut self) {
+        self.task_type_label = task_type_label(&self.task_type);
+        self.status_label = task_status_label(&self.status);
+        self.result_label = task_result_label(&self.result);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -577,7 +697,7 @@ pub struct FaultRecord {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuditLogRecord {
     pub id: i64,
     pub actor: String,
@@ -586,8 +706,12 @@ pub struct AuditLogRecord {
     #[serde(default)]
     pub role_label: String,
     pub action: String,
+    #[serde(default)]
+    pub action_label: String,
     pub target: String,
     pub detail: String,
+    #[serde(default)]
+    pub detail_label: String,
     pub created_at: String,
 }
 
@@ -800,6 +924,223 @@ pub fn audit_role_label(actor: &str, role: &str, main_admin: &str) -> String {
         other => other.to_string(),
     }
 }
+
+/// Label aksi audit dalam bahasa biasa. Kode mentah (mis.
+/// "mikrotik_delete") tidak boleh tampil di permukaan biasa;
+/// kode yang belum dikenal dirapikan, bukan ditampilkan mentah.
+pub fn audit_action_label(action: &str) -> String {
+    let label = match action {
+        "login" => "Login panel",
+        "logout" => "Logout panel",
+        "login_failed" => "Login gagal",
+        "login_locked" => "Login dikunci sementara",
+        "reboot" => "Reboot modem",
+        "wifi_change" => "Ganti WiFi modem",
+        "factory_reset" => "Reset pabrik modem",
+        "push_firmware" => "Kirim firmware ke modem",
+        "delete_device" => "Hapus modem",
+        "bulk_delete_devices" => "Hapus banyak modem",
+        "restore_deleted_device" => "Pulihkan pendaftaran modem",
+        "delete_object" => "Hapus objek di modem",
+        "add_wan" => "Tambah WAN modem",
+        "save_settings" => "Ubah pengaturan",
+        "save_user" => "Simpan pengguna panel",
+        "delete_user" => "Hapus pengguna panel",
+        "download_backup" => "Unduh cadangan data",
+        "export_devices_csv" => "Unduh daftar modem (CSV)",
+        "export_olt_csv" => "Unduh daftar ONU (CSV)",
+        "daily_report_csv" => "Unduh laporan harian",
+        "device_note" => "Ubah catatan modem",
+        "device_odp" => "Ubah data ODP modem",
+        "device_cr_creds" => "Ubah kredensial Connection Request",
+        "olt_create" => "Tambah OLT",
+        "olt_update" => "Ubah OLT",
+        "olt_delete" => "Hapus OLT",
+        "olt_poll" | "olt_poll_all" | "olt_test" => "Baca ulang SmartOLT",
+        "onu_map" => "Cocokkan ONU ke modem",
+        "onu_unmap" => "Lepas cocokkan ONU",
+        "odp_location" => "Ubah lokasi ODP",
+        "mikrotik_create" => "Tambah MikroTik",
+        "mikrotik_update" => "Ubah MikroTik",
+        "mikrotik_delete" => "Hapus MikroTik",
+        "mikrotik_backup" => "Buat cadangan konfigurasi MikroTik",
+        "mikrotik_backup_download" => "Unduh cadangan konfigurasi MikroTik",
+        "update_acs" => "Pembaruan ACS terpasang",
+        "update_acs_gagal" => "Pembaruan ACS gagal",
+        "clear_faults" => "Bersihkan daftar gangguan",
+        "task_cancel" => "Batalkan perintah",
+        "task_retry" => "Antrekan ulang perintah",
+        "alarm_webhook_test" => "Tes alarm webhook",
+        "briefing_settings" => "Ubah pengaturan briefing WhatsApp",
+        "briefing_technician_add" => "Tambah penerima briefing",
+        "briefing_technician_delete" => "Hapus penerima briefing",
+        "briefing_wa_connect" => "Hubungkan WhatsApp briefing",
+        "briefing_wa_disconnect" => "Putuskan WhatsApp briefing",
+        "briefing_test" => "Tes briefing WhatsApp",
+        "import_genieacs" => "Impor dari GenieACS",
+        "bulk_set_superuser" => "Atur akun superuser banyak modem",
+        "bulk_set_regular_user" => "Atur akun pengguna banyak modem",
+        "bulk_set_wan_user" => "Atur akun WAN banyak modem",
+        "bulk_inform_interval" => "Atur jeda inform banyak modem",
+        "bulk_set_acs_url" => "Atur alamat ACS banyak modem",
+        "acs_save_preset" => "Simpan preset ACS",
+        "acs_delete_preset" => "Hapus preset ACS",
+        "acs_save_provision" => "Simpan provision ACS",
+        "acs_delete_provision" => "Hapus provision ACS",
+        "acs_save_vparam" => "Simpan parameter virtual ACS",
+        "acs_delete_vparam" => "Hapus parameter virtual ACS",
+        "acs_delete_file" => "Hapus berkas ACS",
+        "cindy_reboot" => "Reboot modem via Cindy",
+        "cindy_refresh_device" => "Refresh modem via Cindy",
+        "cindy_olt_poll" => "Baca ulang OLT via Cindy",
+        "cindy_mikrotik_poll" => "Baca ulang MikroTik via Cindy",
+        _ => return humanize_code(action),
+    };
+    label.to_string()
+}
+
+/// Rapikan kode tak dikenal jadi kata biasa ("foo_bar" -> "Foo bar")
+/// supaya tidak ada kode mentah bergaris bawah di permukaan biasa.
+pub fn humanize_code(code: &str) -> String {
+    let text = code.trim().replace('_', " ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Detail audit untuk permukaan biasa: path folder server
+/// (mis. /opt/.../update-backups/...) tidak ditampilkan; cukup
+/// disebut cadangan tersimpan di server. Berlaku juga untuk
+/// baris audit lama yang detailnya sudah terlanjur berisi path.
+pub fn audit_detail_label(detail: &str) -> String {
+    let mut out = String::with_capacity(detail.len());
+    for token in detail.split_inclusive(char::is_whitespace) {
+        let trimmed = token.trim_end();
+        let suffix = &token[trimmed.len()..];
+        // Token path absolut Unix: diawali / dan punya / berikutnya,
+        // atau persis folder sistem yang dikenal.
+        let core = trimmed.trim_matches(|c| matches!(c, '(' | ')' | ',' | ';' | '"'));
+        let is_path = core.starts_with('/')
+            && (core[1..].contains('/')
+                || matches!(core, "/opt" | "/root" | "/home" | "/var" | "/etc"
+                    | "/tmp" | "/usr" | "/srv" | "/data"));
+        if is_path {
+            out.push_str("folder cadangan di server");
+            out.push_str(suffix);
+        } else {
+            out.push_str(token);
+        }
+    }
+    // Frasa lama "backup di folder cadangan di server" dirapikan.
+    out.replace("backup di folder cadangan di server",
+                "cadangan tersimpan di server")
+        .replace("Backup binary+DB di folder cadangan di server",
+                 "Cadangan binary+DB tersimpan di server")
+}
+
+/// Label jenis perintah (task) dalam bahasa biasa.
+pub fn task_type_label(task_type: &str) -> String {
+    let label = match task_type {
+        "get_params" | "refresh" => "Baca data modem",
+        "set_params" => "Ubah pengaturan modem",
+        "reboot" => "Reboot modem",
+        "factory_reset" => "Reset pabrik modem",
+        "add_object" => "Tambah objek di modem",
+        "delete_object" => "Hapus objek di modem",
+        "download" => "Unduh firmware ke modem",
+        "summon" => "Panggil modem melapor",
+        _ => return humanize_code(task_type),
+    };
+    label.to_string()
+}
+
+/// Label status perintah dalam bahasa biasa.
+pub fn task_status_label(status: &str) -> String {
+    let label = match status {
+        "pending" => "Menunggu modem melapor",
+        "running" => "Sedang dijalankan",
+        "done" => "Selesai",
+        "failed" => "Gagal",
+        "cancelled" => "Dibatalkan",
+        _ => return humanize_code(status),
+    };
+    label.to_string()
+}
+
+/// Hasil perintah dalam bahasa biasa, termasuk hasil lama berbahasa
+/// Inggris/kode mentah yang sudah tersimpan di database.
+pub fn task_result_label(result: &str) -> String {
+    let text = result.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    // "Updated 12 parameters" (hasil lama)
+    if let Some(rest) = text.strip_prefix("Updated ") {
+        if let Some(n) = rest.strip_suffix(" parameters") {
+            return format!("{n} parameter modem diperbarui");
+        }
+    }
+    if let Some(rest) = text.strip_suffix(" parameter modem diperbarui") {
+        let _ = rest;
+        return text.to_string();
+    }
+    let label = match text {
+        "Command accepted by CPE" => "Perintah diterima modem",
+        "Unsupported task type" => "Jenis perintah tidak didukung",
+        "Task get_params tanpa path valid" =>
+            "Perintah baca data modem tanpa alamat parameter yang valid",
+        "Task add_object tanpa object_name valid" =>
+            "Perintah tambah objek tanpa nama objek yang valid",
+        "Task delete_object tanpa object_name valid" =>
+            "Perintah hapus objek tanpa nama objek yang valid",
+        "Task download tanpa URL http/https valid" =>
+            "Perintah unduh firmware tanpa alamat unduhan yang valid",
+        "Skipped: tidak ada parameter yang bisa dikirim" =>
+            "Dilewati: tidak ada parameter yang bisa dikirim",
+        "Skipped: subtree opsional tidak didukung model ONT ini" =>
+            "Dilewati: bagian data opsional tidak didukung model modem ini",
+        "ok" => "Berhasil",
+        _ => "",
+    };
+    if !label.is_empty() {
+        return label.to_string();
+    }
+    if let Some(rest) = text.strip_prefix("Applied (status=") {
+        let status = rest.trim_end_matches(')');
+        return if status == "1" {
+            "Pengaturan diterapkan ke modem (berlaku sesudah modem restart)".to_string()
+        } else if status == "0" {
+            "Pengaturan diterapkan ke modem".to_string()
+        } else {
+            "Pengaturan gagal diterapkan ke modem".to_string()
+        };
+    }
+    if let Some(rest) = text.strip_prefix("Applied (status=") {
+        let _ = rest;
+    }
+    if text.starts_with("Object deleted") {
+        return "Objek di modem dihapus".to_string();
+    }
+    if let Some(rest) = text.strip_prefix("Object created: instance=") {
+        let n = rest.split_whitespace().next().unwrap_or("");
+        return format!("Objek baru dibuat di modem (nomor {n})");
+    }
+    if text.starts_with("Download started") {
+        return "Unduhan firmware dimulai di modem".to_string();
+    }
+    if text.starts_with("AddObject gagal") {
+        return "Gagal membuat objek baru di modem".to_string();
+    }
+    if let Some(rest) = text.strip_prefix("Skipped: ") {
+        return format!("Dilewati: {rest}");
+    }
+    // Hasil lain (mis. pesan fault modem) ditampilkan apa adanya
+    // sesudah path server disaring.
+    audit_detail_label(text)
+}
+
 fn like_pattern(q:&str)->String{let e=q.replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_");format!("%{e}%")}
 fn device_search_clause(search: &str) -> Option<(String, Vec<SqlValue>)> {
     let search = search.trim().to_lowercase();
@@ -1809,11 +2150,12 @@ impl Db {
                         status: r.get(4)?,
                         result: r.get(5)?,
                         created_at: r.get(6)?,
+                    ..Default::default()
                     })
                 },
             );
         match task {
-            Ok(t) => Ok(Some(t)),
+            Ok(mut t) => { t.fill_labels(); Ok(Some(t)) }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -1867,10 +2209,13 @@ impl Db {
                     status: r.get(4)?,
                     result: r.get(5)?,
                     created_at: r.get(6)?,
+                ..Default::default()
                 })
             })?;
             for r in rows {
-                out.push(r?);
+                let mut task = r?;
+                task.fill_labels();
+                out.push(task);
             }
         } else {
             let mut stmt = conn.prepare(
@@ -1886,10 +2231,13 @@ impl Db {
                     status: r.get(4)?,
                     result: r.get(5)?,
                     created_at: r.get(6)?,
+                ..Default::default()
                 })
             })?;
             for r in rows {
-                out.push(r?);
+                let mut task = r?;
+                task.fill_labels();
+                out.push(task);
             }
         }
         Ok(out)
@@ -1933,6 +2281,7 @@ impl Db {
                 status: r.get(4)?,
                 result: r.get(5)?,
                 created_at: r.get(6)?,
+            ..Default::default()
             })
         };
         let mut items = Vec::new();
@@ -1943,7 +2292,9 @@ impl Db {
             )?;
             let rows = stmt.query_map(params![did, limit as i64, offset], map_row)?;
             for row in rows {
-                items.push(row?);
+                let mut task = row?;
+                task.fill_labels();
+                items.push(task);
             }
         } else {
             let mut stmt = conn.prepare(
@@ -1952,7 +2303,9 @@ impl Db {
             )?;
             let rows = stmt.query_map(params![limit as i64, offset], map_row)?;
             for row in rows {
-                items.push(row?);
+                let mut task = row?;
+                task.fill_labels();
+                items.push(task);
             }
         }
         let mut paged = Paged::new(items, total, page, limit);
@@ -2055,7 +2408,7 @@ impl Db {
     pub fn cancel_task(&self, task_id: &str) -> Result<bool> {
         let conn = self.conn();
         let changed = conn.execute(
-            "UPDATE tasks SET status='cancelled', result='Dibatalkan admin', updated_at=?1 WHERE id=?2 AND status='pending'",
+            "UPDATE tasks SET status='cancelled', result='Dibatalkan oleh admin', updated_at=?1 WHERE id=?2 AND status='pending'",
             params![now_rfc3339(), task_id])?;
         Ok(changed > 0)
     }
@@ -2538,7 +2891,7 @@ impl Db {
             "SELECT id, actor, role, action, target, detail, created_at FROM audit_log ORDER BY id DESC LIMIT ?1 OFFSET ?2",
         )?;
         let rows = stmt.query_map(params![limit as i64, offset], |r| Ok(AuditLogRecord {
-            id: r.get(0)?, actor: r.get(1)?, role: r.get(2)?, role_label: String::new(), action: r.get(3)?, target: r.get(4)?, detail: r.get(5)?, created_at: r.get(6)?,
+            id: r.get(0)?, actor: r.get(1)?, role: r.get(2)?, role_label: String::new(), action: r.get(3)?, target: r.get(4)?, detail: r.get(5)?, created_at: r.get(6)?, ..Default::default()
         }))?;
         let mut items = Vec::new();
         for row in rows { items.push(row?); }
@@ -2546,6 +2899,11 @@ impl Db {
             .and_then(|s| s.get("admin_user").cloned()).unwrap_or_default();
         for item in &mut items {
             item.role_label = audit_role_label(&item.actor, &item.role, &main_admin);
+            item.action_label = audit_action_label(&item.action);
+            // Detail permukaan biasa tanpa path folder server,
+            // termasuk baris lama; detail_label = bentuk tampilnya.
+            item.detail_label = audit_detail_label(&item.detail);
+            item.detail = item.detail_label.clone();
         }
         Ok(Paged::new(items, total, page, limit))
     }
@@ -2896,7 +3254,9 @@ impl Db {
             "model_name":model,"last_inform":last,"online":is_recent_rfc3339(&last,600),
             "odp_name":odp.odp_name,"odp_distance_m":odp.odp_distance_m,
             "manual":pair.basis=="manual","match_basis":pair.basis,
-            "ambiguous":resolution.ambiguous_devices.contains(&pair.device_id),
+            "ambiguous":resolution.onu_ambiguous(onu.olt_id, &onu.idx),
+            "ambiguous_label":ambiguous_label(resolution.onu_ambiguous(onu.olt_id, &onu.idx)),
+            "needs_check":resolution.onu_ambiguous(onu.olt_id, &onu.idx),
             "name_mismatch":mismatch,
             "name_warning":onu_name_warning(&onu.name,&pppoe,mismatch)})))
     }
@@ -2938,13 +3298,16 @@ impl Db {
             let odp: serde_json::Value =
                 serde_json::from_str(odp_json).unwrap_or_default();
             let mismatch = onu_name_mismatch(&onu.name, pppoe, serial, wan_mac, &onu.mac);
+            let ambiguous = resolution.onu_ambiguous(key.0, &key.1);
             out.insert(key, serde_json::json!({
                 "id": pair.device_id, "pppoe_username": pppoe,
                 "serial_number": serial, "model_name": model,
                 "last_inform": last, "online": is_recent_rfc3339(last, 600),
                 "odp_name": odp["odp_name"], "odp_distance_m": odp["odp_distance_m"],
                 "manual": pair.basis == "manual", "match_basis": pair.basis,
-                "ambiguous": resolution.ambiguous_devices.contains(&pair.device_id),
+                "ambiguous": ambiguous,
+                "ambiguous_label": ambiguous_label(ambiguous),
+                "needs_check": ambiguous,
                 "name_mismatch": mismatch,
                 "name_warning": onu_name_warning(&onu.name, pppoe, mismatch),
             }));
@@ -3161,7 +3524,7 @@ impl Db {
             onu.as_ref(),
             onu.is_some(),
             pair.map(|p| p.basis.to_string()),
-            resolution.ambiguous_devices.contains(&dev.id),
+            resolution.device_ambiguous(&dev.id),
         ))
     }
 
@@ -3181,7 +3544,7 @@ impl Db {
             Some(onu),
             dev.is_some(),
             if dev.is_some() { pair.map(|p| p.basis.to_string()) } else { None },
-            resolution.ambiguous_onus.contains(&(onu.olt_id, onu.idx.clone())),
+            resolution.onu_ambiguous(onu.olt_id, &onu.idx),
         ))
     }
 
@@ -3211,7 +3574,7 @@ impl Db {
                     onu,
                     onu.is_some(),
                     pair.map(|p| p.basis.to_string()),
-                    resolution.ambiguous_devices.contains(&dev.id),
+                    resolution.device_ambiguous(&dev.id),
                 ),
             );
         }
@@ -3252,7 +3615,7 @@ impl Db {
                 self.rx_compare_eval(
                     &ctx, modem, Some(onu), modem.is_some(),
                     if modem.is_some() { pair.map(|p| p.basis.to_string()) } else { None },
-                    resolution.ambiguous_onus.contains(&(onu.olt_id, onu.idx.clone())),
+                    resolution.onu_ambiguous(onu.olt_id, &onu.idx),
                 ),
             );
         }
@@ -3722,6 +4085,128 @@ mod tests {
         let r2 = resolve_onu_device_pairs(&devices, &onus, &manual);
         assert!(!r2.by_onu.contains_key(&(1, "2".to_string())));
         assert!(!r2.by_device.contains_key("d2"));
+    }
+
+    #[test]
+    fn resolver_satu_onu_dua_modem_ambigu_kedua_sisi() {
+        // Satu ONU diperebutkan dua modem (MAC sama): tidak ada yang
+        // dipasangkan, kedua modem + sisi ONU ambigu.
+        let devices = vec![
+            match_dev("d-ukun", "AA:BB:CC:DD:EE:01", "SN-UKUN", "UKUN-AP"),
+            match_dev("d-png", "AA:BB:CC:DD:EE:01", "SN-PNG", "PNG-PAKADE"),
+        ];
+        let onus = vec![match_onu("1", "ONU-1", "AA:BB:CC:DD:EE:01")];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert!(r.by_device.is_empty(), "{:?}", r.by_device);
+        assert!(r.by_onu.is_empty());
+        assert!(r.device_ambiguous("d-ukun"));
+        assert!(r.device_ambiguous("d-png"));
+        assert!(r.onu_ambiguous(1, "1"));
+        assert_eq!(ambiguous_label(true), "Pasangan ambigu, perlu mapping manual");
+    }
+
+    #[test]
+    fn resolver_manual_banyak_onu_satu_modem_ambigu_kedua_sisi() {
+        // Mapping manual banyak ONU -> satu modem: pasangan tetap
+        // tampil, tetapi modem DAN semua ONU ambigu (sisi ONU juga).
+        let devices = vec![match_dev("d1", "", "SN1", "PELANGGAN")];
+        let onus = vec![
+            match_onu("1", "ONU-A", "AA:BB:CC:DD:EE:01"),
+            match_onu("2", "ONU-B", "AA:BB:CC:DD:EE:02"),
+        ];
+        let mut manual = HashMap::new();
+        manual.insert((1i64, "1".to_string()), "d1".to_string());
+        manual.insert((1i64, "2".to_string()), "d1".to_string());
+        let r = resolve_onu_device_pairs(&devices, &onus, &manual);
+        assert_eq!(r.by_onu.len(), 2);
+        assert!(r.device_ambiguous("d1"));
+        assert!(r.onu_ambiguous(1, "1"), "sisi ONU pertama harus ambigu");
+        assert!(r.onu_ambiguous(1, "2"), "sisi ONU kedua harus ambigu");
+        assert_eq!(r.ambiguous_onus.len(), 2);
+    }
+
+    #[test]
+    fn resolver_onu_dobel_terpasang_dua_modem_ambigu_kedua_sisi() {
+        // Kasus UKUN-AP/PNG-PAKADE sama-sama memakai RX OLT yang
+        // sama: satu ONU fisik muncul dua baris (MAC sama) dan
+        // keduanya terpasang (manual) ke modem berbeda. Kedua modem
+        // + kedua baris ONU wajib ambigu, bukan tampil pasti benar.
+        let devices = vec![
+            match_dev("d-ukun", "AA:BB:CC:DD:EE:01", "SN-UKUN", "UKUN-AP"),
+            match_dev("d-png", "11:22:33:44:55:66", "SN-PNG", "PNG-PAKADE"),
+        ];
+        let onus = vec![
+            match_onu("1", "UKUN-AP", "AA:BB:CC:DD:EE:01"),
+            match_onu("2", "PNG-PAKADE", "AA:BB:CC:DD:EE:01"),
+        ];
+        let mut manual = HashMap::new();
+        manual.insert((1i64, "1".to_string()), "d-ukun".to_string());
+        manual.insert((1i64, "2".to_string()), "d-png".to_string());
+        let r = resolve_onu_device_pairs(&devices, &onus, &manual);
+        assert_eq!(r.by_device.len(), 2);
+        assert!(r.device_ambiguous("d-ukun"));
+        assert!(r.device_ambiguous("d-png"));
+        assert!(r.onu_ambiguous(1, "1"));
+        assert!(r.onu_ambiguous(1, "2"));
+
+        // Nama ONU dobel yang terpasang otomatis ke dua modem
+        // berbeda (MAC masing-masing cocok) juga ambigu kedua sisi.
+        let devices = vec![
+            match_dev("d1", "AA:BB:CC:DD:EE:01", "SN1", "UKUN-AP"),
+            match_dev("d2", "AA:BB:CC:DD:EE:02", "SN2", "PNG-PAKADE"),
+        ];
+        let onus = vec![
+            match_onu("1", "ONU-SAMA", "AA:BB:CC:DD:EE:01"),
+            match_onu("2", "ONU-SAMA", "AA:BB:CC:DD:EE:02"),
+        ];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert_eq!(r.by_device.len(), 2);
+        assert!(r.device_ambiguous("d1") && r.device_ambiguous("d2"));
+        assert!(r.onu_ambiguous(1, "1") && r.onu_ambiguous(1, "2"));
+
+        // Pasangan normal tidak ikut ambigu (tidak regresi).
+        let devices = vec![
+            match_dev("d1", "AA:BB:CC:DD:EE:01", "SN1", "SATU"),
+            match_dev("d2", "AA:BB:CC:DD:EE:02", "SN2", "DUA"),
+        ];
+        let onus = vec![
+            match_onu("1", "SATU", "AA:BB:CC:DD:EE:01"),
+            match_onu("2", "DUA", "AA:BB:CC:DD:EE:02"),
+        ];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert_eq!(r.by_device.len(), 2);
+        assert!(r.ambiguous_devices.is_empty(), "{:?}", r.ambiguous_devices);
+        assert!(r.ambiguous_onus.is_empty(), "{:?}", r.ambiguous_onus);
+        assert!(!r.device_ambiguous("d1") && !r.onu_ambiguous(1, "1"));
+    }
+
+    #[test]
+    fn label_audit_task_dan_path_server_bahasa_biasa() {
+        assert_eq!(audit_action_label("mikrotik_delete"), "Hapus MikroTik");
+        assert_eq!(audit_action_label("mikrotik_create"), "Tambah MikroTik");
+        assert_eq!(audit_action_label("update_acs"), "Pembaruan ACS terpasang");
+        assert_eq!(audit_action_label("kode_baru_xyz"), "Kode baru xyz");
+        // Detail audit lama berisi path tidak tampil di permukaan biasa.
+        let detail = audit_detail_label(
+            "Update 0.3.21 -> 0.3.22 terpasang (SHA256 cocok), backup di /opt/gobesnet-acs/update-backups/backup-123");
+        assert!(!detail.contains("/opt/"), "{detail}");
+        assert!(detail.contains("cadangan tersimpan di server"), "{detail}");
+        assert_eq!(task_type_label("get_params"), "Baca data modem");
+        assert_eq!(task_type_label("set_params"), "Ubah pengaturan modem");
+        assert_eq!(task_status_label("pending"), "Menunggu modem melapor");
+        assert_eq!(task_status_label("done"), "Selesai");
+        assert_eq!(task_result_label("Updated 12 parameters"),
+            "12 parameter modem diperbarui");
+        assert_eq!(task_result_label("12 parameter modem diperbarui"),
+            "12 parameter modem diperbarui");
+        assert_eq!(task_result_label("Applied (status=0)"),
+            "Pengaturan diterapkan ke modem");
+        assert_eq!(task_result_label("Command accepted by CPE"),
+            "Perintah diterima modem");
+        assert_eq!(task_result_label("Unsupported task type"),
+            "Jenis perintah tidak didukung");
+        assert!(!task_result_label("Object deleted (status=0)")
+            .contains("status="));
     }
 
     #[test]
@@ -4204,6 +4689,58 @@ mod tests {
         assert_eq!(cmp.status, "normal");
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn manual_banyak_onu_satu_modem_ambigu_needs_check_kedua_sisi_db() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-ambigu-{}-{}.db", std::process::id(),
+            now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mut dev = sample_device("dev-ambigu");
+        dev.serial_number = "SN-AMBIGU".into();
+        dev.wan_mac = "AA:BB:CC:DD:EE:20".into();
+        dev.pppoe_username = "AMBIGU".into();
+        dev.rx_power = Some(-20.5);
+        dev.last_inform = now_rfc3339();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        let olt_id = db.list_olts().unwrap()[0].id;
+        let mk_onu = |idx: &str, mac: &str| OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: idx.into(),
+            name: format!("ONU-{idx}"), mac: mac.into(), pon_port: 1,
+            status: "online".into(), rx_power: Some(-20.6),
+            tx_power: Some(2.0), distance_m: Some(500),
+            last_seen: now_rfc3339(),
+        };
+        let onus = vec![
+            mk_onu("16777481", "AA:BB:CC:DD:EE:21"),
+            mk_onu("16777482", "AA:BB:CC:DD:EE:22"),
+        ];
+        db.replace_olt_onus(olt_id, &onus).unwrap();
+        for onu in &onus {
+            assert!(db.save_onu_device_map(
+                olt_id, &onu.idx, Some("dev-ambigu")).unwrap());
+        }
+        // Sisi modem: ambigu + needs_check + label mapping manual,
+        // walau selisih RX kecil.
+        let cmp = db.rx_compare_for_device(&dev).unwrap();
+        assert!(cmp.ambiguous, "{cmp:?}");
+        assert!(cmp.needs_check, "{cmp:?}");
+        assert!(cmp.label.contains("pasangan ambigu, perlu mapping manual"),
+            "{}", cmp.label);
+        // Sisi kedua ONU: sama-sama ambigu + needs_check.
+        let bulk = db.rx_compare_bulk_onus(&onus).unwrap();
+        for onu in &onus {
+            let c = &bulk[&format!("{olt_id}:{}", onu.idx)];
+            assert!(c.ambiguous, "{}: {c:?}", onu.idx);
+            assert!(c.needs_check, "{}: {c:?}", onu.idx);
+            let info = db.olt_device_match(onu).unwrap().unwrap();
+            assert_eq!(info["ambiguous"], true, "{info}");
+            assert_eq!(info["needs_check"], true, "{info}");
+            assert_eq!(info["ambiguous_label"],
+                "Pasangan ambigu, perlu mapping manual");
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn multi_olt_migrasi_lama_crud_dan_isolasi() {
         // DB bentuk lama 0.1.x: setting olt_* + cache/histori tanpa olt_id.

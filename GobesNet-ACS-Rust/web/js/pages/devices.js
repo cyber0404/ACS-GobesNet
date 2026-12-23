@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.22';
-import { icon } from '../core/icons.js?v=0.3.22';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.22';
-import { renderPagination } from '../core/pagination.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { esc, onlineTag, rxCompareHtml } from '../core/utils.js?v=0.3.22';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.23';
+import { icon } from '../core/icons.js?v=0.3.23';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.23';
+import { renderPagination } from '../core/pagination.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { backendSearchTerms, deviceSearchFields, esc, onlineTag, primarySsidInfo, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.23';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -42,19 +42,16 @@ function buildQuery() {
   return params.toString();
 }
 
-// Kolom WiFi ringkas: SSID pertama (terpotong ellipsis bila panjang)
-// + lencana "+N SSID lain"; daftar penuh tetap di title/aria-label
-// supaya tidak ada SSID yang hilang diam-diam.
+// Kolom WiFi ringkas: SSID utama (aktif pertama yang tidak kosong;
+// slot kosong tidak jadi utama) + lencana "+N SSID lain". Daftar
+// penuh tetap di title supaya tidak ada SSID yang hilang diam-diam.
 function wifiSsidsHtml(device) {
-  const ssids = (device.wlan_ssids && device.wlan_ssids.length
-    ? device.wlan_ssids
-    : (device.wlan_ssid ? [device.wlan_ssid] : [])).filter(Boolean);
-  if (!ssids.length) return '<strong>-</strong>';
-  const full = ssids.join(' \u2022 ');
-  const more = ssids.length > 1
-    ? `<span class="wifi-ssid-more">${t('+{count} SSID lain', { count: ssids.length - 1 })}</span>`
+  const { primary, others, all } = primarySsidInfo(device);
+  if (!primary) return '<strong>-</strong>';
+  const more = others > 0
+    ? `<span class="wifi-ssid-more">${t('+{count} SSID lain', { count: others })}</span>`
     : '';
-  return `<strong class="wifi-ssid-compact" title="${esc(t('Semua SSID: {list}', { list: full }))}"><span class="wifi-ssid-name">${esc(ssids[0])}</span>${more}</strong>`;
+  return `<strong class="wifi-ssid-compact" title="${esc(t('Semua SSID: {list}', { list: all.join(' \u2022 ') }))}"><span class="wifi-ssid-name">${esc(primary)}</span>${more}</strong>`;
 }
 
 function tagsHtml(device) {
@@ -232,12 +229,49 @@ function renderTable(devices, thresholds) {
 
 export async function renderDevices(view) {
   const seq = currentRenderSeq();
-  const response = await api('/api/devices?' + buildQuery(), { timeoutMs: 15000 });
-  if (renderStale(seq)) return;
-  // Error server jangan dirender seolah daftar modem kosong.
-  if (!response || response.ok === false) throw new Error(response?.error || t('Daftar modem gagal dimuat dari server.'));
-  const devices = response.items || [];
-  const total = response.total || 0;
+  const query = state.devSearch.trim();
+  const terms = backendSearchTerms(query);
+  // Pencarian bertanda hubung/spasi/garis bawah/@ (mis. TMP5-ROFIQ):
+  // backend LIKE persis bisa melewatkan varian tersimpan (TMP5 ROFIQ,
+  // TMP5_ROFIQ, TMP5ROFIQ, TMP5-ROFIQ@domain). Ambil per potongan kata
+  // (diperlebar), gabung tanpa dobel, saring ternormalisasi di sini,
+  // lalu paginasi hasil saringan. Filter status/vendor tetap di server.
+  const widened = terms.length > 1
+    || (terms.length === 1 && terms[0] !== query);
+  let response;
+  let devices;
+  let total;
+  if (widened) {
+    const base = new URLSearchParams(buildQuery());
+    base.delete('q'); base.set('page', '1'); base.set('limit', '200');
+    const responses = await Promise.all(terms.map((term) => {
+      const params = new URLSearchParams(base);
+      params.set('q', term);
+      return api('/api/devices?' + params.toString(), { timeoutMs: 15000 });
+    }));
+    if (renderStale(seq)) return;
+    response = responses.find((r) => r && r.ok !== false) || responses[0];
+    if (!response || response.ok === false) throw new Error(response?.error || t('Daftar modem gagal dimuat dari server.'));
+    const byId = new Map();
+    for (const r of responses) {
+      for (const item of r?.items || []) if (!byId.has(item.id)) byId.set(item.id, item);
+    }
+    const matched = [...byId.values()]
+      .filter((device) => searchMatches(query, deviceSearchFields(device)));
+    total = matched.length;
+    const totalPages = Math.max(1, Math.ceil(total / state.devLimit));
+    state.devPage = Math.min(Math.max(1, state.devPage), totalPages);
+    const start = (state.devPage - 1) * state.devLimit;
+    devices = matched.slice(start, start + state.devLimit);
+    response = { ...response, total, total_pages: totalPages, page: state.devPage };
+  } else {
+    response = await api('/api/devices?' + buildQuery(), { timeoutMs: 15000 });
+    if (renderStale(seq)) return;
+    // Error server jangan dirender seolah daftar modem kosong.
+    if (!response || response.ok === false) throw new Error(response?.error || t('Daftar modem gagal dimuat dari server.'));
+    devices = response.items || [];
+    total = response.total || 0;
+  }
   // Angka chip harus total sebelum pencarian, bukan hasil pencarian
   // (hasil 0 membuat semua chip ikut 0 dan menyesatkan). Saat mencari,
   // ambil counts tanpa q; gagal ambil = pakai counts respons apa adanya.
@@ -248,6 +282,32 @@ export async function renderDevices(view) {
       if (renderStale(seq)) return;
       if (all.counts) counts = all.counts;
     } catch (_) { /* label di bawah tetap menjelaskan */ }
+  }
+  // Nama tampil bisa hanya ada di ONU SmartOLT (nama OLT beda dari
+  // PPPoE/SSID modem): pencarian perangkat tetap harus menemukan
+  // modem pasangannya, bukan kosong. Hanya saat hasil kosong dan
+  // tanpa saringan status/vendor, supaya saringan tidak dilanggar.
+  if (query && total === 0 && state.devFilter === 'all') {
+    try {
+      const olt = await api('/api/olt', { timeoutMs: 15000 });
+      if (renderStale(seq)) return;
+      const hits = (olt?.items || []).filter((o) => o.device_id
+        && searchMatches(query, [o.name, o.mac, o.pppoe_username, o.odp_name]));
+      const found = [];
+      for (const hit of hits.slice(0, 10)) {
+        const detail = await api('/api/devices/' + encodeURIComponent(hit.device_id), { timeoutMs: 15000 }).catch(() => null);
+        if (renderStale(seq)) return;
+        if (detail?.device) {
+          found.push({ ...detail.device, rx_compare: detail.rx_compare || hit.rx_compare, name: hit.name });
+        }
+      }
+      if (found.length) {
+        devices = found;
+        total = found.length;
+        state.devPage = 1;
+        response = { ...response, total, total_pages: 1, page: 1 };
+      }
+    } catch (_) { /* hasil kosong apa adanya */ }
   }
   const thresholds = response.thresholds || null;
   state.devPage = response.page || 1;

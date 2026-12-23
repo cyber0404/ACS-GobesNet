@@ -1,5 +1,5 @@
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.22';
-import { rxLevel } from '../../core/utils.js?v=0.3.22';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.23';
+import { rxLevel } from '../../core/utils.js?v=0.3.23';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',

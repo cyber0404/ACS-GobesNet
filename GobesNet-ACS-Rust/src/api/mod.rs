@@ -44,57 +44,266 @@ pub struct ApiState {
     pub briefing_preview_cache: Arc<Mutex<Option<(Instant, String)>>>,
 }
 
-/// Snapshot insights bersama: segar bila umur cache <= max_age,
-/// selain itu hitung ulang satu kali (single-flight); gagal hitung
-/// memakai cache basi terakhir bila ada, bukan error kosong.
+/// Batas hitung snapshot latar. Lewat batas ini hitungan ditinggal
+/// (thread blocking-nya bisa tetap jalan sampai selesai sendiri,
+/// hasilnya dibuang) dan kunci single-flight dilepas supaya
+/// permintaan berikutnya boleh mencoba lagi — cache basi tetap
+/// dilayani, tidak ada antrean yang menumpuk di belakang hitungan
+/// macet (temuan audit live 0.3.22: ringkasan basi 8–11 menit dan
+/// retry ±75 detik ikut gagal karena semua request menunggu satu
+/// kunci global selama hitung berat berjalan).
+const SNAPSHOT_COMPUTE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Batas tunggu bila snapshot belum pernah ada sama sekali (mis.
+/// baru restart). Refresh latar tetap berjalan sesudah batas ini;
+/// pemanggil menerima error jujur dan retry berikutnya membaca
+/// cache yang sudah terisi.
+const SNAPSHOT_WAIT: Duration = Duration::from_secs(20);
+
+struct SwrOutcome<T> {
+    value: T,
+    age: Duration,
+    /// Refresh latar sedang berjalan (baru dimulai pemanggil ini
+    /// atau sudah jalan dari pemanggil lain).
+    refreshing: bool,
+}
+
+/// Cache stale-while-revalidate single-flight:
+/// - segar (umur <= max_age): langsung kembali;
+/// - basi: kembali SEGERA dengan nilai basi (umur dilaporkan ke
+///   pemanggil untuk dilabeli jujur), refresh berjalan di latar
+///   bila belum ada yang menghitung — yang menunggu tidak ikut
+///   menahan hitungan berat;
+/// - belum pernah ada: satu pemanggil memulai refresh latar,
+///   semua menunggu terbatas `wait` sampai cache terisi; lewat
+///   batas itu error jujur, refresh tetap jalan di latar.
+/// Kunci `lock` hanya diklaim dengan try_lock (tidak pernah
+/// antre), jadi hitungan berat tidak pernah menumpuk.
+async fn swr_cached<T, P, S, F, Fut>(
+    lock: Arc<tokio::sync::Mutex<()>>,
+    label: &'static str,
+    max_age: Duration,
+    wait: Duration,
+    peek: P,
+    store: S,
+    compute: F,
+) -> Result<SwrOutcome<T>, String>
+where
+    T: Clone + Send + 'static,
+    P: Fn() -> Option<(Duration, T)> + Send + Sync + 'static,
+    S: Fn(T) + Send + Sync + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    fn spawn_refresh<T, S, F, Fut>(
+        guard: tokio::sync::OwnedMutexGuard<()>,
+        label: &'static str,
+        store: S,
+        compute: F,
+    ) where
+        T: Send + 'static,
+        S: Fn(T) + Send + Sync + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    {
+        tokio::spawn(async move {
+            let _guard = guard;
+            match tokio::time::timeout(SNAPSHOT_COMPUTE_TIMEOUT, compute()).await {
+                Ok(Ok(value)) => store(value),
+                Ok(Err(e)) => {
+                    tracing::warn!("Refresh snapshot {label} gagal, cache basi dipertahankan: {e}");
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "Refresh snapshot {label} melewati {} detik, ditinggal; cache basi tetap dilayani",
+                        SNAPSHOT_COMPUTE_TIMEOUT.as_secs()
+                    );
+                }
+            }
+        });
+    }
+
+    if let Some((age, value)) = peek() {
+        if age <= max_age {
+            return Ok(SwrOutcome { value, age, refreshing: false });
+        }
+        // Basi: layani sekarang, segarkan di latar.
+        if let Ok(guard) = lock.clone().try_lock_owned() {
+            spawn_refresh(guard, label, store, compute);
+        }
+        return Ok(SwrOutcome { value, age, refreshing: true });
+    }
+
+    // Belum pernah ada snapshot: mulai satu refresh, tunggu terbatas.
+    let deadline = Instant::now() + wait;
+    let mut compute = Some(compute);
+    let mut store = Some(store);
+    loop {
+        if let Some((age, value)) = peek() {
+            return Ok(SwrOutcome { value, age, refreshing: false });
+        }
+        if compute.is_some() {
+            if let Ok(guard) = lock.clone().try_lock_owned() {
+                spawn_refresh(
+                    guard,
+                    label,
+                    store.take().expect("store sepasang compute"),
+                    compute.take().expect("compute belum dipakai"),
+                );
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "Snapshot {label} belum tersedia dan hitungan latar belum selesai dalam {} detik; coba lagi sebentar lagi",
+                wait.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn insights_key(role: &str, https: Option<bool>) -> String {
+    format!("{role}|{https:?}")
+}
+
+fn parse_insights_key(key: &str) -> Option<(String, Option<bool>)> {
+    let (role, https) = key.rsplit_once('|')?;
+    let https = match https {
+        "Some(true)" => Some(true),
+        "Some(false)" => Some(false),
+        "None" => None,
+        _ => return None,
+    };
+    Some((role.to_string(), https))
+}
+
+/// Kunci snapshot paling basi yang masih layak disegarkan berkala:
+/// umur > 40 detik tetapi belum ditinggal > 15 menit (panel tidak
+/// dipakai lama tidak perlu membebani STB; permintaan berikutnya
+/// tetap memicu refresh lewat jalur basi).
+fn stalest_insights_key(entries: &[(String, Duration)]) -> Option<String> {
+    entries
+        .iter()
+        .filter(|(_, age)| *age > Duration::from_secs(40) && *age <= Duration::from_secs(900))
+        .max_by_key(|(_, age)| *age)
+        .map(|(key, _)| key.clone())
+}
+
+static INSIGHTS_REFRESHER_STATE: std::sync::OnceLock<ApiState> = std::sync::OnceLock::new();
+
+/// Refresh latar berkala snapshot insights yang sudah pernah
+/// diminta, supaya Dasbor/Pusat/TV/Cindy pulih sendiri ke data
+/// segar tanpa menunggu ada yang membuka halaman. Dimulai malas
+/// pada pemakaian pertama; satu hitungan per siklus dan tetap
+/// single-flight dengan jalur request.
+fn ensure_insights_refresher(st: &ApiState) {
+    if INSIGHTS_REFRESHER_STATE.set(st.clone()).is_err() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let Some(st) = INSIGHTS_REFRESHER_STATE.get() else { continue };
+            let entries: Vec<(String, Duration)> = st
+                .insights_cache
+                .lock()
+                .map(|cache| {
+                    cache
+                        .iter()
+                        .map(|(key, (at, _))| (key.clone(), at.elapsed()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(key) = stalest_insights_key(&entries) {
+                if let Some((role, https)) = parse_insights_key(&key) {
+                    let _ = insights_cached_wait(
+                        st,
+                        &role,
+                        https,
+                        Duration::from_secs(40),
+                        Duration::ZERO,
+                    )
+                    .await;
+                }
+            }
+        }
+    });
+}
+
+/// Snapshot insights bersama (stale-while-revalidate): segar bila
+/// umur cache <= max_age; basi dikembalikan segera sambil refresh
+/// latar single-flight; belum pernah ada ditunggu terbatas `wait`.
+/// Nilai basi selalu membawa `generated_at` aslinya untuk dilabeli.
+pub async fn insights_cached_wait(
+    st: &ApiState,
+    role: &str,
+    https: Option<bool>,
+    max_age: Duration,
+    wait: Duration,
+) -> Result<serde_json::Value, String> {
+    ensure_insights_refresher(st);
+    let key = insights_key(role, https);
+    let cache_peek = st.insights_cache.clone();
+    let key_peek = key.clone();
+    let cache_store = st.insights_cache.clone();
+    let db = st.db.clone();
+    let role_owned = role.to_string();
+    let outcome = swr_cached(
+        st.insights_lock.clone(),
+        "insights",
+        max_age,
+        wait,
+        move || {
+            cache_peek.lock().ok().and_then(|cache| {
+                cache
+                    .get(&key_peek)
+                    .map(|(at, v)| (at.elapsed(), v.clone()))
+            })
+        },
+        move |value| {
+            if let Ok(mut cache) = cache_store.lock() {
+                cache.insert(key.clone(), (Instant::now(), value));
+            }
+        },
+        move || async move { run_blocking(move || db.insights(&role_owned, https)).await },
+    )
+    .await?;
+    Ok(outcome.value)
+}
+
 pub async fn insights_cached(
     st: &ApiState,
     role: &str,
     https: Option<bool>,
     max_age: Duration,
 ) -> Result<serde_json::Value, String> {
-    let key = format!("{role}|{https:?}");
-    let peek = |st: &ApiState| -> Option<(Duration, serde_json::Value)> {
-        st.insights_cache.lock().ok()
-            .and_then(|cache| cache.get(&key).map(|(at, v)| (at.elapsed(), v.clone())))
-    };
-    if let Some((age, value)) = peek(st) {
-        if age <= max_age {
-            return Ok(value);
-        }
-    }
-    let _guard = st.insights_lock.lock().await;
-    if let Some((age, value)) = peek(st) {
-        if age <= max_age {
-            return Ok(value);
-        }
-    }
-    let db = st.db.clone();
-    let role_owned = role.to_string();
-    match run_blocking(move || db.insights(&role_owned, https)).await {
-        Ok(value) => {
-            if let Ok(mut cache) = st.insights_cache.lock() {
-                cache.insert(key, (Instant::now(), value.clone()));
-            }
-            Ok(value)
-        }
-        Err(e) => match peek(st) {
-            Some((_, stale)) => Ok(stale),
-            None => Err(e),
-        },
-    }
+    insights_cached_wait(st, role, https, max_age, SNAPSHOT_WAIT).await
 }
 
-/// Cache basi terakhir tanpa menghitung (untuk Cindy saat hitung
-/// ulang melewati batas waktu jawabnya).
+/// Cache basi terakhir tanpa menghitung (untuk Cindy/briefing yang
+/// wajib menjawab dari snapshot yang sudah ada).
 pub fn insights_stale_peek(
     st: &ApiState,
     role: &str,
     https: Option<bool>,
 ) -> Option<serde_json::Value> {
-    let key = format!("{role}|{https:?}");
+    let key = insights_key(role, https);
     st.insights_cache.lock().ok()
         .and_then(|cache| cache.get(&key).map(|(_, v)| v.clone()))
+}
+
+/// Sama seperti `insights_stale_peek`, tetapi bila varian skema
+/// persis belum pernah dihitung, varian skema lain untuk role yang
+/// sama dipakai (angka jaringan sama; hanya label skema di bagian
+/// keamanan yang bisa berasal dari permintaan sebelumnya).
+pub fn insights_stale_peek_any_https(
+    st: &ApiState,
+    role: &str,
+    https: Option<bool>,
+) -> Option<serde_json::Value> {
+    insights_stale_peek(st, role, https)
+        .or_else(|| insights_stale_peek(st, role, None))
+        .or_else(|| insights_stale_peek(st, role, Some(true)))
+        .or_else(|| insights_stale_peek(st, role, Some(false)))
 }
 
 #[derive(Clone)]
@@ -450,31 +659,85 @@ async fn test_alarm_webhook(State(st): State<ApiState>) -> impl IntoResponse {
 // Briefing Harian WhatsApp teknisi (admin saja; lihat role_allowed).
 // ---------------------------------------------------------------------------
 
-fn briefing_json(st: &ApiState) -> Result<serde_json::Value, String> {
+fn briefing_preview_lock() -> Arc<tokio::sync::Mutex<()>> {
+    static LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+}
+
+/// Pratinjau laporan briefing dari cache stale-while-revalidate:
+/// membangun laporan membaca ringkasan MikroTik + pembanding RX
+/// dan tidak boleh membuat halaman Briefing macet (audit live
+/// 0.3.22: pratinjau timeout >12 detik dua kali, tidak tampil).
+/// Cache basi dikembalikan segera sambil refresh latar
+/// single-flight; belum pernah ada ditunggu maks 6 detik, sesudah
+/// itu placeholder jujur (tanpa angka karangan) dan refresh tetap
+/// jalan di latar. Mengembalikan (teks, umur_detik, sedang_disiapkan).
+async fn briefing_preview_swr(st: &ApiState) -> (String, Option<u64>, bool) {
+    let cache_peek = st.briefing_preview_cache.clone();
+    let cache_store = st.briefing_preview_cache.clone();
+    let db = st.db.clone();
+    let st_peek = st.clone();
+    let result = swr_cached(
+        briefing_preview_lock(),
+        "pratinjau briefing",
+        Duration::from_secs(45),
+        Duration::from_secs(6),
+        move || {
+            cache_peek.lock().ok().and_then(|c| {
+                c.as_ref().map(|(at, text)| (at.elapsed(), text.clone()))
+            })
+        },
+        move |text| {
+            if let Ok(mut c) = cache_store.lock() {
+                *c = Some((Instant::now(), text));
+            }
+        },
+        move || async move {
+            run_blocking(move || {
+                // Pembanding RX dari snapshot insights yang sudah
+                // ada bila tersedia, supaya refresh pratinjau tidak
+                // memicu hitung insights berat kedua. Belum ada
+                // snapshot sama sekali: hitung penuh di latar ini
+                // (bukan di jalur request).
+                let rx = ["admin", "teknisi", "viewer"]
+                    .iter()
+                    .find_map(|role| insights_stale_peek_any_https(&st_peek, role, None))
+                    .and_then(|v| crate::briefing::rx_compare_from_insights(&v));
+                let now = crate::briefing::wib_now();
+                let text = match &rx {
+                    Some(rx) => crate::briefing::current_report_with_rx(&db, &now, Some(rx)),
+                    None => crate::briefing::current_report(&db, &now),
+                };
+                text.map_err(anyhow::Error::msg)
+            })
+            .await
+        },
+    )
+    .await;
+    match result {
+        Ok(outcome) => {
+            let pending = outcome.refreshing && outcome.age > Duration::from_secs(45);
+            (outcome.value, Some(outcome.age.as_secs()), pending)
+        }
+        Err(_) => (
+            "Pratinjau laporan sedang disiapkan dari data panel terakhir. \
+             Muat ulang halaman ini sebentar lagi; angka tidak dikarang selama data belum siap."
+                .to_string(),
+            None,
+            true,
+        ),
+    }
+}
+
+fn briefing_json(
+    st: &ApiState,
+    preview: String,
+    preview_age_secs: Option<u64>,
+    preview_pending: bool,
+) -> Result<serde_json::Value, String> {
     let (enabled, times) = crate::briefing::briefing_settings(&st.db);
     let technicians = st.db.briefing_technicians().map_err(|e| e.to_string())?;
     let history = st.db.briefing_history(50).map_err(|e| e.to_string())?;
-    // Pratinjau = isi persis laporan rinci yang dikirim WA/unduh/tes.
-    // Di-cache maks 45 detik: membangun laporan membaca ringkasan
-    // MikroTik penuh dan tidak boleh membuat halaman Briefing macet
-    // saat DB ramai; jam data di dalam laporan tetap jam aslinya.
-    let preview = {
-        let cached = st.briefing_preview_cache.lock().ok()
-            .and_then(|c| c.as_ref()
-                .filter(|(at, _)| at.elapsed() <= Duration::from_secs(45))
-                .map(|(_, text)| text.clone()));
-        match cached {
-            Some(text) => text,
-            None => {
-                let text = crate::briefing::current_report(
-                    &st.db, &crate::briefing::wib_now())?;
-                if let Ok(mut c) = st.briefing_preview_cache.lock() {
-                    *c = Some((Instant::now(), text.clone()));
-                }
-                text
-            }
-        }
-    };
     let (wa_status, qr_svg) = st.briefing_wa.snapshot();
     let hourly_snapshot = st.db.latest_briefing_hourly_snapshot().map(|s| {
         serde_json::json!({
@@ -494,13 +757,23 @@ fn briefing_json(st: &ApiState) -> Result<serde_json::Value, String> {
         "wa_status": wa_status,
         "qr_svg": qr_svg,
         "preview": preview,
+        // Umur pratinjau dari cache (null = belum pernah siap,
+        // teksnya placeholder jujur) dan tanda refresh latar jalan.
+        "preview_age_secs": preview_age_secs,
+        "preview_pending": preview_pending,
         "history": history,
     }))
 }
 
 async fn get_briefing(State(st): State<ApiState>) -> impl IntoResponse {
+    let (preview, preview_age_secs, preview_pending) = briefing_preview_swr(&st).await;
     let st2 = st.clone();
-    match run_blocking(move || briefing_json(&st2).map_err(anyhow::Error::msg)).await {
+    match run_blocking(move || {
+        briefing_json(&st2, preview, preview_age_secs, preview_pending)
+            .map_err(anyhow::Error::msg)
+    })
+    .await
+    {
         Ok(v) => (StatusCode::OK, Json(v)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
     }
@@ -543,7 +816,14 @@ async fn save_briefing_settings(
             }
         });
     }
-    match briefing_json(&st) {
+    let (preview, preview_age_secs, preview_pending) = briefing_preview_swr(&st).await;
+    let st2 = st.clone();
+    match run_blocking(move || {
+        briefing_json(&st2, preview, preview_age_secs, preview_pending)
+            .map_err(anyhow::Error::msg)
+    })
+    .await
+    {
         Ok(v) => (StatusCode::OK, Json(v)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))),
     }
@@ -908,13 +1188,35 @@ async fn health() -> impl IntoResponse {
     }))
 }
 
+fn stats_snapshot_cache(
+) -> &'static (
+    Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
+    Arc<tokio::sync::Mutex<()>>,
+) {
+    static CACHE: std::sync::OnceLock<(
+        Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
+        Arc<tokio::sync::Mutex<()>>,
+    )> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        (
+            Arc::new(Mutex::new(None)),
+            Arc::new(tokio::sync::Mutex::new(())),
+        )
+    })
+}
+
+/// Ringkasan Dasbor. Dihitung lewat cache stale-while-revalidate
+/// single-flight yang sama dengan insights: hitungan bulk RX dua
+/// sumber tidak diulang tiap polling dan request tidak antre di
+/// belakang hitungan lambat; nilai basi membawa `generated_at`
+/// aslinya.
 async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
     let db = st.db.clone();
     // Hitungan RX dua sumber sama definisinya dengan Pusat/Insights:
     // pasangan cocok dihitung sekali dari sisi modem, ONU belum cocok
     // dihitung dari sisi OLT. Gagal hitung = field tidak dikirim
     // (frontend menampilkan belum diketahui), bukan nol karangan.
-    let work = move || -> anyhow::Result<(serde_json::Value, Option<(i64, i64, i64, i64)>)> {
+    let work = move || -> anyhow::Result<serde_json::Value> {
         let mut s = db.stats()?;
         let crit_ids: Vec<String> = s.critical_devices.iter().map(|d| d.id.clone()).collect();
         s.critical_devices = s.critical_devices.into_iter().map(sanitize_device).collect();
@@ -953,22 +1255,48 @@ async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
             Ok((confirmed, unconfirmed, needs_check, critical_confirmed))
         })()
         .ok();
-        Ok((v, counts))
-    };
-    match run_blocking(work).await {
-        Ok((mut v, counts)) => {
-            if let (Some(obj), Some((confirmed, unconfirmed, needs_check, critical_confirmed))) = (v.as_object_mut(), counts) {
-                obj.insert("rx_weak_confirmed".into(), serde_json::json!(confirmed));
-                obj.insert("rx_weak_unconfirmed".into(), serde_json::json!(unconfirmed));
-                obj.insert("rx_needs_check".into(), serde_json::json!(needs_check));
-                obj.insert("rx_critical_confirmed".into(), serde_json::json!(critical_confirmed));
-            }
-            if let Some(obj) = v.as_object_mut() {
-                obj.insert("generated_at".into(),
-                    serde_json::json!(crate::db::now_rfc3339()));
-            }
-            (StatusCode::OK, Json(v))
+        if let (Some(obj), Some((confirmed, unconfirmed, needs_check, critical_confirmed))) =
+            (v.as_object_mut(), counts)
+        {
+            obj.insert("rx_weak_confirmed".into(), serde_json::json!(confirmed));
+            obj.insert("rx_weak_unconfirmed".into(), serde_json::json!(unconfirmed));
+            obj.insert("rx_needs_check".into(), serde_json::json!(needs_check));
+            obj.insert(
+                "rx_critical_confirmed".into(),
+                serde_json::json!(critical_confirmed),
+            );
         }
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert(
+                "generated_at".into(),
+                serde_json::json!(crate::db::now_rfc3339()),
+            );
+        }
+        Ok(v)
+    };
+    let (cache, lock) = stats_snapshot_cache();
+    let cache_peek = cache.clone();
+    let cache_store = cache.clone();
+    let result = swr_cached(
+        lock.clone(),
+        "stats",
+        Duration::from_secs(10),
+        SNAPSHOT_WAIT,
+        move || {
+            cache_peek.lock().ok().and_then(|c| {
+                c.as_ref().map(|(at, v)| (at.elapsed(), v.clone()))
+            })
+        },
+        move |value| {
+            if let Ok(mut c) = cache_store.lock() {
+                *c = Some((Instant::now(), value));
+            }
+        },
+        move || async move { run_blocking(work).await },
+    )
+    .await;
+    match result {
+        Ok(outcome) => (StatusCode::OK, Json(outcome.value)),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -1108,6 +1436,7 @@ async fn get_device_detail(
         let note = db.device_note(&device_id)?;
         // Nama ONU OLT vs PPPoE modem ini: beda = peringatan jujur di UI,
         // jangan ditampilkan seolah sama (mis. MDM6-UKUN-AP vs MDM1-UKUN-AP).
+        let rx_compare = db.rx_compare_for_device(&dev)?;
         let olt = db.olt_for_device_full(&dev)?.map(|o| {
             let mismatch = crate::db::onu_name_mismatch(&o.name, &dev.pppoe_username, &dev.serial_number, &dev.wan_mac, &o.mac);
             let warning = crate::db::onu_name_warning(&o.name, &dev.pppoe_username, mismatch);
@@ -1115,12 +1444,17 @@ async fn get_device_detail(
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("name_mismatch".into(), serde_json::json!(mismatch));
                 obj.insert("name_warning".into(), serde_json::json!(warning));
+                obj.insert("ambiguous".into(), serde_json::json!(rx_compare.ambiguous));
+                obj.insert("ambiguous_label".into(),
+                    serde_json::json!(crate::db::ambiguous_label(rx_compare.ambiguous)));
+                obj.insert("needs_check".into(), serde_json::json!(rx_compare.needs_check));
+                obj.insert("needs_check_reason".into(),
+                    serde_json::json!(rx_compare.needs_check_reason));
             }
             v
         });
         let odp = db.device_odp(&device_id)?;
         let status_history = db.status_history(&device_id, Some(30))?;
-        let rx_compare = db.rx_compare_for_device(&dev)?;
         Ok(Some(serde_json::json!({
             "device": sanitize_device(dev),
             "rx_compare": rx_compare,
@@ -1137,7 +1471,7 @@ async fn get_device_detail(
         Ok(Some(value)) => (StatusCode::OK, Json(value)),
         Ok(None) => (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Device not found" })),
+            Json(serde_json::json!({ "error": "Modem tidak ditemukan" })),
         ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1152,7 +1486,7 @@ struct NoteReq { note: String }
 async fn save_device_note(State(st): State<ApiState>, Path(id): Path<String>, Json(req): Json<NoteReq>) -> impl IntoResponse {
     match st.db.get_device(&id) {
         Ok(Some(_)) => {}
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
     if req.note.chars().count() > 2000 {
@@ -1605,6 +1939,18 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
                 "odp_name": matched.as_ref().and_then(|m| m.get("odp_name").cloned()).unwrap_or(serde_json::Value::Null),
                 "odp_distance_m": matched.as_ref().and_then(|m| m.get("odp_distance_m").cloned()).unwrap_or(serde_json::Value::Null),
                 "match_basis": matched.as_ref().and_then(|m| m.get("match_basis").cloned()).unwrap_or(serde_json::Value::Null),
+                "ambiguous": matched.as_ref().and_then(|m| m.get("ambiguous").cloned())
+                    .unwrap_or_else(|| compares.get(&format!("{}:{}", o.olt_id, o.idx))
+                        .map(|c| serde_json::json!(c.ambiguous))
+                        .unwrap_or(serde_json::json!(false))),
+                "ambiguous_label": matched.as_ref().and_then(|m| m.get("ambiguous_label").cloned())
+                    .unwrap_or_else(|| compares.get(&format!("{}:{}", o.olt_id, o.idx))
+                        .map(|c| serde_json::json!(crate::db::ambiguous_label(c.ambiguous)))
+                        .unwrap_or(serde_json::json!(""))),
+                "needs_check": compares.get(&format!("{}:{}", o.olt_id, o.idx))
+                    .map(|c| c.needs_check).unwrap_or(false),
+                "needs_check_reason": compares.get(&format!("{}:{}", o.olt_id, o.idx))
+                    .and_then(|c| c.needs_check_reason.clone()),
                 "name_mismatch": matched.as_ref().and_then(|m| m.get("name_mismatch").cloned()).unwrap_or(serde_json::json!(false)),
                 "name_warning": matched.as_ref().and_then(|m| m.get("name_warning").cloned()).unwrap_or(serde_json::json!("")),
             }));
@@ -1824,7 +2170,7 @@ struct OdpReq { #[serde(default)] odp_name: String, #[serde(default)] odp_distan
 async fn save_device_odp(State(st): State<ApiState>, Path(id): Path<String>, Json(req): Json<OdpReq>) -> impl IntoResponse {
     match st.db.get_device(&id) {
         Ok(Some(_)) => {}
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
     if req.odp_name.trim().chars().count() > 120 {
@@ -1850,7 +2196,7 @@ async fn device_label_qr(State(st): State<ApiState>, Path(id): Path<String>) -> 
     let dev = match st.db.get_device(&id) {
         Ok(Some(d)) => d,
         Ok(None) => {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Device not found" }))).into_response();
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Modem tidak ditemukan" }))).into_response();
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
     };
@@ -2107,7 +2453,7 @@ async fn bulk_set_superuser(
     }
 
     let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
-    audit(&st, "bulk_set_superuser", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
+    audit(&st, "bulk_set_superuser", &target, &format!("{queued}/{matched_count} modem diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
         if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
@@ -2257,7 +2603,7 @@ async fn bulk_set_regular_user(
     }
 
     let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
-    audit(&st, "bulk_set_regular_user", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
+    audit(&st, "bulk_set_regular_user", &target, &format!("{queued}/{matched_count} modem diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
         if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
@@ -2407,7 +2753,7 @@ async fn bulk_set_wan_user(
     }
 
     let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
-    audit(&st, "bulk_set_wan_user", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
+    audit(&st, "bulk_set_wan_user", &target, &format!("{queued}/{matched_count} modem diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
         if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
@@ -2504,7 +2850,7 @@ async fn bulk_set_inform_interval(
         });
     }
 
-    audit(&st, "bulk_inform_interval", &target, &format!("{queued}/{matched_count} ONT diantrekan interval {sec} detik"));
+    audit(&st, "bulk_inform_interval", &target, &format!("{queued}/{matched_count} modem diantrekan interval {sec} detik"));
     (
         if matched_count == queued { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
@@ -2657,7 +3003,7 @@ async fn bulk_set_acs_url(
     }
 
     let failed_total = failed + matched_count.saturating_sub(queued + skipped + failed);
-    audit(&st, "bulk_set_acs_url", &target, &format!("{queued}/{matched_count} ONT diantrekan, {skipped} dilewati, {failed_total} gagal"));
+    audit(&st, "bulk_set_acs_url", &target, &format!("{queued}/{matched_count} modem diantrekan, {skipped} dilewati, {failed_total} gagal"));
     (
         if failed_total == 0 { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         Json(serde_json::json!({
@@ -2681,7 +3027,7 @@ async fn summon_device(
         Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+            Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })),
         );
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -2710,7 +3056,7 @@ async fn refresh_device(
         Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+            Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })),
         );
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -2757,7 +3103,7 @@ async fn reboot_device(
         Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+            Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })),
         );
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -2790,7 +3136,7 @@ async fn set_device_params(
         Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+            Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })),
         );
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -2867,7 +3213,7 @@ async fn quick_update_wifi(
         Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+            Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })),
         );
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -2972,7 +3318,7 @@ async fn factory_reset_device(
     let dev = match st.db.get_device(&id) {
         Ok(Some(d)) => d,
         Ok(None) => {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })));
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
@@ -2992,13 +3338,13 @@ async fn delete_device_object(
     let dev = match st.db.get_device(&id) {
         Ok(Some(d)) => d,
         Ok(None) => {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })));
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
     let mut obj = req.object_name.trim().to_string();
     if obj.is_empty() || obj == "." || obj.contains("..") || !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Object name tidak valid" })));
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Nama objek tidak valid" })));
     }
     if !obj.ends_with('.') {
         obj.push('.');
@@ -3019,7 +3365,7 @@ async fn push_firmware_device(
     let dev = match st.db.get_device(&id) {
         Ok(Some(d)) => d,
         Ok(None) => {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })));
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
@@ -3048,7 +3394,7 @@ async fn full_scan_device(
     let dev = match st.db.get_device(&id) {
         Ok(Some(d)) => d,
         Ok(None) => {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })));
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
@@ -3068,7 +3414,7 @@ async fn ping_diag_device(
     let dev = match st.db.get_device(&id) {
         Ok(Some(d)) => d,
         Ok(None) => {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" })));
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })));
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     };
@@ -3108,14 +3454,14 @@ async fn add_device_tag(
             if !dev.tags.contains(&tag) {
                 dev.tags.push(tag);
                 match st.db.update_device_tags(&id, &dev.tags) {
-                    Ok(0) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+                    Ok(0) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
                     Ok(_) => {}
                     Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
                 }
             }
             (StatusCode::OK, Json(serde_json::json!({ "ok": true, "tags": dev.tags })))
         }
-        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
@@ -3131,12 +3477,12 @@ async fn remove_device_tag(
             }
             dev.tags.retain(|t| t != &tag);
             match st.db.update_device_tags(&id, &dev.tags) {
-                Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+                Ok(0) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
                 Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "tags": dev.tags }))),
                 Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
             }
         }
-        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
@@ -3172,7 +3518,7 @@ async fn list_faults(
 
 async fn cancel_task(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
     match st.db.cancel_task(&id) {
-        Ok(true) => { audit(&st, "task_cancel", &id, "Task pending dibatalkan"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Ok(true) => { audit(&st, "task_cancel", &id, "Perintah yang menunggu dibatalkan"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Ok(false) => (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Hanya task pending yang bisa dibatalkan" }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
@@ -3180,7 +3526,7 @@ async fn cancel_task(State(st): State<ApiState>, Path(id): Path<String>) -> impl
 
 async fn retry_task(State(st): State<ApiState>, Path(id): Path<String>) -> impl IntoResponse {
     match st.db.retry_task(&id) {
-        Ok(true) => { audit(&st, "task_retry", &id, "Task gagal/dibatalkan diantrekan ulang"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
+        Ok(true) => { audit(&st, "task_retry", &id, "Perintah gagal/dibatalkan diantrekan ulang"); (StatusCode::OK, Json(serde_json::json!({ "ok": true }))) }
         Ok(false) => (StatusCode::CONFLICT, Json(serde_json::json!({ "ok": false, "error": "Hanya task gagal/dibatalkan yang bisa dicoba lagi" }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
@@ -3188,7 +3534,7 @@ async fn retry_task(State(st): State<ApiState>, Path(id): Path<String>) -> impl 
 
 async fn clear_faults(State(st): State<ApiState>) -> impl IntoResponse {
     match st.db.clear_faults() {
-        Ok(deleted) => { audit(&st, "clear_faults", "", &format!("{deleted} fault dibersihkan")); (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": deleted }))) }
+        Ok(deleted) => { audit(&st, "clear_faults", "", &format!("{deleted} catatan gangguan dibersihkan")); (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted": deleted }))) }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
 }
@@ -3381,7 +3727,7 @@ async fn save_device_cr_creds(
         Ok(None) => {
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+            Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" })),
         );
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -3389,7 +3735,7 @@ async fn save_device_cr_creds(
     let u = req.username.trim();
     let p = req.password.trim();
     match st.db.update_device_cr_creds(&id, u, p) {
-        Ok(0) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Device not found" }))),
+        Ok(0) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
         Ok(_) => {}
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
     }
@@ -4517,5 +4863,203 @@ mod role_tests {
         assert_eq!(mask_param_value(wifi, "rahasia123", false), "••••••");
         assert_eq!(mask_param_value("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password", "rahasia123", true), "••••••");
         assert_eq!(mask_param_value(wifi, "", true), "");
+    }
+
+    // ---- Regresi audit live 0.3.22: snapshot basi tidak boleh
+    // menahan request di belakang hitungan berat. ----
+
+    type SwrTestCache = Arc<Mutex<Option<(Instant, String)>>>;
+
+    fn swr_test_peek(
+        cache: &SwrTestCache,
+    ) -> impl Fn() -> Option<(Duration, String)> + Send + Sync + 'static {
+        let cache = cache.clone();
+        move || {
+            cache
+                .lock()
+                .ok()
+                .and_then(|c| c.as_ref().map(|(at, v)| (at.elapsed(), v.clone())))
+        }
+    }
+
+    fn swr_test_store(cache: &SwrTestCache) -> impl Fn(String) + Send + Sync + 'static {
+        let cache = cache.clone();
+        move |value| {
+            if let Ok(mut c) = cache.lock() {
+                *c = Some((Instant::now(), value));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn swr_basi_segera_dengan_umur_saat_hitung_lambat() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache: SwrTestCache = Arc::new(Mutex::new(Some((
+            Instant::now() - Duration::from_secs(600),
+            "basi".to_string(),
+        ))));
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let slow_compute = |calls: Arc<AtomicUsize>| {
+            move || async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(1_500)).await;
+                Ok::<String, String>("segar".to_string())
+            }
+        };
+        let started = Instant::now();
+        let outcome = swr_cached(
+            lock.clone(),
+            "tes",
+            Duration::from_secs(10),
+            Duration::ZERO,
+            swr_test_peek(&cache),
+            swr_test_store(&cache),
+            slow_compute(calls.clone()),
+        )
+        .await
+        .unwrap();
+        // Basi dikembalikan segera (jauh di bawah lama hitung)
+        // beserta umurnya, refresh jalan di latar.
+        assert_eq!(outcome.value, "basi");
+        assert!(outcome.age >= Duration::from_secs(600), "{:?}", outcome.age);
+        assert!(outcome.refreshing);
+        assert!(started.elapsed() < Duration::from_millis(500),
+            "{:?}", started.elapsed());
+        // Pemanggil kedua selama refresh jalan: tetap basi segera,
+        // tidak memulai hitungan kedua (single-flight).
+        let outcome2 = swr_cached(
+            lock.clone(),
+            "tes",
+            Duration::from_secs(10),
+            Duration::ZERO,
+            swr_test_peek(&cache),
+            swr_test_store(&cache),
+            slow_compute(calls.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome2.value, "basi");
+        // Task latar mungkin belum sempat jalan; yang penting
+        // tidak ada hitungan kedua yang dimulai.
+        assert!(calls.load(Ordering::SeqCst) <= 1);
+        // Refresh latar selesai: bacaan berikutnya segar.
+        tokio::time::sleep(Duration::from_millis(1_800)).await;
+        let outcome3 = swr_cached(
+            lock,
+            "tes",
+            Duration::from_secs(10),
+            Duration::ZERO,
+            swr_test_peek(&cache),
+            swr_test_store(&cache),
+            slow_compute(calls.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome3.value, "segar");
+        assert!(!outcome3.refreshing);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn swr_tanpa_cache_tunggu_terbatas_lalu_pulih_dari_latar() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache: SwrTestCache = Arc::new(Mutex::new(None));
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let compute = |calls: Arc<AtomicUsize>| {
+            move || async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                Ok::<String, String>("pertama".to_string())
+            }
+        };
+        let started = Instant::now();
+        let err = swr_cached(
+            lock.clone(),
+            "tes",
+            Duration::from_secs(10),
+            Duration::from_millis(200),
+            swr_test_peek(&cache),
+            swr_test_store(&cache),
+            compute(calls.clone()),
+        )
+        .await;
+        assert!(err.is_err());
+        assert!(started.elapsed() < Duration::from_millis(700),
+            "{:?}", started.elapsed());
+        // Refresh latar tetap selesai; panggilan berikutnya
+        // membaca cache tanpa hitungan kedua.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let outcome = swr_cached(
+            lock,
+            "tes",
+            Duration::from_secs(10),
+            Duration::from_secs(2),
+            swr_test_peek(&cache),
+            swr_test_store(&cache),
+            compute(calls.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.value, "pertama");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn swr_bersamaan_satu_hitung_saja() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache: SwrTestCache = Arc::new(Mutex::new(None));
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let one = |cache: &SwrTestCache,
+                   lock: &Arc<tokio::sync::Mutex<()>>,
+                   calls: &Arc<AtomicUsize>| {
+            let calls = calls.clone();
+            swr_cached(
+                lock.clone(),
+                "tes",
+                Duration::from_secs(10),
+                Duration::from_secs(3),
+                swr_test_peek(cache),
+                swr_test_store(cache),
+                move || async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    Ok::<String, String>("bersama".to_string())
+                },
+            )
+        };
+        let (a, b, c, d) = tokio::join!(
+            one(&cache, &lock, &calls),
+            one(&cache, &lock, &calls),
+            one(&cache, &lock, &calls),
+            one(&cache, &lock, &calls),
+        );
+        for outcome in [a, b, c, d] {
+            assert_eq!(outcome.unwrap().value, "bersama");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn kunci_insights_dan_pilihan_refresh_berkala() {
+        assert_eq!(
+            parse_insights_key("admin|Some(true)"),
+            Some(("admin".to_string(), Some(true)))
+        );
+        assert_eq!(
+            parse_insights_key("viewer|None"),
+            Some(("viewer".to_string(), None))
+        );
+        assert_eq!(parse_insights_key("rusak"), None);
+        let entries = vec![
+            ("admin|None".to_string(), Duration::from_secs(20)),
+            ("teknisi|None".to_string(), Duration::from_secs(300)),
+            ("viewer|None".to_string(), Duration::from_secs(3_600)),
+        ];
+        // Paling basi dalam jendela 40 detik–15 menit saja.
+        assert_eq!(stalest_insights_key(&entries).as_deref(), Some("teknisi|None"));
+        assert_eq!(stalest_insights_key(&entries[..1]), None);
     }
 }

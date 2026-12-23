@@ -11,13 +11,17 @@
    percakapan tetap utuh dan Cindy muncul lagi sesudah dialog
    ditutup. */
 body:has(.olt-detail-overlay:not([hidden])) .cindy-root,
-body:has(dialog[open]) .cindy-root{display:none}
+body:has(dialog[open]) .cindy-root,
+body.sidebar-open .cindy-root,
+body:has(.ui-panel:not([hidden])) .cindy-root,
+body:has(.login-overlay.open) .cindy-root{display:none}
 /* Toast (web/css/base.css, z-999, kanan bawah) tidak boleh
    menutup tombol Cindy: selama toast tampil, Cindy bergeser ke
    atas toast. Ini perbaikan sisi Cindy saja; file toast tidak
    diubah dari sini. */
-body:has(.toast.visible) .cindy-root{bottom:calc(84px + env(safe-area-inset-bottom))}
-body:has(.toast.visible) .cindy-panel{height:min(480px,calc(100dvh - 180px))}
+/* Toast dipindah ke tengah-bawah (ui-prefs.css) supaya tidak
+   menutup jam footer/tombol Cindy di kanan bawah; Cindy tidak
+   lagi bergeser naik-turun tiap toast muncul. */
 /* Cindy hanya untuk pengguna yang sudah masuk; Mode TV wallboard
    tidak menampilkan tombol chat. */
 body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-root{display:none}
@@ -72,8 +76,10 @@ body.auth-pending .cindy-root,body.auth-locked .cindy-root,body.tv-mode .cindy-r
   /* Toast HP selebar layar di atas menu bawah (pages.css):
      Cindy naik ke atasnya, panel dipendekkan agar tidak keluar
      layar atas. */
-  body:has(.toast.visible) .cindy-root{bottom:calc(140px + env(safe-area-inset-bottom))}
-  body:has(.toast.visible) .cindy-panel{height:min(56dvh,calc(100dvh - 236px))}
+  /* Toast HP di atas menu bawah; tombol Cindy di atas toast
+     selama toast tampil supaya tidak tertutup. */
+  body:has(.toast.visible) .cindy-root{bottom:calc(148px + env(safe-area-inset-bottom))}
+  body:has(.toast.visible) .cindy-panel{height:min(52dvh,calc(100dvh - 244px))}
   .cindy-panel{width:calc(100vw - 24px);height:min(56dvh,480px)}
   .cindy-chips{flex-wrap:nowrap;overflow-x:auto;padding-bottom:8px;scrollbar-width:none}
   .cindy-chips::-webkit-scrollbar{display:none}

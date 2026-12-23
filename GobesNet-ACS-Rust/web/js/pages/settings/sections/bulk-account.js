@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.22';
-import { icon } from '../../../core/icons.js?v=0.3.22';
-import { t } from '../../../core/i18n.js?v=0.3.22';
+import { esc } from '../../../core/utils.js?v=0.3.23';
+import { icon } from '../../../core/icons.js?v=0.3.23';
+import { t } from '../../../core/i18n.js?v=0.3.23';
 
 function targetOptions(profiles, selected) {
   const target = selected || 'online';
@@ -8,7 +8,7 @@ function targetOptions(profiles, selected) {
     <option value="online" ${target === 'online' ? 'selected' : ''}>${t('Hanya ONT online (< 10 menit)')}</option>
     <option value="all" ${target === 'all' ? 'selected' : ''}>${t('Semua ONT terdaftar (online + offline)')}</option>
     ${profiles.map((profile) => `
-      <option value="${esc(profile.id)}" ${target === profile.id ? 'selected' : ''}>${t('Khusus vendor: {name}', { name: esc(profile.name) })}</option>`).join('')}`;
+      <option value="${esc(profile.id)}" ${target === profile.id ? 'selected' : ''}>${t('Khusus merek: {name}', { name: esc(profile.name) })}</option>`).join('')}`;
 }
 
 const ROLE_CONFIG = {
@@ -27,7 +27,7 @@ const ROLE_CONFIG = {
   user: {
     key: 'user',
     prefix: 'ru',
-    title: () => t('User Biasa'),
+    title: () => t('Pengguna biasa'),
     desc: () => t('Akun pengguna biasa web GUI ONT'),
     action: 'run-bulk-ru',
     buttonId: 'btnRunBulkRu',
@@ -39,7 +39,7 @@ const ROLE_CONFIG = {
   wan: {
     key: 'wan_user',
     prefix: 'wu',
-    title: () => t('WAN Remote User'),
+    title: () => t('Akun jarak jauh'),
     desc: () => t('Akun remote access modem via WAN (Tenda)'),
     action: 'run-bulk-wu',
     buttonId: 'btnRunBulkWu',
@@ -86,7 +86,7 @@ function renderRolePanel(role, settings, profiles) {
           <select id="s_${prefix}_target">${targetOptions(profiles, target)}</select>
         </div>
         <div class="field">
-          <label for="s_${prefix}_user">${t('Username {role} baru (opsional)', { role: roleTitle })}</label>
+          <label for="s_${prefix}_user">${t('Nama pengguna {role} baru (boleh kosong)', { role: roleTitle })}</label>
           <input
             id="s_${prefix}_user"
             class="mono"
@@ -94,7 +94,7 @@ function renderRolePanel(role, settings, profiles) {
             value="${esc(username || '')}">
         </div>
         <div class="field">
-          <label for="s_${prefix}_pass">${t('Password {role} baru', { role: roleTitle })}</label>
+          <label for="s_${prefix}_pass">${t('Kata sandi {role} baru', { role: roleTitle })}</label>
           <input
             id="s_${prefix}_pass"
             type="password"
@@ -112,7 +112,7 @@ function renderRolePanel(role, settings, profiles) {
           </label>
           <label class="checkbox-row">
             <input type="checkbox" id="s_${prefix}_summon" checked>
-            <span>${t('Langsung <strong>Summon</strong> ONT online di background')}</span>
+            <span>${t('Langsung <strong>panggil modem online melapor</strong> di latar belakang')}</span>
           </label>
         </div>
         <div class="row-wrap">
@@ -154,7 +154,7 @@ export function renderBulkAccountSection(settings, profiles) {
       <div class="panel-head">
         <div>
           <h2>${t('Ganti akun login ONT massal')}</h2>
-          <p>${t('Pilih SuperAdmin, User Biasa, atau WAN Remote User, lalu ubah username/password massal. Path TR-069 dideteksi otomatis untuk ZTE, Huawei, FiberHome, CIOT/ZICG, Tenda/TDTC, dan Nokia.')}</p>
+          <p>${t('Pilih admin penuh, pengguna biasa, atau akun jarak jauh, lalu ubah nama pengguna/kata sandi banyak modem sekaligus. Alamat teknis tiap merek terdeteksi otomatis untuk ZTE, Huawei, FiberHome, CIOT/ZICG, Tenda/TDTC, dan Nokia.')}</p>
         </div>
         <span class="tag tag-info">${t('3 role')}</span>
       </div>
@@ -162,8 +162,8 @@ export function renderBulkAccountSection(settings, profiles) {
       <div class="panel-body">
         <div class="bulk-role-switch" role="tablist" aria-label="${t('Jenis akun yang diubah')}">
           ${roleButton('super', 'SuperAdmin', 'Admin penuh ONT', true)}
-          ${roleButton('user', 'User Biasa', 'Akun pengguna ONT')}
-          ${roleButton('wan', 'WAN Remote User', 'Remote access modem via WAN (Tenda)')}
+          ${roleButton('user', 'Pengguna biasa', 'Akun pengguna modem')}
+          ${roleButton('wan', 'Akun jarak jauh', 'Masuk ke modem dari jarak jauh (Tenda)')}
         </div>
 
         ${renderRolePanel('super', settings, profiles)}

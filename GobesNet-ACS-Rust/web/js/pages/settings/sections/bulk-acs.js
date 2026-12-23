@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.22';
-import { icon } from '../../../core/icons.js?v=0.3.22';
-import { t } from '../../../core/i18n.js?v=0.3.22';
+import { esc } from '../../../core/utils.js?v=0.3.23';
+import { icon } from '../../../core/icons.js?v=0.3.23';
+import { t } from '../../../core/i18n.js?v=0.3.23';
 
 function targetOptions(profiles, selected) {
   const target = selected || 'online';
@@ -8,7 +8,7 @@ function targetOptions(profiles, selected) {
     <option value="online" ${target === 'online' ? 'selected' : ''}>${t('Hanya ONT online (< 10 menit)')}</option>
     <option value="all" ${target === 'all' ? 'selected' : ''}>${t('Semua ONT terdaftar')}</option>
     ${profiles.map((profile) => `
-      <option value="${esc(profile.id)}" ${target === profile.id ? 'selected' : ''}>${t('Khusus vendor: {name}', { name: esc(profile.name) })}</option>`).join('')}`;
+      <option value="${esc(profile.id)}" ${target === profile.id ? 'selected' : ''}>${t('Khusus merek: {name}', { name: esc(profile.name) })}</option>`).join('')}`;
 }
 
 export function renderBulkAcsSection(settings, profiles) {
@@ -19,7 +19,7 @@ export function renderBulkAcsSection(settings, profiles) {
       <div class="panel-head">
         <div>
           <h2>${t('Ubah URL ACS massal')}</h2>
-          <p>${t('Ganti ManagementServer.URL (contoh <code>http://192.168.8.8:7547/</code>) ke banyak ONU sekaligus tanpa script provision.')}</p>
+          <p>${t('Ganti alamat ACS yang dituju modem (contoh <code>http://192.168.8.8:7547/</code>) ke banyak modem sekaligus.')}</p>
         </div>
         <span class="tag ${enabled ? 'tag-on' : 'tag-warn'}" id="acsUrlStatusTag">
           ${enabled ? t('Aktif') : t('Nonaktif')}
@@ -46,7 +46,7 @@ export function renderBulkAcsSection(settings, profiles) {
           <div class="field">
             <label for="s_acs_user">${t('ACS username / password (opsional)')}</label>
             <div class="row">
-              <input id="s_acs_user" class="mono" placeholder="${t('Username')}" value="${esc(settings.bulk_acs_user || '')}">
+              <input id="s_acs_user" class="mono" placeholder="${t('Nama pengguna')}" value="${esc(settings.bulk_acs_user || '')}">
               <input id="s_acs_pass" type="password" class="mono" value="" placeholder="${t('Kosongkan bila tidak diganti')}">
             </div>
           </div>
@@ -60,7 +60,7 @@ export function renderBulkAcsSection(settings, profiles) {
             </label>
             <label class="checkbox-row">
               <input type="checkbox" id="s_acs_summon" checked>
-              <span>${t('Langsung <strong>Summon</strong> di background')}</span>
+              <span>${t('Langsung <strong>panggil modem melapor</strong> di latar belakang')}</span>
             </label>
           </div>
           <div class="row-wrap">

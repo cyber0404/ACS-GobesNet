@@ -1,7 +1,7 @@
-import { $, api, toast } from '../core/api.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { t } from '../core/i18n.js?v=0.3.22';
-import { BRIEFING_DEFAULT_TIMES, briefingHourlyTimes, briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.22';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { t } from '../core/i18n.js?v=0.3.23';
+import { BRIEFING_DEFAULT_TIMES, briefingHourlyTimes, briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.23';
 
 async function run(el, work) {
   if (el && 'disabled' in el) el.disabled = true;
@@ -38,7 +38,7 @@ export const briefingActions = {
   },
 
   'briefing-wa-disconnect': async (el) => {
-    if (!confirm(t('Putuskan WhatsApp? Briefing tidak terkirim sampai dihubungkan dan scan QR lagi.'))) return;
+    if (!await confirmDialog({ title: t('Putuskan WhatsApp?'), message: t('Briefing tidak terkirim sampai dihubungkan dan scan QR lagi.'), confirmLabel: t('Ya, putuskan') })) return;
     await run(el, async () => {
       const result = await api('/api/briefing/wa/disconnect', { method: 'POST' });
       if (result.ok === false) {
@@ -75,7 +75,7 @@ export const briefingActions = {
 
   'briefing-delete-technician': async (el) => {
     const label = [el.dataset.name, el.dataset.role, el.dataset.phone].filter(Boolean).join(' · ');
-    if (!confirm(t('Hapus {label} dari penerima briefing?', { label }))) return;
+    if (!await confirmDialog({ title: t('Hapus penerima briefing?'), message: t('{label} akan dihapus dari penerima briefing.', { label }), confirmLabel: t('Yakin hapus') })) return;
     await run(el, async () => {
       const result = await api(`/api/briefing/technicians/${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' });
       if (result.ok === false) {
@@ -197,7 +197,7 @@ export const briefingActions = {
       toast(t('Tambahkan penerima dulu di Langkah 2.'), 'error');
       return;
     }
-    if (!confirm(t('Kirim tes briefing ke {label} sekarang?', { label }))) return;
+    if (!await confirmDialog({ title: t('Kirim tes briefing?'), message: t('Tes briefing dikirim ke {label} sekarang.', { label }), confirmLabel: t('Ya, kirim tes') })) return;
     await run(el, async () => {
       const result = await api('/api/briefing/test', {
         method: 'POST',

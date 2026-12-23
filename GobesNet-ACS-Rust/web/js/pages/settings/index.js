@@ -1,15 +1,15 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.22';
-import { icon } from '../../core/icons.js?v=0.3.22';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.22';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.22';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.22';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.22';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.22';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.22';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.22';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.22';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.22';
-import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.22';
+import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.23';
+import { icon } from '../../core/icons.js?v=0.3.23';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.23';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.23';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.23';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.23';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.23';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.23';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.23';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.23';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.23';
+import { cleanDisplayText, esc } from '../../core/utils.js?v=0.3.23';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -41,16 +41,8 @@ function renderTabPanel(id, activeTab, content) {
     </div>`;
 }
 
-const AUDIT_ACTION_LABELS = {
-  update_acs: 'Update ACS', login: 'Login', login_failed: 'Login gagal',
-  logout: 'Logout', reboot: 'Reboot modem', delete_device: 'Hapus modem',
-  restore_device: 'Pulihkan modem', backup_download: 'Unduh cadangan',
-  settings_update: 'Ubah pengaturan', user_create: 'Tambah pengguna',
-  user_update: 'Ubah pengguna', user_delete: 'Hapus pengguna',
-};
-function auditActionLabel(action) {
-  return t(AUDIT_ACTION_LABELS[action] || String(action || '-').replace(/_/g, ' '));
-}
+// Label aksi audit + pembersih path/kode mentah: satu definisi di
+// core/api.js supaya Pengaturan dan Pusat Kendali sama bahasanya.
 
 export async function renderSettings(view) {
   const seq = currentRenderSeq();
@@ -113,15 +105,15 @@ export async function renderSettings(view) {
             ${renderOpticalThresholdsSection(settings)}
             ${renderHealthAlarmSection(settings, health)}
             <section class="panel settings-span-12"><div class="panel-head"><div>
-              <h2>${t('Update ACS')}</h2>
+              <h2>${t('Pembaruan ACS')}</h2>
               <p>${t('Versi sekarang')} <strong>v${esc(health?.version || '-')}</strong>. ${t('Cek versi terbaru di GitHub, lalu pasang langsung dari panel. Sebelum pasang, binary lama dan database dibackup dulu; data tidak hilang. Bila versi baru gagal sehat, ACS kembali sendiri ke versi lama. Hanya admin utama yang bisa memasang.')}</p></div></div>
               <div class="panel-body">
               <div class="settings-actions"><div class="row-wrap">
                 <button type="button" class="btn btn-ghost btn-sm" data-action="check-update">${t('Cek versi terbaru')}</button>
-                <button type="button" class="btn btn-sm" data-action="apply-update" id="applyUpdateBtn" disabled>${t('Update Sekarang')}</button>
+                <button type="button" class="btn btn-sm" data-action="apply-update" id="applyUpdateBtn" disabled>${t('Pasang pembaruan sekarang')}</button>
               </div></div>
               <div id="updateRes" class="result-text">${t('Belum dicek. Klik Cek versi terbaru.')}</div>
-              <p class="field-hint">${t('Rilis GitHub dibuat dari tag versi, contoh v0.3.22.')}</p>
+              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.23.')}</p>
               </div></section>
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>
@@ -145,8 +137,8 @@ export async function renderSettings(view) {
               <h2>${t('Cadangan data & riwayat aksi')}</h2>
               <p>${t('Unduh cadangan seluruh data dan lihat riwayat aksi admin terakhir. Cadangan berisi data modem, simpan di tempat aman.')}</p>
               <div class="settings-data-actions"><a class="btn btn-ghost btn-sm" href="/api/backup.db" download>${t('Unduh cadangan data (DB)')}</a><a class="btn btn-ghost btn-sm" href="/api/devices/export.csv" download>${t('Unduh daftar semua modem (CSV)')}</a></div>
-              ${(deleted.items || []).length ? `<h3>${t('Perangkat terhapus (tidak didaftarkan lagi)')}</h3><div class="table-wrap"><table class="fit-table"><thead><tr><th>ID</th><th>${t('Dihapus')}</th><th></th></tr></thead><tbody>${deleted.items.map((d) => `<tr><td class="mono">${esc(d.id)}</td><td class="mono">${esc(formatDateTime(d.deleted_at))}</td><td><button type="button" class="btn btn-ghost btn-sm" data-action="restore-deleted-device" data-id="${esc(d.id)}">${t('Pulihkan pendaftaran')}</button></td></tr>`).join('')}</tbody></table></div>` : ''}
-              ${(audit.items || []).length ? `<div class="table-wrap settings-audit-table"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>${t('Aktor')}</th><th>${t('Peran')}</th><th>${t('Aksi')}</th><th>${t('Target')}</th><th>${t('Detail')}</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(formatDateTime(a.created_at))}</td><td>${esc(a.actor || 'admin')}</td><td>${esc(a.role_label || a.role || 'Admin')}</td><td>${esc(auditActionLabel(a.action))}</td><td class="mono">${esc(a.target || '-')}</td><td>${esc(cleanDisplayText(a.detail || '-'))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted">${t('Belum ada log audit.')}</p>`}
+              ${(deleted.items || []).length ? `<h3>${t('Perangkat terhapus (tidak didaftarkan lagi)')}</h3><div class="table-wrap"><table class="fit-table"><thead><tr><th>${t('Modem')}</th><th>${t('Dihapus')}</th><th></th></tr></thead><tbody>${deleted.items.map((d) => `<tr><td>${esc(plainServerText(d.id))}</td><td class="mono">${esc(formatDateTime(d.deleted_at))}</td><td><button type="button" class="btn btn-ghost btn-sm" data-action="restore-deleted-device" data-id="${esc(d.id)}">${t('Pulihkan pendaftaran')}</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+              ${(audit.items || []).length ? `<div class="table-wrap settings-audit-table"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>${t('Aktor')}</th><th>${t('Peran')}</th><th>${t('Aksi')}</th><th>${t('Target')}</th><th>${t('Detail')}</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(formatDateTime(a.created_at))}</td><td>${esc(a.actor || 'admin')}</td><td>${esc(a.role_label || a.role || 'Admin')}</td><td>${esc(auditActionLabel(a.action))}</td><td>${esc(plainServerText(a.target || '-'))}</td><td>${esc(plainServerText(cleanDisplayText(a.detail || '-')))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted">${t('Belum ada log audit.')}</p>`}
             </section>
           `)}
           ${renderTabPanel('user', activeTab, (() => {

@@ -1,7 +1,7 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { t } from '../core/i18n.js?v=0.3.22';
+import { $, api, confirmDialog, plainServerText, setPageLoading, toast } from '../core/api.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { t } from '../core/i18n.js?v=0.3.23';
 
 let searchTimer;
 
@@ -78,15 +78,25 @@ export const acsActions = {
   },
 
   'cancel-task': async (el) => {
-    if (!confirm(t('Batalkan tugas yang masih menunggu ini?'))) return;
+    const yakin = await confirmDialog({
+      title: t('Batalkan perintah?'),
+      message: t('Perintah yang masih menunggu ini dibatalkan dan tidak dikirim ke modem.'),
+      confirmLabel: t('Ya, batalkan'),
+    });
+    if (!yakin) return;
     const r = await api(`/api/tasks/${encodeURIComponent(el.dataset.id)}/cancel`, { method: 'POST' });
-    toast(r.ok ? t('Task dibatalkan') : (r.error || t('Gagal membatalkan task')), r.ok ? 'info' : 'error');
+    toast(r.ok ? t('Perintah dibatalkan') : plainServerText(r.error || t('Gagal membatalkan perintah')), r.ok ? 'info' : 'error');
     if (r.ok) await refresh();
   },
   'retry-task': async (el) => {
-    if (!confirm(t('Antrekan ulang task ini?'))) return;
+    const yakin = await confirmDialog({
+      title: t('Antrekan ulang perintah?'),
+      message: t('Perintah ini dimasukkan lagi ke antrean untuk dikirim ke modem.'),
+      confirmLabel: t('Ya, antrekan ulang'),
+    });
+    if (!yakin) return;
     const r = await api(`/api/tasks/${encodeURIComponent(el.dataset.id)}/retry`, { method: 'POST' });
-    toast(r.ok ? t('Task diantrekan ulang') : (r.error || t('Gagal mengantrekan task')), r.ok ? 'info' : 'error');
+    toast(r.ok ? t('Perintah diantrekan ulang') : plainServerText(r.error || t('Gagal mengantrekan perintah')), r.ok ? 'info' : 'error');
     if (r.ok) await refresh();
   },
 
@@ -137,17 +147,32 @@ export const acsActions = {
     });
 
     if (result.ok) {
-      toast(t('Script tersimpan'));
+      toast(t('Perintah tersimpan'));
       await refresh();
     } else {
-      toast(result.error || t('Gagal menyimpan'), 'error');
+      toast(plainServerText(result.error || t('Gagal menyimpan')), 'error');
     }
   },
 
   'delete-acs-item': async (el) => {
     const kind = el.dataset.kind;
     const id = el.dataset.id;
-    if (!confirm(t('Hapus "{id}"?', { id }))) return;
+    // Dialog dalam aplikasi, bukan confirm() bawaan: sekali klik
+    // Hapus wajib langsung memunculkan konfirmasi berisi Batal
+    // (audit live 0.3.22: confirm() tidak muncul, preset tetap ada
+    // tanpa penjelasan). Belum yakin = tidak ada yang dihapus.
+    const kindLabel = {
+      presets: t('aturan siap pakai (preset)'),
+      provisions: t('perintah otomatis'),
+      vparams: t('data buatan'),
+      files: t('file pembaruan modem'),
+    }[kind] || t('item');
+    const yakin = await confirmDialog({
+      title: t('Hapus {kind} ini?', { kind: kindLabel }),
+      message: t('"{id}" akan dihapus dari ACS. Modem dan data lain tidak disentuh. Tindakan ini tidak bisa dibatalkan sesudah yakin.', { id }),
+      confirmLabel: t('Yakin hapus'),
+    });
+    if (!yakin) return;
 
     const endpoints = {
       vparams: '/api/acs/virtual_parameters/',
@@ -159,7 +184,7 @@ export const acsActions = {
     if (!endpoint) return;
 
     const result = await api(endpoint + encodeURIComponent(id), { method: 'DELETE' });
-    toast(result.ok ? t('Item dihapus') : (result.error || t('Gagal menghapus item')), result.ok ? 'info' : 'error');
+    toast(result.ok ? t('Sudah dihapus') : plainServerText(result.error || t('Gagal menghapus')), result.ok ? 'info' : 'error');
     if (result.ok) await refresh();
   },
 
@@ -209,7 +234,7 @@ export const acsActions = {
     }
 
     syncPresetVisual();
-    toast(t('Template preset diterapkan'));
+    toast(t('Contoh aturan siap pakai diterapkan'));
   },
 
   'sync-preset-visual': () => {
@@ -237,7 +262,7 @@ export const acsActions = {
       setFieldValue('#pr_act_val', cfg.value ?? '');
     }
     if (Array.isArray(preset.configurations) && preset.configurations.length > 1) {
-      toast(t('Preset ini punya {count} aksi; form visual hanya menampilkan aksi pertama. Edit JSON teknis untuk mengubah semuanya.', { count: preset.configurations.length }));
+      toast(t('Aturan ini punya {count} aksi; form visual hanya menampilkan aksi pertama. Aksi lain tetap tersimpan dan tidak diubah dari form ini.', { count: preset.configurations.length }));
     }
   },
 
@@ -256,13 +281,13 @@ export const acsActions = {
       });
 
       if (result.ok) {
-        toast(t('Preset disimpan'));
+        toast(t('Aturan siap pakai disimpan'));
         await refresh();
       } else {
-        toast(result.error || t('Gagal menyimpan preset'), 'error');
+        toast(plainServerText(result.error || t('Gagal menyimpan aturan siap pakai')), 'error');
       }
     } catch (_) {
-      toast(t('Format JSON Events / Configurations tidak valid'), 'error');
+      toast(t('Isi mode lanjut belum benar formatnya. Periksa lagi, atau kosongkan mode lanjut dan pakai form visual.'), 'error');
     }
   },
 };

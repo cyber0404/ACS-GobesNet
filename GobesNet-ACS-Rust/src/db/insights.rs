@@ -167,6 +167,42 @@ fn parse_ts(v: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(v, &Rfc3339).ok()
 }
 
+/// Batas bawah waktu sebagai awalan RFC3339 UTC "YYYY-MM-DDTHH:MM:SS"
+/// untuk perbandingan string `created_at >= ?1`. Kolom waktu di
+/// rx_history/olt_history/faults/tasks/audit_log diisi
+/// `now_rfc3339()` (UTC, awalan sama), jadi perbandingan string
+/// setara perbandingan waktu sampai ketelitian detik dan bisa
+/// memakai indeks (device_id, created_at) dsb. Bentuk lama
+/// `julianday(created_at) >= julianday('now', ...)` memaksa SQLite
+/// memindai seluruh tabel + menghitung fungsi per baris — di DB
+/// asli STB (histori RX 226 modem) itu membuat hitung insights
+/// menit-menitan (audit live 0.3.22).
+fn cutoff_prefix(now: OffsetDateTime, ago: time::Duration) -> String {
+    let dt = now - ago;
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+/// Awal hari WIB `days_back` hari sebelum hari WIB berjalan,
+/// sebagai awalan RFC3339 UTC. Setara syarat lama
+/// `date(created_at,'+7 hours') >= date('now','+7 hours','-29 days')`
+/// untuk days_back=29, tetapi bisa memakai indeks created_at.
+fn wib_day_cutoff_prefix(now: OffsetDateTime, days_back: i64) -> String {
+    let wib_unix = now.unix_timestamp() + 7 * 3600;
+    let day_start_wib = wib_unix - wib_unix.rem_euclid(86_400);
+    let cutoff_unix = day_start_wib - days_back * 86_400 - 7 * 3600;
+    OffsetDateTime::from_unix_timestamp(cutoff_unix)
+        .map(|dt| cutoff_prefix(dt, time::Duration::ZERO))
+        .unwrap_or_default()
+}
+
 fn fmt_duration(secs: i64) -> String {
     let secs = secs.max(0);
     // Durasi persis (kelas bug yang sama dengan riwayat online): jangan
@@ -294,47 +330,9 @@ fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn audit_title(action: &str) -> String {
-    let title = match action {
-        "login" => "Login panel",
-        "logout" => "Logout panel",
-        "login_failed" => "Login gagal",
-        "login_locked" => "Login dikunci sementara",
-        "reboot" => "Reboot modem",
-        "wifi_change" => "Ganti WiFi modem",
-        "factory_reset" => "Factory reset modem",
-        "push_firmware" => "Kirim firmware ke modem",
-        "delete_device" => "Hapus modem",
-        "bulk_delete_devices" => "Hapus banyak modem",
-        "restore_deleted_device" => "Pulihkan pendaftaran modem",
-        "save_settings" => "Ubah pengaturan",
-        "save_user" => "Simpan pengguna panel",
-        "delete_user" => "Hapus pengguna panel",
-        "download_backup" => "Unduh cadangan data",
-        "export_devices_csv" => "Unduh daftar modem (CSV)",
-        "export_olt_csv" => "Unduh daftar ONU (CSV)",
-        "daily_report_csv" => "Unduh laporan harian",
-        "device_note" => "Ubah catatan modem",
-        "device_odp" => "Ubah data ODP modem",
-        "device_cr_creds" => "Ubah kredensial Connection Request",
-        "olt_create" => "Tambah OLT",
-        "olt_update" => "Ubah OLT",
-        "olt_delete" => "Hapus OLT",
-        "olt_poll" | "olt_poll_all" => "Baca ulang SmartOLT",
-        "onu_map" => "Cocokkan ONU ke modem",
-        "onu_unmap" => "Lepas cocokkan ONU",
-        "clear_faults" => "Bersihkan daftar fault",
-        "task_cancel" => "Batalkan perintah",
-        "alarm_webhook_test" => "Tes alarm webhook",
-        "briefing_settings" => "Ubah pengaturan briefing WhatsApp",
-        "briefing_technician_add" => "Tambah penerima briefing",
-        "briefing_technician_delete" => "Hapus penerima briefing",
-        "briefing_wa_connect" => "Hubungkan WhatsApp briefing",
-        "briefing_wa_disconnect" => "Putuskan WhatsApp briefing",
-        "briefing_test" => "Tes briefing WhatsApp",
-        "import_genieacs" => "Impor dari GenieACS",
-        _ => return action.replace('_', " "),
-    };
-    title.to_string()
+    // Satu definisi label audit dengan daftar audit Pengaturan:
+    // kode mentah seperti mikrotik_delete tidak tampil biasa.
+    super::audit_action_label(action)
 }
 
 /// Samarkan nomor telepon panjang pada target/detail audit.
@@ -369,6 +367,14 @@ impl Db {
     /// dari header proxy, None bila tidak diketahui.
     pub fn insights(&self, role: &str, https: Option<bool>) -> Result<Value> {
         let is_admin = role == "admin";
+        // Ringkasan MikroTik dibaca dari snapshot poll terakhir di
+        // DB (bukan poll jaringan sinkron) SEBELUM memegang koneksi
+        // insights: mikrotik_insights mengambil koneksi pool
+        // sendiri, dan memanggilnya sambil memegang koneksi membuat
+        // satu hitungan menahan 2–3 koneksi pool sekaligus — saat
+        // pool (6) habis oleh pemanggil bersarang, antrean menunggu
+        // limpahan 15 detik berulang (audit live 0.3.22).
+        let (mut mikrotik_insight, mikrotik_priorities) = self.mikrotik_insights();
         let conn = self.conn();
         let thresholds = rx_thresholds_from_conn(&conn)?;
         let now = OffsetDateTime::now_utc();
@@ -824,8 +830,9 @@ impl Db {
         // isolir/PPPoE beda antarhalaman. `totals` dari
         // mikrotik_summary sudah null bila ada router aktif yang tidak
         // segar/lengkap; di sini ditambah penjaga angka mustahil dan
-        // total isolir aktif/offline yang lengkap.
-        let (mut mikrotik_insight, mikrotik_priorities) = self.mikrotik_insights();
+        // total isolir aktif/offline yang lengkap. (Bacaan
+        // mikrotik_insights-nya sendiri di awal fungsi, sebelum
+        // koneksi insights dipegang.)
         let mt_totals = mikrotik_insight["totals"].clone();
         let mut totals_issues: Vec<String> = Vec::new();
         let mut checked_group = |label: &str, prefix: &str| -> (Option<i64>, Option<i64>, Option<i64>) {
@@ -1182,12 +1189,15 @@ impl Db {
                      SELECT device_id, rx_power, created_at, \
                             ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY id DESC) AS rn \
                      FROM rx_history \
-                     WHERE julianday(created_at) >= julianday('now','-2 days')) \
+                     WHERE created_at >= ?1) \
                  WHERE rn <= 50 ORDER BY device_id, rn",
             ) {
-                if let Ok(rows) = stmt.query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
-                }) {
+                if let Ok(rows) = stmt.query_map(
+                    params![cutoff_prefix(now, time::Duration::days(2))],
+                    |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
+                    },
+                ) {
                     for row in rows.flatten() {
                         map.entry(row.0).or_default().push(
                             crate::rx_compare::HistorySample {
@@ -1206,13 +1216,16 @@ impl Db {
                      SELECT olt_id, idx, rx_power, created_at, \
                             ROW_NUMBER() OVER (PARTITION BY olt_id, idx ORDER BY id DESC) AS rn \
                      FROM olt_history \
-                     WHERE julianday(created_at) >= julianday('now','-2 days')) \
+                     WHERE created_at >= ?1) \
                  WHERE rn <= 50 ORDER BY olt_id, idx, rn",
             ) {
-                if let Ok(rows) = stmt.query_map([], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
-                        r.get::<_, Option<f64>>(2)?, r.get::<_, String>(3)?))
-                }) {
+                if let Ok(rows) = stmt.query_map(
+                    params![cutoff_prefix(now, time::Duration::days(2))],
+                    |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+                            r.get::<_, Option<f64>>(2)?, r.get::<_, String>(3)?))
+                    },
+                ) {
                     for row in rows.flatten() {
                         map.entry((row.0, row.1)).or_default().push(
                             crate::rx_compare::HistorySample {
@@ -1243,6 +1256,10 @@ impl Db {
             class: RxCompareClass,
             status: String,
             reason: String,
+            ambiguous: bool,
+            confirmed_basis: Option<String>,
+            confirmation_reason: String,
+            needs_check_reason: Option<String>,
             /// Objek rx_compare kontrak backend, untuk render dua
             /// sumber berdampingan di baris prioritas Pusat.
             compare: Value,
@@ -1292,6 +1309,11 @@ impl Db {
                     "confirmed": self.class.confirmed,
                     "unconfirmed": self.class.unconfirmed,
                     "needs_check": self.class.needs_check,
+                    "needs_check_reason": self.needs_check_reason,
+                    "ambiguous": self.ambiguous,
+                    "ambiguous_label": super::ambiguous_label(self.ambiguous),
+                    "confirmed_basis": self.confirmed_basis,
+                    "confirmation_reason": self.confirmation_reason,
                     "reason": self.reason,
                     "rx_compare": self.compare,
                 })
@@ -1318,10 +1340,10 @@ impl Db {
                     .map(|p| p.basis.to_string()),
                 _ => None,
             };
-            let ambiguous = dev.map(|d| resolution.ambiguous_devices.contains(&d.id))
+            let ambiguous = dev.map(|d| resolution.device_ambiguous(&d.id))
                 .unwrap_or(false)
-                || onu.map(|o| resolution.ambiguous_onus
-                    .contains(&(o.olt_id, o.idx.clone()))).unwrap_or(false);
+                || onu.map(|o| resolution.onu_ambiguous(o.olt_id, &o.idx))
+                    .unwrap_or(false);
             let cmp = crate::rx_compare::evaluate(&crate::rx_compare::RxCompareInput {
                 matched,
                 match_basis: pair_basis,
@@ -1387,6 +1409,10 @@ impl Db {
                 class,
                 status: cmp.status.clone(),
                 reason: cmp.label.clone(),
+                ambiguous: cmp.ambiguous,
+                confirmed_basis: cmp.confirmed_basis.clone(),
+                confirmation_reason: cmp.confirmation_reason.clone(),
+                needs_check_reason: cmp.needs_check_reason.clone(),
                 compare: json!(cmp),
             }
         };
@@ -1462,7 +1488,10 @@ impl Db {
             examples_for(&|r| r.class.unconfirmed, &weakest_key);
         let rx_examples_needs_check = examples_for(
             &|r| r.class.needs_check,
-            &|r| -r.diff().unwrap_or(0.0),
+            // Ambigu (perlu mapping manual) tampil dulu, lalu
+            // selisih terbesar.
+            &|r| (if r.ambiguous { -1000.0 } else { 0.0 })
+                - r.diff().unwrap_or(0.0),
         );
         // Daftar gabungan untuk Briefing/Cindy: perlu-cek dulu (paling
         // butuh tindakan mapping), lalu terkonfirmasi, lalu belum
@@ -1491,7 +1520,7 @@ impl Db {
         }
         let fmt_dbm = |v: f64| format!("{v:.1}").replace('.', ",");
         let rx_compare_definition = format!(
-            "Lemah = RX <= {} dBm (ambang lemah yang sama untuk modem dan OLT). Terkonfirmasi hanya bila RX modem dan RX OLT sama-sama lemah dan segar, atau satu sumber lemah dua sampel berturut-turut dengan sampel terakhir segar. Satu bacaan lemah = belum terkonfirmasi, bukan alarm. Selisih RX modem vs RX OLT pada pasangan cocok > 1 dB = perlu cek mapping/konektor. Segar: data modem <= 30 menit, data OLT <= maks(15 menit, 2x jeda cek OLT). Bacaan basi/hilang dinyatakan apa adanya dan tidak mengonfirmasi. Populasi: {rx_compare_pairs} pasangan ONU-modem cocok + {rx_compare_modem_only} modem belum berpasangan ONU + {rx_compare_olt_only} ONU belum cocok ke modem.",
+            "Lemah = RX <= {} dBm (ambang lemah yang sama untuk modem dan OLT). Terkonfirmasi hanya bila RX modem dan RX OLT sama-sama lemah dan segar, atau satu sumber lemah dua sampel berturut-turut dengan sampel terakhir segar. Satu bacaan lemah = belum terkonfirmasi, bukan alarm. Selisih RX modem vs RX OLT pada pasangan cocok > 1 dB = perlu cek mapping/konektor; pasangan ambigu juga masuk perlu cek dan perlu mapping manual, dan tidak mengonfirmasi antar sumber. Segar: data modem <= 30 menit, data OLT <= maks(15 menit, 2x jeda cek OLT). Bacaan basi/hilang dinyatakan apa adanya dan tidak mengonfirmasi. Populasi: {rx_compare_pairs} pasangan ONU-modem cocok + {rx_compare_modem_only} modem belum berpasangan ONU + {rx_compare_olt_only} ONU belum cocok ke modem.",
             fmt_dbm(thresholds.good));
         let rx_compare = json!({
             "threshold_dbm": thresholds.good,
@@ -1504,17 +1533,19 @@ impl Db {
             "modem_only": rx_compare_modem_only,
             "olt_only": rx_compare_olt_only,
             "duplicate_matched_pairs": duplicate_matched_pairs,
+            "ambiguous_devices": resolution.ambiguous_devices.len() as i64,
+            "ambiguous_onus": ambiguous_onus,
             "stale_or_missing_among_flagged": rx_compare_stale_or_missing,
             "definition": rx_compare_definition,
             "note": format!(
-                "Sinyal lemah/kritis terkonfirmasi total {rx_weak_confirmed} ({} lemah + {rx_critical_confirmed} kritis) • belum terkonfirmasi {rx_weak_unconfirmed} • selisih >1 dB perlu cek {rx_needs_check}. Yang belum terkonfirmasi bukan alarm; yang perlu cek adalah selisih bacaan modem vs OLT, cek mapping/konektor dulu sebelum menyimpulkan kabel pelanggan rusak.", rx_weak_confirmed - rx_critical_confirmed),
+                "Sinyal lemah/kritis terkonfirmasi total {rx_weak_confirmed} ({} lemah + {rx_critical_confirmed} kritis) • belum terkonfirmasi {rx_weak_unconfirmed} • perlu cek mapping/konektor {rx_needs_check} (selisih >1 dB atau pasangan ambigu). Yang belum terkonfirmasi bukan alarm; yang perlu cek, periksa mapping/konektor dulu sebelum menyimpulkan kabel pelanggan rusak.", rx_weak_confirmed - rx_critical_confirmed),
             "examples_confirmed": rx_examples_confirmed,
             "examples_unconfirmed": rx_examples_unconfirmed,
             "examples_needs_check": rx_examples_needs_check,
             "examples": rx_examples_merged,
         });
         let weak_note = format!(
-            "Sinyal lemah ACS {weak} modem (laporan modem ke ACS, RX <= {} dBm, termasuk {rx_critical} kritis <= {} dBm) vs lemah OLT {onu_weak} ONU (bacaan OLT, ambang {} dBm): sumber, ambang, populasi, dan waktu bacanya berbeda, jadi angkanya memang bisa beda. {rx_unknown} modem ACS RX-nya belum terbaca dan tidak dihitung lemah. Pada {weak_pairs_compared} pasangan ONU-modem cocok yang RX-nya terbaca dua-duanya: {weak_both} lemah di keduanya, {weak_acs_only} hanya lemah laporan modem, {weak_olt_only} hanya lemah bacaan OLT. Pembanding RX modem vs RX OLT (ambang lemah sama {} dBm untuk dua sumber): terkonfirmasi {rx_weak_confirmed}, belum terkonfirmasi {rx_weak_unconfirmed} (bukan alarm), selisih >1 dB perlu cek mapping/konektor {rx_needs_check}.",
+            "Sinyal lemah ACS {weak} modem (laporan modem ke ACS, RX <= {} dBm, termasuk {rx_critical} kritis <= {} dBm) vs lemah OLT {onu_weak} ONU (bacaan OLT, ambang {} dBm): sumber, ambang, populasi, dan waktu bacanya berbeda, jadi angkanya memang bisa beda. {rx_unknown} modem ACS RX-nya belum terbaca dan tidak dihitung lemah. Pada {weak_pairs_compared} pasangan ONU-modem cocok yang RX-nya terbaca dua-duanya: {weak_both} lemah di keduanya, {weak_acs_only} hanya lemah laporan modem, {weak_olt_only} hanya lemah bacaan OLT. Pembanding RX modem vs RX OLT (ambang lemah sama {} dBm untuk dua sumber): terkonfirmasi {rx_weak_confirmed}, belum terkonfirmasi {rx_weak_unconfirmed} (bukan alarm), perlu cek mapping/konektor {rx_needs_check} (selisih >1 dB atau pasangan ambigu).",
             fmt_dbm(thresholds.good), fmt_dbm(thresholds.alarm),
             if olt_thresholds.is_empty() { "belum diketahui".to_string() }
             else { olt_thresholds.iter().map(|v| fmt_dbm(*v)).collect::<Vec<_>>().join("/") },
@@ -1595,10 +1626,13 @@ impl Db {
         let (faults_total, faults_24h, failed_tasks_24h, stale_pending): (i64, i64, i64, i64) =
             conn.query_row(
                 "SELECT (SELECT COUNT(*) FROM faults), \
-                        (SELECT COUNT(*) FROM faults WHERE julianday(created_at) >= julianday('now','-1 day')), \
-                        (SELECT COUNT(*) FROM tasks WHERE status='failed' AND julianday(updated_at) >= julianday('now','-1 day')), \
-                        (SELECT COUNT(*) FROM tasks WHERE status='pending' AND julianday(created_at) < julianday('now','-1 hour'))",
-                [],
+                        (SELECT COUNT(*) FROM faults WHERE created_at >= ?1), \
+                        (SELECT COUNT(*) FROM tasks WHERE status='failed' AND updated_at >= ?1), \
+                        (SELECT COUNT(*) FROM tasks WHERE status='pending' AND created_at < ?2)",
+                params![
+                    cutoff_prefix(now, time::Duration::days(1)),
+                    cutoff_prefix(now, time::Duration::hours(1))
+                ],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
 
@@ -1796,8 +1830,8 @@ impl Db {
             let (login_failed_24h, login_locked_24h): (i64, i64) = conn.query_row(
                 "SELECT COALESCE(SUM(CASE WHEN action='login_failed' THEN 1 ELSE 0 END),0), \
                         COALESCE(SUM(CASE WHEN action='login_locked' THEN 1 ELSE 0 END),0) \
-                 FROM audit_log WHERE julianday(created_at) >= julianday('now','-1 day')",
-                [],
+                 FROM audit_log WHERE created_at >= ?1",
+                params![cutoff_prefix(now, time::Duration::days(1))],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             push(
@@ -2011,19 +2045,20 @@ impl Db {
         if rx_needs_check > 0 {
             let contoh: Vec<String> = rx_compare_rows.iter()
                 .filter(|r| r.class.needs_check).take(3)
-                .map(|r| format!("{} (RX modem {}, RX OLT {}, selisih {} dB)",
+                .map(|r| format!("{} (RX modem {}, RX OLT {}, selisih {} dB; {})",
                     r.name, fmt_rx2(r.modem_rx), fmt_rx2(r.olt_rx),
                     r.diff().map(|d| format!("{d:.2}").replace('.', ","))
-                        .unwrap_or_else(|| "-".into())))
+                        .unwrap_or_else(|| "belum dihitung".into()),
+                    r.needs_check_reason.as_deref().unwrap_or(&r.reason)))
                 .collect();
             priorities.push((
                 48,
                 json!({
                     "kind": "rx_needs_check",
                     "level": "sedang",
-                    "title": format!("{rx_needs_check} selisih RX modem vs OLT > 1 dB perlu cek mapping/konektor"),
+                    "title": format!("{rx_needs_check} perlu cek mapping/konektor (selisih RX > 1 dB atau pasangan ambigu)"),
                     "detail": format!(
-                        "Contoh: {}. Selisih sebesar ini bisa berarti ONU tertukar mapping-nya atau konektor kotor/longgar; cek mapping dan konektor dulu sebelum menyimpulkan kabel pelanggan rusak",
+                        "Contoh: {}. Selisih sebesar ini atau pasangan ambigu bisa berarti ONU tertukar mapping-nya atau konektor kotor/longgar; cek mapping (mapping manual bila ambigu) dan konektor dulu sebelum menyimpulkan kabel pelanggan rusak",
                         contoh.join("; ")),
                     "classification": "perlu_cek",
                     "count": rx_needs_check,
@@ -2479,11 +2514,14 @@ impl Db {
                     Some(d) => format!("{} · oleh {actor} ({role_label})", d.label()),
                     None => format!("{actor} ({role_label})"),
                 };
-                let detail_clean: String =
-                    mask_long_digits(&detail).chars().take(200).collect();
+                let detail_clean: String = mask_long_digits(
+                    &super::audit_detail_label(&detail))
+                    .chars().take(200).collect();
                 out.push(json!({
                     "title": audit_title(&action),
                     "action": action,
+                    "action_label": audit_title(&action),
+                    "detail_label": detail_clean,
                     "name": who,
                     "actor": actor,
                     "role": actor_role,
@@ -2498,32 +2536,49 @@ impl Db {
         };
 
         // ---- Grafik sinyal 7/30 hari (harian WIB, dari rx_history) ----
+        // Bentuk lama memakai subquery berkorelasi per grup
+        // hari+modem dengan date() di kedua sisi: tiap grup memindai
+        // rx_history lagi (ribuan grup x seluruh histori) — penyebab
+        // utama hitung insights menit-menitan di STB. Bentuk ini:
+        // satu lintasan terindeks created_at >= awal hari WIB
+        // (29 hari lalu), sampel terakhir per grup dari MAX(id)
+        // (id naik seiring waktu sisip) lalu join PK sekali per grup.
         let signal_days: Vec<Value> = {
             let mut stmt = conn.prepare(
                 "SELECT day, AVG(dev_avg), MIN(dev_avg), MAX(dev_avg), COUNT(*), \
                         COALESCE(SUM(CASE WHEN dev_last <= ?1 THEN 1 ELSE 0 END),0), \
                         COALESCE(SUM(CASE WHEN dev_last <= ?2 THEN 1 ELSE 0 END),0), \
                         SUM(samples) \
-                 FROM (SELECT date(created_at, '+7 hours') AS day, device_id, \
-                              AVG(rx_power) AS dev_avg, COUNT(*) AS samples, \
-                              (SELECT h2.rx_power FROM rx_history h2 WHERE h2.device_id=rx_history.device_id AND date(h2.created_at,'+7 hours')=date(rx_history.created_at,'+7 hours') ORDER BY h2.created_at DESC,h2.id DESC LIMIT 1) AS dev_last \
-                       FROM rx_history \
-                       WHERE date(created_at, '+7 hours') >= date('now', '+7 hours', '-29 days') \
-                       GROUP BY day, device_id) \
+                 FROM (SELECT g.day AS day, g.dev_avg AS dev_avg, \
+                              g.samples AS samples, last.rx_power AS dev_last \
+                       FROM (SELECT date(created_at, '+7 hours') AS day, device_id, \
+                                    AVG(rx_power) AS dev_avg, COUNT(*) AS samples, \
+                                    MAX(id) AS last_id \
+                             FROM rx_history \
+                             WHERE created_at >= ?3 \
+                             GROUP BY day, device_id) g \
+                       JOIN rx_history last ON last.id = g.last_id) \
                  GROUP BY day ORDER BY day ASC",
             )?;
-            let rows = stmt.query_map(params![thresholds.good, thresholds.alarm], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<f64>>(1)?,
-                    r.get::<_, Option<f64>>(2)?,
-                    r.get::<_, Option<f64>>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?,
-                ))
-            })?;
+            let rows = stmt.query_map(
+                params![
+                    thresholds.good,
+                    thresholds.alarm,
+                    wib_day_cutoff_prefix(now, 29)
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<f64>>(1)?,
+                        r.get::<_, Option<f64>>(2)?,
+                        r.get::<_, Option<f64>>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, i64>(7)?,
+                    ))
+                },
+            )?;
             let mut out = Vec::new();
             for row in rows {
                 let (day, avg, min, max, dev_count, weak_count, critical_count, samples) = row?;
@@ -2649,6 +2704,8 @@ impl Db {
         out["summary"]["rx_critical_confirmed"] = json!(rx_critical_confirmed);
         out["summary"]["rx_weak_unconfirmed"] = json!(rx_weak_unconfirmed);
         out["summary"]["rx_needs_check"] = json!(rx_needs_check);
+        out["summary"]["device_ambiguous"] =
+            json!(resolution.ambiguous_devices.len() as i64);
         Ok(out)
     }
 }
@@ -2709,6 +2766,78 @@ mod tests {
         assert_eq!(fmt_duration(480), "8 menit");
         assert_eq!(fmt_duration(47), "47 detik");
         assert_eq!(fmt_duration(3600 + 47 * 60), "1 jam 47 menit");
+    }
+
+    #[test]
+    fn cutoff_prefix_dan_awal_hari_wib() {
+        let now = OffsetDateTime::parse("2026-12-23T06:30:45Z", &Rfc3339).unwrap();
+        assert_eq!(
+            cutoff_prefix(now, time::Duration::days(2)),
+            "2026-12-21T06:30:45"
+        );
+        assert_eq!(
+            cutoff_prefix(now, time::Duration::hours(1)),
+            "2026-12-23T05:30:45"
+        );
+        // 06:30 UTC = 13:30 WIB 23 Des; awal hari WIB 29 hari
+        // sebelumnya = 24 Nov 00:00 WIB = 23 Nov 17:00 UTC.
+        assert_eq!(wib_day_cutoff_prefix(now, 29), "2026-11-23T17:00:00");
+        // 18:30 UTC = 01:30 WIB hari berikutnya (24 Des).
+        let malam = OffsetDateTime::parse("2026-12-23T18:30:00Z", &Rfc3339).unwrap();
+        assert_eq!(wib_day_cutoff_prefix(malam, 29), "2026-11-24T17:00:00");
+        // Perbandingan string setara urutan waktu untuk RFC3339 UTC.
+        assert!("2026-12-21T06:30:45.123Z" >= cutoff_prefix(now, time::Duration::days(2)).as_str());
+        assert!("2026-12-21T06:30:44.999Z" < cutoff_prefix(now, time::Duration::days(2)).as_str());
+    }
+
+    #[test]
+    fn grafik_sinyal_sampel_terakhir_per_hari() {
+        // Regresi query grafik: dev_last = sampel terakhir hari itu
+        // per modem (untuk hitungan lemah/kritis), rata-rata dari
+        // semua sampel hari itu, hari di luar 30 hari tidak masuk.
+        let (db, path) = temp_db("grafik");
+        let dev = sample_device("dev-grafik");
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        let conn = db.conn();
+        // Tengah hari WIB kemarin (deterministik terhadap batas hari).
+        let kemarin_tengah = OffsetDateTime::parse(
+            &format!("{}Z", wib_day_cutoff_prefix(OffsetDateTime::now_utc(), 1)),
+            &Rfc3339,
+        )
+        .unwrap()
+            + time::Duration::hours(12);
+        let ts = |dt: OffsetDateTime| dt.format(&Rfc3339).unwrap();
+        // Kemarin: sehat pagi, kritis sore (terakhir) -> lemah+kritis 1.
+        conn.execute(
+            "INSERT INTO rx_history(device_id,rx_power,created_at) VALUES('dev-grafik',-20.0,?1)",
+            params![ts(kemarin_tengah)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO rx_history(device_id,rx_power,created_at) VALUES('dev-grafik',-29.0,?1)",
+            params![ts(kemarin_tengah + time::Duration::hours(1))],
+        )
+        .unwrap();
+        // 40 hari lalu: di luar jendela 30 hari.
+        conn.execute(
+            "INSERT INTO rx_history(device_id,rx_power,created_at) VALUES('dev-grafik',-29.0,?1)",
+            params![ts(kemarin_tengah - time::Duration::days(39))],
+        )
+        .unwrap();
+        drop(conn);
+        let v = db.insights("viewer", None).unwrap();
+        let days = v["signal_trend"]["days30"].as_array().unwrap();
+        // Hanya hari kemarin (+ mungkin hari ini dari inform awal).
+        assert!(days.len() <= 2, "{days:?}");
+        let kemarin = days
+            .iter()
+            .find(|d| d["samples"].as_i64() == Some(2))
+            .expect("hari dengan 2 sampel harus ada");
+        assert_eq!(kemarin["devices"], 1);
+        assert_eq!(kemarin["avg_rx"], -24.5);
+        assert_eq!(kemarin["weak"], 1);
+        assert_eq!(kemarin["critical"], 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

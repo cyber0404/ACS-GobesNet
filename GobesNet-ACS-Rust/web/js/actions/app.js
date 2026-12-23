@@ -1,15 +1,15 @@
-import { $, api, toast } from '../core/api.js?v=0.3.22';
-import { logout } from '../core/auth.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
+import { $, api, toast } from '../core/api.js?v=0.3.23';
+import { logout } from '../core/auth.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.22';
-import { esc } from '../core/utils.js?v=0.3.22';
-import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.22';
+} from '../core/status.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.23';
+import { backendSearchTerms, deviceSearchFields, esc, parseWlanSsids, searchMatches } from '../core/utils.js?v=0.3.23';
+import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.23';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -151,12 +151,21 @@ export const appActions = {
       $('#globalSearch')?.setAttribute('aria-expanded', 'true');
     };
     suggestTimer = setTimeout(async () => {
-      const needle = q.toLowerCase().split('@')[0] || q.toLowerCase();
-      // Hasil modem tampil begitu siap, tidak ditahan data OLT penuh.
-      const devResp = await api(`/api/devices?page=1&limit=6&q=${encodeURIComponent(q)}`).catch(() => null);
+      // TMP5-ROFIQ harus ketemu walau tersimpan TMP5 ROFIQ/TMP5_ROFIQ/
+      // TMP5ROFIQ/TMP5-ROFIQ@domain: ambil per potongan kata ke backend,
+      // gabung tanpa dobel, saring ternormalisasi (nama/PPPoE/serial/SSID).
+      const terms = backendSearchTerms(q);
+      const devResps = await Promise.all(terms.map((term) =>
+        api(`/api/devices?page=1&limit=50&q=${encodeURIComponent(term)}`).catch(() => null)));
       if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
-      const modemItems = (devResp?.items || []).slice(0, 6).map((d) => {
-        const ssids = (d.wlan_ssids && d.wlan_ssids.length ? d.wlan_ssids : [d.wlan_ssid]).filter(Boolean);
+      const byId = new Map();
+      for (const r of devResps) {
+        for (const item of r?.items || []) if (!byId.has(item.id)) byId.set(item.id, item);
+      }
+      const modemItems = [...byId.values()]
+        .filter((d) => searchMatches(q, deviceSearchFields(d)))
+        .slice(0, 6).map((d) => {
+        const ssids = parseWlanSsids(d).map((x) => x.name);
         const label = d.pppoe_username || d.serial_number || d.id;
         return `<button type="button" class="global-suggest-item" role="option" aria-selected="false" data-action="global-search-pick" data-kind="modem" data-id="${esc(d.id)}" data-label="${esc(label)}">
           <strong>${esc(label)}</strong>
@@ -173,7 +182,7 @@ export const appActions = {
       }
       if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
       const onuItems = oltItems
-        .filter((o) => `${o.name || ''} ${o.mac || ''} ${o.pppoe_username || ''} ${o.serial_number || ''}`.toLowerCase().includes(needle))
+        .filter((o) => searchMatches(q, [o.name, o.mac, o.pppoe_username, o.serial_number, o.odp_name]))
         .slice(0, 4)
         .map((o) => `<button type="button" class="global-suggest-item" role="option" aria-selected="false" data-action="global-search-pick" data-kind="onu" data-q="${esc(o.mac || o.name || q)}" data-label="${esc(o.name || o.mac || q)}"${o.name_warning ? ` title="${esc(o.name_warning)}"` : ''}>
           <strong>${esc(o.name || o.mac || '-')}</strong>
@@ -202,8 +211,7 @@ export const appActions = {
     if (q) {
       try {
         const r = await api('/api/olt');
-        const needle = q.toLowerCase().split('@')[0] || q.toLowerCase();
-        const hit = (r.items || []).some((o) => `${o.name} ${o.mac}`.toLowerCase().includes(needle));
+        const hit = (r.items || []).some((o) => searchMatches(q, [o.name, o.mac, o.pppoe_username, o.odp_name]));
         if (hit) {
           Object.assign(state, { oltSearch: q, oltFilterOlt: '', oltPort: '', oltStatus: '', page: 'olt', deviceId: null });
           await refresh({ skeleton: true });

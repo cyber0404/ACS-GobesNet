@@ -1,8 +1,8 @@
-import { api, toast, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.22';
-import { icon } from '../core/icons.js?v=0.3.22';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { esc } from '../core/utils.js?v=0.3.22';
+import { api, toast, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.23';
+import { icon } from '../core/icons.js?v=0.3.23';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { esc } from '../core/utils.js?v=0.3.23';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -265,6 +265,36 @@ export function briefingSnapshotStatusText(data) {
   });
 }
 
+// Umur pratinjau + status pembaruan dari backend (preview_age_secs /
+// preview_pending): pratinjau lama tidak diklaim isi terbaru, dan
+// pembaruan yang sedang jalan dinyatakan apa adanya. Field belum ada
+// = tidak mengarang umur. WhatsApp Nonaktif tidak diubah di sini.
+export function briefingPreviewStatusText(data) {
+  const ageRaw = data?.preview_age_secs;
+  const age = ageRaw === null || ageRaw === undefined || ageRaw === ''
+    ? null : Number(ageRaw);
+  const pending = data?.preview_pending === true;
+  let ageText = '';
+  if (age !== null && Number.isFinite(age) && age >= 0) {
+    const secs = Math.floor(age);
+    ageText = secs < 60
+      ? t('{n} detik', { n: secs })
+      : secs < 3600
+        ? t('{n} menit', { n: Math.floor(secs / 60) })
+        : t('{h} jam {m} menit', { h: Math.floor(secs / 3600), m: Math.floor((secs % 3600) / 60) });
+  }
+  if (pending && ageText) {
+    return t('Pratinjau di bawah berumur {age} dan sedang diperbarui di server. Isi terbaru belum tampil; muat ulang halaman sebentar lagi untuk melihatnya.', { age: ageText });
+  }
+  if (pending) {
+    return t('Pratinjau sedang diperbarui di server. Isi terbaru belum tampil; muat ulang halaman sebentar lagi untuk melihatnya.');
+  }
+  if (ageText) {
+    return t('Pratinjau di bawah dibuat {age} lalu berdasarkan data saat itu.', { age: ageText });
+  }
+  return '';
+}
+
 export async function renderBriefing(view) {
   const seq = currentRenderSeq();
   stopBriefingPolling();
@@ -397,9 +427,11 @@ export async function renderBriefing(view) {
           <p>${t('Isi persis laporan rinci yang diterima penerima dan yang diunduh, berdasarkan data jaringan saat ini.')}</p>
         </div></div>
         <div class="panel-body">
+          ${briefingPreviewStatusText(data) ? `<p class="field-hint" id="briefingPreviewStatus">${esc(briefingPreviewStatusText(data))}</p>` : ''}
           ${data.preview
             ? `<pre class="briefing-preview">${esc(data.preview)}</pre>`
-            : `<p class="empty-state">${t('Pratinjau belum tersedia.')}</p>`}
+            : `<p class="empty-state">${data.preview_pending === true ? t('Pratinjau sedang dibuat di server. Muat ulang halaman sebentar lagi.') : t('Pratinjau belum tersedia.')}</p>`}
+          ${data.preview_pending === true ? `<div class="row-wrap briefing-actions"><button type="button" class="btn btn-ghost" data-action="reload-page">${t('Muat ulang untuk pratinjau terbaru')}</button></div>` : ''}
           <p class="field-hint">${esc(briefingSnapshotStatusText(data))}</p>
           <p class="field-hint" id="briefingWaSendStatus">${esc(briefingWaSendStatusText(data.wa_status, activeTechnicians.length))}</p>
           <div class="row-wrap briefing-actions">

@@ -2334,3 +2334,16 @@ html,body{overflow-x:clip}
   .olt-cell-action .btn,.device-card-actions .btn,.attention-table td .btn{min-height:44px}
   .olt-detail-close{width:44px;height:44px}
 }
+
+/* 0.3.23 frontend: SSID utama kartu perangkat selalu terlihat
+   (bukan hanya lencana +N), tanpa overflow/geser mendatar di HP;
+   teks penjelasan halaman tidak pernah terpotong. */
+.device-grid{grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}
+.device-card,.device-card-main,.device-card-details,.device-detail-row{min-width:0;max-width:100%}
+.device-detail-row>span:first-child{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
+.device-detail-row strong.wifi-ssid-compact{flex:1 1 auto;justify-content:flex-end;text-align:right}
+.wifi-ssid-compact{flex-wrap:wrap;row-gap:2px}
+.wifi-ssid-name{flex:1 1 auto;min-width:0;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;text-align:right}
+.device-table .wifi-ssid-name{text-align:left}
+.page-help{white-space:normal;overflow:visible;text-overflow:clip;max-height:none}
+.rx-note{font-weight:600;color:color-mix(in srgb,var(--warn) 55%,var(--text))}

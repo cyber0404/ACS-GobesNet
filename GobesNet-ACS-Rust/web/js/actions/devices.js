@@ -1,8 +1,8 @@
-import { $, api, setPageLoading, toast } from '../core/api.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { updateAutoPollUi } from '../core/status.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { t } from '../core/i18n.js?v=0.3.22';
+import { $, api, confirmDialog, setPageLoading, toast } from '../core/api.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { updateAutoPollUi } from '../core/status.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { t } from '../core/i18n.js?v=0.3.23';
 
 let searchTimer;
 
@@ -151,7 +151,7 @@ export const deviceActions = {
   'bulk-delete-devices': async () => {
     const ids = [...state.selectedDeviceIds];
     if (ids.length === 0) return;
-    if (!confirm(t('Yakin hapus {count} perangkat ONT terpilih?', { count: ids.length }))) return;
+    if (!await confirmDialog({ title: t('Hapus perangkat terpilih?'), message: t('{count} perangkat ONT terpilih akan dihapus dari database ACS.', { count: ids.length }), confirmLabel: t('Yakin hapus') })) return;
 
     const result = await api('/api/devices/bulk-delete', {
       method: 'POST',
@@ -170,7 +170,7 @@ export const deviceActions = {
   'delete-device': async (el) => {
     const id = el.dataset.id;
     const label = el.dataset.label || id;
-    if (!confirm(t('Hapus perangkat ONT "{label}" dari database?', { label }))) return;
+    if (!await confirmDialog({ title: t('Hapus perangkat ini?'), message: t('Perangkat ONT "{label}" akan dihapus dari database ACS.', { label }), confirmLabel: t('Yakin hapus') })) return;
 
     const result = await api('/api/devices/' + encodeURIComponent(id), { method: 'DELETE' });
     if (result.ok) {

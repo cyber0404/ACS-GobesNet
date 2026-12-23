@@ -1,14 +1,14 @@
-import { esc, formatUptime, rxCompareHtml } from '../../../core/utils.js?v=0.3.22';
-import { icon } from '../../../core/icons.js?v=0.3.22';
-import { state } from '../../../core/state.js?v=0.3.22';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.22';
+import { esc, formatUptime, rxCompareHtml } from '../../../core/utils.js?v=0.3.23';
+import { icon } from '../../../core/icons.js?v=0.3.23';
+import { state } from '../../../core/state.js?v=0.3.23';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.23';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.22';
+} from '../derive.js?v=0.3.23';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
@@ -115,12 +115,12 @@ export function renderSummaryTab({
     ${infoRow(t('Nomor seri'), `<span class="mono">${esc(device.serial_number || '-')}</span>`)}
     ${infoRow(t('Kelas produk'), esc(device.product_class || '-'))}
     ${infoRow(t('Nama model'), `<strong>${esc(device.model_name || '-')}</strong>`)}
-    ${infoRow(t('OUI'), `<span class="mono">${esc(device.oui || '-')}</span>`)}
+    ${infoRow(t('Kode merek (OUI)'), `<span class="mono">${esc(device.oui || '-')}</span>`)}
     ${infoRow(t('Pabrikan'), esc(device.manufacturer || '-'))}
     ${infoRow(t('Versi perangkat keras'), `<span class="mono">${esc(device.hardware_version || '-')}</span>`)}
     ${infoRow(t('Versi perangkat lunak'), `<span class="mono">${esc(device.software_version || '-')}</span>`)}
     ${infoRow(t('WAN MAC'), `<span class="mono">${esc(device.wan_mac || '-')}</span>`)}
-    ${infoRow(t('TR-069 IP'), `<span class="mono">${esc(device.ip_address || '-')}</span>`)}
+    ${infoRow(t('Alamat IP modem ke ACS'), `<span class="mono">${esc(device.ip_address || '-')}</span>`)}
     ${infoRow(t('Lama menyala modem (uptime)'), esc(formatUptime(device.uptime_seconds)))}
     ${device.uptime_seconds > 0 && device.last_inform ? infoRow(t('Modem menyala sejak'), `<span class="mono">± ${esc(formatDateTime(new Date(new Date(device.last_inform).getTime() - device.uptime_seconds * 1000).toISOString()))}</span>`) : ''}
     ${infoRow(t('Inform terakhir ke ACS'), `<span class="mono">${esc(formatDateTime(device.last_inform))}</span>`)}
@@ -129,17 +129,17 @@ export function renderSummaryTab({
   const connectionBody = `
     ${infoRow(t('Username PPPoE'), esc(device.pppoe_username || '-'))}
     ${infoRow(t('PPPoE IP'), `<span class="mono">${esc(device.pppoe_ip || '-')}</span>`)}
-    ${infoRow(t('TR-069 IP'), `<span class="mono">${esc(device.ip_address || '-')}</span>`)}
+    ${infoRow(t('Alamat IP modem ke ACS'), `<span class="mono">${esc(device.ip_address || '-')}</span>`)}
     ${infoRow(t('Mode PON'), `<strong>${esc(formatPonMode(device.pon_mode, device.data_model))}</strong>`)}
     ${infoRow(t('VLAN Aktif'), vlanValue)}
     ${infoRow(t('Jeda laporan berkala modem'), pmap[informPath]
       ? `${editCell(informPath, pmap[informPath])} <span class="detail-inline-note">${t('detik')}</span>`
       : `<span class="muted">${t('belum terbaca dari modem')}</span>`)}
-    ${infoRow(t('Port forwarding aktif'), esc(mappingSummary))}
+    ${infoRow(t('Penerusan port aktif'), esc(mappingSummary))}
     ${infoRow(t('Web GUI ONT'), webIp
       ? `<a class="detail-link" href="http://${esc(webIp)}" target="_blank" rel="noopener">${icon('ext', 'icon-sm')} ${esc(webIp)}</a>`
       : '-')}
-    ${infoRow(t('Connection Request URL'), `<span class="mono detail-break">${esc(maskConnectionRequestUrl(device.connection_request_url))}</span>`)}`;
+    ${infoRow(t('Alamat panggilan modem'), `<span class="mono detail-break">${esc(maskConnectionRequestUrl(device.connection_request_url))}</span>`)}`;
 
   const opticalBody = `
     ${infoRow(t('Status PON'), ponStatus
@@ -151,7 +151,7 @@ export function renderSummaryTab({
     ${infoRow(t('Arus bias'), `<span class="mono">${esc(formatMetric(optical.biasCurrent, 'mA', 2))}</span>`)}
     ${infoRow(t('Tegangan suplai'), `<span class="mono">${esc(formatMetric(optical.supplyVoltage, 'V', 3))}</span>`)}
     ${infoRow(t('Histori RX (laporan modem)'), rxHistoryHtml(rxHistory))}
-    ${infoRow(t('FEC / HEC / Drop'), `<span class="mono">${esc(optical.fecError ?? '-')} / ${esc(optical.hecError ?? '-')} / ${esc(optical.dropPackets ?? '-')}</span>`)}`;
+    ${infoRow(t('Galat sinyal (FEC / HEC / hilang)'), `<span class="mono">${esc(optical.fecError ?? '-')} / ${esc(optical.hecError ?? '-')} / ${esc(optical.dropPackets ?? '-')}</span>`)}`;
 
   const wifiBody = `
     ${infoRow(t('Semua SSID'), allWlans.length ? `<div class="detail-tag-row">${allSsidTags}</div>` : `<span class="muted">${t('Belum terbaca')}</span>`)}

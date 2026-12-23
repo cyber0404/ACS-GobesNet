@@ -1,5 +1,6 @@
-import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.22';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.22';
+import { cleanDisplayText, esc, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.23';
+import { plainServerText, taskTypeLabel } from '../../../core/api.js?v=0.3.23';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.23';
 
 const TASK_ROW_LIMIT = 50;
 
@@ -30,9 +31,9 @@ export function renderTasksTab({ tasks }) {
             : shownTasks.map((task) => `
                 <tr>
                   <td class="mono">${esc(formatDateTime(task.created_at))}</td>
-                  <td><strong>${esc(task.task_type)}</strong></td>
+                  <td><strong>${esc(taskTypeLabel(task.task_type))}</strong></td>
                   <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span></td>
-                  <td>${esc(cleanDisplayText(task.result || '-'))}</td>
+                  <td>${esc(plainServerText(cleanDisplayText(task.result || '-')))}</td>
                     <td>${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                 </tr>`).join('')}
         </tbody>

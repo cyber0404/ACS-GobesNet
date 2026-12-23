@@ -1,7 +1,7 @@
-import { api, APP_VERSION, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.22';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.22';
+import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.23';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { esc, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.23';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -536,7 +536,7 @@ function freshnessInnerHtml(generatedAt) {
 
 function freshnessHtml(generatedAt, { tv = false } = {}) {
   const info = dataFreshness(generatedAt);
-  return `<span class="pusat-freshness${tv ? ' tv-freshness' : ''} is-${info.status}" data-freshness${tv ? ' data-freshness-tv="true"' : ''} title="${esc(t('Umur dihitung dari waktu data dibuat server (generatedAt). Lewat {n} detik label berubah jadi Basi.', { n: fmtNum(DATA_FRESH_MAX_SECS) }))}">${freshnessInnerHtml(generatedAt)}</span>`;
+  return `<span class="pusat-freshness${tv ? ' tv-freshness' : ''} is-${info.status}" data-freshness${tv ? ' data-freshness-tv="true"' : ''} title="${esc(t('Umur dihitung dari waktu data dibuat server. Lewat {n} detik label berubah jadi Basi.', { n: fmtNum(DATA_FRESH_MAX_SECS) }))}">${freshnessInnerHtml(generatedAt)}</span>`;
 }
 
 // Umur diperbarui di tempat (timer Pusat/TV) supaya label Segar bisa
@@ -582,6 +582,27 @@ function queueNote(q) {
   return t('{pending} menunggu · {running} berjalan · {failed} gagal', {
     pending: fmtNum(q.pending || 0), running: fmtNum(q.running || 0), failed: fmtNum(q.failed || 0),
   });
+}
+
+// Antrean bisa berubah padahal jam data snapshot tetap (sumbernya
+// beda di server). Bila itu terjadi, antrean diberi label jamnya
+// sendiri (jam perangkat ini saat perubahan pertama terlihat),
+// bukan diam-diam seolah seumuran snapshot di atasnya.
+let queueSeen = null;
+function queueNoteForSnapshot(d, q) {
+  const sig = [q.pending, q.running, q.failed, q.queue].join('/');
+  const generatedKey = String(d.generatedAt ?? '');
+  const now = Date.now();
+  if (!queueSeen || queueSeen.generatedKey !== generatedKey) {
+    queueSeen = { sig, generatedKey, changedAt: null };
+  } else if (queueSeen.sig !== sig) {
+    queueSeen = { sig, generatedKey, changedAt: now };
+  }
+  const base = queueNote(q);
+  if (!queueSeen.changedAt) return base;
+  return `${base} · ${t('antrean berubah {time} (jam perangkat ini), beda dari jam data di atas', {
+    time: formatDateTime(new Date(queueSeen.changedAt).toISOString()),
+  })}`;
 }
 
 // Nama isolir terdeteksi MikroTik per router. Backend saat ini
@@ -762,7 +783,7 @@ function summaryCards(d) {
               { ppp: mtIsolirPartial.ppp === null ? t('belum diketahui') : fmtNum(mtIsolirPartial.ppp),
                 voucher: mtIsolirPartial.hotspot === null ? t('belum diketahui') : fmtNum(mtIsolirPartial.hotspot) })
             : t('status isolir Billing belum terhubung; deteksi MikroTik belum diketahui')],
-    [t('Antrean tugas'), queue.queue, queueNote(queue)],
+    [t('Antrean tugas'), queue.queue, queueNoteForSnapshot(d, queue)],
     [t('Saran cocokkan'), mapping,
       unmatched !== null
         ? t('dari {n} ONU yang belum cocok ke modem', { n: fmtNum(unmatched) })
@@ -1347,14 +1368,19 @@ function auditGroupKey(row) {
 function eventRowHtml(row, { showKind = false, actions = true, group = null } = {}) {
   if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
   const kind = historyKind(row);
-  const title = pickText(row, ['title', 'judul', 'action', 'aksi', 'event', 'label'])
-    || (showKind ? historyLabel(kind) : t('Aktivitas'));
+  const rawTitle = pickText(row, ['title', 'judul', 'action', 'aksi', 'event', 'label']);
+  const title = (rawTitle
+    ? (/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/i.test(rawTitle.trim())
+      ? auditActionLabel(rawTitle.trim()) : plainServerText(rawTitle))
+    : '') || (showKind ? historyLabel(kind) : t('Aktivitas'));
   const who = pickText(row, ['name', 'nama', 'device_name', 'pppoe_username', 'pppoe', 'username', 'user', 'actor', 'oleh']);
   const actor = pickText(row, ['actor', 'oleh']);
   const role = pickText(row, ['role_label', 'role', 'peran']);
-  const target = pickText(row, ['target', 'sasaran', 'object']);
+  const targetRaw = pickText(row, ['target', 'sasaran', 'object']);
+  const target = targetRaw ? plainServerText(targetRaw) : '';
   const odp = pickText(row, ['odp_name', 'odp']);
-  const detail = pickText(row, ['detail', 'description', 'keterangan', 'message', 'note']);
+  const detailRaw = pickText(row, ['detail', 'description', 'keterangan', 'message', 'note']);
+  const detail = detailRaw ? plainServerText(detailRaw) : '';
   const when = pick(row, ['at', 'created_at', 'time', 'timestamp', 'waktu', 'occurred_at']);
   // Audit wajib jelas siapa mengubah apa, tanpa mengulang aktor/peran
   // yang sudah terkandung di nama gabungan dari server.
@@ -1367,7 +1393,10 @@ function eventRowHtml(row, { showKind = false, actions = true, group = null } = 
   if (grouped) {
     // Detail hanya ditampilkan bila semua kejadian sama persis;
     // detail pertama tidak boleh mewakili kejadian lain yang beda.
-    const details = [...new Set(group.map((r) => pickText(r, ['detail', 'description', 'keterangan', 'message', 'note'])))];
+    const details = [...new Set(group.map((r) => {
+      const raw = pickText(r, ['detail', 'description', 'keterangan', 'message', 'note']);
+      return raw ? plainServerText(raw) : '';
+    }))];
     shownDetail = details.length === 1 ? details[0] : '';
     const names = [...new Set(group.map((r) => pickText(r, ['name', 'nama', 'device_name', 'pppoe_username', 'pppoe', 'username', 'target', 'sasaran'])).filter(Boolean))];
     if (names.length) {
@@ -1453,7 +1482,7 @@ let auditSearch = '';
 
 function auditHtml(d) {
   if (!d.audit.length) return emptyNote(t('Catatan audit belum ada. Perubahan penting di panel akan tercatat di sini.'));
-  const q = auditSearch.trim().toLowerCase();
+  const q = auditSearch.trim();
   const auditHaystack = (row) => (isObj(row)
     ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
       .filter(Boolean).join(' ').toLowerCase()
@@ -1467,7 +1496,7 @@ function auditHtml(d) {
     const haystack = groupRows.map(auditHaystack).join(' ');
     const html = eventRowHtml(row, { group: groupRows })
       .replace('<li', `<li data-audit-count="${groupRows.length}" data-audit-search-text="${escClean(haystack)}"`);
-    const visible = q ? haystack.includes(q) : idx < 15;
+    const visible = q ? searchMatches(q, [haystack]) : idx < 15;
     if (visible) visibleEvents += groupRows.length;
     return visible ? html : html.replace('<li', '<li hidden');
   }).join('');
@@ -1534,7 +1563,7 @@ function reconciliationHtml(d) {
     [t('Kecocokan ONU ke modem'), matched !== null
       ? t('{matched} dari {total} ONU sudah cocok ke modem ACS; {unmatched} belum cocok',
         { matched: fmtNum(matched), total: fmtNum(onuTotal), unmatched: fmtNum(unmatched) })
-        + (ambiguous ? t(' (termasuk {n} yang ambigu, tidak ditebak)', { n: fmtNum(ambiguous) }) : '')
+        + (ambiguous ? t(' (termasuk {n} pasangan ambigu — perlu mapping manual, tidak ditebak)', { n: fmtNum(ambiguous) }) : '')
       : t('belum diketahui')],
   ];
   const diffs = [];
@@ -1834,6 +1863,8 @@ let lastSignal = { 7: [], 30: [] };
 let pusatGeneration = 0;
 let pusatFreshTimer = null;
 let pusatRetryTimer = null;
+let pusatPaintedSnapshotMs = null;
+let pusatPaintedGeneratedAt = null;
 
 // Cache insights bersama Pusat + TV (per pengguna+peran, tanpa rahasia,
 // lihat storeLastGood): server lambat/timeout menampilkan data
@@ -1860,13 +1891,32 @@ function readInsightsCache() {
   return null;
 }
 
-function staleBannerText(staleAt, retrying) {
-  return t('Menampilkan data terakhir {time} (basi). {next}', {
-    time: formatDateTime(new Date(staleAt).toISOString()),
-    next: retrying
-      ? t('Server belum menjawab; mencoba lagi otomatis.')
-      : t('Memuat data segar…'),
-  });
+// SATU jam data per snapshot: banner dan chip Segar/Basi wajib
+// memakai waktu data server yang sama. Dulu banner memakai jam
+// simpan browser (cached.at) dan chip memakai waktu data server,
+// jadi banner 13.01.23 bisa tampil bersama chip 13.00.21, bahkan
+// banner "basi" bersama chip "Segar" (audit live 0.3.22). Jam
+// simpan browser hanya cadangan bila server tidak mengirim waktu
+// data yang terbaca.
+function snapshotMsOf(generatedAt, fallbackAt) {
+  return generatedAtMs(generatedAt) ?? (Number.isFinite(fallbackAt) ? fallbackAt : null);
+}
+function staleBannerText(snapshotMs, retrying) {
+  const next = retrying
+    ? t('Server belum menjawab; mencoba lagi otomatis.')
+    : t('Memuat data segar…');
+  if (snapshotMs === null || snapshotMs === undefined) {
+    return t('Menampilkan data terakhir; waktu datanya belum diketahui. {next}', { next });
+  }
+  const info = dataFreshness(snapshotMs);
+  const time = formatDateTime(new Date(snapshotMs).toISOString());
+  if (info.status === 'fresh') {
+    return t('Menampilkan data terakhir {time} (masih segar). {next}', { time, next });
+  }
+  if (info.status === 'unknown') {
+    return t('Menampilkan data terakhir {time}; kesegarannya belum diketahui. {next}', { time, next });
+  }
+  return t('Menampilkan data terakhir {time} (basi). {next}', { time, next });
 }
 
 function schedulePusatRetry(view, generation, attempt) {
@@ -1899,8 +1949,14 @@ export async function renderPusat(view, { attempt = 0 } = {}) {
         const banner = view.querySelector('[data-pusat-banner]');
         if (banner) {
           banner.hidden = false;
-          banner.textContent = staleBannerText(cached.at, true);
+          // Jam yang sama dengan chip di layar (snapshot tampil),
+          // bukan jam simpan cache yang bisa lebih baru/beda.
+          banner.textContent = staleBannerText(pusatPaintedSnapshotMs, true);
         }
+        // Timer kesegaran sempat dimatikan di awal renderPusat;
+        // hidupkan lagi supaya chip tetap berjalan Segar->Basi
+        // selama coba-lagi, bukan membeku di label lama.
+        armPusatFreshTimer(view, generation, pusatPaintedGeneratedAt, { autoReload: false });
       } else {
         paintPusat(view, cached.data, { staleAt: cached.at, retrying: true, generation });
       }
@@ -1918,6 +1974,8 @@ function paintPusat(view, raw, meta = {}) {
   const generation = meta.generation ?? pusatGeneration;
   const unavailable = Boolean(meta.unavailable);
   const d = normalize(unavailable ? {} : raw, !unavailable);
+  pusatPaintedGeneratedAt = d.generatedAt ?? null;
+  pusatPaintedSnapshotMs = snapshotMsOf(d.generatedAt, meta.staleAt);
   lastSignal = d.signal;
   const range = state.pusatRange === 30 ? 30 : 7;
 
@@ -1935,8 +1993,10 @@ function paintPusat(view, raw, meta = {}) {
     <p class="page-help">${esc(t('Cara pakai: mulai dari Prioritas hari ini, lalu cek peta ODP dan grafik sinyal. Tiket pelanggan tetap di Billing, bukan di sini.'))}</p>
     ${unavailable
       ? `<p class="pusat-banner" role="alert" data-pusat-banner>${esc(t('Data Pusat Kendali belum tersedia dari server, jadi angka belum diketahui (bukan kosong). Halaman ini mencoba lagi otomatis; menu lain tetap bisa dipakai.'))}</p>`
-      : `<p class="pusat-banner" role="status" data-pusat-banner${meta.staleAt ? '' : ' hidden'}>${meta.staleAt ? esc(staleBannerText(meta.staleAt, meta.retrying)) : ''}</p>`}
-    <p class="pusat-updated">${freshnessHtml(d.generatedAt)}</p>
+      : `<p class="pusat-banner" role="status" data-pusat-banner${meta.staleAt ? '' : ' hidden'}>${meta.staleAt ? esc(staleBannerText(pusatPaintedSnapshotMs, meta.retrying)) : ''}</p>`}
+    <p class="pusat-updated">${freshnessHtml(d.generatedAt)} <span class="pusat-reload-mode">${esc(state.autoPollOn === false
+      ? t('Mode manual: halaman ini tidak muat ulang otomatis, label di atas menunjukkan umur datanya. Mode TV tetap muat ulang otomatis tiap 30 detik.')
+      : t('Muat ulang otomatis aktif di halaman ini.'))}</span></p>
     ${summaryCards(d)}
     <div class="pusat-grid">
       ${panel(t('Prioritas hari ini'), t('Yang paling perlu ditangani dulu.'), prioritiesHtml(d, 10, { expandable: true }), 'pusat-span-2')}
@@ -2018,10 +2078,10 @@ function paintPusat(view, raw, meta = {}) {
   if (auditInput) {
     auditInput.addEventListener('input', () => {
       auditSearch = auditInput.value;
-      const q = auditSearch.trim().toLowerCase();
+      const q = auditSearch.trim();
       let visible = 0;
       view.querySelectorAll('[data-audit-list] > li').forEach((row, idx) => {
-        const show = q ? (row.dataset.auditSearchText || row.textContent.toLowerCase()).includes(q) : idx < 15;
+        const show = q ? searchMatches(q, [row.dataset.auditSearchText || row.textContent]) : idx < 15;
         row.hidden = !show;
         // Baris gabungan ×N dihitung sebanyak kejadian di dalamnya.
         if (show) visible += Number(row.dataset.auditCount || 1);
@@ -2042,11 +2102,16 @@ function paintPusat(view, raw, meta = {}) {
     });
   }
 
-  // Umur data berjalan terus walau halaman Pusat dibiarkan terbuka:
-  // label Segar berubah jadi Basi sendiri sesudah ambang 90 detik.
+  armPusatFreshTimer(view, generation, d.generatedAt, { autoReload: true });
+}
+
+// Umur data berjalan terus walau halaman Pusat dibiarkan terbuka:
+// label Segar berubah jadi Basi sendiri sesudah ambang 90 detik.
+// Muat ulang 60 detik hanya bila mode otomatis aktif: Mode Manual
+// di topbar wajib berarti halaman ini benar-benar tidak muat ulang
+// sendiri (Mode TV pengecualian wallboard, berlabel 30 detik).
+function armPusatFreshTimer(view, generation, generatedAt, { autoReload }) {
   let pusatTicks = 0;
-  // Lukisan cache lalu lukisan segar dalam generasi yang sama tidak
-  // boleh meninggalkan dua timer kesegaran.
   if (pusatFreshTimer) clearInterval(pusatFreshTimer);
   pusatFreshTimer = setInterval(() => {
     if (generation !== pusatGeneration || state.page !== 'pusat' || !view.isConnected) {
@@ -2054,15 +2119,12 @@ function paintPusat(view, raw, meta = {}) {
       pusatFreshTimer = null;
       return;
     }
-    refreshFreshnessEl(view.querySelector('[data-freshness]'), d.generatedAt);
-    // Muat ulang data tiap 60 detik agar angka voucher/PPPoE Pusat
-    // tidak tertinggal jauh dari halaman MikroTik (audit 0.3.20:
-    // 160/4.797 vs 157/4.798 hanya beda jam snapshot). Jangan ganggu
-    // saat tab tersembunyi atau pengguna sedang mengetik/mencari.
+    refreshFreshnessEl(view.querySelector('[data-freshness]'), generatedAt);
     pusatTicks += 1;
     const active = document.activeElement;
     const typing = active && view.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
-    if (pusatTicks >= 60 && !document.hidden && !typing) {
+    if (autoReload && state.autoPollOn !== false
+        && pusatTicks >= 60 && !document.hidden && !typing) {
       clearInterval(pusatFreshTimer);
       pusatFreshTimer = null;
       renderPusat(view);
@@ -2131,7 +2193,7 @@ function paintTv(view, d, unavailable, meta = {}) {
       </div>
       <div class="tv-actions">
         ${freshnessHtml(d.generatedAt, { tv: true })}
-        <span class="tv-updated">${esc(t('Muat ulang otomatis tiap 30 detik'))}</span>
+        <span class="tv-updated">${esc(t('Mode TV selalu muat ulang otomatis tiap 30 detik (tidak ikut Mode Manual)'))}</span>
         <button type="button" class="btn btn-ghost btn-sm" data-tv-sound aria-pressed="${tvSoundOn}">${tvSoundOn ? esc(t('Suara peringatan aktif')) : esc(t('Aktifkan suara peringatan'))}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-tv-sound-test>${esc(t('Tes suara'))}</button>
         <span class="tv-sound-status" data-tv-sound-status aria-live="polite"></span>
@@ -2141,7 +2203,7 @@ function paintTv(view, d, unavailable, meta = {}) {
     </header>
     ${unavailable
       ? `<p class="pusat-banner" role="alert" data-tv-banner>${esc(t('Data belum tersedia dari server, jadi angka belum diketahui (bukan nol). Halaman ini mencoba lagi otomatis.'))}</p>`
-      : `<p class="pusat-banner" role="status" data-tv-banner${meta.staleAt ? '' : ' hidden'}>${meta.staleAt ? esc(staleBannerText(meta.staleAt, meta.retrying)) : ''}</p>`}
+      : `<p class="pusat-banner" role="status" data-tv-banner${meta.staleAt ? '' : ' hidden'}>${meta.staleAt ? esc(staleBannerText(snapshotMsOf(d.generatedAt, meta.staleAt), meta.retrying)) : ''}</p>`}
     <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
       ${[
         [t('Online'), online, 'ok', ''],
@@ -2149,7 +2211,7 @@ function paintTv(view, d, unavailable, meta = {}) {
         [t('Sinyal lemah (laporan modem)'), weak, weak ? 'warn' : 'ok',
 [thresholdNote(d), weakConfirmedSummaryText(d.summary, critical)].filter(Boolean).join(' • ')],
         [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
-        [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNote(queue)],
+        [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNoteForSnapshot(d, queue)],
         [t('Terisolir'),
           isolatedCount !== null ? isolatedCount
             : mtIsolir !== null ? t('{n} terdeteksi', { n: fmtNum(mtIsolir) })
@@ -2304,7 +2366,8 @@ export async function renderTv(view) {
       const banner = view.querySelector('[data-tv-banner]');
       if (banner && cached) {
         banner.hidden = false;
-        banner.textContent = staleBannerText(cached.at, true);
+        banner.textContent = staleBannerText(
+          snapshotMsOf(tvLastGeneratedAt, cached.at), true);
       }
     } else {
       paintTv(view, normalize({}, false), true);

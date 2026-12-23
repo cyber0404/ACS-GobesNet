@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.22';
-import { icon } from '../../../core/icons.js?v=0.3.22';
-import { t } from '../../../core/i18n.js?v=0.3.22';
+import { esc } from '../../../core/utils.js?v=0.3.23';
+import { icon } from '../../../core/icons.js?v=0.3.23';
+import { t } from '../../../core/i18n.js?v=0.3.23';
 
 export function renderBrandingSection(settings) {
   const authOn = settings.auth_enabled === 'true';
@@ -49,7 +49,7 @@ export function renderBrandingSection(settings) {
             </div>
             <div class="row">
               <button type="button" class="btn btn-sm" data-action="upload-logo">${t('Upload')}</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-action="reset-logo">${t('Reset')}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="reset-logo">${t('Kembalikan bawaan')}</button>
             </div>
             <p class="field-hint">${t('Hanya PNG, JPG, atau WebP maksimal 2MB. Logo otomatis diperkecil & dikompres (maks 256×256 px). SVG tidak diizinkan.')}</p>
           </div>
@@ -64,11 +64,11 @@ export function renderBrandingSection(settings) {
               </select>
             </div>
             <div class="field mb-8">
-              <label for="s_admin_user">${t('Username admin')}</label>
+              <label for="s_admin_user">${t('Nama pengguna admin')}</label>
               <input id="s_admin_user" value="${esc(settings.admin_user || 'admin')}">
             </div>
             <div class="field mb-10">
-              <label for="s_admin_pass">${t('Password admin')}</label>
+              <label for="s_admin_pass">${t('Kata sandi admin')}</label>
               <input id="s_admin_pass" type="password" autocomplete="new-password" value="" placeholder="${t('Kosongkan bila tidak diganti')}">
               <p class="field-hint">${t('Mengganti username/password admin akan mengakhiri semua sesi login lama.')}</p>
             </div>

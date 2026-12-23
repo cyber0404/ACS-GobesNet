@@ -202,3 +202,54 @@ body.data-saver .nav-item:hover { transform: none; }
 .login-card{max-height:calc(100dvh - 32px);overflow-y:auto}
 @media (max-width:760px){.topbar .icon-button{width:44px;height:44px}.dash-move-btn{width:44px;height:44px}.focus-exit-btn{min-height:44px}.mt-range button,.range-btn{min-height:44px}}
 html[data-theme="light"] .mt-rx{color:#92400e}html[data-theme="light"] .mt-tx{color:#075985}
+
+/* ===== Audit live 0.3.22: toast/Cindy/layar pendek =====
+   Toast tengah-bawah desktop: tidak menutup jam footer kanan,
+   tombol Cindy, atau tombol kanan bawah halaman. HP: di atas
+   menu bawah, Cindy bergeser ke atasnya (cindy.css). */
+.toast{
+  left:50%;right:auto;bottom:calc(18px + env(safe-area-inset-bottom));
+  transform:translateX(-50%);max-width:min(440px,calc(100vw - 32px));
+  text-align:center;overflow-wrap:anywhere;
+}
+@media(max-width:760px){
+  .toast{left:16px;right:16px;transform:none;bottom:calc(84px + env(safe-area-inset-bottom));max-width:none}
+}
+/* Panel Cindy terbuka di desktop lebar: konten memberi ruang
+   kanan selebar panel, jadi kartu/footer tidak tertutup panel.
+   Layar lebih sempit: panel melayang, ruang gulir bawah cukup
+   (cindy.css) supaya isi ujung halaman bisa digulir keluar. */
+@media(min-width:1200px){
+  body:not(.tv-mode):not(.auth-locked):not(.focus-mode):has(.cindy-root.is-open) .content{padding-right:376px}
+  body:not(.tv-mode):not(.auth-locked):not(.focus-mode):has(.cindy-root.is-open) .footer{padding-right:376px}
+}
+/* Layar pendek: kotak port sidebar tidak terpotong elipsis
+   ("NBI (aplika…") — label membungkus utuh, menu tetap gulir. */
+@media(max-height:720px){
+  .sidebar-foot{flex-wrap:wrap}
+  .endpoint-row{flex:1 1 30%}
+  .endpoint-row span{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.25}
+  /* Legenda sinyal (termasuk Tanpa data) ringkas satu-dua baris,
+     tidak terdorong jauh di bawah lipatan layar pendek. */
+  .quality-legend{grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:6px 12px;margin-top:10px}
+  .quality-item strong{font-size:11px}
+  .quality-item small{font-size:10px}
+  .overview-value{font-size:24px}
+  .content{padding-top:14px}
+}
+/* HP/layar sempit: tabel muat lebar layar, bukan geser mendatar.
+   Kolom membungkus; tabel yang memang lebar (WAN) tetap gulir
+   terkendali di kotaknya sendiri. */
+@media(max-width:760px){
+  /* Hanya tabel yang memang dirancang muat (fit/tasks/detail/
+     pengaturan); tabel perangkat/OLT/MikroTik yang lebar tetap
+     gulir terkendali di kotaknya, tidak dipaksa sempit. */
+  .table-wrap:has(> .fit-table),.tasks-table-wrap{overflow-x:visible}
+  .table-wrap > .fit-table,.tasks-table{width:100%;min-width:0;table-layout:fixed}
+  .table-wrap > .fit-table th,.table-wrap > .fit-table td,
+  .tasks-table th,.tasks-table td{white-space:normal;overflow-wrap:anywhere;padding:7px 6px}
+  .tasks-table .task-result{min-width:0;max-width:none}
+  .tasks-table .mono{white-space:normal;overflow-wrap:anywhere}
+  .quality-legend{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pusat-updated{overflow-wrap:anywhere;line-height:1.5}
+}

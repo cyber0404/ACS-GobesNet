@@ -103,8 +103,21 @@ pub struct RxCompare {
     pub pon_port: Option<i64>,
     pub diff_db: Option<f64>,
     pub needs_check: bool,
+    /// Alasan perlu cek dalam bahasa biasa (selisih > 1 dB dan/atau
+    /// pasangan ambigu); None bila tidak perlu cek.
+    pub needs_check_reason: Option<String>,
     pub status: String,
     pub confirmed: bool,
+    /// Dasar konfirmasi status terkonfirmasi:
+    /// "both_sources" | "modem_consecutive" | "olt_consecutive".
+    /// None bila statusnya bukan terkonfirmasi, supaya permukaan
+    /// lain tidak mengarang konfirmasi dua sumber padahal yang
+    /// mengonfirmasi hanya bacaan berturut-turut satu sumber
+    /// (mis. SUSANTI: kritis dari modem, RX OLT belum cocok).
+    pub confirmed_basis: Option<String>,
+    /// Penjelasan dasar konfirmasi/belum terkonfirmasi dalam
+    /// bahasa biasa; kosong bila tidak ada yang perlu dijelaskan.
+    pub confirmation_reason: String,
     pub label: String,
     pub weak_threshold: f64,
     pub critical_threshold: f64,
@@ -115,9 +128,7 @@ pub struct RxCompare {
     pub weak_confirmed_internal: bool,
     #[serde(skip)]
     pub critical_confirmed_internal: bool,
-    #[serde(skip)]
     pub modem_consecutive_critical: u32,
-    #[serde(skip)]
     pub olt_consecutive_critical: u32,
 }
 
@@ -287,10 +298,13 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
     // Konfirmasi antar sumber hanya untuk pasangan yang terbukti cocok;
     // konfirmasi dua sampel berturut-turut berlaku per sumber walau
     // pasangannya belum ketemu.
-    let weak_confirmed = (input.matched && modem.fresh_weak && olt.fresh_weak)
+    // Pasangan ambigu tidak boleh mengonfirmasi antar sumber: ONU
+    // yang dipasangkan belum tentu milik modem ini. Konfirmasi dua
+    // sampel berturut-turut satu sumber tetap berlaku.
+    let weak_confirmed = (input.matched && !input.ambiguous && modem.fresh_weak && olt.fresh_weak)
         || (modem.fresh_weak && modem.consecutive_weak >= 2)
         || (olt.fresh_weak && olt.consecutive_weak >= 2);
-    let critical_confirmed = (input.matched && modem.fresh_critical && olt.fresh_critical)
+    let critical_confirmed = (input.matched && !input.ambiguous && modem.fresh_critical && olt.fresh_critical)
         || (modem.fresh_critical && modem.consecutive_critical >= 2)
         || (olt.fresh_critical && olt.consecutive_critical >= 2);
 
@@ -322,18 +336,100 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
     } else {
         None
     };
-    let needs_check = diff_db.map(|d| d > DIFF_CHECK_DB).unwrap_or(false);
+    // Perlu cek bukan hanya selisih > 1 dB: pasangan ambigu juga
+    // wajib masuk hitungan/daftar perlu cek di semua permukaan,
+    // walau selisihnya belum bisa dihitung karena belum cocok.
+    let diff_needs_check = diff_db.map(|d| d > DIFF_CHECK_DB).unwrap_or(false);
+    let needs_check = diff_needs_check || input.ambiguous;
+    let needs_check_reason = match (input.ambiguous, diff_needs_check) {
+        (true, true) => Some(
+            "Pasangan modem-ONU ambigu dan selisih RX modem vs RX OLT > 1 dB, perlu mapping manual dan cek konektor"
+                .to_string()),
+        (true, false) => Some(
+            "Pasangan modem-ONU ambigu, perlu mapping manual".to_string()),
+        (false, true) => Some(
+            "Selisih RX modem vs RX OLT > 1 dB, perlu cek mapping/konektor".to_string()),
+        (false, false) => None,
+    };
+
+    // Dasar konfirmasi disebut apa adanya: dua sumber, atau bacaan
+    // berturut-turut satu sumber. Ini yang membedakan kasus seperti
+    // SUSANTI (kritis terkonfirmasi dari modem berturut-turut, RX
+    // OLT belum cocok) dari konfirmasi dua sumber.
+    let (confirmed_basis, confirmation_reason) = match status {
+        "critical_confirmed" | "weak_confirmed" => {
+            let level = if status == "critical_confirmed" { "Kritis" } else { "Lemah" };
+            let both = input.matched && !input.ambiguous
+                && if status == "critical_confirmed" {
+                    modem.fresh_critical && olt.fresh_critical
+                } else {
+                    modem.fresh_weak && olt.fresh_weak
+                };
+            let modem_consec = if status == "critical_confirmed" {
+                modem.fresh_critical && modem.consecutive_critical >= 2
+            } else {
+                modem.fresh_weak && modem.consecutive_weak >= 2
+            };
+            let olt_consec = if status == "critical_confirmed" {
+                olt.fresh_critical && olt.consecutive_critical >= 2
+            } else {
+                olt.fresh_weak && olt.consecutive_weak >= 2
+            };
+            if both {
+                (Some("both_sources".to_string()), format!(
+                    "{level} terkonfirmasi dari RX modem dan RX OLT yang sama-sama {} dan segar",
+                    level.to_lowercase()))
+            } else if modem_consec {
+                let olt_note = if input.ambiguous {
+                    "RX OLT belum bisa dipastikan pasangannya (ambigu), jadi ini bukan konfirmasi dua sumber"
+                } else if !input.matched {
+                    "RX OLT belum cocok dengan ONU, jadi ini bukan konfirmasi dua sumber"
+                } else {
+                    "RX OLT tidak ikut mengonfirmasi"
+                };
+                (Some("modem_consecutive".to_string()), format!(
+                    "{level} terkonfirmasi dari bacaan modem berturut-turut; {olt_note}"))
+            } else if olt_consec {
+                let modem_note = if input.ambiguous {
+                    "pasangan modemnya ambigu, jadi ini bukan konfirmasi dua sumber"
+                } else if !input.matched {
+                    "modemnya belum cocok, jadi ini bukan konfirmasi dua sumber"
+                } else {
+                    "RX modem tidak ikut mengonfirmasi"
+                };
+                (Some("olt_consecutive".to_string()), format!(
+                    "{level} terkonfirmasi dari bacaan OLT berturut-turut; {modem_note}"))
+            } else {
+                // Tidak tercapai menurut aturan di atas; jujur saja.
+                (None, format!("{level} terkonfirmasi"))
+            }
+        }
+        "critical_unconfirmed" if weak_confirmed => (
+            None,
+            "Lemah terkonfirmasi, tetapi kritisnya belum terkonfirmasi (baru satu bacaan kritis atau sumber pembandingnya tidak ikut kritis)".to_string()),
+        "critical_unconfirmed" | "weak_unconfirmed" => (
+            None,
+            "Belum terkonfirmasi: baru satu bacaan lemah/kritis atau sumber pembandingnya basi/hilang, bukan alarm".to_string()),
+        _ => (None, String::new()),
+    };
 
     let mut label = match status {
-        "normal" => "Normal",
-        "weak_confirmed" => "Lemah terkonfirmasi",
-        "weak_unconfirmed" => "Lemah belum terkonfirmasi",
-        "critical_confirmed" => "Kritis terkonfirmasi",
-        "critical_unconfirmed" => "Kritis belum terkonfirmasi",
-        _ => "Sinyal belum diketahui",
-    }
-    .to_string();
-    if needs_check {
+        "normal" => "Normal".to_string(),
+        "weak_confirmed" | "critical_confirmed" => {
+            // Label ikut menyebut dasarnya, bukan hanya "terkonfirmasi".
+            let mut text = confirmation_reason.clone();
+            // Bagian sesudah ';' diringkas di label; alasan lengkap
+            // tetap ada di confirmation_reason.
+            if let Some((head, _)) = text.clone().split_once(';') {
+                text = head.trim().to_string();
+            }
+            text
+        }
+        "weak_unconfirmed" => "Lemah belum terkonfirmasi".to_string(),
+        "critical_unconfirmed" => "Kritis belum terkonfirmasi".to_string(),
+        _ => "Sinyal belum diketahui".to_string(),
+    };
+    if diff_needs_check && !input.ambiguous {
         label.push_str(" • perlu cek mapping/konektor");
     }
     if modem.stale {
@@ -346,7 +442,7 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
         label.push_str(" • pasangan ambigu, perlu mapping manual");
     } else if !input.matched {
         if input.modem.is_some() && input.olt.is_none() {
-            label.push_str(" • belum cocok dengan ONU OLT");
+            label.push_str(" • RX OLT belum cocok dengan ONU");
         } else if input.olt.is_some() && input.modem.is_none() {
             label.push_str(" • belum cocok dengan modem");
         }
@@ -394,8 +490,11 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
         pon_port: input.olt.as_ref().and_then(|o| o.pon_port).filter(|p| *p > 0),
         diff_db,
         needs_check,
+        needs_check_reason,
         status: status.to_string(),
         confirmed,
+        confirmed_basis,
+        confirmation_reason,
         label,
         weak_threshold,
         critical_threshold,
@@ -465,7 +564,8 @@ mod tests {
         assert!(out.confirmed);
         assert!(out.weak_confirmed_internal);
         assert!(!out.critical_confirmed_internal);
-        assert_eq!(out.label, "Lemah terkonfirmasi");
+        assert_eq!(out.label, "Lemah terkonfirmasi dari RX modem dan RX OLT yang sama-sama lemah dan segar");
+        assert_eq!(out.confirmed_basis.as_deref(), Some("both_sources"));
         assert_eq!(out.diff_db, Some(0.3));
         assert!(!out.needs_check);
     }
@@ -642,7 +742,7 @@ mod tests {
         assert_eq!(out.pon_port, None);
         assert_eq!(out.diff_db, None);
         assert_eq!(out.status, "normal");
-        assert!(out.label.contains("belum cocok dengan ONU OLT"), "{}", out.label);
+        assert!(out.label.contains("RX OLT belum cocok dengan ONU"), "{}", out.label);
 
         // Sisi ONU saja: modem null, identitas ONU tetap tampil.
         let out = evaluate(&input(
@@ -668,7 +768,8 @@ mod tests {
         assert_eq!(out.status, "critical_confirmed");
         assert!(out.confirmed);
         assert!(out.critical_confirmed_internal);
-        assert_eq!(out.label, "Kritis terkonfirmasi");
+        assert_eq!(out.label, "Kritis terkonfirmasi dari RX modem dan RX OLT yang sama-sama kritis dan segar");
+        assert_eq!(out.confirmed_basis.as_deref(), Some("both_sources"));
 
         // Kritis dua sampel berturut-turut di modem, OLT hanya lemah:
         // kritis terkonfirmasi dari modem.
@@ -806,6 +907,74 @@ mod tests {
     }
 
     #[test]
+    fn susanti_kritis_terkonfirmasi_modem_berturut_olt_belum_cocok() {
+        // SUSANTI memburuk: modem kritis dua bacaan berturut-turut,
+        // ONU-nya belum cocok. Status kritis terkonfirmasi, tetapi
+        // dasarnya wajib jelas bukan konfirmasi dua sumber.
+        let out = evaluate(&input(
+            Some(reading(Some(-29.79), 60, vec![(-28.10, 660)])),
+            None,
+            false,
+        ));
+        assert_eq!(out.status, "critical_confirmed");
+        assert!(out.confirmed);
+        assert_eq!(out.confirmed_basis.as_deref(), Some("modem_consecutive"));
+        assert_eq!(out.modem_consecutive_critical, 2);
+        assert_eq!(out.olt_rx, None);
+        assert!(out.confirmation_reason.contains(
+            "Kritis terkonfirmasi dari bacaan modem berturut-turut"), "{}", out.confirmation_reason);
+        assert!(out.confirmation_reason.contains("RX OLT belum cocok"),
+            "{}", out.confirmation_reason);
+        assert!(out.confirmation_reason.contains("bukan konfirmasi dua sumber"),
+            "{}", out.confirmation_reason);
+        assert!(out.label.contains("dari bacaan modem berturut-turut"), "{}", out.label);
+        assert!(out.label.contains("RX OLT belum cocok dengan ONU"), "{}", out.label);
+        // Belum cocok saja (tidak ambigu, tidak ada selisih) bukan
+        // needs_check; yang perlu cek adalah ambigu/selisih.
+        assert!(!out.needs_check);
+        let v = serde_json::to_value(&out).unwrap();
+        assert_eq!(v["confirmed_basis"], "modem_consecutive");
+        assert_eq!(v["modem_consecutive_critical"], 2);
+    }
+
+    #[test]
+    fn ambigu_needs_check_dan_tidak_konfirmasi_antar_sumber() {
+        // Pasangan ambigu: needs_check true walau selisih kecil,
+        // label perlu mapping manual, dan dua sumber lemah tidak
+        // saling mengonfirmasi karena ONU-nya belum tentu milik
+        // modem ini.
+        let mut inp = input(
+            Some(reading(Some(-26.4), 60, vec![])),
+            Some(olt(Some(-26.1), 120, vec![])),
+            true,
+        );
+        inp.ambiguous = true;
+        let out = evaluate(&inp);
+        assert!(out.ambiguous);
+        assert!(out.needs_check, "ambigu wajib ikut needs_check");
+        assert!(out.needs_check_reason.as_deref().unwrap_or("")
+            .contains("perlu mapping manual"), "{:?}", out.needs_check_reason);
+        assert!(out.label.contains("pasangan ambigu, perlu mapping manual"), "{}", out.label);
+        assert!(!out.weak_confirmed_internal);
+        assert_eq!(out.status, "weak_unconfirmed");
+        assert_eq!(out.confirmed_basis, None);
+
+        // Ambigu tanpa pasangan (satu ONU diperebutkan dua modem):
+        // selisih tidak dihitung, needs_check tetap true.
+        let mut inp = input(
+            Some(reading(Some(-20.5), 60, vec![])),
+            None,
+            false,
+        );
+        inp.ambiguous = true;
+        let out = evaluate(&inp);
+        assert_eq!(out.diff_db, None);
+        assert!(out.needs_check);
+        assert!(out.label.contains("perlu mapping manual"), "{}", out.label);
+        assert!(!out.label.contains("RX OLT belum cocok"), "{}", out.label);
+    }
+
+    #[test]
     fn kontrak_json_persis() {
         let out = evaluate(&input(
             Some(reading(Some(-27.45), 60, vec![])),
@@ -821,8 +990,10 @@ mod tests {
             "modem_stale", "modem_weak", "modem_critical", "modem_consecutive_weak",
             "olt_rx", "olt_at", "olt_age_secs", "olt_stale", "olt_weak",
             "olt_critical", "olt_consecutive_weak", "olt_name", "onu_name",
-            "pon_port", "diff_db", "needs_check", "status", "confirmed",
+            "pon_port", "diff_db", "needs_check", "needs_check_reason",
+            "status", "confirmed", "confirmed_basis", "confirmation_reason",
             "label", "weak_threshold", "critical_threshold",
+            "modem_consecutive_critical", "olt_consecutive_critical",
         ];
         expected.sort_unstable();
         assert_eq!(keys, expected);

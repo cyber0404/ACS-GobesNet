@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.22';
-import { esc } from '../core/utils.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.22';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.23';
+import { esc } from '../core/utils.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.23';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -145,7 +145,7 @@ export const mikrotikActions = {
     const duplicate = mtDuplicateMessage(payload, getMtData()?.routers || []);
     if (duplicate) { setResult(duplicate, true); toast(duplicate, 'error'); return; }
     if (!payload.selected_interfaces.length
-      && !confirm(t('Interface uplink belum dicentang. Grafik dan total trafik belum bisa dihitung. Tetap simpan?'))) return;
+      && !await confirmDialog({ title: t('Tetap simpan?'), message: t('Interface uplink belum dicentang. Grafik dan total trafik belum bisa dihitung.'), confirmLabel: t('Ya, tetap simpan') })) return;
     const isEdit = Boolean(payload.id);
     const r = await api(isEdit ? `/api/mikrotiks/${payload.id}` : '/api/mikrotiks', {
       method: isEdit ? 'PUT' : 'POST',
@@ -220,7 +220,7 @@ export const mikrotikActions = {
     } finally { el.disabled = false; }
   },
   'mt-backup': async (el) => {
-    if (!confirm(t('Buat backup config .rsc sekarang? Berkas tersimpan di server ACS, hanya admin yang bisa mengunduh.'))) return;
+    if (!await confirmDialog({ title: t('Buat cadangan config?'), message: t('Backup config .rsc dibuat sekarang. Berkas tersimpan di server ACS, hanya admin yang bisa mengunduh.'), confirmLabel: t('Ya, buat cadangan') })) return;
     el.disabled = true;
     try {
       const r = await api(`/api/mikrotiks/${encodeURIComponent(el.dataset.id)}/backup`, { method: 'POST' });

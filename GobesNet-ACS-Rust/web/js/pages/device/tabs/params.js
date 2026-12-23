@@ -1,7 +1,7 @@
-import { esc } from '../../../core/utils.js?v=0.3.22';
-import { t } from '../../../core/i18n.js?v=0.3.22';
-import { state } from '../../../core/state.js?v=0.3.22';
-import { isSensitivePath } from '../context.js?v=0.3.22';
+import { esc, searchMatches } from '../../../core/utils.js?v=0.3.23';
+import { t } from '../../../core/i18n.js?v=0.3.23';
+import { state } from '../../../core/state.js?v=0.3.23';
+import { isSensitivePath } from '../context.js?v=0.3.23';
 
 export const PARAM_PAGE_SIZE = 100;
 
@@ -74,17 +74,15 @@ export function paramTypeLabel(type) {
 }
 
 function filteredParams() {
-  const query = (state.paramFilter || '').trim().toLowerCase();
+  const query = (state.paramFilter || '').trim();
   const params = lastRender?.params || [];
   if (!query) return params;
   return params.filter((param) => {
-    if (String(param.path || '').toLowerCase().includes(query)) return true;
-    if (paramLabel(param.path).toLowerCase().includes(query)) return true;
+    if (searchMatches(query, [param.path, paramLabel(param.path)])) return true;
     // Nilai sensitif tidak ikut dicari: pencarian tidak boleh jadi
     // oracle untuk menebak password WLAN/akun.
     if (isSensitivePath(param.path)) return false;
-    return String(param.value ?? '').toLowerCase().includes(query)
-      || String(param.param_type || '').toLowerCase().includes(query);
+    return searchMatches(query, [param.value, param.param_type]);
   });
 }
 
@@ -136,7 +134,7 @@ export function renderParamPageHtml() {
   return {
     rows: filtered.length
       ? rows
-      : `<tr><td colspan="4" class="empty-state">${all.length ? t('Tidak ada parameter yang cocok dengan filter ini.') : t('Belum ada parameter terbaca. Refresh perangkat untuk menarik parameter.')}</td></tr>`,
+      : `<tr><td colspan="4" class="empty-state">${all.length ? t('Tidak ada data modem yang cocok dengan saringan ini.') : t('Belum ada data modem terbaca. Muat ulang data modem untuk menariknya.')}</td></tr>`,
     pager: `
       <div class="param-pager row-between gap-top">
         <span class="muted fs-115">${info}</span>
@@ -172,8 +170,8 @@ export function renderParamsTab({ device, params, editButton, secretRevealHtml }
       class="input-search gap-bottom"
       type="search"
       placeholder="${t('Cari parameter, mis. WiFi / sinyal / PPPoE…')}"
-      title="${t('Filter nama parameter TR-069...')}"
-      aria-label="${t('Filter parameter')}"
+      title="${t('Saring nama data modem...')}"
+      aria-label="${t('Saring data modem')}"
       value="${esc(state.paramFilter || '')}"
       data-input="filter-params">
     <div class="table-wrap tall">
@@ -181,7 +179,7 @@ export function renderParamsTab({ device, params, editButton, secretRevealHtml }
         <thead>
           <tr>
             <th>${t('Edit')}</th>
-            <th>${t('Parameter')}</th>
+            <th>${t('Data modem')}</th>
             <th>${t('Nilai')}</th>
             <th>${t('Tipe')}</th>
           </tr>

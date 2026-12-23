@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.22';
-import { icon } from '../core/icons.js?v=0.3.22';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { esc, rxCompareHtml, rxMeter } from '../core/utils.js?v=0.3.22';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.22';
+import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.23';
+import { icon } from '../core/icons.js?v=0.3.23';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { esc, primarySsidInfo, rxCompareHtml, rxMeter } from '../core/utils.js?v=0.3.23';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.23';
 
 // Akar bug audit 0.3.21 (angka 0 + "ambang belum terbaca" >35 detik):
 // timeout /api/stats mengembalikan { ok:false } lalu tetap dirender
@@ -63,10 +63,7 @@ export async function renderDashboard(view, { attempt = 0 } = {}) {
       const banner = view.querySelector('[data-dash-banner]');
       if (banner) {
         banner.hidden = false;
-        banner.textContent = t('Menampilkan data terakhir {time} (basi). {next}', {
-          time: formatDateTime(new Date(cachedStats.at).toISOString()),
-          next: t('Server belum menjawab; mencoba lagi otomatis.'),
-        });
+        banner.textContent = dashStaleText(cachedStats.data, cachedStats.at, true);
       }
     } else if (cachedStats && statsUsable(cachedStats.data)) {
       paintDashboard(view, cachedStats.data,
@@ -81,6 +78,26 @@ export async function renderDashboard(view, { attempt = 0 } = {}) {
   storeLastGood('dashboard-stats', scope, stats);
   paintDashboard(view, stats, healthUsable ? healthResp : (cachedHealth?.data || null),
     healthUsable ? {} : { healthStaleAt: cachedHealth?.at || null });
+}
+
+// Satu jam data per snapshot Dasbor: banner memakai waktu data
+// server (generated_at, jam yang sama dengan catatan antrean),
+// bukan jam simpan browser; label basi/segar mengikuti umur jam
+// itu (ambang sama Pusat/TV: segar <= 90 detik).
+function dashStaleText(stats, fallbackAt, retrying) {
+  const generatedMs = stats?.generated_at ? Date.parse(stats.generated_at) : NaN;
+  const snapshotMs = Number.isFinite(generatedMs) ? generatedMs : fallbackAt;
+  const next = retrying
+    ? t('Server belum menjawab; mencoba lagi otomatis.')
+    : t('Memuat data segar…');
+  if (!Number.isFinite(snapshotMs)) {
+    return t('Menampilkan data terakhir; waktu datanya belum diketahui. {next}', { next });
+  }
+  const ageSecs = Math.max(0, Math.floor((Date.now() - snapshotMs) / 1000));
+  const time = formatDateTime(new Date(snapshotMs).toISOString());
+  return ageSecs <= 90
+    ? t('Menampilkan data terakhir {time} (masih segar). {next}', { time, next })
+    : t('Menampilkan data terakhir {time} (basi). {next}', { time, next });
 }
 
 function paintDashboardUnavailable(view) {
@@ -150,12 +167,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
   const weakSummary = weakConfirmedSummaryText(stats, stats.rx_critical);
   const healthKnown = Boolean(healthResp) && healthResp.ok !== false;
   const staleBannerText = meta.staleAt
-    ? t('Menampilkan data terakhir {time} (basi). {next}', {
-        time: formatDateTime(new Date(meta.staleAt).toISOString()),
-        next: meta.retrying
-          ? t('Server belum menjawab; mencoba lagi otomatis.')
-          : t('Memuat data segar…'),
-      })
+    ? dashStaleText(stats, meta.staleAt, meta.retrying)
     : meta.healthStaleAt
       ? t('Angka modem segar; bagian Kesehatan ACS memakai data terakhir {time} (basi) karena server belum menjawab bagian itu.', {
           time: formatDateTime(new Date(meta.healthStaleAt).toISOString()),
@@ -343,7 +355,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
                           ? rxCompareHtml(device.rx_compare, { fallbackModemRx: device.rx_power })
                           : `${rxMeter(device.rx_power, thresholdsKnown ? thresholds : null, device.id)}<span class="rx-source-note">${t('Sumber: laporan modem')}</span>`}</td>
                         <td class="mono">${device.temperature != null ? esc(device.temperature) + '°C' : '-'}</td>
-                        <td>${esc((device.wlan_ssids && device.wlan_ssids.length ? device.wlan_ssids.join(' • ') : device.wlan_ssid) || '-')}</td>
+                        <td>${(() => { const info = primarySsidInfo(device); return info.primary ? `${esc(info.primary)}${info.others ? ` <span class="wifi-ssid-more">${t('+{count} SSID lain', { count: info.others })}</span>` : ''}` : '-'; })()}</td>
                       </tr>`).join('')}
                   </tbody>
                 </table>

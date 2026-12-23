@@ -1,9 +1,9 @@
-import { $, api, toast } from '../core/api.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { t } from '../core/i18n.js?v=0.3.22';
-import { getSecret } from '../pages/device/context.js?v=0.3.22';
-import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.22';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { t } from '../core/i18n.js?v=0.3.23';
+import { getSecret } from '../pages/device/context.js?v=0.3.23';
+import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.23';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -345,7 +345,7 @@ export const deviceDetailActions = {
     const id = el.dataset.id;
     const objectName = el.dataset.object || '';
     const label = el.dataset.label || objectName;
-    if (!confirm(t('Hapus aturan port forwarding "{label}"?', { label }))) return;
+    if (!await confirmDialog({ title: t('Hapus aturan port forwarding?'), message: t('Aturan "{label}" akan dihapus dari modem.', { label }), confirmLabel: t('Yakin hapus') })) return;
 
     const result = await api(`/api/devices/${encodeURIComponent(id)}/delete-object`, {
       method: 'POST',
@@ -415,7 +415,7 @@ export const deviceDetailActions = {
   'delete-wan': async (el) => {
     const id = el.dataset.id;
     const objectName = el.dataset.object;
-    if (!confirm(t('Yakin hapus slot WAN ini?') + '\n' + objectName)) return;
+    if (!await confirmDialog({ title: t('Hapus slot WAN ini?'), message: objectName, confirmLabel: t('Yakin hapus') })) return;
 
     const result = await api(`/api/devices/${encodeURIComponent(id)}/delete-object`, {
       method: 'POST',
@@ -529,9 +529,9 @@ export const deviceDetailActions = {
     }
     if (!keepExisting && slotOption.dataset.enabled === '1'
       && (slotOption.dataset.currentSsid || '') !== ssid
-      && !confirm(t('WLAN {slot} sekarang SSID "{current}" dan Aktif. Ganti menjadi "{next}"?', {
+      && !await confirmDialog({ title: t('Ganti nama WiFi aktif?'), message: t('WLAN {slot} sekarang SSID "{current}" dan Aktif. Ganti menjadi "{next}"?', {
         slot, current: slotOption.dataset.currentSsid || '-', next: ssid,
-      }))) return;
+      }), confirmLabel: t('Ya, ganti') })) return;
     const result = await api(`/api/devices/${encodeURIComponent(id)}/wifi`, {
       method: 'POST',
       body: JSON.stringify({
@@ -719,7 +719,7 @@ export const deviceDetailActions = {
 
   'reboot-device': async (el) => {
     const id = el.dataset.id;
-    if (!confirm(t('Yakin reboot ONT ini?'))) return;
+    if (!await confirmDialog({ title: t('Reboot modem ini?'), message: t('Modem akan mati sebentar lalu menyala lagi; internet pelanggan terputus sesaat.'), confirmLabel: t('Ya, reboot') })) return;
 
     const result = await api(`/api/devices/${encodeURIComponent(id)}/reboot`, { method: 'POST' });
     toast(result.ok
@@ -729,7 +729,7 @@ export const deviceDetailActions = {
 
   'factory-reset-device': async (el) => {
     const id = el.dataset.id;
-    if (!confirm(t('PERINGATAN: factory reset akan menghapus semua pengaturan modem. Lanjutkan?'))) return;
+    if (!await confirmDialog({ title: t('Reset pabrik modem?'), message: t('PERINGATAN: factory reset akan menghapus semua pengaturan modem. Lanjutkan?'), confirmLabel: t('Ya, reset pabrik') })) return;
 
     const result = await api(`/api/devices/${encodeURIComponent(id)}/factory-reset`, { method: 'POST' });
     toast(result.ok

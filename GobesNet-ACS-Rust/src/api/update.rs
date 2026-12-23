@@ -70,7 +70,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.22.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.23.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -209,9 +209,11 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
     log_line(&backup_dir, &format!("Backup binary+DB selesai di {}", backup_dir.display()));
     std::fs::rename(&tmp, &exe).map_err(|e| format!("Pasang binary baru gagal: {e}"))?;
     log_line(&backup_dir, "Binary baru terpasang, restart + penjaga rollback dimulai");
+    // Audit permukaan biasa tanpa path folder server; path hanya
+    // di log teknis update.log di folder cadangan itu sendiri.
     audit(st, "update_acs", RELEASE_REPO, &format!(
-        "Update {} -> {version} terpasang (SHA256 cocok), backup di {}",
-        env!("CARGO_PKG_VERSION"), backup_dir.display()));
+        "Update {} -> {version} terpasang (SHA256 cocok), cadangan binary+DB tersimpan di server",
+        env!("CARGO_PKG_VERSION")));
 
     // Penjaga rollback: sesudah restart, cek /api/health versi baru;
     // gagal -> kembalikan binary backup + restart lagi.
@@ -255,8 +257,7 @@ systemctl restart rust-acs 2>/dev/null || true
         }
     }
     let _ = db_path;
-    Ok(format!("Pembaruan {version} terpasang (SHA256 cocok). Backup binary+DB di {}. ACS restart sendiri; bila health gagal, rollback otomatis ke versi lama. Muat ulang panel sebentar lagi.",
-        backup_dir.display()))
+    Ok(format!("Pembaruan {version} terpasang (SHA256 cocok). Cadangan binary+DB tersimpan di server. ACS restart sendiri; bila health gagal, rollback otomatis ke versi lama. Muat ulang panel sebentar lagi."))
 }
 
 fn chrono_stamp() -> String {
@@ -309,7 +310,11 @@ pub async fn update_status(State(_st): State<ApiState>) -> impl IntoResponse {
         "ok": true,
         "current_version": env!("CARGO_PKG_VERSION"),
         "updating": UPDATING.load(std::sync::atomic::Ordering::SeqCst),
-        "last_backup": latest.map(|d| d.display().to_string()),
-        "log": tail.into_iter().rev().collect::<Vec<_>>(),
+        // Permukaan biasa: label saja, tanpa path folder server.
+        "last_backup": latest.as_ref().map(|_| "Cadangan update terakhir tersimpan di server"),
+        "last_backup_label": latest.as_ref().map(|_| "Cadangan update terakhir tersimpan di server"),
+        "log": tail.into_iter().rev()
+            .map(|line| crate::db::audit_detail_label(line))
+            .collect::<Vec<_>>(),
     }))
 }

@@ -1,18 +1,18 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.22';
-import { icon } from '../../core/icons.js?v=0.3.22';
-import { state } from '../../core/state.js?v=0.3.22';
-import { esc, formatUptime, isOnline, rxLevel } from '../../core/utils.js?v=0.3.22';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.22';
-import { createDeviceContext } from './context.js?v=0.3.22';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.22';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.22';
-import { renderWanTab } from './tabs/wan.js?v=0.3.22';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.22';
-import { renderLanTab } from './tabs/lan.js?v=0.3.22';
-import { renderUserTab } from './tabs/user.js?v=0.3.22';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.22';
-import { renderParamsTab } from './tabs/params.js?v=0.3.22';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.22';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.23';
+import { icon } from '../../core/icons.js?v=0.3.23';
+import { state } from '../../core/state.js?v=0.3.23';
+import { esc, formatUptime, isOnline, rxLevel } from '../../core/utils.js?v=0.3.23';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.23';
+import { createDeviceContext } from './context.js?v=0.3.23';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.23';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.23';
+import { renderWanTab } from './tabs/wan.js?v=0.3.23';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.23';
+import { renderLanTab } from './tabs/lan.js?v=0.3.23';
+import { renderUserTab } from './tabs/user.js?v=0.3.23';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.23';
+import { renderParamsTab } from './tabs/params.js?v=0.3.23';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.23';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,

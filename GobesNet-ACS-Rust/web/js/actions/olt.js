@@ -1,8 +1,8 @@
-import { $, api, toast } from '../core/api.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.22';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.23';
+import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -138,7 +138,7 @@ async function saveOlt(el) {
 
 async function deleteOlt(el) {
   const { id, name } = el.dataset;
-  if (!confirm(t('Hapus OLT "{name}"? Cache ONU dan histori OLT ini ikut terhapus. OLT lain tidak disentuh.', { name }))) return;
+  if (!await confirmDialog({ title: t('Hapus OLT ini?'), message: t('OLT "{name}" akan dihapus. Cache ONU dan histori OLT ini ikut terhapus. OLT lain tidak disentuh.', { name }), confirmLabel: t('Yakin hapus') })) return;
   const r = await api(`/api/olts/${encodeURIComponent(id)}`, { method: 'DELETE' });
   toast(r.ok ? t('OLT {name} dihapus', { name }) : (r.error || t('Gagal menghapus OLT')), r.ok ? 'info' : 'error');
   if (r.ok) await refresh();
@@ -197,7 +197,7 @@ async function detail(idx, oltId) {
       <span>ACS <strong>${dev.online ? 'Online' : 'Offline'}</strong></span>
       <span>ODP <strong>${dev.odp_name ? esc(dev.odp_name) : `<a href="/devices/${encodeURIComponent(dev.id)}">${t('belum diisi — isi di detail modem')}</a>`}</strong></span>
       <span>${t('Jarak ODP')} <strong>${dev.odp_distance_m == null ? t('belum diisi') : esc(dev.odp_distance_m) + ' m'}</strong></span>
-    </div>${dev.name_mismatch || dev.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(dev.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
+    </div>${dev.name_mismatch || dev.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(dev.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${(r.rx_compare || o.rx_compare)?.ambiguous ? t('Pasangan ambigu — perlu mapping manual, tidak ditebak. Pilih modem yang benar di mapping manual di bawah.') : t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
     <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
       <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : ''}
         <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial…')}" title="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">
@@ -233,7 +233,9 @@ export const oltActions = {
   'olt-detail': (el) => detail(el.dataset.idx, el.dataset.oltId),
   'olt-map-save': async (el) => {
     const input = $('#onuMapSearch'); const val = (input?.value || '').trim();
-    const opt = [...document.querySelectorAll('#onuMapOptions option')].find((x) => x.value === val);
+    const opt = [...document.querySelectorAll('#onuMapOptions option')]
+      .find((x) => x.value === val || normalizeSearchKey(x.value) === normalizeSearchKey(val)
+        || searchMatches(val, [x.value, x.textContent]));
     if (!opt) { toast(t('Pilih modem dari daftar dulu'), 'error'); return; }
     const r = await api(`/api/olt/${encodeURIComponent(el.dataset.idx)}/map`, { method: 'PUT', body: { olt_id: Number(el.dataset.oltId), device_id: opt.dataset.id } });
     if (r.ok) { toast(t('Mapping ONU tersimpan')); await refresh(); detail(el.dataset.idx, el.dataset.oltId); }
@@ -268,8 +270,7 @@ let oltPage = 1;
 
 function applyOltFilter(page) {
     oltPage = Math.max(1, page || 1);
-    const qRaw = ($('#oltSearch')?.value || '').trim().toLowerCase();
-    const q = qRaw.includes('@') ? (qRaw.split('@')[0] || qRaw) : qRaw;
+    const q = ($('#oltSearch')?.value || '').trim();
     const oltId = $('#oltFilterOlt')?.value || '';
     const port = $('#oltPort')?.value || '';
     const status = $('#oltStatus')?.value || '';
@@ -286,7 +287,7 @@ function applyOltFilter(page) {
       if (sort === 'pon') return Number(a.dataset.port) - Number(b.dataset.port) || optAsc(num(a, 'rx'), num(b, 'rx'));
       return optAsc(num(a, 'rx'), num(b, 'rx'));
     });
-    const matched = rows.filter((row) => (!q || row.dataset.search.includes(q))
+    const matched = rows.filter((row) => (!q || searchMatches(q, [row.dataset.search]))
       && (!oltId || row.dataset.oltId === oltId)
       && (!port || row.dataset.port === port)
       && (!status || (status === 'weak' ? row.dataset.weak === '1' : row.dataset.status === status)));
@@ -320,7 +321,8 @@ function applyOltFilter(page) {
     }
     const exp = $('#oltExport');
     if (exp) {
-      const params = new URLSearchParams({ q, port, status, sort, olt_id: oltId });
+      const exportQ = q.includes('@') ? q.split('@')[0] : q;
+      const params = new URLSearchParams({ q: exportQ, port, status, sort, olt_id: oltId });
       exp.href = `/api/olt/export.csv?${params}`;
     }
 }

@@ -1,7 +1,7 @@
-import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.22';
+import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.23';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.22';
+export const APP_VERSION = '0.3.23';
 let versionReloading = false;
 
 // Penjaga race navigasi: tiap renderPage menaikkan nomor render.
@@ -159,6 +159,176 @@ export function checkServerVersion(serverVersion) {
   versionReloading = true;
   window.location.reload();
   return true;
+}
+
+// ---------- Bahasa sederhana untuk teks dari server ----------
+// Permukaan biasa tidak boleh menampilkan kode/path mentah dari
+// backend (audit live 0.3.22: /opt/rust-acs/... di audit update,
+// mac_serial di tooltip, get_params/Updated di riwayat,
+// mikrotik_delete di audit). Helper ini menerjemahkan kelas itu di
+// satu tempat; rincian teknis berlabel (Detail teknis) tidak lewat
+// sini. Path server diganti sebutan umumnya, bukan dihapus diam-diam
+// sampai kalimatnya rusak.
+const TASK_TYPE_LABELS = {
+  get_params: 'Ambil data modem',
+  set_params: 'Ubah pengaturan modem',
+  get_parameter_values: 'Ambil data modem',
+  set_parameter_values: 'Ubah pengaturan modem',
+  reboot: 'Reboot modem',
+  factory_reset: 'Reset pabrik modem',
+  download: 'Kirim file pembaruan ke modem',
+  upload: 'Ambil file dari modem',
+  add_object: 'Tambah pengaturan modem',
+  delete_object: 'Hapus pengaturan modem',
+  summon: 'Panggil modem melapor',
+  refresh: 'Muat ulang data modem',
+  ping: 'Tes ping dari modem',
+  diagnostics: 'Tes dari modem',
+};
+export function taskTypeLabel(taskType) {
+  const raw = String(taskType ?? '').trim();
+  if (!raw || /^(null|undefined)$/i.test(raw)) return t('Perintah belum terbaca');
+  const known = TASK_TYPE_LABELS[raw.toLowerCase()];
+  if (known) return t(known);
+  // Kode tak dikenal: kata biasa, bukan snake_case mentah.
+  return raw.replace(/[_-]+/g, ' ');
+}
+
+const AUDIT_ACTION_LABELS = {
+  update_acs: 'Pembaruan ACS', update_acs_gagal: 'Pembaruan ACS gagal',
+  login: 'Login', login_failed: 'Login gagal', logout: 'Logout',
+  reboot: 'Reboot modem', delete_device: 'Hapus modem',
+  bulk_delete_devices: 'Hapus banyak modem',
+  restore_device: 'Pulihkan modem', restore_deleted_device: 'Pulihkan modem',
+  backup_download: 'Unduh cadangan', download_backup: 'Unduh cadangan',
+  settings_update: 'Ubah pengaturan', save_settings: 'Ubah pengaturan',
+  user_create: 'Tambah pengguna', save_user: 'Simpan pengguna',
+  user_update: 'Ubah pengguna', user_delete: 'Hapus pengguna',
+  delete_user: 'Hapus pengguna',
+  mikrotik_create: 'Tambah MikroTik', mikrotik_update: 'Ubah MikroTik',
+  mikrotik_delete: 'Hapus MikroTik', mikrotik_backup: 'Cadangan MikroTik',
+  mikrotik_backup_download: 'Unduh cadangan MikroTik',
+  odp_location: 'Ubah lokasi ODP',
+  olt_create: 'Tambah OLT', olt_update: 'Ubah OLT', olt_delete: 'Hapus OLT',
+  olt_poll: 'Cek OLT', olt_poll_all: 'Cek semua OLT', olt_test: 'Tes OLT',
+  onu_map: 'Cocokkan ONU ke modem', onu_unmap: 'Lepas cocokkan ONU',
+  device_note: 'Ubah catatan modem', device_odp: 'Ubah data ODP modem',
+  device_cr_creds: 'Ubah kata sandi panggilan modem',
+  wifi_change: 'Ganti WiFi', factory_reset: 'Reset pabrik modem',
+  delete_object: 'Hapus pengaturan modem', add_wan: 'Tambah koneksi internet modem',
+  push_firmware: 'Kirim file pembaruan ke modem',
+  task_cancel: 'Batalkan perintah', task_retry: 'Ulangi perintah',
+  clear_faults: 'Bersihkan riwayat gangguan',
+  export_devices_csv: 'Unduh daftar modem', export_olt_csv: 'Unduh daftar ONU',
+  daily_report_csv: 'Unduh laporan harian', import_genieacs: 'Impor data modem lama',
+  bulk_set_superuser: 'Ubah akun admin banyak modem',
+  bulk_set_regular_user: 'Ubah akun biasa banyak modem',
+  bulk_set_wan_user: 'Ubah akun jarak jauh banyak modem',
+  bulk_inform_interval: 'Ubah jeda laporan banyak modem',
+  bulk_set_acs_url: 'Ubah alamat ACS banyak modem',
+  acs_save_preset: 'Simpan aturan siap pakai',
+  acs_delete_preset: 'Hapus aturan siap pakai',
+  acs_save_provision: 'Simpan perintah otomatis',
+  acs_delete_provision: 'Hapus perintah otomatis',
+  acs_save_vparam: 'Simpan data buatan', acs_delete_vparam: 'Hapus data buatan',
+  acs_delete_file: 'Hapus file pembaruan',
+  briefing_settings: 'Ubah pengaturan briefing',
+  briefing_technician_add: 'Tambah penerima briefing',
+  briefing_technician_delete: 'Hapus penerima briefing',
+  briefing_wa_connect: 'Hubungkan WhatsApp briefing',
+  briefing_wa_disconnect: 'Putuskan WhatsApp briefing',
+  briefing_test: 'Tes briefing',
+  alarm_webhook_test: 'Tes peringatan luar',
+  cindy_reboot: 'Reboot modem lewat Cindy',
+  cindy_refresh_device: 'Muat ulang modem lewat Cindy',
+  cindy_olt_poll: 'Cek OLT lewat Cindy',
+  cindy_mikrotik_poll: 'Cek MikroTik lewat Cindy',
+};
+export function auditActionLabel(action) {
+  const raw = String(action ?? '').trim();
+  if (!raw || /^(null|undefined)$/i.test(raw)) return t('Aksi belum terbaca');
+  const known = AUDIT_ACTION_LABELS[raw.toLowerCase()];
+  if (known) return t(known);
+  return raw.replace(/[_-]+/g, ' ');
+}
+
+export function plainServerText(value) {
+  let text = String(value ?? '');
+  if (!text.trim() || /^(null|undefined)$/i.test(text.trim())) return t('belum ada');
+  text = text
+    // Path folder server (mis. folder cadangan pembaruan) bukan
+    // informasi untuk permukaan biasa.
+    .replace(/(?:\/(?:opt|root|usr|var|etc|home|tmp|srv|data)(?:\/[\w.\-~]+)+\/?)/g,
+      t('folder aplikasi di server'))
+    .replace(/\bPUT\s+https?:\/\/\S+/gi, t('unggah lewat jalur aplikasi lain'))
+    .replace(/\bgeneratedAt\b/g, t('waktu data server'))
+    .replace(/\bmac_serial\b/gi, t('MAC + nomor seri'))
+    .replace(/\bget_params\b/gi, t('ambil data modem'))
+    .replace(/\bset_params\b/gi, t('ubah pengaturan modem'))
+    .replace(/\bUpdated\b/g, t('Diperbarui'))
+    .replace(/\bUpdate\b/g, t('Pembaruan'))
+    .replace(/\btrue\b/gi, t('Aktif'))
+    .replace(/\bfalse\b/gi, t('Nonaktif'))
+    .replace(/\bnull\b/gi, t('belum ada'))
+    .replace(/\bundefined\b/gi, t('belum ada'));
+  // Kode aksi snake_case yang masih tersisa (mikrotik_delete dll)
+  // diterjemahkan lewat peta audit; kode lain jadi kata biasa.
+  text = text.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi, (code) => {
+    const label = AUDIT_ACTION_LABELS[code.toLowerCase()]
+      || TASK_TYPE_LABELS[code.toLowerCase()];
+    return label ? t(label) : code.replace(/_/g, ' ');
+  });
+  return text.replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+// Dialog konfirmasi dalam aplikasi (bukan confirm() bawaan browser):
+// audit live 0.3.22 klik Hapus preset tidak memunculkan apa pun —
+// confirm() bisa terhalang di HP/PWA/iframe dan tidak meninggalkan
+// jejak. Dialog ini selalu tampil sekali klik, fokus awal di Batal
+// (pilihan aman), Esc/klik latar = Batal. Cindy sembunyi selama
+// dialog terbuka lewat CSS body:has(dialog[open]).
+export function confirmDialog({ title, message, confirmLabel, cancelLabel } = {}) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'confirm-dialog';
+    dialog.setAttribute('aria-label', title || t('Konfirmasi'));
+    const head = document.createElement('h2');
+    head.className = 'confirm-dialog-title';
+    head.textContent = title || t('Konfirmasi');
+    const body = document.createElement('p');
+    body.className = 'confirm-dialog-message';
+    body.textContent = message || '';
+    const actions = document.createElement('div');
+    actions.className = 'confirm-dialog-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-ghost btn-sm';
+    cancel.textContent = cancelLabel || t('Batal');
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = 'btn btn-sm btn-danger-solid';
+    confirm.textContent = confirmLabel || t('Yakin');
+    actions.append(cancel, confirm);
+    dialog.append(head, body, actions);
+    document.body.appendChild(dialog);
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      try { dialog.close(); } catch (_) {}
+      dialog.remove();
+      resolve(value);
+    };
+    cancel.addEventListener('click', () => finish(false));
+    confirm.addEventListener('click', () => finish(true));
+    dialog.addEventListener('cancel', (event) => { event.preventDefault(); finish(false); });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) finish(false);
+    });
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    cancel.focus({ preventScroll: true });
+  });
 }
 
 let toastTimer;

@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.22';
-import { checkAuth } from '../core/auth.js?v=0.3.22';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { t } from '../core/i18n.js?v=0.3.22';
-import { esc } from '../core/utils.js?v=0.3.22';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
+import { checkAuth } from '../core/auth.js?v=0.3.23';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { t } from '../core/i18n.js?v=0.3.23';
+import { esc } from '../core/utils.js?v=0.3.23';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.22';
+} from '../core/vendor-ui.js?v=0.3.23';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -243,7 +243,7 @@ export const settingsActions = {
   },
 
   'restore-deleted-device': async (el) => {
-    if (!confirm(t('Pulihkan pendaftaran perangkat {id}? Modem akan terdaftar lagi pada Inform berikutnya.', { id: el.dataset.id }))) return;
+    if (!await confirmDialog({ title: t('Pulihkan perangkat ini?'), message: t('Pendaftaran perangkat {id} dipulihkan. Modem akan terdaftar lagi pada Inform berikutnya.', { id: el.dataset.id }), confirmLabel: t('Ya, pulihkan') })) return;
     const result = await api(`/api/devices/deleted/${encodeURIComponent(el.dataset.id)}/restore`, { method: 'POST' });
     toast(result.ok ? t('Pendaftaran perangkat dipulihkan') : (result.error || t('Gagal memulihkan')), result.ok ? 'info' : 'error');
     if (result.ok) await refresh();
@@ -310,7 +310,7 @@ export const settingsActions = {
     const who = displayName
       ? t('username {username} ({name}{title})', { username, name: displayName, title: title ? `, ${title}` : '' })
       : t('username {username}', { username });
-    if (!confirm(t('Hapus pengguna {who}? Akun ini langsung tidak bisa login lagi.', { who }))) return;
+    if (!await confirmDialog({ title: t('Hapus pengguna ini?'), message: t('Pengguna {who} akan dihapus. Akun ini langsung tidak bisa login lagi.', { who }), confirmLabel: t('Yakin hapus') })) return;
     try {
       // Query parameter, bukan segmen path: username lama berkarakter
       // khusus (spasi, @, /, #, %) tetap terkirim utuh ke backend.
@@ -350,7 +350,7 @@ export const settingsActions = {
   },
 
   'apply-update': async () => {
-    if (!confirm(t('Pasang pembaruan sekarang? Binary lama dan database dibackup dulu, lalu ACS restart sendiri sekitar 1 menit. Data tidak hilang. Bila gagal sehat, ACS kembali ke versi lama.'))) return;
+    if (!await confirmDialog({ title: t('Pasang pembaruan sekarang?'), message: t('Binary lama dan database dibackup dulu, lalu ACS restart sendiri sekitar 1 menit. Data tidak hilang. Bila gagal sehat, ACS kembali ke versi lama.'), confirmLabel: t('Ya, pasang pembaruan') })) return;
     const box = $('#updateRes');
     const btn = $('#applyUpdateBtn');
     if (btn) btn.disabled = true;
@@ -460,7 +460,7 @@ export const settingsActions = {
     const id = el.dataset.id || '';
     const name = el.dataset.name || id;
     if (!id) return;
-    if (!confirm(t('Hapus profil vendor "{name}" ({id})?\n\nPerangkat yang memakai profil ini akan kembali memakai pencocokan otomatis / profil generic.', { name, id }))) {
+    if (!await confirmDialog({ title: t('Hapus profil vendor ini?'), message: t('Profil vendor "{name}" ({id}) akan dihapus.\n\nPerangkat yang memakai profil ini akan kembali memakai pencocokan otomatis / profil generic.', { name, id }), confirmLabel: t('Yakin hapus') })) {
       return;
     }
 
@@ -546,7 +546,7 @@ export const settingsActions = {
     }
 
     const targetLabel = $('#s_acs_target')?.selectedOptions?.[0]?.textContent || target;
-    const confirmed = confirm(t('PERHATIAN: ubah URL TR-069 / ACS massal.\n\nURL baru: {url}\nTarget: {target}\n\nPastikan URL baru dapat diakses semua ONT target agar perangkat tidak terputus dari ACS.\nLanjutkan?', { url, target: targetLabel }));
+    const confirmed = await confirmDialog({ title: t('Ubah alamat ACS massal?'), message: t('PERHATIAN: ubah URL TR-069 / ACS massal.\n\nURL baru: {url}\nTarget: {target}\n\nPastikan URL baru dapat diakses semua ONT target agar perangkat tidak terputus dari ACS.', { url, target: targetLabel }), confirmLabel: t('Ya, lanjutkan') });
     if (!confirmed) return;
 
     { const saved = await saveSettings(); if (!saved?.ok) return; }
@@ -575,7 +575,7 @@ export const settingsActions = {
       return;
     }
     const targetLabel = target === 'online' ? t('semua modem online') : t('semua modem terdaftar');
-    if (!confirm(t('Terapkan jeda laporan berkala {seconds} detik ke {target} sekarang?', { seconds, target: targetLabel }))) return;
+    if (!await confirmDialog({ title: t('Terapkan jeda laporan?'), message: t('Jeda laporan berkala {seconds} detik diterapkan ke {target} sekarang.', { seconds, target: targetLabel }), confirmLabel: t('Ya, terapkan') })) return;
 
     { const saved = await saveSettings(); if (!saved?.ok) return; }
     setBulkResult('#informBulkRes', t('Mengirim jeda laporan berkala ke modem...'));
@@ -622,12 +622,12 @@ export const settingsActions = {
 
     const targetLabel = $('#s_su_target')?.selectedOptions?.[0]?.textContent || target;
     const unchanged = t('(tidak diubah)');
-    const confirmed = confirm(t('Yakin jalankan ganti SuperUser login ONU secara massal?\n\nTarget: {target}\nUsername baru: {username}\nPassword baru: {password}\nAuto summon: {summon}', {
+    const confirmed = await confirmDialog({ title: t('Ganti akun admin modem massal?'), message: t('Yakin jalankan ganti SuperUser login ONU secara massal?\n\nTarget: {target}\nUsername baru: {username}\nPassword baru: {password}\nAuto summon: {summon}', {
       target: targetLabel,
       username: username || unchanged,
       password: password ? '••••••••' : unchanged,
       summon: summon ? t('Ya') : t('Tidak'),
-    }));
+    }), confirmLabel: t('Ya, jalankan') });
     if (!confirmed) return;
 
     { const saved = await saveSettings(); if (!saved?.ok) return; }
@@ -681,12 +681,12 @@ export const settingsActions = {
 
     const targetLabel = $('#s_ru_target')?.selectedOptions?.[0]?.textContent || target;
     const unchanged = t('(tidak diubah)');
-    const confirmed = confirm(t('Yakin jalankan ganti User Biasa login ONU secara massal?\n\nTarget: {target}\nUsername baru: {username}\nPassword baru: {password}\nAuto summon: {summon}', {
+    const confirmed = await confirmDialog({ title: t('Ganti akun biasa modem massal?'), message: t('Yakin jalankan ganti User Biasa login ONU secara massal?\n\nTarget: {target}\nUsername baru: {username}\nPassword baru: {password}\nAuto summon: {summon}', {
       target: targetLabel,
       username: username || unchanged,
       password: password ? '••••••••' : unchanged,
       summon: summon ? t('Ya') : t('Tidak'),
-    }));
+    }), confirmLabel: t('Ya, jalankan') });
     if (!confirmed) return;
 
     { const saved = await saveSettings(); if (!saved?.ok) return; }
@@ -740,12 +740,12 @@ export const settingsActions = {
 
     const targetLabel = $('#s_wu_target')?.selectedOptions?.[0]?.textContent || target;
     const unchanged = t('(tidak diubah)');
-    const confirmed = confirm(t('Yakin jalankan ganti WAN Remote User login ONU secara massal?\n\nTarget: {target}\nUsername baru: {username}\nPassword baru: {password}\nAuto summon: {summon}', {
+    const confirmed = await confirmDialog({ title: t('Ganti akun jarak jauh modem massal?'), message: t('Yakin jalankan ganti WAN Remote User login ONU secara massal?\n\nTarget: {target}\nUsername baru: {username}\nPassword baru: {password}\nAuto summon: {summon}', {
       target: targetLabel,
       username: username || unchanged,
       password: password ? '••••••••' : unchanged,
       summon: summon ? t('Ya') : t('Tidak'),
-    }));
+    }), confirmLabel: t('Ya, jalankan') });
     if (!confirmed) return;
 
     { const saved = await saveSettings(); if (!saved?.ok) return; }

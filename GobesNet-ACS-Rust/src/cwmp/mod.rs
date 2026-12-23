@@ -327,7 +327,7 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
                     })
                     .unwrap_or_default();
                 if paths.is_empty() || paths.iter().any(|p| p.trim().is_empty()) {
-                    let _ = state.db.finish_task(&task.id, "failed", "Task get_params tanpa path valid");
+                    let _ = state.db.finish_task(&task.id, "failed", "Perintah baca data modem tanpa alamat parameter yang valid");
                     continue;
                 }
                 task_paths = paths.clone();
@@ -356,10 +356,10 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
 
                 if updates.is_empty() {
                     let result = if skipped.is_empty() {
-                        "Skipped: tidak ada parameter yang bisa dikirim".to_string()
+                        "Dilewati: tidak ada parameter yang bisa dikirim".to_string()
                     } else {
                         format!(
-                            "Skipped: parameter dikenal tidak didukung model ONT ini ({})",
+                            "Dilewati: parameter dikenal tidak didukung model modem ini ({})",
                             skipped.join(", ")
                         )
                     };
@@ -403,7 +403,7 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
             "add_object" => {
                 let obj = payload["object_name"].as_str().unwrap_or("").trim();
                 if !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) || !obj.ends_with('.') {
-                    let _ = state.db.finish_task(&task.id, "failed", "Task add_object tanpa object_name valid");
+                    let _ = state.db.finish_task(&task.id, "failed", "Perintah tambah objek tanpa nama objek yang valid");
                     continue;
                 }
                 xml::build_add_object(&cwmp_id, obj)
@@ -411,7 +411,7 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
             "delete_object" => {
                 let obj = payload["object_name"].as_str().unwrap_or("").trim();
                 if !(obj.starts_with("InternetGatewayDevice.") || obj.starts_with("Device.")) || !obj.ends_with('.') {
-                    let _ = state.db.finish_task(&task.id, "failed", "Task delete_object tanpa object_name valid");
+                    let _ = state.db.finish_task(&task.id, "failed", "Perintah hapus objek tanpa nama objek yang valid");
                     continue;
                 }
                 xml::build_delete_object(&cwmp_id, obj)
@@ -420,7 +420,7 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
                 let ft = payload["file_type"].as_str().unwrap_or("1 Firmware Upgrade Image");
                 let url = payload["url"].as_str().unwrap_or("").trim();
                 if !(url.starts_with("http://") || url.starts_with("https://")) {
-                    let _ = state.db.finish_task(&task.id, "failed", "Task download tanpa URL http/https valid");
+                    let _ = state.db.finish_task(&task.id, "failed", "Perintah unduh firmware tanpa alamat unduhan yang valid");
                     continue;
                 }
                 let sz = payload["size"].as_u64().unwrap_or(0);
@@ -429,7 +429,7 @@ fn dispatch_next_or_close(state: &CwmpState, sid: &str) -> axum::response::Respo
             "reboot" => xml::build_reboot(&cwmp_id),
             "factory_reset" => xml::build_factory_reset(&cwmp_id),
             _ => {
-                let _ = state.db.finish_task(&task.id, "failed", "Unsupported task type");
+                let _ = state.db.finish_task(&task.id, "failed", "Jenis perintah tidak didukung");
                 continue;
             }
         };
@@ -1050,7 +1050,7 @@ pub async fn cwmp_handler(
                         let _ = state.db.finish_task(
                             &tid,
                             "done",
-                            &format!("Updated {} parameters", params.len()),
+                            &format!("{} parameter modem diperbarui", params.len()),
                         );
                     }
                     if let Ok(Some(mut dev)) = state.db.get_device(&sess.device_id) {
@@ -1149,11 +1149,10 @@ pub async fn cwmp_handler(
                             })
                             .unwrap_or_default();
                         let result = if skipped.is_empty() {
-                            format!("Applied (status={})", status)
+                            if status == 1 { "Pengaturan diterapkan ke modem (berlaku sesudah modem restart)".to_string() } else { "Pengaturan diterapkan ke modem".to_string() }
                         } else {
                             format!(
-                                "Applied (status={}) — {} parameter dilewati karena tidak didukung: {}",
-                                status,
+                                "Pengaturan diterapkan ke modem — {} parameter dilewati karena tidak didukung: {}",
                                 skipped.len(),
                                 skipped.join(", ")
                             )
@@ -1265,7 +1264,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 if let Some(sess) = state.sessions.lock().unwrap().get(&sid).cloned() {
                     if let Some(tid) = sess.active_task_id {
-                        let _ = state.db.finish_task(&tid, "done", &format!("Object deleted (status={})", status));
+                        let _ = state.db.finish_task(&tid, "done", "Objek di modem dihapus");
                     }
                     if status == 0 {
                         if let Some(ref payload) = sess.active_task_payload {
@@ -1301,11 +1300,11 @@ pub async fn cwmp_handler(
             StatusCode::NO_CONTENT.into_response()
         }
 
-        xml::CwmpMessage::DownloadResponse { status, .. } => {
+        xml::CwmpMessage::DownloadResponse { .. } => {
             if let Some(sid) = existing_sid {
                 if let Some(sess) = state.sessions.lock().unwrap().get(&sid).cloned() {
                     if let Some(tid) = sess.active_task_id {
-                        let _ = state.db.finish_task(&tid, "done", &format!("Download started (status={})", status));
+                        let _ = state.db.finish_task(&tid, "done", "Unduhan firmware dimulai di modem");
                     }
                 }
                 return dispatch_next_or_close(&state, &sid);
@@ -1319,7 +1318,7 @@ pub async fn cwmp_handler(
                     if instance_number == 0 || status > 1 {
                         if let Some(tid) = sess.active_task_id {
                             let _ = state.db.finish_task(&tid, "failed",
-                                &format!("AddObject gagal: instance={} (status={})", instance_number, status));
+                                "Gagal membuat objek baru di modem");
                         }
                         return dispatch_next_or_close(&state, &sid);
                     }
@@ -1327,7 +1326,7 @@ pub async fn cwmp_handler(
                         let _ = state.db.finish_task(
                             &tid,
                             "done",
-                            &format!("Object created: instance={} (status={})", instance_number, status),
+                            &format!("Objek baru dibuat di modem (nomor {})", instance_number),
                         );
                     }
                     // Chained WAN creation: WANConnectionDevice.{WCD} -> WANIP/PPPConnection.{SLOT} -> SetParameterValues -> Refresh
@@ -1389,7 +1388,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 if let Some(sess) = state.sessions.lock().unwrap().get(&sid).cloned() {
                     if let Some(tid) = sess.active_task_id {
-                        let _ = state.db.finish_task(&tid, "done", "Command accepted by CPE");
+                        let _ = state.db.finish_task(&tid, "done", "Perintah diterima modem");
                     }
                 }
                 return dispatch_next_or_close(&state, &sid);
@@ -1417,7 +1416,7 @@ pub async fn cwmp_handler(
                             let _ = state.db.finish_task(
                                 &tid,
                                 "failed",
-                                "Skipped: subtree opsional tidak didukung model ONT ini",
+                                "Dilewati: bagian data opsional tidak didukung model modem ini",
                             );
                         }
                         if code.trim() == "9002" && sess.active_task_paths.len() > 1 {

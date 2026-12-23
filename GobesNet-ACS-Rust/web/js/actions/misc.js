@@ -1,14 +1,14 @@
-import { $, api, toast } from '../core/api.js?v=0.3.22';
-import { state } from '../core/state.js?v=0.3.22';
-import { refresh } from '../core/actions.js?v=0.3.22';
-import { t } from '../core/i18n.js?v=0.3.22';
-import { esc } from '../core/utils.js?v=0.3.22';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
+import { state } from '../core/state.js?v=0.3.23';
+import { refresh } from '../core/actions.js?v=0.3.23';
+import { t } from '../core/i18n.js?v=0.3.23';
+import { esc } from '../core/utils.js?v=0.3.23';
 
 let faultTimer;
 export const faultsActions = {
   'search-faults': (el) => { state.faultSearch = el.value; state.faultPage = 1; clearTimeout(faultTimer); faultTimer = setTimeout(() => refresh(), 300); },
   'clear-faults': async () => {
-    if (!confirm(t('Hapus semua riwayat fault?'))) return;
+    if (!await confirmDialog({ title: t('Hapus riwayat gangguan?'), message: t('Semua riwayat fault akan dihapus.'), confirmLabel: t('Yakin hapus') })) return;
 
     const result = await api('/api/faults', { method: 'DELETE' });
     if (result.ok) {
@@ -92,7 +92,7 @@ export const importActions = {
     const check = syncImportButtons();
     if (!check.ok) { toast(check.error, 'error'); return; }
     const url = check.url;
-    if (!confirm(t('Impor sekarang dari {url}? Data perangkat yang sama akan diperbarui.', { url }))) return;
+    if (!await confirmDialog({ title: t('Impor sekarang?'), message: t('Impor dari {url}. Data perangkat yang sama akan diperbarui.', { url }), confirmLabel: t('Ya, impor') })) return;
     toast(t('Mengimpor modem, aturan siap pakai, perintah otomatis, dan data buatan...'));
 
     const result = await api('/api/import/genieacs', {

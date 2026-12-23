@@ -1,5 +1,5 @@
-import { esc } from '../../../core/utils.js?v=0.3.22';
-import { t } from '../../../core/i18n.js?v=0.3.22';
+import { esc } from '../../../core/utils.js?v=0.3.23';
+import { t } from '../../../core/i18n.js?v=0.3.23';
 
 export function renderLanTab({ params, pmap, editCell }) {
   const lhBase = 'InternetGatewayDevice.LANDevice.1.LANHostConfigManagement';
@@ -125,8 +125,8 @@ export function renderLanTab({ params, pmap, editCell }) {
       <td>${editCell(port.base + '.Enable', port.leaves.Enable)}</td>
       <td>
         ${port.leaves.Status === 'Up'
-          ? `<span class="tag tag-on">${t('Up')}</span>`
-          : `<span class="tag tag-warn">${esc(port.leaves.Status || '-')}</span>`}
+          ? `<span class="tag tag-on">${t('Terhubung')}</span>`
+          : `<span class="tag tag-warn">${esc(!port.leaves.Status || port.leaves.Status === 'Down' ? t('Tidak terhubung') : t('Belum diketahui'))}</span>`}
       </td>
       <td class="mono">${esc(port.leaves.MaxBitRate || '-')}</td>
       <td class="mono">${esc(port.leaves.DuplexMode || '-')}</td>
@@ -148,68 +148,68 @@ export function renderLanTab({ params, pmap, editCell }) {
     </tr>`).join('');
 
   return `
-    <h4 class="mb-10">${t('Konfigurasi IP LAN & DHCP server')}</h4>
+    <h4 class="mb-10">${t('Alamat jaringan rumah (LAN) & pembagian alamat otomatis')}</h4>
     <div class="table-wrap gap-bottom">
       <table class="fit-table">
         <tbody>
           <tr>
             <th class="w-210">${t('IP Modem (LAN)')}</th>
             <td>${editCell(lanIp.path, lanIp.value)}</td>
-            <th class="w-210">${t('Subnet Mask')}</th>
+            <th class="w-210">${t('Masker jaringan')}</th>
             <td>${editCell(lanSubnet.path, lanSubnet.value)}</td>
           </tr>
           <tr>
-            <th>${t('DHCP Server Enable')}</th>
+            <th>${t('Pembagian alamat otomatis')}</th>
             <td>${esc(['1','true','yes'].includes(String(dhcpEnable.value).trim().toLowerCase()) ? t('Aktif') : (dhcpEnable.value === '' || dhcpEnable.value == null ? t('Belum terbaca') : t('Nonaktif')))}</td>
-            <th>${t('DNS Servers')}</th>
+            <th>${t('Server nama (DNS)')}</th>
             <td>${editCell(dnsServers.path, dnsServers.value)}</td>
           </tr>
           <tr>
-            <th>${t('DHCP Pool Start')}</th>
+            <th>${t('Alamat awal yang dibagikan')}</th>
             <td>${editCell(dhcpStart.path, dhcpStart.value)}</td>
-            <th>${t('DHCP Pool End')}</th>
+            <th>${t('Alamat akhir yang dibagikan')}</th>
             <td>${editCell(dhcpEnd.path, dhcpEnd.value)}</td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <h4 class="mb-10">${t('Port Ethernet LAN ({count})', { count: ethernetPorts.length })}</h4>
+    <h4 class="mb-10">${t('Colokan kabel LAN ({count})', { count: ethernetPorts.length })}</h4>
     <div class="table-wrap gap-bottom">
       <table class="fit-table">
         <thead>
           <tr>
-            <th>${t('Port')}</th>
-            <th>${t('Enable')}</th>
-            <th>${t('Status')}</th>
-            <th>${t('Speed (BitRate)')}</th>
-            <th>${t('Duplex')}</th>
+            <th>${t('Colokan')}</th>
+            <th>${t('Aktif/nonaktif')}</th>
+            <th>${t('Keadaan')}</th>
+            <th>${t('Kecepatan')}</th>
+            <th>${t('Arah lalu lintas')}</th>
             <th>${t('MAC')}</th>
           </tr>
         </thead>
         <tbody>
           ${ethernetPorts.length === 0
-            ? `<tr><td colspan="6" class="empty-state">${t('Belum ada data port LAN. Refresh perangkat untuk menarik status.')}</td></tr>`
+            ? `<tr><td colspan="6" class="empty-state">${t('Belum ada data colokan LAN. Muat ulang data modem untuk menarik keadaannya.')}</td></tr>`
             : ethRows}
         </tbody>
       </table>
     </div>
 
-    <h4 class="mb-10">${t('Client / host terhubung ({count})', { count: hosts.length })}</h4>
+    <h4 class="mb-10">${t('Perangkat terhubung ({count})', { count: hosts.length })}</h4>
     <div class="table-wrap">
       <table class="fit-table">
         <thead>
           <tr>
             <th>#</th>
-            <th>${t('Host Name')}</th>
-            <th>${t('IP Address')}</th>
-            <th>${t('MAC Address')}</th>
-            <th>${t('Status / Interface')}</th>
+            <th>${t('Nama perangkat')}</th>
+            <th>${t('Alamat IP')}</th>
+            <th>${t('Alamat MAC')}</th>
+            <th>${t('Keadaan / jalur')}</th>
           </tr>
         </thead>
         <tbody>
           ${hosts.length === 0
-            ? `<tr><td colspan="5" class="empty-state">${t('Belum terbaca: aktifkan auto-refresh Host/LAN di Pengaturan atau refresh perangkat.')}</td></tr>`
+            ? `<tr><td colspan="5" class="empty-state">${t('Belum terbaca: aktifkan cek ulang otomatis perangkat terhubung di Pengaturan, atau muat ulang data modem.')}</td></tr>`
             : hostRows}
         </tbody>
       </table>

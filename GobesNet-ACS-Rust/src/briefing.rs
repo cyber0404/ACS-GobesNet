@@ -211,6 +211,11 @@ pub struct RxCompareExample {
     pub olt_fresh: bool,
     pub classification: String,
     pub needs_check: bool,
+    pub status: String,
+    pub ambiguous: bool,
+    pub confirmed_basis: Option<String>,
+    pub confirmation_reason: String,
+    pub needs_check_reason: Option<String>,
 }
 
 /// Ambil pembanding RX dari JSON insights yang sama dengan Pusat.
@@ -237,7 +242,23 @@ pub fn rx_compare_from_insights(data: &serde_json::Value) -> Option<RxCompareBri
             modem_fresh: r["modem_fresh"].as_bool().unwrap_or(false),
             olt_fresh: r["olt_fresh"].as_bool().unwrap_or(false),
             classification: r["classification"].as_str().unwrap_or("").to_string(),
-            needs_check: r["needs_check"].as_bool().unwrap_or(false),
+            needs_check: r["needs_check"].as_bool().unwrap_or(false)
+                || r["rx_compare"]["needs_check"].as_bool().unwrap_or(false),
+            status: r["status"].as_str()
+                .or_else(|| r["rx_compare"]["status"].as_str())
+                .unwrap_or("").to_string(),
+            ambiguous: r["ambiguous"].as_bool()
+                .or_else(|| r["rx_compare"]["ambiguous"].as_bool())
+                .unwrap_or(false),
+            confirmed_basis: r["confirmed_basis"].as_str()
+                .or_else(|| r["rx_compare"]["confirmed_basis"].as_str())
+                .map(|v| v.to_string()),
+            confirmation_reason: r["confirmation_reason"].as_str()
+                .or_else(|| r["rx_compare"]["confirmation_reason"].as_str())
+                .unwrap_or("").to_string(),
+            needs_check_reason: r["needs_check_reason"].as_str()
+                .or_else(|| r["rx_compare"]["needs_check_reason"].as_str())
+                .map(|v| v.to_string()),
         }).filter(|e| !e.name.trim().is_empty()).collect()
     }).unwrap_or_default();
     Some(RxCompareBriefing { confirmed, unconfirmed, needs_check, examples })
@@ -288,37 +309,57 @@ fn rx_modem_total_text(weak_non_critical: i64, critical: i64) -> String {
 /// RX modem, RX OLT, selisih, dan jam kedua sumber.
 fn rx_compare_lines(rx: Option<&RxCompareBriefing>) -> String {
     let Some(rx) = rx else {
-        return "\nSinyal lemah/kritis terkonfirmasi total/belum terkonfirmasi dan selisih >1 dB: belum diketahui (data pembanding RX modem vs RX OLT gagal dibaca), bukan nol.".to_string();
+        return "\nSinyal lemah/kritis terkonfirmasi total/belum terkonfirmasi dan perlu cek mapping/konektor: belum diketahui (data pembanding RX modem vs RX OLT gagal dibaca), bukan nol.".to_string();
     };
     let mut out = format!(
-        "\nSinyal lemah/kritis terkonfirmasi total {} • belum terkonfirmasi {} • selisih >1 dB perlu cek {}",
+        "\nSinyal lemah/kritis terkonfirmasi total {} • belum terkonfirmasi {} • perlu cek mapping/konektor {} (selisih >1 dB atau pasangan ambigu)",
         fmt_int_id(rx.confirmed), fmt_int_id(rx.unconfirmed),
         fmt_int_id(rx.needs_check));
     if rx.unconfirmed > 0 {
         out.push_str("\nYang belum terkonfirmasi bukan alarm: baru satu bacaan lemah atau sumber pembandingnya basi/hilang.");
     }
     for e in &rx.examples {
-        let label = match e.classification.as_str() {
-            "terkonfirmasi" => "lemah terkonfirmasi",
-            "belum_terkonfirmasi" => "lemah belum terkonfirmasi",
-            "perlu_cek" => "perlu cek mapping/konektor",
-            _ => "pembanding RX",
+        // Alasan backend dipakai apa adanya agar dasar konfirmasi
+        // tidak disalahartikan (mis. SUSANTI kritis terkonfirmasi
+        // dari bacaan modem berturut-turut, RX OLT belum cocok =
+        // bukan konfirmasi dua sumber).
+        let label = if !e.confirmation_reason.trim().is_empty() {
+            e.confirmation_reason.trim().to_string()
+        } else {
+            match e.classification.as_str() {
+                "terkonfirmasi" => "lemah terkonfirmasi".to_string(),
+                "belum_terkonfirmasi" => "lemah belum terkonfirmasi".to_string(),
+                "perlu_cek" => "perlu cek mapping/konektor".to_string(),
+                _ => "pembanding RX".to_string(),
+            }
         };
-        let stale = match (e.modem_fresh, e.olt_fresh) {
-            (true, true) => "",
-            (false, true) => " • data modem basi/hilang",
-            (true, false) => " • data OLT basi/hilang",
-            (false, false) => " • data modem dan OLT basi/hilang",
-        };
+        let mut notes: Vec<String> = Vec::new();
+        if e.needs_check {
+            if let Some(reason) = &e.needs_check_reason {
+                if !label.contains(reason.as_str()) {
+                    notes.push(reason.clone());
+                }
+            } else if e.classification != "perlu_cek" {
+                notes.push("perlu cek mapping/konektor".to_string());
+            }
+        }
+        // Basi hanya bila bacaannya ada tetapi tidak segar; sisi
+        // yang belum cocok/belum terbaca sudah disebut di alasan.
+        if e.rx_modem.is_some() && !e.modem_fresh {
+            notes.push("data modem basi".to_string());
+        }
+        if e.rx_olt.is_some() && !e.olt_fresh {
+            notes.push("data OLT basi".to_string());
+        }
         out.push_str(&format!(
-            "\n- {}: RX modem {} dBm ({}) • RX OLT {} dBm ({}) • selisih {} dB — {}{}{}",
+            "\n- {}: RX modem {} dBm ({}) • RX OLT {} dBm ({}) • selisih {} dB — {}{}",
             e.name, fmt_rx2(e.rx_modem), fmt_wib_hhmm(e.modem_at.as_deref()),
             fmt_rx2(e.rx_olt), fmt_wib_hhmm(e.olt_at.as_deref()),
-            fmt_rx2(e.rx_diff_db), label,
-            if e.needs_check && e.classification != "perlu_cek" {
-                "; perlu cek mapping/konektor"
-            } else { "" },
-            stale));
+            if e.rx_diff_db.is_some() { fmt_rx2(e.rx_diff_db) }
+                else { "belum dihitung".to_string() },
+            label,
+            if notes.is_empty() { String::new() }
+                else { format!("; {}", notes.join("; ")) }));
     }
     out
 }
@@ -807,7 +848,7 @@ pub fn compose_hourly_report(
                 fmt_int_id(rx.confirmed)));
         }
         if rx.needs_check > 0 {
-            issues.push(format!("{} selisih RX modem vs OLT > 1 dB perlu cek mapping/konektor",
+            issues.push(format!("{} perlu cek mapping/konektor (selisih RX > 1 dB atau pasangan ambigu)",
                 fmt_int_id(rx.needs_check)));
         }
         // Belum terkonfirmasi sengaja BUKAN gangguan/alarm.
@@ -911,7 +952,7 @@ pub fn compose_hourly_report(
                     ("rx_critical", "RX modem kritis"),
                     ("rx_weak_confirmed", "Sinyal lemah/kritis terkonfirmasi total"),
                     ("rx_weak_unconfirmed", "Sinyal lemah belum terkonfirmasi"),
-                    ("rx_needs_check", "Selisih RX >1 dB perlu cek"),
+                    ("rx_needs_check", "Perlu cek mapping/konektor"),
                     ("onu_online", "ONU online"),
                     ("onu_offline", "ONU offline"),
                     ("onu_rx_weak", "ONU RX lemah"),
@@ -1059,10 +1100,24 @@ pub fn capture_hourly_snapshot(db: &Db, now: &WibNow) -> Result<bool, String> {
 /// dengan dirinya sendiri). Satu-satunya penyusun isi pratinjau,
 /// unduhan, tes, dan kiriman terjadwal.
 pub fn current_report(db: &Db, now: &WibNow) -> Result<String, String> {
-    let data = db.briefing_report_data().map_err(|e| e.to_string())?;
     let rx = rx_compare_from_db(db);
+    current_report_with_rx(db, now, rx.as_ref())
+}
+
+/// Sama seperti `current_report`, tetapi pembanding RX dipasok
+/// pemanggil dari snapshot insights yang sudah ada. Jalur pratinjau
+/// memakai ini supaya refresh latarnya tidak memicu hitung
+/// insights berat kedua (audit live 0.3.22: pratinjau timeout
+/// >12 detik karena laporan + insights penuh dihitung sinkron).
+/// `rx = None` dinyatakan jujur di teks sebagai belum diketahui.
+pub fn current_report_with_rx(
+    db: &Db,
+    now: &WibNow,
+    rx: Option<&RxCompareBriefing>,
+) -> Result<String, String> {
+    let data = db.briefing_report_data().map_err(|e| e.to_string())?;
     let previous = db.briefing_hourly_snapshot_before(now.unix - 300);
-    Ok(compose_hourly_report(&data, now, previous.as_ref(), rx.as_ref()))
+    Ok(compose_hourly_report(&data, now, previous.as_ref(), rx))
 }
 
 /// Pengaturan briefing dari tabel settings. `briefing_times` berisi CSV
@@ -1529,6 +1584,12 @@ mod tests {
                 modem_fresh: true, olt_fresh: true,
                 classification: "belum_terkonfirmasi".into(),
                 needs_check: true,
+                status: "critical_unconfirmed".into(),
+                ambiguous: false,
+                confirmed_basis: None,
+                confirmation_reason: String::new(),
+                needs_check_reason: Some(
+                    "Selisih RX modem vs RX OLT > 1 dB, perlu cek mapping/konektor".into()),
             }],
         }
     }
@@ -1548,10 +1609,10 @@ mod tests {
         assert!(msg.contains("- sari@pppoe: -28,5 dBm"), "{msg}");
         assert!(msg.contains("Total 229 • Online 227 • Offline 2 • RX lemah 1"), "{msg}");
         assert!(msg.contains(
-            "Sinyal lemah/kritis terkonfirmasi total 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1"),
+            "Sinyal lemah/kritis terkonfirmasi total 2 • belum terkonfirmasi 1 • perlu cek mapping/konektor 1 (selisih >1 dB atau pasangan ambigu)"),
             "{msg}");
         assert!(msg.contains(
-            "- SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi; perlu cek mapping/konektor"),
+            "- SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi; Selisih RX modem vs RX OLT > 1 dB, perlu cek mapping/konektor"),
             "{msg}");
         assert!(msg.contains("bukan alarm"), "{msg}");
         assert!(msg.contains("Fault aktif: 2"), "{msg}");
@@ -1706,11 +1767,11 @@ mod tests {
             "Pembanding: laporan 06.00 WIB (1 jam lalu).",
             "Modem online +2", "Modem offline -2", "PPPoE aktif -1",
             "Sinyal RX modem total 4 (3 lemah + 1 kritis)",
-            "Sinyal lemah/kritis terkonfirmasi total 2 • belum terkonfirmasi 1 • selisih >1 dB perlu cek 1",
+            "Sinyal lemah/kritis terkonfirmasi total 2 • belum terkonfirmasi 1 • perlu cek mapping/konektor 1 (selisih >1 dB atau pasangan ambigu)",
             "- SUSANTI: RX modem -27,45 dBm (08.50 WIB)",
             "Sinyal lemah/kritis terkonfirmasi total +1",
             "Sinyal lemah belum terkonfirmasi -2",
-            "Selisih RX >1 dB perlu cek +1",
+            "Perlu cek mapping/konektor +1",
             "Fault baru 1", "Download sekarang +50,0 Mbps",
             "Pemakaian tercatat bertambah 1,00 GB",
             "*Kesegaran data*", "OLT OLT Utama: basi",
@@ -1838,13 +1899,13 @@ mod tests {
         let msg = compose_message(&sample_snapshot(), &now, Some(&rx));
         assert!(msg.contains("total 4 (3 lemah + 1 kritis)"), "{msg}");
         assert!(msg.contains(
-            "Sinyal lemah/kritis terkonfirmasi total 4 • belum terkonfirmasi 2 • selisih >1 dB perlu cek 5"),
+            "Sinyal lemah/kritis terkonfirmasi total 4 • belum terkonfirmasi 2 • perlu cek mapping/konektor 5 (selisih >1 dB atau pasangan ambigu)"),
             "{msg}");
         let report = compose_hourly_report(&sample_report(), &now, None, Some(&rx));
         assert!(report.contains(
             "Sinyal RX modem total 4 (3 lemah + 1 kritis)"), "{report}");
         assert!(report.contains(
-            "Sinyal lemah/kritis terkonfirmasi total 4 • belum terkonfirmasi 2 • selisih >1 dB perlu cek 5"),
+            "Sinyal lemah/kritis terkonfirmasi total 4 • belum terkonfirmasi 2 • perlu cek mapping/konektor 5 (selisih >1 dB atau pasangan ambigu)"),
             "{report}");
         assert!(report.contains(
             "4 sinyal lemah/kritis terkonfirmasi total (RX modem vs OLT)"),
@@ -1880,6 +1941,64 @@ mod tests {
             "rx_compare": {"rx_weak_confirmed": -1, "rx_weak_unconfirmed": 0,
                            "rx_needs_check": 0}
         })).is_none());
+    }
+
+    #[test]
+    fn susanti_kritis_modem_berturut_olt_belum_cocok_jelas_di_briefing() {
+        let data = serde_json::json!({
+            "rx_compare": {
+                "rx_weak_confirmed": 1, "rx_weak_unconfirmed": 0,
+                "rx_needs_check": 0,
+                "examples": [{
+                    "name": "SUSANTI", "rx_modem": -29.79, "rx_olt": null,
+                    "rx_diff_db": null, "modem_at": "2026-12-23T01:50:00Z",
+                    "olt_at": null, "modem_fresh": true, "olt_fresh": false,
+                    "classification": "terkonfirmasi", "needs_check": false,
+                    "status": "critical_confirmed", "ambiguous": false,
+                    "confirmed_basis": "modem_consecutive",
+                    "confirmation_reason": "Kritis terkonfirmasi dari bacaan modem berturut-turut; RX OLT belum cocok dengan ONU, jadi ini bukan konfirmasi dua sumber"
+                }]
+            }
+        });
+        let rx = rx_compare_from_insights(&data).unwrap();
+        assert_eq!(rx.examples[0].confirmed_basis.as_deref(),
+            Some("modem_consecutive"));
+        let lines = rx_compare_lines(Some(&rx));
+        assert!(lines.contains("SUSANTI"), "{lines}");
+        assert!(lines.contains(
+            "Kritis terkonfirmasi dari bacaan modem berturut-turut"), "{lines}");
+        assert!(lines.contains("RX OLT belum cocok"), "{lines}");
+        assert!(lines.contains("bukan konfirmasi dua sumber"), "{lines}");
+        assert!(!lines.contains("data OLT basi"), "{lines}");
+    }
+
+    #[test]
+    fn laporan_dari_snapshot_rx_tanpa_hitung_insights_baru() {
+        // Jalur pratinjau: pembanding RX dipasok dari snapshot
+        // insights yang sudah ada; laporan tetap memuat angka itu
+        // persis. Tanpa snapshot dinyatakan belum diketahui.
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-briefing-preview-{}-{}.db",
+            std::process::id(),
+            crate::db::now_rfc3339().replace(':', "-")
+        ));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let now = wib_from_unix(1_797_638_400);
+        let rx = RxCompareBriefing {
+            confirmed: 2,
+            unconfirmed: 1,
+            needs_check: 1,
+            examples: vec![],
+        };
+        let msg = current_report_with_rx(&db, &now, Some(&rx)).unwrap();
+        assert!(
+            msg.contains("terkonfirmasi total 2"),
+            "{msg}"
+        );
+        let msg_none = current_report_with_rx(&db, &now, None).unwrap();
+        assert!(msg_none.contains("belum diketahui"), "{msg_none}");
+        assert!(!msg_none.contains("terkonfirmasi total 0"), "{msg_none}");
+        let _ = std::fs::remove_file(&path);
     }
 
 }

@@ -28,7 +28,10 @@
 //!   untuk SATU modem yang cocok unik — hasil ambigu/tidak ketemu
 //!   tidak pernah ditebak.
 
-use super::{audit, current_actor, insights_cached, insights_stale_peek, run_blocking, ApiState};
+use super::{
+    audit, current_actor, insights_cached_wait, insights_stale_peek_any_https, run_blocking,
+    ApiState,
+};
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
@@ -43,35 +46,32 @@ use std::time::{Duration, Instant};
 
 const CONFIRM_TTL: Duration = Duration::from_secs(60);
 const MAX_TEXT_CHARS: usize = 200;
-/// Batas tunggu jawaban status. Insights hanya membaca DB panel
-/// (bukan poll jaringan); bila lewat batas ini (mis. DB terkunci
-/// poll yang sedang menulis), Cindy menjawab jujur "belum selesai"
-/// alih-alih membiarkan pengguna menunggu 30–45 detik tanpa kabar.
-/// Pekerjaan blocking-nya sendiri bisa tetap berjalan di latar.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Topik yang wajib dijawab dari snapshot insights yang sudah ada
-/// bila cache tersedia (temuan audit live 0.3.21: pertanyaan rinci
-/// sinyal lemah, spam/notifikasi, dan laporan/briefing timeout
-/// karena memicu hitung insights berat baru padahal snapshot Pusat
-/// sudah ada). Topik ini tidak pernah memicu hitung ulang selama
-/// snapshot ada; umur snapshot selalu disebut di jawaban supaya
-/// data lama tidak terkesan segar. Hitung baru hanya bila snapshot
-/// belum pernah ada sama sekali (mis. baru restart dan Pusat belum
-/// pernah dibuka), karena tanpa itu tidak ada angka jujur untuk
-/// dijawab.
-const SNAPSHOT_TOPICS: &[&str] = &["sinyal", "spam", "laporan"];
+/// Batas tunggu jawaban status bila snapshot belum pernah ada
+/// sama sekali. Snapshot yang sudah ada (segar maupun basi)
+/// selalu dijawab segera tanpa menunggu hitung berat; refresh
+/// berjalan di latar dan umur snapshot disebut di jawaban.
+/// Lewat batas ini Cindy menjawab jujur snapshot belum ada dan
+/// sedang disiapkan, bukan membiarkan pengguna menunggu puluhan
+/// detik (audit live 0.3.22: ringkasan/spam/laporan masuk
+/// "Menunggu" sampai batas 25 detik sebelum menjawab snapshot).
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq)]
 enum SnapshotPlan {
-    /// Jawab langsung dari cache, tanpa hitung berat baru.
+    /// Jawab langsung dari snapshot cache, tanpa menunggu hitung
+    /// berat; refresh latar dipicu terpisah.
     UseCached,
-    /// Jalur biasa: cache segar <=30 detik atau hitung ulang.
+    /// Snapshot belum pernah ada: tunggu terbatas hitungan latar
+    /// pertama, sesudah itu jawab jujur belum ada snapshot.
     Compute,
 }
 
-fn snapshot_plan(topic: &str, has_cached_snapshot: bool) -> SnapshotPlan {
-    if has_cached_snapshot && SNAPSHOT_TOPICS.contains(&topic) {
+/// Semua topik jawaban memakai snapshot yang sudah ada bila
+/// tersedia — bukan hanya sinyal/spam/laporan. Tanpa snapshot
+/// sama sekali tidak ada angka jujur untuk dijawab, jadi jalur
+/// hitung pertama yang ditunggu terbatas.
+fn snapshot_plan(_topic: &str, has_cached_snapshot: bool) -> SnapshotPlan {
+    if has_cached_snapshot {
         SnapshotPlan::UseCached
     } else {
         SnapshotPlan::Compute
@@ -722,22 +722,43 @@ fn rx_row_line(e: &Value) -> String {
     } else {
         "selisih belum bisa dihitung (satu sumber belum terbaca)".to_string()
     };
-    let stale = match (e["modem_fresh"].as_bool(), e["olt_fresh"].as_bool()) {
-        (Some(true), Some(true)) => "",
-        (Some(false), Some(true)) => " Data modem basi/belum terbaca.",
-        (Some(true), Some(false)) => " Data OLT basi/belum terbaca.",
-        (Some(false), Some(false)) => " Data modem dan OLT basi/belum terbaca.",
-        _ => "",
+    // Basi hanya bila bacaannya ada tetapi tidak segar; sisi belum
+    // cocok/belum terbaca disebut di alasan, bukan "basi".
+    let modem_stale = e["rx_modem"].as_f64().is_some()
+        && e["modem_fresh"].as_bool() == Some(false);
+    let olt_stale = e["rx_olt"].as_f64().is_some()
+        && e["olt_fresh"].as_bool() == Some(false);
+    let stale = match (modem_stale, olt_stale) {
+        (true, true) => " Data modem dan OLT basi.",
+        (true, false) => " Data modem basi.",
+        (false, true) => " Data OLT basi.",
+        (false, false) => "",
     };
+    // Alasan backend apa adanya: dasar konfirmasi (mis. kritis dari
+    // bacaan modem berturut-turut, RX OLT belum cocok) dan alasan
+    // perlu cek (selisih/ambigu) tidak disalahartikan Cindy.
+    let reason = e["confirmation_reason"].as_str()
+        .or_else(|| nested["confirmation_reason"].as_str())
+        .unwrap_or("").trim();
+    let needs_reason = e["needs_check_reason"].as_str()
+        .or_else(|| nested["needs_check_reason"].as_str())
+        .unwrap_or("").trim();
+    let mut notes = String::new();
+    if !reason.is_empty() {
+        notes.push_str(&format!(" {reason}."));
+    }
+    if !needs_reason.is_empty() && !reason.contains(needs_reason) {
+        notes.push_str(&format!(" {needs_reason}."));
+    }
     let unit = |v: &Value| match v.as_f64().filter(|n| n.is_finite()) {
         Some(_) => format!("{} dBm", rx_dbm(v)),
         None => "belum terbaca".to_string(),
     };
     format!(
-        "- {name}{}: RX modem {} ({}, sumber modem ACS) • RX OLT {} ({}, sumber OLT SmartOLT) • {diff}.{}",
+        "- {name}{}: RX modem {} ({}, sumber modem ACS) • RX OLT {} ({}, sumber OLT SmartOLT) • {diff}.{}{}",
         if critical { " (kritis)" } else { "" },
         unit(&e["rx_modem"]), rx_wib_hhmm(&e["modem_at"]),
-        unit(&e["rx_olt"]), rx_wib_hhmm(&e["olt_at"]), stale)
+        unit(&e["rx_olt"]), rx_wib_hhmm(&e["olt_at"]), stale, notes)
 }
 
 fn rx_section(title: &str, count: Option<i64>, rows: &[Value]) -> String {
@@ -801,7 +822,7 @@ fn rx_compare_text(data: &Value, detailed: bool) -> String {
     let unconfirmed = rx_count(data, "rx_weak_unconfirmed");
     let needs_check = rx_count(data, "rx_needs_check");
     let mut out = format!(
-        "Pembanding RX modem vs RX OLT: terkonfirmasi total {} • belum terkonfirmasi {} • perlu cek selisih >1 dB {}. Yang belum terkonfirmasi bukan alarm (baru satu bacaan lemah atau sumber pembandingnya basi/hilang); yang perlu cek, periksa mapping/konektor dulu.",
+        "Pembanding RX modem vs RX OLT: terkonfirmasi total {} • belum terkonfirmasi {} • perlu cek mapping/konektor {} (selisih >1 dB atau pasangan ambigu). Yang belum terkonfirmasi bukan alarm (baru satu bacaan lemah atau sumber pembandingnya basi/hilang); yang perlu cek, periksa mapping/konektor dulu (mapping manual bila ambigu).",
         rx_count_text(data, "rx_weak_confirmed"),
         rx_count_text(data, "rx_weak_unconfirmed"),
         rx_count_text(data, "rx_needs_check"));
@@ -816,7 +837,7 @@ fn rx_compare_text(data: &Value, detailed: bool) -> String {
             unconfirmed, &unconfirmed_rows));
         let needs_rows = rx_rows(data, "examples_needs_check", "perlu_cek");
         out.push_str(&rx_section(
-            "Perlu cek mapping/konektor (selisih >1 dB, bisa nama yang sama dengan di atas)",
+            "Perlu cek mapping/konektor (selisih >1 dB atau pasangan ambigu, bisa nama yang sama dengan di atas)",
             needs_check, &needs_rows));
     } else {
         out.push_str(&format!(
@@ -1094,42 +1115,40 @@ pub async fn cindy_command(
                 .get("x-forwarded-proto")
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"));
-            // Sinyal/spam/laporan: jawab cepat dari snapshot yang
-            // sudah ada, tanpa memicu hitung insights berat baru
-            // (audit 0.3.21: tiga topik ini timeout). Umur snapshot
-            // disebut di label jawaban. Topik lain tetap jalur
-            // biasa (cache segar <=30 detik atau hitung ulang;
-            // ringkasan/antrean tidak diubah perilakunya). Lewat
-            // batas waktu, cache basi terakhir dipakai dan jam
-            // snapshot-nya tetap disebut, bukan dikarang segar.
-            // Peek hanya untuk topik snapshot; topik lain tidak
-            // mengkloning snapshot besar tanpa perlu (fallback
-            // timeout-nya tetap peek di bawah).
-            let cached_snapshot = if SNAPSHOT_TOPICS.contains(&topic) {
-                insights_stale_peek(&st, &role, https)
-            } else {
-                None
-            };
+            // Semua topik: jawab cepat dari snapshot yang sudah
+            // ada (segar maupun basi), umur disebut di label
+            // jawaban, refresh latar dipicu tanpa ditunggu.
+            // Snapshot belum pernah ada: tunggu hitungan pertama
+            // maks ANSWER_TIMEOUT; refresh tetap jalan di latar
+            // sesudah batas itu dan pertanyaan berikutnya membaca
+            // snapshot yang sudah terisi.
+            let cached_snapshot = insights_stale_peek_any_https(&st, &role, https);
             let started = Instant::now();
             let answer_result = match snapshot_plan(topic, cached_snapshot.is_some()) {
-                SnapshotPlan::UseCached => Ok(cached_snapshot
-                    .expect("plan UseCached hanya bila snapshot ada")),
-                SnapshotPlan::Compute => {
-                    let computed = tokio::time::timeout(
-                        ANSWER_TIMEOUT,
-                        insights_cached(&st, &role, https,
-                            std::time::Duration::from_secs(30)),
-                    ).await;
-                    match computed {
-                        Ok(result) => result,
-                        Err(_) => match cached_snapshot
-                            .or_else(|| insights_stale_peek(&st, &role, https))
-                        {
-                            Some(stale) => Ok(stale),
-                            None => Err("timeout".to_string()),
-                        },
-                    }
+                SnapshotPlan::UseCached => {
+                    let st_refresh = st.clone();
+                    let role_refresh = role.clone();
+                    tokio::spawn(async move {
+                        let _ = insights_cached_wait(
+                            &st_refresh,
+                            &role_refresh,
+                            https,
+                            Duration::from_secs(30),
+                            Duration::ZERO,
+                        )
+                        .await;
+                    });
+                    Ok(cached_snapshot.expect("plan UseCached hanya bila snapshot ada"))
                 }
+                SnapshotPlan::Compute => insights_cached_wait(
+                    &st,
+                    &role,
+                    https,
+                    Duration::from_secs(30),
+                    ANSWER_TIMEOUT,
+                )
+                .await
+                .map_err(|_| "timeout".to_string()),
             };
             match answer_result {
                 Ok(data) => {
@@ -1149,7 +1168,7 @@ pub async fn cindy_command(
                 Err(_) => (StatusCode::OK, Json(reply_json(
                     "answer",
                     &format!(
-                        "Maaf, membaca data panel belum selesai dalam {} detik (server/DB sedang sibuk), jadi saya berhenti menunggu dan tidak mengarang angka. Coba lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
+                        "Maaf, snapshot data panel belum ada dan hitungan pertamanya belum selesai dalam {} detik, jadi saya tidak mengarang angka. Hitungan tetap berjalan di latar; tanya lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
                         timeout_secs(ANSWER_TIMEOUT, started.elapsed())
                     ),
                 ))).into_response(),
@@ -1321,7 +1340,7 @@ async fn execute_action(st: &ApiState, action: CindyAction) -> axum::response::R
                 Ok(t) => t,
                 Err(_) => return done_reply(false, &format!("Perintah reboot modem {label} gagal dibuat. Coba lewat detail modem di panel.")),
             };
-            audit(st, "cindy_reboot", &id, &format!("Reboot via Cindy sesudah konfirmasi eksplisit, task {tid}"));
+            audit(st, "cindy_reboot", &id, &format!("Reboot via Cindy sesudah konfirmasi eksplisit, perintah {tid}"));
             let summon = crate::cwmp::summon_device(
                 &dev.connection_request_url,
                 &dev.connection_request_user,
@@ -1666,7 +1685,7 @@ mod tests {
         for topic in ["sinyal", "umum", "olt"] {
             let jawab = answer_text(topic, &data);
             assert!(jawab.contains(
-                "terkonfirmasi total 2 • belum terkonfirmasi 1 • perlu cek selisih >1 dB 1"),
+                "terkonfirmasi total 2 • belum terkonfirmasi 1 • perlu cek mapping/konektor 1 (selisih >1 dB atau pasangan ambigu)"),
                 "{topic}: {jawab}");
             assert!(jawab.contains("bukan alarm"), "{topic}: {jawab}");
             assert!(jawab.contains("SUSANTI"), "{topic}: {jawab}");
@@ -1689,6 +1708,39 @@ mod tests {
         }));
         assert!(kosong.contains("terkonfirmasi total belum diketahui"), "{kosong}");
         assert!(!kosong.contains("terkonfirmasi total 0"), "{kosong}");
+    }
+
+    #[test]
+    fn susanti_kritis_modem_berturut_olt_belum_cocok_jelas_di_cindy() {
+        let data = json!({
+            "summary": { "weak": 1, "rx_warning": 0, "rx_critical": 1,
+                "rx_unknown": 0 },
+            "rx_compare": {
+                "rx_weak_confirmed": 1, "rx_weak_unconfirmed": 0,
+                "rx_needs_check": 0,
+                "examples_confirmed": [{
+                    "name": "SUSANTI", "rx_modem": -29.79, "rx_olt": null,
+                    "rx_diff_db": null, "modem_at": "2026-12-23T01:50:00Z",
+                    "olt_at": null, "modem_fresh": true, "olt_fresh": false,
+                    "classification": "terkonfirmasi", "needs_check": false,
+                    "confirmed_basis": "modem_consecutive",
+                    "confirmation_reason": "Kritis terkonfirmasi dari bacaan modem berturut-turut; RX OLT belum cocok dengan ONU, jadi ini bukan konfirmasi dua sumber",
+                    "rx_compare": { "matched": false,
+                        "status": "critical_confirmed",
+                        "confirmed_basis": "modem_consecutive" }
+                }],
+                "examples_unconfirmed": [], "examples_needs_check": [],
+                "examples": []
+            },
+            "mikrotik": { "totals": {}, "routers": [] }
+        });
+        let jawab = answer_text("sinyal", &data);
+        assert!(jawab.contains("SUSANTI (kritis)"), "{jawab}");
+        assert!(jawab.contains(
+            "Kritis terkonfirmasi dari bacaan modem berturut-turut"), "{jawab}");
+        assert!(jawab.contains("RX OLT belum cocok"), "{jawab}");
+        assert!(jawab.contains("bukan konfirmasi dua sumber"), "{jawab}");
+        assert!(!jawab.contains("Data OLT basi"), "{jawab}");
     }
 
     #[test]
@@ -1752,7 +1804,7 @@ mod tests {
         let sinyal = answer_text("sinyal", &data);
         for needle in [
             "Sinyal RX modem total 4 (3 lemah + 1 kritis)",
-            "terkonfirmasi total 4 • belum terkonfirmasi 2 • perlu cek selisih >1 dB 1",
+            "terkonfirmasi total 4 • belum terkonfirmasi 2 • perlu cek mapping/konektor 1 (selisih >1 dB atau pasangan ambigu)",
             "Lemah terkonfirmasi (4):",
             "- ANI: RX modem -26,40 dBm (11.00 WIB, sumber modem ACS) • RX OLT -26,10 dBm (11.02 WIB, sumber OLT SmartOLT) • selisih 0,30 dB.",
             "- DEDI (kritis): RX modem -29,79 dBm",
@@ -1787,19 +1839,22 @@ mod tests {
 
     #[test]
     fn snapshot_cache_cepat_dan_timeout_detik_benar() {
-        // Sinyal/spam/laporan dari cache yang sudah ada, tanpa
-        // hitung berat baru; topik lain jalur biasa; tanpa cache
-        // tetap hitung sekali (tidak ada angka jujur lain).
-        for topic in ["sinyal", "spam", "laporan"] {
+        // Semua topik jawaban (ringkasan/umum, antrean, trafik,
+        // OLT, MikroTik, isolir, ODP, firmware, prioritas, sinyal,
+        // spam, laporan) dijawab dari snapshot yang sudah ada
+        // tanpa menunggu hitung berat; tanpa snapshot sama sekali
+        // jalur hitung pertama yang ditunggu terbatas.
+        for topic in [
+            "umum", "antrean", "trafik", "olt", "mikrotik", "isolir",
+            "odp", "firmware", "prioritas", "sinyal", "spam", "laporan",
+        ] {
             assert_eq!(snapshot_plan(topic, true), SnapshotPlan::UseCached,
                 "{topic}");
             assert_eq!(snapshot_plan(topic, false), SnapshotPlan::Compute,
                 "{topic}");
         }
-        for topic in ["umum", "antrean", "trafik", "olt", "mikrotik"] {
-            assert_eq!(snapshot_plan(topic, true), SnapshotPlan::Compute,
-                "{topic}");
-        }
+        // Batas tunggu tanpa snapshot pendek, bukan puluhan detik.
+        assert!(ANSWER_TIMEOUT <= Duration::from_secs(5));
         // Detik timeout: batas 20 tidak pernah disebut 0, timer
         // terlambat disebut apa adanya.
         assert_eq!(timeout_secs(Duration::from_secs(20),

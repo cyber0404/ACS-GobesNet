@@ -241,5 +241,5 @@ export const en = {
   'Simpan pengaturan cek ulang otomatis': 'Save automatic recheck settings',
   'Terapkan jeda laporan ke modem online': 'Apply report interval to online modems',
   'Terapkan ke semua modem': 'Apply to all modems',
-  'Rilis GitHub dibuat dari tag versi, contoh v0.3.22.': 'GitHub releases are made from a version tag, for example v0.3.22.',
+  'Rilis GitHub dibuat dari tag versi, contoh v0.3.23.': 'GitHub releases are made from a version tag, for example v0.3.23.',
 };
