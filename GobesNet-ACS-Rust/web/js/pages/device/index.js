@@ -1,18 +1,18 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.23';
-import { icon } from '../../core/icons.js?v=0.3.23';
-import { state } from '../../core/state.js?v=0.3.23';
-import { esc, formatUptime, isOnline, rxLevel } from '../../core/utils.js?v=0.3.23';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.23';
-import { createDeviceContext } from './context.js?v=0.3.23';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.23';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.23';
-import { renderWanTab } from './tabs/wan.js?v=0.3.23';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.23';
-import { renderLanTab } from './tabs/lan.js?v=0.3.23';
-import { renderUserTab } from './tabs/user.js?v=0.3.23';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.23';
-import { renderParamsTab } from './tabs/params.js?v=0.3.23';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.23';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.24';
+import { icon } from '../../core/icons.js?v=0.3.24';
+import { state } from '../../core/state.js?v=0.3.24';
+import { esc, formatUptime, isOnline, rxLevel, snapshotStampHtml } from '../../core/utils.js?v=0.3.24';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.24';
+import { createDeviceContext } from './context.js?v=0.3.24';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.24';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.24';
+import { renderWanTab } from './tabs/wan.js?v=0.3.24';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.24';
+import { renderLanTab } from './tabs/lan.js?v=0.3.24';
+import { renderUserTab } from './tabs/user.js?v=0.3.24';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.24';
+import { renderParamsTab } from './tabs/params.js?v=0.3.24';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.24';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -91,7 +91,7 @@ export async function renderDeviceDetail(view) {
   }
 
   const tabLabels = {
-    summary: t('Ringkasan'), wan: t('Internet (WAN)'), wlan: t('WiFi (WLAN)'), lan: t('Perangkat di rumah (LAN)'),
+    summary: t('INFO'), wan: t('Internet (WAN)'), wlan: t('WiFi (WLAN)'), lan: t('Perangkat di rumah (LAN)'),
     user: t('Akun modem'), diag: t('Tes koneksi'), params: t('Data teknis modem'), tasks: t('Riwayat perintah'),
   };
   const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile, rxHistoryResponse.items || [], response.note || '', response);
@@ -163,6 +163,9 @@ export async function renderDeviceDetail(view) {
         ${actionButton('print-device-label', t('Label modem'), 'tag', device.id, '', t('Cetak label serial/PPPoE/SSID'))}
         ${actionButton('factory-reset-device', t('Reset pabrik'), 'alert', device.id, 'is-danger', t('Hati-hati: semua pengaturan modem kembali seperti baru, akun internet & WiFi harus diatur ulang'))}
       </div>
+      <p class="snapshot-stamp-line">${context.snapshotAt
+        ? snapshotStampHtml(context.snapshotAt, { manual: state.autoPollOn === false })
+        : `<span class="snapshot-stamp is-unknown"><strong>● ${esc(t('Data detail dimuat {time}; server belum mengirim jam snapshot detail, jadi kesegarannya belum diketahui.', { time: new Date(context.loadedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB' }))}</strong></span>`}</p>
       <p class="page-help">${t('Aksi utama ada di tombol di atas: Panggil modem sekarang menyuruh modem melapor saat ini juga. Ganti nama dan kata sandi WiFi di tab WiFi, akun internet di tab Internet. RX adalah sinyal yang masuk ke modem, TX sinyal yang keluar.')}</p>
 
       <section class="detail-metrics" aria-label="${t('Ringkasan metrik perangkat')}">
@@ -210,7 +213,7 @@ export async function renderDeviceDetail(view) {
 
       <section class="detail-tabs-card">
         <div class="detail-tabs" role="tablist" aria-label="${t('Bagian detail perangkat')}">
-          ${tabButton('summary', t('Ringkasan'), 'grid', state.tab)}
+          ${tabButton('summary', t('INFO'), 'grid', state.tab)}
           ${tabButton('wan', t('Internet (WAN)'), 'globe', state.tab)}
           ${tabButton('wlan', t('WiFi (WLAN)'), 'wifi', state.tab)}
           ${tabButton('lan', t('Perangkat di rumah (LAN)'), 'lan', state.tab)}

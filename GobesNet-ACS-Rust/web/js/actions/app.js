@@ -1,15 +1,15 @@
-import { $, api, toast } from '../core/api.js?v=0.3.23';
-import { logout } from '../core/auth.js?v=0.3.23';
-import { state } from '../core/state.js?v=0.3.23';
+import { $, api, clearApiCache, toast } from '../core/api.js?v=0.3.24';
+import { logout } from '../core/auth.js?v=0.3.24';
+import { state } from '../core/state.js?v=0.3.24';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.3.23';
-import { refresh } from '../core/actions.js?v=0.3.23';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.23';
-import { backendSearchTerms, deviceSearchFields, esc, parseWlanSsids, searchMatches } from '../core/utils.js?v=0.3.23';
-import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.23';
+} from '../core/status.js?v=0.3.24';
+import { refresh } from '../core/actions.js?v=0.3.24';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.24';
+import { backendSearchTerms, deviceSearchFields, esc, parseWlanSsids, searchMatches } from '../core/utils.js?v=0.3.24';
+import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.24';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -115,8 +115,13 @@ export const appActions = {
     window.location.reload();
   },
 
+  // Muat ulang manual = paksa segar: cache frontend dibuang dan
+  // halaman snapshot (Dasbor/Pusat/TV) meminta ?force=1 ke server.
+  // Bila server tetap memberi snapshot basi, halaman menyatakannya
+  // jujur + tombol coba lagi, bukan diam-diam menampilkan data lama.
   'reload-page': async () => {
-    await refresh({ skeleton: true });
+    clearApiCache();
+    await refresh({ skeleton: true, force: true });
   },
 
   'global-search-suggest': (el) => {
@@ -151,13 +156,25 @@ export const appActions = {
       $('#globalSearch')?.setAttribute('aria-expanded', 'true');
     };
     suggestTimer = setTimeout(async () => {
+      // Batas tunggu nyata: "Mencari…" tidak boleh menggantung tanpa
+      // batas. Lewat 8 detik tampil gagal jujur + tombol Coba lagi.
+      const renderSearchFailed = () => {
+        if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
+        const box = $('#globalSearchSuggest');
+        if (!box) return;
+        box.innerHTML = `<span class="global-suggest-empty">${esc(t('Pencarian belum dijawab server dalam 8 detik, jadi hasilnya belum diketahui (bukan tidak ada).'))}</span>`
+          + `<button type="button" class="global-suggest-item" data-action="global-search-retry"><strong>${esc(t('Coba cari lagi'))}</strong><small>${esc(t('Atau tekan Enter untuk mencari di daftar perangkat.'))}</small></button>`;
+        box.hidden = false;
+        $('#globalSearch')?.setAttribute('aria-expanded', 'true');
+      };
       // TMP5-ROFIQ harus ketemu walau tersimpan TMP5 ROFIQ/TMP5_ROFIQ/
       // TMP5ROFIQ/TMP5-ROFIQ@domain: ambil per potongan kata ke backend,
       // gabung tanpa dobel, saring ternormalisasi (nama/PPPoE/serial/SSID).
       const terms = backendSearchTerms(q);
       const devResps = await Promise.all(terms.map((term) =>
-        api(`/api/devices?page=1&limit=50&q=${encodeURIComponent(term)}`).catch(() => null)));
+        api(`/api/devices?page=1&limit=50&q=${encodeURIComponent(term)}`, { timeoutMs: 8000 }).catch(() => null)));
       if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
+      if (!devResps.some((r) => r && r.ok !== false)) { renderSearchFailed(); return; }
       const byId = new Map();
       for (const r of devResps) {
         for (const item of r?.items || []) if (!byId.has(item.id)) byId.set(item.id, item);
@@ -177,7 +194,7 @@ export const appActions = {
       // mengambil /api/olt penuh berulang-ulang.
       let oltItems = oltSuggestCache.items;
       if (Date.now() - oltSuggestCache.at > 30000) {
-        const oltResp = await api('/api/olt').catch(() => null);
+        const oltResp = await api('/api/olt', { timeoutMs: 8000 }).catch(() => null);
         if (oltResp?.items) { oltItems = oltResp.items; oltSuggestCache = { at: Date.now(), items: oltItems }; }
       }
       if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
@@ -193,6 +210,11 @@ export const appActions = {
   },
 
   'global-search-pick': async (el) => { await pickSuggestion(el); },
+
+  'global-search-retry': () => {
+    const input = $('#globalSearch');
+    if (input) appActions['global-search-suggest'](input);
+  },
 
   'global-search': async (el, event) => {
     if (event?.key === 'ArrowDown' || event?.key === 'ArrowUp') {
@@ -210,7 +232,7 @@ export const appActions = {
     hideSuggest();
     if (q) {
       try {
-        const r = await api('/api/olt');
+        const r = await api('/api/olt', { timeoutMs: 8000 });
         const hit = (r.items || []).some((o) => searchMatches(q, [o.name, o.mac, o.pppoe_username, o.odp_name]));
         if (hit) {
           Object.assign(state, { oltSearch: q, oltFilterOlt: '', oltPort: '', oltStatus: '', page: 'olt', deviceId: null });

@@ -1,4 +1,4 @@
-import { formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.23';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.24';
 
 export function esc(value) {
   return String(value ?? '')
@@ -78,7 +78,9 @@ export function rxLevel(rx, thresholds = null, key = '') {
 }
 
 export function rxMeter(rx, thresholds = null, key = '') {
-  if (rx == null) return `<span class="tag tag-warn">${t('N/A')}</span>`;
+  if (rx == null || !Number.isFinite(Number(rx))) {
+    return `<span class="tag tag-warn">${t('RX belum terbaca')}</span>`;
+  }
 
   const percent = Math.max(6, Math.min(100, Math.round(((rx + 33) / 21) * 100)));
   const rawLevel = rxLevel(rx, thresholds, key);
@@ -207,11 +209,43 @@ export function deviceSearchFields(device) {
 // kosong pertama. Slot kosong tidak pernah jadi utama dan tidak
 // dihitung sebagai "+N SSID lain".
 export function parseWlanSsids(device) {
-  const rawList = device?.wlan_ssids?.length
-    ? device.wlan_ssids
-    : (device?.wlan_ssid ? [device.wlan_ssid] : []);
-  const parsed = [];
+  // Bentuk yang diterima (semua permukaan harus menghitung sama,
+  // kartu maupun tabel): daftar "WLAN2: Nama (Aktif)", daftar nama
+  // biasa, satu string gabungan "Nama1 | Nama2" (cadangan endpoint
+  // lama), atau daftar objek {name/ssid, active/enable}. Slot kosong
+  // tidak dihitung; nama yang sama di slot berbeda tetap dihitung
+  // per slot supaya "+N SSID lain" tidak menyusut jadi +1.
+  let rawList = [];
+  if (Array.isArray(device?.wlan_ssids) && device.wlan_ssids.length) {
+    rawList = device.wlan_ssids;
+  } else if (device?.wlan_ssid) {
+    rawList = [device.wlan_ssid];
+  }
+  const expanded = [];
   for (const raw of rawList) {
+    if (raw && typeof raw === 'object') { expanded.push(raw); continue; }
+    const text = String(raw ?? '').trim();
+    if (!text) continue;
+    // String gabungan beberapa slot: pecah per pemisah, tetapi nama
+    // SSID tunggal yang mengandung "|" tanpa pola WLAN tetap utuh
+    // bila tidak ada pola slot di dalamnya.
+    if (text.includes('|') && /WLAN\s*\d+\s*:/i.test(text)) {
+      expanded.push(...text.split('|').map((part) => part.trim()).filter(Boolean));
+    } else {
+      expanded.push(text);
+    }
+  }
+  const parsed = [];
+  for (const raw of expanded) {
+    if (raw && typeof raw === 'object') {
+      const name = String(raw.name ?? raw.ssid ?? raw.SSID ?? '').trim();
+      if (!name || /^\(kosong\)$/i.test(name)) continue;
+      const flag = raw.active ?? raw.enabled ?? raw.enable ?? raw.Enable;
+      const active = flag === undefined || flag === null ? null
+        : flag === true || flag === 1 || /^(true|1|aktif|yes)$/i.test(String(flag).trim());
+      parsed.push({ name, active });
+      continue;
+    }
     const text = String(raw ?? '').trim();
     if (!text) continue;
     const match = text.match(/^WLAN\s*\d+\s*:\s*(.*?)\s*\((Aktif|Nonaktif|Belum terbaca)\)\s*$/i);
@@ -466,6 +500,96 @@ export function rxCompareHtml(compare, opts = {}) {
   return `<span class="rx-compare${full ? ' is-full' : ''}" title="${esc(title)}">${modemLine}${oltLine}${diffLine}${noteLine}${showPill ? rxComparePillHtml(compare) : ''}</span>`;
 }
 
+// ---------- Kesegaran snapshot satu definisi ----------
+// Dasbor, Pusat Kendali, Mode TV, dan Cindy wajib memakai ambang dan
+// kata yang sama: Segar bila umur data server <= 90 detik, Basi bila
+// lewat, belum diketahui bila jam data tidak terbaca/jauh di depan.
+// Jam yang ditampilkan selalu jam snapshot server (generated_at /
+// snapshot_at), bukan jam browser membuka halaman.
+export const SNAPSHOT_FRESH_MAX_SECS = 90;
+
+export function snapshotMsOf(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value < 1e11 ? value * 1000 : value;
+  }
+  const date = parseServerDate(value);
+  return date ? date.getTime() : null;
+}
+
+export function snapshotFreshness(value, now = Date.now()) {
+  const ms = snapshotMsOf(value);
+  if (ms === null) return { status: 'unknown', ageSecs: null, ms: null };
+  const diffMs = now - ms;
+  if (diffMs < -SNAPSHOT_FRESH_MAX_SECS * 1000) {
+    return { status: 'unknown', ageSecs: null, ms };
+  }
+  const ageSecs = Math.max(0, Math.floor(diffMs / 1000));
+  return {
+    status: ageSecs <= SNAPSHOT_FRESH_MAX_SECS ? 'fresh' : 'stale',
+    ageSecs,
+    ms,
+  };
+}
+
+export function snapshotAgeText(ageSecs) {
+  if (ageSecs === null || ageSecs === undefined) return '';
+  const secs = Math.max(0, Math.floor(Number(ageSecs) || 0));
+  if (secs < 5) return t('baru saja');
+  if (secs < 60) return t('{n} detik lalu', { n: formatNumber(secs) });
+  if (secs < 3600) {
+    const m = Math.floor(secs / 60); const rest = secs % 60;
+    return rest
+      ? t('{m} menit {s} detik lalu', { m: formatNumber(m), s: formatNumber(rest) })
+      : t('{m} menit lalu', { m: formatNumber(m) });
+  }
+  if (secs < 86400) {
+    const h = Math.floor(secs / 3600); const m = Math.floor((secs % 3600) / 60);
+    return m
+      ? t('{h} jam {m} menit lalu', { h: formatNumber(h), m: formatNumber(m) })
+      : t('{h} jam lalu', { h: formatNumber(h) });
+  }
+  const d = Math.floor(secs / 86400); const h = Math.floor((secs % 86400) / 3600);
+  return h
+    ? t('{d} hari {h} jam lalu', { d: formatNumber(d), h: formatNumber(h) })
+    : t('{d} hari lalu', { d: formatNumber(d) });
+}
+
+// Teks cap snapshot seragam, mis. "Segar · data 12 detik lalu ·
+// 24 Des 2026 07.30.00 WIB". Tanpa jam terbaca: jujur belum diketahui.
+export function snapshotStampText(value, now = Date.now()) {
+  const info = snapshotFreshness(value, now);
+  if (info.ms === null) {
+    return t('Kesegaran belum diketahui · server belum mengirim jam data yang bisa dibaca');
+  }
+  const when = formatDateTime(new Date(info.ms).toISOString());
+  if (info.status === 'unknown') {
+    return t('Kesegaran belum diketahui · data {time} (jam perangkat/server mungkin beda)', { time: when });
+  }
+  const label = info.status === 'fresh' ? t('Segar') : t('Basi');
+  return t('{label} · data {age} · {time}', {
+    label, age: snapshotAgeText(info.ageSecs), time: when,
+  });
+}
+
+export function snapshotStampHtml(value, { manual = false, tv = false } = {}) {
+  const info = snapshotFreshness(value);
+  const mode = tv
+    ? t('Mode TV selalu muat ulang otomatis tiap 30 detik (tidak ikut Mode Manual)')
+    : manual
+      ? t('Mode manual: halaman ini tidak muat ulang otomatis, label di atas menunjukkan umur datanya. Mode TV tetap muat ulang otomatis tiap 30 detik.')
+      : t('Muat ulang otomatis aktif di halaman ini.');
+  return `<span class="snapshot-stamp is-${info.status}" data-snapshot-stamp>`
+    + `<strong>● ${esc(snapshotStampText(value))}</strong>`
+    + ` <span class="snapshot-stamp-mode">${esc(mode)}</span></span>`;
+}
+
+// Nilai daya manusiawi: dua desimal koma lokal + dBm; belum terbaca
+// ditulis apa adanya, bukan N/A / angka mentah panjang.
+export function dbmText(value) {
+  const n = rxNum(value);
+  return n === null ? t('belum terbaca') : `${formatNumber(n, 2)} dBm`;
+}
+
 // Ringkasan hitungan sinyal lemah dua sumber untuk kartu Dasbor/Pusat.
 // Field belum dikirim backend = teks kosong (jangan tampil 0 palsu).
 export function rxWeakSummaryText(source) {
@@ -478,4 +602,87 @@ export function rxWeakSummaryText(source) {
   if (unconfirmed !== null) parts.push(t('belum terkonfirmasi {n}', { n: formatNumber(unconfirmed) }));
   if (needsCheck !== null) parts.push(t('perlu cek mapping/konektor {n}', { n: formatNumber(needsCheck) }));
   return parts.join(' • ');
+}
+
+// Laporan verifikasi update terakhir untuk Pengaturan. Membaca
+// field terstruktur bila backend menyediakannya (verification /
+// last_update), selain itu menurunkan status hati-hati dari log
+// bahasa biasa /api/update/status. Tidak mengarang hasil: log
+// kosong = belum ada laporan.
+export function updateVerificationOf(status) {
+  if (!status || typeof status !== 'object') return null;
+  const structured = status.verification || status.last_update || null;
+  const log = Array.isArray(status.log) ? status.log.map(String).filter(Boolean) : [];
+  const joined = log.join('\n').toLowerCase();
+  let state = 'unknown';
+  if (structured?.status) {
+    const raw = String(structured.status).toLowerCase();
+    state = /rollback|kembali/.test(raw) ? 'rollback'
+      : /fail|gagal|error/.test(raw) ? 'failed'
+      : /ok|sehat|health|sukses|berhasil/.test(raw) ? 'healthy' : 'unknown';
+  } else if (/rollback|kembali ke versi lama/.test(joined)) state = 'rollback';
+  else if (/gagal|failed|health.*(gagal|fail)/.test(joined)) state = 'failed';
+  else if (/sehat|health.*(ok|berhasil)|update.*(berhasil|selesai)|terpasang/.test(joined)) state = 'healthy';
+  const checks = [];
+  const flag = (value, okText, badText) => {
+    if (value === true) checks.push(okText);
+    else if (value === false) checks.push(badText);
+  };
+  if (structured) {
+    flag(structured.sha256_ok ?? structured.checksum_ok,
+      t('Sidik berkas unduhan (SHA256) cocok'), t('Sidik berkas unduhan (SHA256) tidak cocok'));
+    flag(structured.backup_ok, t('Cadangan sebelum update selesai'), t('Cadangan sebelum update belum selesai'));
+    flag(structured.health_ok, t('Pemeriksaan sehat sesudah update lulus'), t('Pemeriksaan sehat sesudah update belum lulus'));
+    flag(structured.rollback, t('Sudah kembali ke versi lama'), '');
+  } else {
+    if (/sha256.*(cocok|ok|sesuai)/.test(joined)) checks.push(t('Sidik berkas unduhan (SHA256) cocok'));
+    if (/backup.*(selesai|ok|berhasil)|cadangan.*(selesai|tersimpan)/.test(joined)) {
+      checks.push(t('Cadangan sebelum update selesai'));
+    }
+    if (/sehat|health.*(ok|berhasil)/.test(joined)) checks.push(t('Pemeriksaan sehat sesudah update lulus'));
+  }
+  return {
+    state,
+    structured: Boolean(structured),
+    versionFrom: structured?.version_from || structured?.from_version || null,
+    versionTo: structured?.version_to || structured?.to_version || status.current_version || null,
+    checkedAt: structured?.checked_at || structured?.finished_at || structured?.at || null,
+    message: structured?.message ? String(structured.message) : '',
+    checks: checks.filter(Boolean),
+    backupLabel: status.last_backup_label || status.last_backup || null,
+    log: log.slice(-8),
+  };
+}
+
+export function updateVerificationHtml(status) {
+  const report = updateVerificationOf(status);
+  if (!report || (!report.log.length && !report.structured && !report.backupLabel)) {
+    return `<div class="update-verify"><h4>${t('Laporan verifikasi update terakhir')}</h4>`
+      + `<p class="muted">${t('Belum ada laporan update yang terbaca dari server. Sesudah memasang pembaruan, hasil pemeriksaan sehat/cadangan akan tampil di sini.')}</p></div>`;
+  }
+  const stateLabel = {
+    healthy: t('Sehat sesudah update'),
+    rollback: t('Kembali ke versi lama (rollback)'),
+    failed: t('Update terakhir bermasalah'),
+    unknown: t('Hasil akhir belum terbaca jelas dari log'),
+  }[report.state];
+  const cleanLine = (line) => String(line)
+    .replace(/(?:\/[\w.@-]+)+\/?/g, t('[lokasi di server]'))
+    .replace(/\bDB\b/g, t('data panel'))
+    .replace(/\bWAL\b/g, t('catatan sementara data'));
+  const rows = [
+    report.versionTo ? t('Versi terpasang sekarang v{version}', { version: report.versionTo }) : '',
+    report.versionFrom ? t('Dari versi v{version}', { version: report.versionFrom }) : '',
+    report.checkedAt ? t('Diperiksa {time}', { time: formatDateTime(report.checkedAt) }) : '',
+    report.backupLabel ? cleanLine(report.backupLabel) : t('Cadangan update terakhir belum terbaca'),
+    ...report.checks,
+    report.message ? cleanLine(report.message) : '',
+  ].filter(Boolean);
+  return `<div class="update-verify"><h4>${t('Laporan verifikasi update terakhir')}</h4>`
+    + `<p><strong>${esc(stateLabel)}</strong></p>`
+    + (rows.length ? `<ul>${rows.map((row) => `<li>${esc(row)}</li>`).join('')}</ul>` : '')
+    + (report.log.length
+      ? `<p class="muted">${t('Catatan update terakhir')}:</p><ul>${report.log.map((line) => `<li>${esc(cleanLine(line))}</li>`).join('')}</ul>`
+      : '')
+    + `</div>`;
 }

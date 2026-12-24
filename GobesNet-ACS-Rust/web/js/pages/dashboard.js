@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.23';
-import { icon } from '../core/icons.js?v=0.3.23';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.23';
-import { state } from '../core/state.js?v=0.3.23';
-import { esc, primarySsidInfo, rxCompareHtml, rxMeter } from '../core/utils.js?v=0.3.23';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.23';
+import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.24';
+import { icon } from '../core/icons.js?v=0.3.24';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.24';
+import { state } from '../core/state.js?v=0.3.24';
+import { esc, primarySsidInfo, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml } from '../core/utils.js?v=0.3.24';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.24';
 
 // Akar bug audit 0.3.21 (angka 0 + "ambang belum terbaca" >35 detik):
 // timeout /api/stats mengembalikan { ok:false } lalu tetap dirender
@@ -33,7 +33,7 @@ function scheduleDashRetry(view, generation, attempt) {
   }, retryDelayMs(attempt));
 }
 
-export async function renderDashboard(view, { attempt = 0 } = {}) {
+export async function renderDashboard(view, { attempt = 0, force = false } = {}) {
   const seq = currentRenderSeq();
   const generation = ++dashGeneration;
   if (dashRetryTimer) { clearTimeout(dashRetryTimer); dashRetryTimer = null; }
@@ -52,7 +52,11 @@ export async function renderDashboard(view, { attempt = 0 } = {}) {
       { staleAt: cachedStats.at, loading: true });
   }
   const [stats, healthResp] = await Promise.all([
-    api('/api/stats', { timeoutMs: 12000 }).catch(() => null),
+    // Muat ulang manual memaksa snapshot segar (?force=1); backend
+    // lama yang belum mengenalnya tetap menjawab snapshot terakhir
+    // dan banner di bawah menyatakannya jujur bila masih basi.
+    api(force ? '/api/stats?force=1' : '/api/stats',
+      { timeoutMs: force ? 20000 : 12000, ...(force ? { cache: 'no-store' } : {}) }).catch(() => null),
     api('/api/system-health', { timeoutMs: 8000 }).catch(() => null),
   ]);
   if (renderStale(seq) || generation !== dashGeneration || state.page !== 'dashboard') return;
@@ -76,8 +80,9 @@ export async function renderDashboard(view, { attempt = 0 } = {}) {
     return;
   }
   storeLastGood('dashboard-stats', scope, stats);
+  const forceFailed = force && snapshotFreshness(stats.generated_at).status !== 'fresh';
   paintDashboard(view, stats, healthUsable ? healthResp : (cachedHealth?.data || null),
-    healthUsable ? {} : { healthStaleAt: cachedHealth?.at || null });
+    { ...(healthUsable ? {} : { healthStaleAt: cachedHealth?.at || null }), forceFailed });
 }
 
 // Satu jam data per snapshot Dasbor: banner memakai waktu data
@@ -115,6 +120,7 @@ function paintDashboardUnavailable(view) {
           </button>
         </div>
       </header>
+      <p class="snapshot-stamp-line">${snapshotStampHtml(null, { manual: state.autoPollOn === false })}</p>
       <p class="stale-data-banner" role="alert">${t('Data dasbor belum tersedia dari server, jadi angka belum diketahui (bukan nol). Halaman ini mencoba lagi otomatis; menu lain tetap bisa dipakai.')}</p>
       <div class="page-loading-skeleton" role="status" aria-live="polite">
         <div class="page-loading">${t('Memuat…')}</div>
@@ -166,14 +172,19 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
   // (3 lemah + 1 kritis)", bukan kritis ditambah terkonfirmasi.
   const weakSummary = weakConfirmedSummaryText(stats, stats.rx_critical);
   const healthKnown = Boolean(healthResp) && healthResp.ok !== false;
-  const staleBannerText = meta.staleAt
+  const staleBannerText = meta.forceFailed
+    ? t('Muat ulang belum menghasilkan data segar dari server; angka di bawah masih snapshot terakhir. Coba muat ulang lagi sebentar lagi.')
+    : meta.staleAt
     ? dashStaleText(stats, meta.staleAt, meta.retrying)
     : meta.healthStaleAt
       ? t('Angka modem segar; bagian Kesehatan ACS memakai data terakhir {time} (basi) karena server belum menjawab bagian itu.', {
           time: formatDateTime(new Date(meta.healthStaleAt).toISOString()),
         })
       : '';
-  const staleBanner = `<p class="stale-data-banner" role="status" data-dash-banner${staleBannerText ? '' : ' hidden'}>${esc(staleBannerText)}</p>`;
+  const staleBanner = `<p class="stale-data-banner" role="status" data-dash-banner${staleBannerText ? '' : ' hidden'}>${esc(staleBannerText)}${meta.forceFailed ? ` <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${t('Coba muat ulang lagi')}</button>` : ''}</p>`;
+  // Cap snapshot yang sama dengan Pusat/TV/Cindy: satu jam data
+  // server untuk semua kartu di halaman ini + label mode manual.
+  const snapshotStamp = `<p class="snapshot-stamp-line">${snapshotStampHtml(stats.generated_at, { manual: state.autoPollOn === false })}</p>`;
 
   view.innerHTML = `
     <div class="page dashboard-page" data-dashboard-ready="true">
@@ -200,6 +211,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
         </div>
       </header>
       <p class="page-help">${t('Cara pakai: lihat angka modem online dan sinyal lemah di atas. Modem yang bermasalah ada di daftar Perangkat perlu perhatian di bawah — klik Detail untuk membuka modemnya.')}</p>
+      ${snapshotStamp}
       ${staleBanner}
 
       <section class="overview-strip" aria-label="${t('Statistik utama')}">
@@ -307,9 +319,9 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
         <section class="panel dashboard-span-12" data-card-id="kesehatan" style="${dashOrderStyle('kesehatan')}">
           <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${healthKnown ? t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' }) : t('Bagian ini belum terbaca dari server; angka di bawah belum diketahui, bukan nol.')}</p></div>${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a>` : ''}${dashMoveHtml('kesehatan')}</div>
           <div class="panel-body"><div class="health-grid">
-            <span>DB <strong>${healthKnown ? fmtBytes(health.db_bytes) : '-'}</strong></span><span>WAL <strong>${healthKnown ? fmtBytes(health.wal_bytes) : '-'}</strong></span>
+            <span>${t('Ukuran data panel')} <strong>${healthKnown ? fmtBytes(health.db_bytes) : '-'}</strong></span><span>${t('Catatan sementara data')} <strong>${healthKnown ? fmtBytes(health.wal_bytes) : '-'}</strong></span>
             <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${queue.pending}/${queue.running}/${queue.failed}</strong></span>
-            <span>${t('Fault CWMP (total riwayat, bukan tugas gagal)')} <strong>${healthKnown ? (health.total_faults ?? '-') : '-'}</strong></span>
+            <span>${t('Gangguan jalur modem (total riwayat, bukan tugas gagal)')} <strong>${healthKnown ? (health.total_faults ?? '-') : '-'}</strong></span>
             <span>${t('Modem baru 24 jam')} <strong>${healthKnown ? (health.new_devices_24h ?? '-') : '-'}</strong></span>
             <span>${t('Nomor seri dobel')} <strong>${healthKnown ? (health.duplicate_serial_groups ?? '-') : '-'}</strong></span>
             <span>${t('Sinyal (RX) memburuk 24 jam')} <strong>${healthKnown ? (health.rx_worsening_24h ?? '-') : '-'}</strong></span>

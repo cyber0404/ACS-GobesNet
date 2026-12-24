@@ -70,7 +70,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.23.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.24.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -183,7 +183,20 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
     let stamp = chrono_stamp();
     let backup_dir = exe_dir.join("update-backups").join(format!("backup-{stamp}"));
     std::fs::create_dir_all(&backup_dir).map_err(|e| format!("Buat folder backup gagal: {e}"))?;
-    log_line(&backup_dir, &format!("Mulai update {} -> {} (asset {})", env!("CARGO_PKG_VERSION"), version, asset_name));
+    let counts_before = st.db.data_counts()
+        .unwrap_or(serde_json::Value::Null);
+    log_line(&backup_dir, &format!("Mulai update {} -> {} (asset {}). Data sebelum update: {}.",
+        env!("CARGO_PKG_VERSION"), version, asset_name, counts_label(&counts_before)));
+    // Catatan verifikasi sesudah restart (kunci ini dikecualikan
+    // dari hitungan pengaturan agar sebelum/sesudah sebanding).
+    let mut record = std::collections::HashMap::new();
+    record.insert("update_verification".to_string(), serde_json::json!({
+        "before": counts_before,
+        "from_version": env!("CARGO_PKG_VERSION"),
+        "to_version": version,
+        "at": crate::db::now_rfc3339(),
+    }).to_string());
+    let _ = st.db.save_settings(&record);
     log_line(&backup_dir, "SHA256 binary cocok");
     // Backup binary lama + DB (VACUUM INTO = salinan konsisten).
     std::fs::copy(&exe, backup_dir.join("rust-acs.bak"))
@@ -212,8 +225,8 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
     // Audit permukaan biasa tanpa path folder server; path hanya
     // di log teknis update.log di folder cadangan itu sendiri.
     audit(st, "update_acs", RELEASE_REPO, &format!(
-        "Update {} -> {version} terpasang (SHA256 cocok), cadangan binary+DB tersimpan di server",
-        env!("CARGO_PKG_VERSION")));
+        "Update {} -> {version} terpasang (SHA256 cocok), cadangan binary+DB tersimpan di server. Data sebelum update: {}.",
+        env!("CARGO_PKG_VERSION"), counts_label(&counts_before)));
 
     // Penjaga rollback: sesudah restart, cek /api/health versi baru;
     // gagal -> kembalikan binary backup + restart lagi.
@@ -272,6 +285,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verifikasi_update_data_tidak_berkurang() {
+        let before = serde_json::json!({
+            "devices": 226, "olt_onus": 230, "olts": 1,
+            "settings": 40, "panel_users": 5,
+            "onu_device_map": 3, "mikrotiks": 2,
+        });
+        let after_same = before.clone();
+        let (intact, decreased) = verification_compare(&before, &after_same);
+        assert!(intact && decreased.is_empty());
+        let mut after_grew = before.clone();
+        after_grew["devices"] = serde_json::json!(227);
+        assert!(verification_compare(&before, &after_grew).0);
+        let mut after_lost = before.clone();
+        after_lost["devices"] = serde_json::json!(200);
+        after_lost["settings"] = serde_json::json!(39);
+        let (intact, decreased) = verification_compare(&before, &after_lost);
+        assert!(!intact);
+        assert_eq!(decreased.len(), 2);
+        // Tabel tidak terbaca: belum terbukti, bukan utuh.
+        let (intact, _) = verification_compare(
+            &serde_json::json!({}), &serde_json::json!({}));
+        assert!(!intact);
+    }
+
+    #[test]
     fn update_version_compare() {
         assert!(is_newer("v0.3.6", "0.3.5"));
         assert!(is_newer("0.4.0", "0.3.9"));
@@ -290,8 +328,120 @@ mod tests {
 }
 
 
+
+/// Bandingkan jumlah data sebelum/sesudah update: data utuh bila
+/// tidak ada hitungan yang berkurang (bertambah sesudah restart
+/// wajar: modem inform/ONU baru). Null = tabel tidak terbaca,
+/// dinyatakan belum terbukti, bukan dianggap utuh.
+pub fn verification_compare(
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+) -> (bool, Vec<String>) {
+    let labels = [
+        ("devices", "modem"), ("olt_onus", "ONU"), ("olts", "OLT"),
+        ("settings", "pengaturan"), ("panel_users", "pengguna panel"),
+        ("onu_device_map", "mapping manual"), ("mikrotiks", "MikroTik"),
+    ];
+    let mut decreased = Vec::new();
+    let mut any_compared = false;
+    for (key, label) in labels {
+        if let (Some(b), Some(a)) = (before[key].as_i64(), after[key].as_i64()) {
+            any_compared = true;
+            if a < b {
+                decreased.push(format!("{label} {b} -> {a}"));
+            }
+        }
+    }
+    (any_compared && decreased.is_empty(), decreased)
+}
+
+fn counts_label(counts: &serde_json::Value) -> String {
+    let get = |k: &str| counts[k].as_i64()
+        .map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+    format!("modem {}, ONU {}, OLT {}, pengaturan {}, pengguna panel {}, mapping manual {}, MikroTik {}",
+        get("devices"), get("olt_onus"), get("olts"), get("settings"),
+        get("panel_users"), get("onu_device_map"), get("mikrotiks"))
+}
+
+fn latest_backup_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let base = exe.parent()?.join("update-backups");
+    let mut latest: Option<std::path::PathBuf> = None;
+    if let Ok(entries) = std::fs::read_dir(&base) {
+        for e in entries.flatten() {
+            if latest.as_ref().map(|l| e.path() > *l).unwrap_or(true) {
+                latest = Some(e.path());
+            }
+        }
+    }
+    latest
+}
+
+/// Verifikasi data sesudah Update: "sebelum" dari catatan yang
+/// ditulis saat update dimulai, atau — untuk update yang
+/// dijalankan versi lama yang belum mencatat — dari database
+/// cadangan terakhir (dibaca read-only). "Sesudah" dari database
+/// aktif sekarang. Membuktikan data tidak hilang, bukan klaim.
+fn update_verification(st: &ApiState) -> serde_json::Value {
+    let after = st.db.data_counts().unwrap_or(serde_json::Value::Null);
+    let recorded = st.db.get_all_settings().ok()
+        .and_then(|m| m.get("update_verification").cloned())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let (before, source, from_version, to_version, at) = match recorded {
+        Some(rec) if !rec["before"].is_null() => (
+            rec["before"].clone(),
+            "catatan saat update dimulai".to_string(),
+            rec["from_version"].as_str().map(|s| s.to_string()),
+            rec["to_version"].as_str().map(|s| s.to_string()),
+            rec["at"].as_str().map(|s| s.to_string()),
+        ),
+        _ => {
+            let before = latest_backup_dir()
+                .map(|dir| dir.join("rust-acs.db.bak"))
+                .as_deref()
+                .and_then(crate::db::data_counts_from_file);
+            (
+                before.unwrap_or(serde_json::Value::Null),
+                "database cadangan update terakhir".to_string(),
+                None, None, None,
+            )
+        }
+    };
+    if before.is_null() || after.is_null() {
+        return serde_json::json!({
+            "available": false,
+            "data_intact": serde_json::Value::Null,
+            "detail": "Belum ada cadangan/catatan update untuk dibandingkan; jumlah data sekarang tetap ditampilkan.",
+            "before": before,
+            "after": after,
+            "source": source,
+            "current_version": env!("CARGO_PKG_VERSION"),
+        });
+    }
+    let (intact, decreased) = verification_compare(&before, &after);
+    serde_json::json!({
+        "available": true,
+        "data_intact": intact,
+        "decreased": decreased,
+        "detail": if intact {
+            format!("Data utuh sesudah update: sebelum ({}) -> sesudah ({}).",
+                counts_label(&before), counts_label(&after))
+        } else {
+            format!("Ada data berkurang sesudah update: {}. Sebelum ({}), sesudah ({}).",
+                decreased.join(", "), counts_label(&before), counts_label(&after))
+        },
+        "before": before,
+        "after": after,
+        "source": source,
+        "from_version": from_version,
+        "to_version": to_version,
+        "at": at,
+        "current_version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
 /// Status + log update terakhir, agar hasil jelas di UI.
-pub async fn update_status(State(_st): State<ApiState>) -> impl IntoResponse {
+pub async fn update_status(State(st): State<ApiState>) -> impl IntoResponse {
     let exe = std::env::current_exe().unwrap_or_default();
     let base = exe.parent().map(|d| d.join("update-backups")).unwrap_or_default();
     let mut latest: Option<std::path::PathBuf> = None;
@@ -313,6 +463,7 @@ pub async fn update_status(State(_st): State<ApiState>) -> impl IntoResponse {
         // Permukaan biasa: label saja, tanpa path folder server.
         "last_backup": latest.as_ref().map(|_| "Cadangan update terakhir tersimpan di server"),
         "last_backup_label": latest.as_ref().map(|_| "Cadangan update terakhir tersimpan di server"),
+        "verification": update_verification(&st),
         "log": tail.into_iter().rev()
             .map(|line| crate::db::audit_detail_label(line))
             .collect::<Vec<_>>(),

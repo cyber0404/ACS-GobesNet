@@ -1,14 +1,14 @@
-import { icon } from '../../core/icons.js?v=0.3.23';
-import { esc } from '../../core/utils.js?v=0.3.23';
-import { t } from '../../core/i18n.js?v=0.3.23';
-import { state } from '../../core/state.js?v=0.3.23';
+import { icon } from '../../core/icons.js?v=0.3.24';
+import { esc } from '../../core/utils.js?v=0.3.24';
+import { t } from '../../core/i18n.js?v=0.3.24';
+import { state } from '../../core/state.js?v=0.3.24';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.3.23';
+} from './derive.js?v=0.3.24';
 
 // Nilai sensitif (password WLAN/PPPoE/akun, preshared key, secret) tidak
 // pernah masuk DOM sebagai plaintext: tampilan ••••••, data-value kosong,
@@ -79,7 +79,12 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
     const isEnable = /(^|\.)Enable(d)?$/.test(path) || path.endsWith('Enable') || path.endsWith('Enabled');
     const lower = raw.trim().toLowerCase();
     // true/false mentah tidak pernah tampil di UI, di leaf mana pun.
-    const display = raw === '' ? '-'
+    // Nilai keamanan WiFi mentah vendor tidak tampil apa adanya.
+    const securityDisplay = /(^|\.)BeaconType$/.test(path)
+      ? ({ wpaand11i: t('WPA/WPA2'), '11i': t('WPA2'), none: t('Terbuka tanpa kata sandi'), basic: t('Terbuka (mode lama)') }[lower] || (raw ? t('Keamanan belum dikenali') : '-'))
+      : null;
+    const display = securityDisplay !== null ? securityDisplay
+      : raw === '' ? '-'
       : lower === 'true' ? t('Aktif')
       : lower === 'false' ? t('Nonaktif')
       : isEnable && ['1', 'yes'].includes(lower) ? t('Aktif')
@@ -117,5 +122,13 @@ export function createDeviceContext(device, params, tasks, thresholds = null, pr
     rxCompare: extra.rx_compare || device.rx_compare || extra.olt?.rx_compare || null,
     odp: extra.odp || {},
     statusHistory: extra.status_history || [],
+    // Cap waktu + field INFO yang mungkin disediakan backend.
+    // Belum ada = null, tampilan menulis belum terbaca jujur.
+    snapshotAt: extra.generated_at ?? extra.snapshot_at ?? device.generated_at ?? device.snapshot_at ?? null,
+    loadedAt: new Date().toISOString(),
+    customerName: extra.customer_name ?? device.customer_name ?? extra.customer?.name ?? null,
+    ponUptimeSeconds: extra.pon_uptime_seconds ?? device.pon_uptime_seconds ?? null,
+    pppoeUptimeSeconds: extra.pppoe_uptime_seconds ?? device.pppoe_uptime_seconds
+      ?? extra.wan_uptime_seconds ?? device.wan_uptime_seconds ?? null,
   };
 }

@@ -1,5 +1,5 @@
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.23';
-import { rxLevel } from '../../core/utils.js?v=0.3.23';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.24';
+import { rxLevel } from '../../core/utils.js?v=0.3.24';
 
 const WAN_VLAN_KEYS = [
   'X_CMCC_VLANIDMark',
@@ -250,7 +250,7 @@ export function getOpticalInfo(pmap, device) {
 }
 
 export function rxQuality(rx, thresholds = null, key = '') {
-  if (rx === null || rx === undefined) return { label: t('N/A'), className: 'tag-warn' };
+  if (rx === null || rx === undefined) return { label: t(t('belum terbaca')), className: 'tag-warn' };
   // Label sama dengan meter RX di daftar: histeresis 0,5 dB supaya
   // tidak berkedip saat RX berosilasi di sekitar ambang.
   const level = rxLevel(rx, thresholds, key);

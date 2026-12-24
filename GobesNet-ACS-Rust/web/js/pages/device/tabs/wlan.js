@@ -1,14 +1,14 @@
-import { esc } from '../../../core/utils.js?v=0.3.23';
-import { icon } from '../../../core/icons.js?v=0.3.23';
-import { t } from '../../../core/i18n.js?v=0.3.23';
+import { esc } from '../../../core/utils.js?v=0.3.24';
+import { icon } from '../../../core/icons.js?v=0.3.24';
+import { t } from '../../../core/i18n.js?v=0.3.24';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.23';
-import { registerSecret } from '../context.js?v=0.3.23';
+} from '../derive.js?v=0.3.24';
+import { registerSecret } from '../context.js?v=0.3.24';
 
 const PASS_LEAVES = [
   'PreSharedKey.1.KeyPassphrase',
@@ -34,6 +34,15 @@ function normalizeSec(raw) {
   if (/11i|wpa2/i.test(v)) return '11i';
   if (/wpa/i.test(v)) return 'WPAand11i';
   return '';
+}
+
+function securityLabel(sec) {
+  return {
+    WPAand11i: t('WPA/WPA2'),
+    '11i': t('WPA2'),
+    None: t('Terbuka tanpa kata sandi'),
+    Basic: t('Terbuka mode lama'),
+  }[sec] || t('belum terbaca');
 }
 
 function isSecuredSec(sec) {
@@ -129,15 +138,15 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
     : !ssid1Secured
       ? t('SSID 1 terbuka/tanpa password, tidak ada keamanan yang bisa diambil')
       : !ssid1PassReal
-        ? t('Password SSID 1 tidak terbaca dari modem; isi password manual')
+        ? t('Kata sandi SSID 1 tidak terbaca dari modem; isi kata sandi manual')
         : '';
   const forwardReason = takeReason
     || (realWlans.length < 2 ? t('Hanya ada satu slot WLAN terbaca, tidak ada slot tujuan untuk meneruskan SSID 1') : '');
   const secOptions = [
-    ['WPAand11i', t('WPA/WPA2-PSK (WPAand11i)')],
-    ['11i', t('WPA2-PSK (11i)')],
-    ['None', t('None (Terbuka / hotspot voucher)')],
-    ['Basic', t('Basic (Terbuka ZTE lama)')],
+    ['WPAand11i', t('WPA/WPA2 (berkata sandi)')],
+    ['11i', t('WPA2 (berkata sandi)')],
+    ['None', t('Terbuka tanpa kata sandi (hotspot voucher)')],
+    ['Basic', t('Terbuka mode lama (modem lama)')],
   ].map(([value, label]) => `<option value="${value}" ${value === defaultSec ? 'selected' : ''}>${label}</option>`).join('');
 
   return `
@@ -184,25 +193,25 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
             : t('Usulan nama hotspot. Boleh diganti.')}</small>
         </div>
         <div class="field">
-          <label for="qw_sec">${t('Keamanan (BeaconType)')}</label>
+          <label for="qw_sec">${t('Keamanan WiFi')}</label>
           <select id="qw_sec" data-default-sec="${defaultSec}">${secOptions}</select>
           <small class="muted" id="qw_sec_hint">${ssid1Secured
-            ? t('Default mengikuti keamanan SSID 1 ({sec}).', { sec: ssid1Sec })
+            ? t('Default mengikuti keamanan SSID 1 ({sec}).', { sec: securityLabel(ssid1Sec) })
             : t('SSID 1 terbuka/belum terbaca, jadi default WPA/WPA2-PSK agar hotspot tidak terbuka tanpa sengaja.')}</small>
         </div>
         <div class="field">
-          <label for="qw_pass">${t('Password')}</label>
+          <label for="qw_pass">${t('Kata sandi WiFi')}</label>
           <input id="qw_pass" type="password" autocomplete="new-password" class="mono" data-inherit-ssid1="${inheritPass ? '1' : '0'}" data-keep-existing="0" placeholder="${inheritPass ? '••••••' : t('Minimal 8 karakter')}">
-          <small class="muted" id="qw_pass_hint">${inheritPass ? t('Password •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin password berbeda.') : ''}</small>
+          <small class="muted" id="qw_pass_hint">${inheritPass ? t('Kata sandi •••••• sama dengan SSID 1. Kosongkan bila tetap, isi hanya bila ingin kata sandi berbeda.') : ''}</small>
         </div>
       </div>
       <div class="row-wrap gap-bottom">
         <button type="button" class="btn btn-ghost btn-sm" data-action="qw-take-ssid1"
-          data-sec="${esc(ssid1Sec)}" ${takeReason ? `disabled title="${esc(takeReason)}"` : `title="${t('Isi keamanan dan password dari SSID 1')}"`}>
+          data-sec="${esc(ssid1Sec)}" ${takeReason ? `disabled title="${esc(takeReason)}"` : `title="${t('Isi keamanan dan kata sandi dari SSID 1')}"`}>
           ${t('Ambil dari SSID 1')}
         </button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="qw-forward-ssid1"
-          data-sec="${esc(ssid1Sec)}" data-ssid="${esc(ssid1?.ssid || '')}" ${forwardReason ? `disabled title="${esc(forwardReason)}"` : `title="${t('Teruskan nama, keamanan, dan password SSID 1 ke slot terpilih')}"`}>
+          data-sec="${esc(ssid1Sec)}" data-ssid="${esc(ssid1?.ssid || '')}" ${forwardReason ? `disabled title="${esc(forwardReason)}"` : `title="${t('Teruskan nama, keamanan, dan kata sandi SSID 1 ke slot terpilih')}"`}>
           ${t('Teruskan SSID 1')}
         </button>
         ${takeReason || forwardReason ? `<span class="muted fs-115">${esc(takeReason || forwardReason)}</span>` : ''}
@@ -224,8 +233,8 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
             <th>${t('Slot')}</th>
             <th>${t('Aktif')}</th>
             <th>${t('Nama SSID')}</th>
-            <th>${t('Password (KeyPassphrase)')}</th>
-            <th>${t('Keamanan (BeaconType)')}</th>
+            <th>${t('Kata sandi WiFi')}</th>
+            <th>${t('Keamanan WiFi')}</th>
             <th>${t('Kanal')}</th>
             <th>${t('Daya TX')}</th>
             <th>${t('Klien')}</th>
@@ -248,8 +257,8 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
     ${hasHostFallback
       ? `<div class="muted fs-115 gap-bottom">${t('RSSI, SNR, mode, dan rate tidak tersedia dari perangkat ini karena ONT hanya mengirim daftar host WiFi (bukan subtree AssociatedDevice).')}</div>`
       : ''}
-    <div class="table-wrap">
-      <table class="fit-table assoc-table">
+    <div class="table-wrap wlan-client-wrap">
+      <table class="fit-table assoc-table wlan-client-table">
         <thead>
           <tr>
             <th>${t('Nama klien')}</th>
@@ -271,6 +280,6 @@ export function renderWlanTab({ device, params, editCell, secretRevealHtml, wifi
       </table>
     </div>
     ${unauthenticatedCount ? `<h4 class="mb-10">${t('Entri belum terautentikasi ({count}) — tidak dihitung terhubung', { count: unauthenticatedCount })}</h4>
-    <div class="table-wrap"><table class="fit-table assoc-table"><thead><tr><th>${t('Nama klien')}</th><th>${t('SSID / Band')}</th><th>${t('Alamat MAC')}</th><th>${t('Alamat IP')}</th><th>${t('Mode')}</th><th>${t('Status autentikasi')}</th></tr></thead>
+    <div class="table-wrap wlan-client-wrap"><table class="fit-table assoc-table wlan-client-table"><thead><tr><th>${t('Nama klien')}</th><th>${t('SSID / Band')}</th><th>${t('Alamat MAC')}</th><th>${t('Alamat IP')}</th><th>${t('Mode')}</th><th>${t('Status autentikasi')}</th></tr></thead>
     <tbody>${(wifi.unauthenticatedClients || []).map((item) => `<tr><td>${esc(item.name || item.hostName || '-')}</td><td><span class="ssid-truncate" title="${esc(item.ssid || (item.wlan ? 'WLAN ' + item.wlan : '-'))}">${esc(item.ssid || (item.wlan ? 'WLAN ' + item.wlan : '-'))} · ${esc(shortBand(item.radio) || '-')}</span></td><td class="mono">${esc(item.mac || '-')}</td><td class="mono">${esc(item.ip || '-')}</td><td>${esc(item.mode || '-')}</td><td><span class="tag tag-warn">${t('Belum terautentikasi')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}`;
 }

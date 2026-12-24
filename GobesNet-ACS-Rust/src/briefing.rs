@@ -191,12 +191,18 @@ fn fmt_rx(rx: f64) -> String {
 /// dibaca; briefing menyatakannya belum diketahui, bukan nol.
 /// WhatsApp tetap nonaktif/aktif sesuai pengaturan admin; struct ini
 /// hanya isi teks, tidak pernah mengirim apa pun.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RxCompareBriefing {
     pub confirmed: i64,
     pub unconfirmed: i64,
     pub needs_check: i64,
     pub examples: Vec<RxCompareExample>,
+    /// Jam snapshot panel asal angka ini (generated_at insights).
+    pub generated_at: Option<String>,
+    /// Antrean dari snapshot yang sama (bukan bacaan terpisah).
+    pub pending_tasks: Option<i64>,
+    pub running_tasks: Option<i64>,
+    pub failed_tasks: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,8 +237,13 @@ pub fn rx_compare_from_insights(data: &serde_json::Value) -> Option<RxCompareBri
     if confirmed < 0 || unconfirmed < 0 || needs_check < 0 {
         return None;
     }
-    let examples = cmp["examples"].as_array().map(|rows| {
-        rows.iter().take(5).map(|r| RxCompareExample {
+    // Contoh per kategori dari snapshot yang sama: perlu-cek
+    // SEMUA nama (backend memuat maks 50; sisanya dinyatakan +N
+    // di teks), lalu terkonfirmasi, lalu belum terkonfirmasi.
+    // Bentuk lama mengambil 5 pertama daftar gabungan sehingga
+    // 7 perlu-cek hanya tampil 5 nama tanpa keterangan sisa.
+    let parse_rows = |rows: &[serde_json::Value]| -> Vec<RxCompareExample> {
+        rows.iter().map(|r| RxCompareExample {
             name: r["name"].as_str().unwrap_or("").to_string(),
             rx_modem: r["rx_modem"].as_f64().filter(|v| v.is_finite()),
             rx_olt: r["rx_olt"].as_f64().filter(|v| v.is_finite()),
@@ -260,12 +271,35 @@ pub fn rx_compare_from_insights(data: &serde_json::Value) -> Option<RxCompareBri
                 .or_else(|| r["rx_compare"]["needs_check_reason"].as_str())
                 .map(|v| v.to_string()),
         }).filter(|e| !e.name.trim().is_empty()).collect()
-    }).unwrap_or_default();
-    Some(RxCompareBriefing { confirmed, unconfirmed, needs_check, examples })
+    };
+    let mut examples: Vec<RxCompareExample> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for key in ["examples_needs_check", "examples_confirmed",
+                "examples_unconfirmed", "examples"] {
+        if let Some(rows) = cmp[key].as_array() {
+            for e in parse_rows(rows) {
+                let dedup = format!("{}|{}|{}", e.name,
+                    e.rx_modem.map(|v| v.to_string()).unwrap_or_default(),
+                    e.rx_olt.map(|v| v.to_string()).unwrap_or_default());
+                if seen.contains(&dedup) { continue; }
+                seen.push(dedup);
+                examples.push(e);
+            }
+        }
+        // Daftar gabungan lama hanya cadangan bila per-kategori kosong.
+        if key == "examples_unconfirmed" && !examples.is_empty() {
+            break;
+        }
+    }
+    Some(RxCompareBriefing {
+        confirmed, unconfirmed, needs_check, examples,
+        generated_at: data["generated_at"].as_str().map(|v| v.to_string()),
+        pending_tasks: data["summary"]["pending_tasks"].as_i64(),
+        running_tasks: data["summary"]["running_tasks"].as_i64(),
+        failed_tasks: data["summary"]["failed_tasks"].as_i64(),
+    })
 }
 
-/// Baca pembanding RX langsung dari Db lewat insights (satu sumber
-/// dengan Pusat/Cindy). Gagal baca = None, dinyatakan jujur di teks.
 fn rx_compare_from_db(db: &Db) -> Option<RxCompareBriefing> {
     db.insights("viewer", None).ok()
         .and_then(|v| rx_compare_from_insights(&v))
@@ -318,13 +352,24 @@ fn rx_compare_lines(rx: Option<&RxCompareBriefing>) -> String {
     if rx.unconfirmed > 0 {
         out.push_str("\nYang belum terkonfirmasi bukan alarm: baru satu bacaan lemah atau sumber pembandingnya basi/hilang.");
     }
+    // Jam snapshot + antrean dari snapshot yang sama, disebut
+    // eksplisit agar tidak tercampur bacaan halaman lain.
+    if let Some(at) = &rx.generated_at {
+        out.push_str(&format!(
+            "\nSnapshot panel {} (antrean per snapshot ini: {} menunggu, {} berjalan, {} gagal).",
+            fmt_wib_full(Some(at)),
+            rx.pending_tasks.map(fmt_int_id).unwrap_or_else(|| "belum diketahui".into()),
+            rx.running_tasks.map(fmt_int_id).unwrap_or_else(|| "belum diketahui".into()),
+            rx.failed_tasks.map(fmt_int_id).unwrap_or_else(|| "belum diketahui".into())));
+    }
+    let shown_needs = rx.examples.iter().filter(|e| e.needs_check).count() as i64;
     for e in &rx.examples {
         // Alasan backend dipakai apa adanya agar dasar konfirmasi
         // tidak disalahartikan (mis. SUSANTI kritis terkonfirmasi
         // dari bacaan modem berturut-turut, RX OLT belum cocok =
         // bukan konfirmasi dua sumber).
         let label = if !e.confirmation_reason.trim().is_empty() {
-            e.confirmation_reason.trim().to_string()
+            strip_diff_phrase(e.confirmation_reason.trim())
         } else {
             match e.classification.as_str() {
                 "terkonfirmasi" => "lemah terkonfirmasi".to_string(),
@@ -336,8 +381,9 @@ fn rx_compare_lines(rx: Option<&RxCompareBriefing>) -> String {
         let mut notes: Vec<String> = Vec::new();
         if e.needs_check {
             if let Some(reason) = &e.needs_check_reason {
-                if !label.contains(reason.as_str()) {
-                    notes.push(reason.clone());
+                let reason = strip_diff_phrase(reason);
+                if !reason.is_empty() && !label.contains(reason.as_str()) {
+                    notes.push(reason);
                 }
             } else if e.classification != "perlu_cek" {
                 notes.push("perlu cek mapping/konektor".to_string());
@@ -361,7 +407,39 @@ fn rx_compare_lines(rx: Option<&RxCompareBriefing>) -> String {
             if notes.is_empty() { String::new() }
                 else { format!("; {}", notes.join("; ")) }));
     }
+    let sisa_needs = rx.needs_check - shown_needs;
+    if sisa_needs > 0 {
+        out.push_str(&format!(
+            "\n- ...dan {} perlu cek lainnya (daftar lengkap di Pusat Kendali/SmartOLT).",
+            fmt_int_id(sisa_needs)));
+    }
     out
+}
+
+/// Buang frasa selisih dari alasan bila angka selisihnya sudah
+/// dicetak di baris yang sama (frasa berulang di satu baris).
+fn strip_diff_phrase(text: &str) -> String {
+    let cleaned = text
+        .replace("Selisih RX modem vs RX OLT > 1 dB, perlu cek mapping/konektor",
+                 "Perlu cek mapping/konektor")
+        .replace("dan selisih RX modem vs RX OLT > 1 dB, perlu mapping manual dan cek konektor",
+                 "perlu mapping manual dan cek konektor")
+        .replace("selisih RX modem vs RX OLT > 1 dB", "selisih besar");
+    cleaned.trim().to_string()
+}
+
+/// Jam WIB lengkap "24/12/2026 07.05 WIB" dari RFC3339.
+fn fmt_wib_full(ts: Option<&str>) -> String {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    match ts.and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok()) {
+        Some(dt) => {
+            let wib = dt + time::Duration::hours(7);
+            format!("{:02}/{:02}/{} {:02}.{:02} WIB",
+                wib.day(), u8::from(wib.month()), wib.year(),
+                wib.hour(), wib.minute())
+        }
+        None => "jam belum diketahui".to_string(),
+    }
 }
 
 /// Isi pesan briefing ringkas lama, dipertahankan untuk kompatibilitas
@@ -1100,7 +1178,34 @@ pub fn capture_hourly_snapshot(db: &Db, now: &WibNow) -> Result<bool, String> {
 /// dengan dirinya sendiri). Satu-satunya penyusun isi pratinjau,
 /// unduhan, tes, dan kiriman terjadwal.
 pub fn current_report(db: &Db, now: &WibNow) -> Result<String, String> {
-    let rx = rx_compare_from_db(db);
+    // Satu snapshot insights untuk seluruh laporan (modem, OLT,
+    // MikroTik, antrean, pembanding RX, jam generated_at sama).
+    match db.insights("viewer", None) {
+        Ok(snapshot) => compose_from_snapshot(db, &snapshot, now),
+        Err(_) => {
+            let rx = rx_compare_from_db(db);
+            current_report_with_rx(db, now, rx.as_ref())
+        }
+    }
+}
+
+/// Susun laporan dari snapshot panel yang sudah ada (pratinjau
+/// Briefing memakai snapshot yang sama dengan Dasbor/Pusat/TV/
+/// Cindy, bukan hitungan kedua beda jam). Snapshot lama tanpa
+/// briefing_data jatuh ke jalur lama dengan pembanding RX dari
+/// snapshot itu.
+pub fn compose_from_snapshot(
+    db: &Db,
+    snapshot: &serde_json::Value,
+    now: &WibNow,
+) -> Result<String, String> {
+    let rx = rx_compare_from_insights(snapshot);
+    let previous = db.briefing_hourly_snapshot_before(now.unix - 300);
+    if let Ok(data) = serde_json::from_value::<BriefingReportData>(
+        snapshot["briefing_data"].clone(),
+    ) {
+        return Ok(compose_hourly_report(&data, now, previous.as_ref(), rx.as_ref()));
+    }
     current_report_with_rx(db, now, rx.as_ref())
 }
 
@@ -1500,6 +1605,53 @@ pub async fn run_scheduler(db: Db, wa: Arc<WaManager>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn perlu_cek_semua_nama_dan_frasa_selisih_sekali() {
+        // 7 perlu-cek: semua 7 nama tampil (dulu hanya 5),
+        // frasa selisih tidak berulang dalam satu baris.
+        let rows: Vec<serde_json::Value> = (1..=7).map(|i| serde_json::json!({
+            "name": format!("PNG-CEK{i}"),
+            "rx_modem": -20.0, "rx_olt": -24.0, "rx_diff_db": 4.0,
+            "modem_fresh": true, "olt_fresh": true,
+            "classification": "needs_check",
+            "needs_check": true,
+            "status": "Perlu cek",
+            "ambiguous": false,
+            "needs_check_reason":
+                "Selisih RX modem vs RX OLT > 1 dB, perlu cek mapping/konektor",
+        })).collect();
+        let data = serde_json::json!({
+            "generated_at": "2026-12-24T00:05:00Z",
+            "summary": { "pending_tasks": 2, "running_tasks": 1,
+                         "failed_tasks": 0 },
+            "rx_compare": {
+                "rx_weak_confirmed": 0, "rx_weak_unconfirmed": 0,
+                "rx_needs_check": 7,
+                "examples_needs_check": rows,
+                "examples": [],
+            },
+        });
+        let rx = rx_compare_from_insights(&data).unwrap();
+        assert_eq!(rx.examples.len(), 7);
+        let text = rx_compare_lines(Some(&rx));
+        for i in 1..=7 {
+            assert!(text.contains(&format!("PNG-CEK{i}")), "{text}");
+        }
+        assert!(!text.contains("lainnya"), "{text}");
+        for line in text.lines() {
+            assert!(line.matches("selisih").count()
+                + line.matches("Selisih").count() <= 1, "{line}");
+        }
+        assert!(text.contains("Snapshot panel"), "{text}");
+        assert!(text.contains("antrean per snapshot ini: 2 menunggu"), "{text}");
+        // Sisa di luar contoh dinyatakan +N jujur.
+        let mut data2 = data.clone();
+        data2["rx_compare"]["rx_needs_check"] = serde_json::json!(9);
+        let rx2 = rx_compare_from_insights(&data2).unwrap();
+        let text2 = rx_compare_lines(Some(&rx2));
+        assert!(text2.contains("dan 2 perlu cek lainnya"), "{text2}");
+    }
+
     use super::*;
     use crate::db::BriefingOnuSummary;
 
@@ -1591,6 +1743,7 @@ mod tests {
                 needs_check_reason: Some(
                     "Selisih RX modem vs RX OLT > 1 dB, perlu cek mapping/konektor".into()),
             }],
+            ..Default::default()
         }
     }
 
@@ -1612,7 +1765,7 @@ mod tests {
             "Sinyal lemah/kritis terkonfirmasi total 2 • belum terkonfirmasi 1 • perlu cek mapping/konektor 1 (selisih >1 dB atau pasangan ambigu)"),
             "{msg}");
         assert!(msg.contains(
-            "- SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi; Selisih RX modem vs RX OLT > 1 dB, perlu cek mapping/konektor"),
+            "- SUSANTI: RX modem -27,45 dBm (08.50 WIB) • RX OLT -25,69 dBm (08.52 WIB) • selisih 1,76 dB — lemah belum terkonfirmasi; Perlu cek mapping/konektor"),
             "{msg}");
         assert!(msg.contains("bukan alarm"), "{msg}");
         assert!(msg.contains("Fault aktif: 2"), "{msg}");
@@ -1895,6 +2048,7 @@ mod tests {
         let now = wib_from_unix(1_797_638_400);
         let rx = RxCompareBriefing {
             confirmed: 4, unconfirmed: 2, needs_check: 5, examples: vec![],
+            ..Default::default()
         };
         let msg = compose_message(&sample_snapshot(), &now, Some(&rx));
         assert!(msg.contains("total 4 (3 lemah + 1 kritis)"), "{msg}");
@@ -1989,6 +2143,7 @@ mod tests {
             unconfirmed: 1,
             needs_check: 1,
             examples: vec![],
+            ..Default::default()
         };
         let msg = current_report_with_rx(&db, &now, Some(&rx)).unwrap();
         assert!(

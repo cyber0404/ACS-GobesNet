@@ -161,72 +161,240 @@ where
     }
 }
 
-fn insights_key(role: &str, https: Option<bool>) -> String {
-    format!("{role}|{https:?}")
+/// Force refresh (tombol Muat ulang): paksa hitung segar
+/// single-flight dan tunggu terbatas sampai nilai BARU masuk
+/// cache. Beda dari jalur basi biasa yang mengembalikan nilai
+/// lama segera — di sini pemanggil menunggu hasil segar, atau
+/// menerima nilai lama dengan refreshing=true sebagai tanda
+/// jujur hitungan belum selesai dalam batas tunggu (bukan
+/// diam-diam menampilkan cap waktu lama seolah baru).
+async fn swr_force_refresh<T, P, S, F, Fut>(
+    lock: Arc<tokio::sync::Mutex<()>>,
+    label: &'static str,
+    wait: Duration,
+    peek: P,
+    store: S,
+    compute: F,
+) -> Result<SwrOutcome<T>, String>
+where
+    T: Clone + PartialEq + Send + 'static,
+    P: Fn() -> Option<(Duration, T)> + Send + Sync + 'static,
+    S: Fn(T) + Send + Sync + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    let initial = peek();
+    let deadline = Instant::now() + wait;
+    let mut compute = Some(compute);
+    let mut store = Some(store);
+    loop {
+        if let Some((age, value)) = peek() {
+            let is_new = match &initial {
+                None => true,
+                Some((_, old)) => &value != old,
+            };
+            if is_new {
+                return Ok(SwrOutcome { value, age, refreshing: false });
+            }
+        }
+        if compute.is_some() {
+            if let Ok(guard) = lock.clone().try_lock_owned() {
+                // spawn_refresh yang sama dengan jalur SWR biasa.
+                let store = store.take().expect("store sepasang compute");
+                let compute = compute.take().expect("compute belum dipakai");
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    match tokio::time::timeout(SNAPSHOT_COMPUTE_TIMEOUT, compute()).await {
+                        Ok(Ok(value)) => store(value),
+                        Ok(Err(e)) => {
+                            tracing::warn!("Force refresh snapshot {label} gagal, cache basi dipertahankan: {e}");
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                "Force refresh snapshot {label} melewati {} detik, ditinggal; cache basi tetap dilayani",
+                                SNAPSHOT_COMPUTE_TIMEOUT.as_secs());
+                        }
+                    }
+                });
+            }
+        }
+        if Instant::now() >= deadline {
+            return match initial {
+                Some((age, value)) => Ok(SwrOutcome {
+                    value, age, refreshing: true,
+                }),
+                None => Err(format!(
+                    "Snapshot {label} belum tersedia dan hitungan segar belum selesai dalam {} detik; coba lagi sebentar lagi",
+                    wait.as_secs())),
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
-fn parse_insights_key(key: &str) -> Option<(String, Option<bool>)> {
-    let (role, https) = key.rsplit_once('|')?;
-    let https = match https {
-        "Some(true)" => Some(true),
-        "Some(false)" => Some(false),
-        "None" => None,
-        _ => return None,
-    };
-    Some((role.to_string(), https))
+/// Satu snapshot kanonis untuk semua permukaan: Dasbor
+/// (/api/stats), Pusat, Mode TV, Cindy, Briefing, dan badge
+/// anomali membaca bacaan yang sama dengan generated_at yang
+/// sama. Dulu cache per role+https + stats terpisah membuat
+/// tiap halaman menghitung sendiri-sendiri, saling mengunci
+/// (satu kunci global), dan cap waktunya beda-beda/basi
+/// 11-12 menit. Snapshot kanonis dihitung sebagai admin lalu
+/// bagian sensitif disaring per role saat disajikan.
+const SNAPSHOT_KEY: &str = "canonical";
+
+fn snapshot_peek(
+    st: &ApiState,
+) -> Option<(Duration, serde_json::Value)> {
+    st.insights_cache.lock().ok().and_then(|cache| {
+        cache.get(SNAPSHOT_KEY)
+            .map(|(at, v)| (at.elapsed(), v.clone()))
+    })
 }
 
-/// Kunci snapshot paling basi yang masih layak disegarkan berkala:
-/// umur > 40 detik tetapi belum ditinggal > 15 menit (panel tidak
-/// dipakai lama tidak perlu membebani STB; permintaan berikutnya
-/// tetap memicu refresh lewat jalur basi).
-fn stalest_insights_key(entries: &[(String, Duration)]) -> Option<String> {
-    entries
-        .iter()
-        .filter(|(_, age)| *age > Duration::from_secs(40) && *age <= Duration::from_secs(900))
-        .max_by_key(|(_, age)| *age)
-        .map(|(key, _)| key.clone())
+/// Saring snapshot kanonis untuk role pemanggil: non-admin
+/// menerima placeholder jujur yang sama seperti Db::insights
+/// role itu (keamanan/audit/cadangan hanya admin, prioritas
+/// keamanan/cadangan ikut dibuang dan hitungannya disesuaikan).
+/// Baris HTTPS disesuaikan dengan skema permintaan ini.
+pub fn insights_for_role(
+    canonical: &serde_json::Value,
+    role: &str,
+    https: Option<bool>,
+) -> serde_json::Value {
+    let mut out = canonical.clone();
+    out["role"] = serde_json::json!(role);
+    if role != "admin" {
+        out["security"] = serde_json::json!([{
+            "key": "admin_only",
+            "label": "Pemeriksaan keamanan",
+            "detail": "Hanya admin yang bisa melihat hasil cek keamanan",
+        }]);
+        out["backup"] = serde_json::json!({
+            "status": "Hanya admin yang bisa melihat status cadangan",
+            "items": [],
+        });
+        out["audit"] = serde_json::json!([{
+            "title": "Catatan audit",
+            "detail": "Hanya admin yang bisa melihat catatan audit",
+            "at": serde_json::Value::Null,
+        }]);
+        if let Some(items) = out["priorities"].as_array_mut() {
+            items.retain(|item| {
+                !matches!(item["kind"].as_str(), Some("security") | Some("backup"))
+            });
+            let total = items.len() as i64;
+            out["summary"]["priorities"] = serde_json::json!(total);
+        }
+    } else if let Some(rows) = out["security"].as_array_mut() {
+        for row in rows.iter_mut() {
+            if row["key"].as_str() == Some("https") {
+                let (state, detail) = match https {
+                    Some(true) => ("ok",
+                        "Permintaan ini datang lewat HTTPS (menurut header proxy)"),
+                    Some(false) => ("warn",
+                        "Permintaan ini datang lewat HTTP biasa; gunakan alamat HTTPS panel"),
+                    None => ("info",
+                        "Tidak terbaca dari server; panel lokal berjalan HTTP dan HTTPS biasanya dari tunnel/proxy di depannya"),
+                };
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("ok");
+                    obj.remove("status");
+                    match state {
+                        "ok" => { obj.insert("ok".into(), serde_json::json!(true)); }
+                        "warn" => { obj.insert("ok".into(), serde_json::json!(false)); }
+                        _ => {}
+                    }
+                    obj.insert("detail".into(), serde_json::json!(detail));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn decorate_snapshot(
+    mut value: serde_json::Value,
+    age: Duration,
+    refreshing: bool,
+) -> serde_json::Value {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("snapshot_age_secs".into(),
+            serde_json::json!(age.as_secs()));
+        obj.insert("snapshot_refreshing".into(),
+            serde_json::json!(refreshing));
+        obj.insert("snapshot_stale".into(),
+            serde_json::json!(age > Duration::from_secs(90)));
+    }
+    value
 }
 
 static INSIGHTS_REFRESHER_STATE: std::sync::OnceLock<ApiState> = std::sync::OnceLock::new();
 
-/// Refresh latar berkala snapshot insights yang sudah pernah
-/// diminta, supaya Dasbor/Pusat/TV/Cindy pulih sendiri ke data
-/// segar tanpa menunggu ada yang membuka halaman. Dimulai malas
-/// pada pemakaian pertama; satu hitungan per siklus dan tetap
-/// single-flight dengan jalur request.
-fn ensure_insights_refresher(st: &ApiState) {
+/// Refresh latar berkala snapshot kanonis: dimulai saat server
+/// naik (main memanggil ini) supaya snapshot pertama sudah
+/// dihitung sebelum ada yang membuka panel, lalu disegarkan
+/// tiap kali umurnya melewati 40 detik — tanpa batas atas
+/// umur (dulu snapshot >15 menit ditinggal dan TV tidak pulih
+/// sendiri) dan tanpa menunggu halaman dibuka. Single-flight
+/// dengan jalur request: hitungan tidak pernah menumpuk dan
+/// tidak memblokir pool DB (satu koneksi insights).
+pub fn ensure_insights_refresher(st: &ApiState) {
     if INSIGHTS_REFRESHER_STATE.set(st.clone()).is_err() {
         return;
     }
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let Some(st) = INSIGHTS_REFRESHER_STATE.get() else { continue };
-            let entries: Vec<(String, Duration)> = st
-                .insights_cache
-                .lock()
-                .map(|cache| {
-                    cache
-                        .iter()
-                        .map(|(key, (at, _))| (key.clone(), at.elapsed()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(key) = stalest_insights_key(&entries) {
-                if let Some((role, https)) = parse_insights_key(&key) {
+            if let Some(st) = INSIGHTS_REFRESHER_STATE.get() {
+                let needs = match snapshot_peek(st) {
+                    None => true,
+                    Some((age, _)) => age > Duration::from_secs(40),
+                };
+                if needs {
                     let _ = insights_cached_wait(
-                        st,
-                        &role,
-                        https,
-                        Duration::from_secs(40),
-                        Duration::ZERO,
-                    )
-                    .await;
+                        st, "admin", None,
+                        Duration::from_secs(40), Duration::ZERO,
+                    ).await;
                 }
             }
+            tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
+}
+
+async fn snapshot_outcome(
+    st: &ApiState,
+    max_age: Duration,
+    wait: Duration,
+    force: bool,
+) -> Result<SwrOutcome<serde_json::Value>, String> {
+    ensure_insights_refresher(st);
+    let cache_peek = st.insights_cache.clone();
+    let cache_store = st.insights_cache.clone();
+    let db = st.db.clone();
+    let peek = move || {
+        cache_peek.lock().ok().and_then(|cache| {
+            cache.get(SNAPSHOT_KEY)
+                .map(|(at, v)| (at.elapsed(), v.clone()))
+        })
+    };
+    let store = move |value| {
+        if let Ok(mut cache) = cache_store.lock() {
+            cache.insert(SNAPSHOT_KEY.to_string(), (Instant::now(), value));
+        }
+    };
+    let compute = move || async move {
+        run_blocking(move || db.insights("admin", None)).await
+    };
+    if force {
+        swr_force_refresh(
+            st.insights_lock.clone(), "insights", wait, peek, store, compute,
+        ).await
+    } else {
+        swr_cached(
+            st.insights_lock.clone(), "insights", max_age, wait,
+            peek, store, compute,
+        ).await
+    }
 }
 
 /// Snapshot insights bersama (stale-while-revalidate): segar bila
@@ -240,34 +408,11 @@ pub async fn insights_cached_wait(
     max_age: Duration,
     wait: Duration,
 ) -> Result<serde_json::Value, String> {
-    ensure_insights_refresher(st);
-    let key = insights_key(role, https);
-    let cache_peek = st.insights_cache.clone();
-    let key_peek = key.clone();
-    let cache_store = st.insights_cache.clone();
-    let db = st.db.clone();
-    let role_owned = role.to_string();
-    let outcome = swr_cached(
-        st.insights_lock.clone(),
-        "insights",
-        max_age,
-        wait,
-        move || {
-            cache_peek.lock().ok().and_then(|cache| {
-                cache
-                    .get(&key_peek)
-                    .map(|(at, v)| (at.elapsed(), v.clone()))
-            })
-        },
-        move |value| {
-            if let Ok(mut cache) = cache_store.lock() {
-                cache.insert(key.clone(), (Instant::now(), value));
-            }
-        },
-        move || async move { run_blocking(move || db.insights(&role_owned, https)).await },
-    )
-    .await?;
-    Ok(outcome.value)
+    let outcome = snapshot_outcome(st, max_age, wait, false).await?;
+    Ok(decorate_snapshot(
+        insights_for_role(&outcome.value, role, https),
+        outcome.age, outcome.refreshing,
+    ))
 }
 
 pub async fn insights_cached(
@@ -279,6 +424,28 @@ pub async fn insights_cached(
     insights_cached_wait(st, role, https, max_age, SNAPSHOT_WAIT).await
 }
 
+/// Force refresh snapshot (Muat ulang): tunggu hitungan segar
+/// maks `wait`; belum selesai = nilai lama + snapshot_refreshing
+/// true + snapshot_force_timed_out true (jujur, bukan cap baru
+/// palsu). Belum pernah ada snapshot + timeout = error jujur.
+pub async fn insights_force_refresh(
+    st: &ApiState,
+    role: &str,
+    https: Option<bool>,
+    wait: Duration,
+) -> Result<serde_json::Value, String> {
+    let outcome = snapshot_outcome(st, Duration::ZERO, wait, true).await?;
+    let mut value = decorate_snapshot(
+        insights_for_role(&outcome.value, role, https),
+        outcome.age, outcome.refreshing,
+    );
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("snapshot_force_timed_out".into(),
+            serde_json::json!(outcome.refreshing));
+    }
+    Ok(value)
+}
+
 /// Cache basi terakhir tanpa menghitung (untuk Cindy/briefing yang
 /// wajib menjawab dari snapshot yang sudah ada).
 pub fn insights_stale_peek(
@@ -286,24 +453,20 @@ pub fn insights_stale_peek(
     role: &str,
     https: Option<bool>,
 ) -> Option<serde_json::Value> {
-    let key = insights_key(role, https);
-    st.insights_cache.lock().ok()
-        .and_then(|cache| cache.get(&key).map(|(_, v)| v.clone()))
+    ensure_insights_refresher(st);
+    snapshot_peek(st).map(|(age, value)| {
+        decorate_snapshot(insights_for_role(&value, role, https), age, false)
+    })
 }
 
-/// Sama seperti `insights_stale_peek`, tetapi bila varian skema
-/// persis belum pernah dihitung, varian skema lain untuk role yang
-/// sama dipakai (angka jaringan sama; hanya label skema di bagian
-/// keamanan yang bisa berasal dari permintaan sebelumnya).
+/// Sama seperti `insights_stale_peek` (snapshot kanonis satu,
+/// varian skema tidak lagi memisahkan cache).
 pub fn insights_stale_peek_any_https(
     st: &ApiState,
     role: &str,
     https: Option<bool>,
 ) -> Option<serde_json::Value> {
     insights_stale_peek(st, role, https)
-        .or_else(|| insights_stale_peek(st, role, None))
-        .or_else(|| insights_stale_peek(st, role, Some(true)))
-        .or_else(|| insights_stale_peek(st, role, Some(false)))
 }
 
 #[derive(Clone)]
@@ -659,10 +822,6 @@ async fn test_alarm_webhook(State(st): State<ApiState>) -> impl IntoResponse {
 // Briefing Harian WhatsApp teknisi (admin saja; lihat role_allowed).
 // ---------------------------------------------------------------------------
 
-fn briefing_preview_lock() -> Arc<tokio::sync::Mutex<()>> {
-    static LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
-}
 
 /// Pratinjau laporan briefing dari cache stale-while-revalidate:
 /// membangun laporan membaca ringkasan MikroTik + pembanding RX
@@ -673,58 +832,64 @@ fn briefing_preview_lock() -> Arc<tokio::sync::Mutex<()>> {
 /// itu placeholder jujur (tanpa angka karangan) dan refresh tetap
 /// jalan di latar. Mengembalikan (teks, umur_detik, sedang_disiapkan).
 async fn briefing_preview_swr(st: &ApiState) -> (String, Option<u64>, bool) {
-    let cache_peek = st.briefing_preview_cache.clone();
-    let cache_store = st.briefing_preview_cache.clone();
-    let db = st.db.clone();
-    let st_peek = st.clone();
-    let result = swr_cached(
-        briefing_preview_lock(),
-        "pratinjau briefing",
-        Duration::from_secs(45),
-        Duration::from_secs(6),
-        move || {
-            cache_peek.lock().ok().and_then(|c| {
-                c.as_ref().map(|(at, text)| (at.elapsed(), text.clone()))
-            })
-        },
-        move |text| {
-            if let Ok(mut c) = cache_store.lock() {
-                *c = Some((Instant::now(), text));
-            }
-        },
-        move || async move {
-            run_blocking(move || {
-                // Pembanding RX dari snapshot insights yang sudah
-                // ada bila tersedia, supaya refresh pratinjau tidak
-                // memicu hitung insights berat kedua. Belum ada
-                // snapshot sama sekali: hitung penuh di latar ini
-                // (bukan di jalur request).
-                let rx = ["admin", "teknisi", "viewer"]
-                    .iter()
-                    .find_map(|role| insights_stale_peek_any_https(&st_peek, role, None))
-                    .and_then(|v| crate::briefing::rx_compare_from_insights(&v));
+    // Pratinjau disusun dari snapshot panel yang sama dengan
+    // Dasbor/Pusat/TV/Cindy (briefing_data tertanam di snapshot),
+    // bukan hitungan briefing terpisah beda jam. Umur pratinjau =
+    // umur snapshot itu; refresh latar snapshot berjalan berkala.
+    let (preview, age, pending) = briefing_preview_swr_inner(st).await;
+    (preview, age, pending)
+}
+
+async fn briefing_preview_swr_inner(st: &ApiState) -> (String, Option<u64>, bool) {
+    if let Some(snapshot) = insights_stale_peek_any_https(st, "admin", None) {
+        let age = snapshot["snapshot_age_secs"].as_u64();
+        let pending = age.map(|a| a > 90).unwrap_or(true);
+        // Picu refresh latar bila basi, tanpa menunggu.
+        if pending {
+            let st2 = st.clone();
+            tokio::spawn(async move {
+                let _ = insights_cached_wait(
+                    &st2, "admin", None,
+                    Duration::from_secs(40), Duration::ZERO).await;
+            });
+        }
+        let db = st.db.clone();
+        let text = run_blocking(move || {
+            let now = crate::briefing::wib_now();
+            crate::briefing::compose_from_snapshot(&db, &snapshot, &now)
+                .map_err(anyhow::Error::msg)
+        }).await;
+        if let Ok(text) = text {
+            return (text, age, pending);
+        }
+    }
+    // Belum pernah ada snapshot: tunggu hitungan pertama maks
+    // 6 detik, sesudah itu placeholder jujur.
+    match insights_cached_wait(
+        st, "admin", None, Duration::from_secs(40), Duration::from_secs(6),
+    ).await {
+        Ok(snapshot) => {
+            let age = snapshot["snapshot_age_secs"].as_u64();
+            let db = st.db.clone();
+            match run_blocking(move || {
                 let now = crate::briefing::wib_now();
-                let text = match &rx {
-                    Some(rx) => crate::briefing::current_report_with_rx(&db, &now, Some(rx)),
-                    None => crate::briefing::current_report(&db, &now),
-                };
-                text.map_err(anyhow::Error::msg)
-            })
-            .await
-        },
-    )
-    .await;
-    match result {
-        Ok(outcome) => {
-            let pending = outcome.refreshing && outcome.age > Duration::from_secs(45);
-            (outcome.value, Some(outcome.age.as_secs()), pending)
+                crate::briefing::compose_from_snapshot(&db, &snapshot, &now)
+                    .map_err(anyhow::Error::msg)
+            }).await {
+                Ok(text) => (text, age, false),
+                Err(_) => (
+                    "Pratinjau laporan sedang disiapkan dari data panel terakhir. \
+                     Muat ulang halaman ini sebentar lagi; angka tidak dikarang selama data belum siap."
+                        .to_string(),
+                    None, true,
+                ),
+            }
         }
         Err(_) => (
             "Pratinjau laporan sedang disiapkan dari data panel terakhir. \
              Muat ulang halaman ini sebentar lagi; angka tidak dikarang selama data belum siap."
                 .to_string(),
-            None,
-            true,
+            None, true,
         ),
     }
 }
@@ -761,6 +926,8 @@ fn briefing_json(
         // teksnya placeholder jujur) dan tanda refresh latar jalan.
         "preview_age_secs": preview_age_secs,
         "preview_pending": preview_pending,
+        "preview_snapshot_at": insights_stale_peek_any_https(st, "admin", None)
+            .and_then(|v| v["generated_at"].as_str().map(|s| s.to_string())),
         "history": history,
     }))
 }
@@ -1188,135 +1355,104 @@ async fn health() -> impl IntoResponse {
     }))
 }
 
-fn stats_snapshot_cache(
-) -> &'static (
-    Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
-    Arc<tokio::sync::Mutex<()>>,
-) {
-    static CACHE: std::sync::OnceLock<(
-        Arc<Mutex<Option<(Instant, serde_json::Value)>>>,
-        Arc<tokio::sync::Mutex<()>>,
-    )> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| {
-        (
-            Arc::new(Mutex::new(None)),
-            Arc::new(tokio::sync::Mutex::new(())),
-        )
-    })
+#[derive(Deserialize, Default)]
+struct SnapshotQuery {
+    force: Option<String>,
 }
 
-/// Ringkasan Dasbor. Dihitung lewat cache stale-while-revalidate
-/// single-flight yang sama dengan insights: hitungan bulk RX dua
-/// sumber tidak diulang tiap polling dan request tidak antre di
-/// belakang hitungan lambat; nilai basi membawa `generated_at`
-/// aslinya.
-async fn get_stats(State(st): State<ApiState>) -> impl IntoResponse {
-    let db = st.db.clone();
-    // Hitungan RX dua sumber sama definisinya dengan Pusat/Insights:
-    // pasangan cocok dihitung sekali dari sisi modem, ONU belum cocok
-    // dihitung dari sisi OLT. Gagal hitung = field tidak dikirim
-    // (frontend menampilkan belum diketahui), bukan nol karangan.
-    let work = move || -> anyhow::Result<serde_json::Value> {
-        let mut s = db.stats()?;
-        let crit_ids: Vec<String> = s.critical_devices.iter().map(|d| d.id.clone()).collect();
-        s.critical_devices = s.critical_devices.into_iter().map(sanitize_device).collect();
-        let mut v = serde_json::to_value(&s).unwrap_or(serde_json::Value::Null);
-        let counts = (|| -> anyhow::Result<(i64, i64, i64, i64)> {
-            let devs = db.list_devices(None)?;
-            let by_dev = db.rx_compare_bulk_devices(&devs)?;
-            let onus = db.list_olt_onus(None)?;
-            let by_onu = db.rx_compare_bulk_onus(&onus)?;
-            let mut confirmed = 0i64;
-            let mut unconfirmed = 0i64;
-            let mut needs_check = 0i64;
-            let mut critical_confirmed = 0i64;
-            let mut tally = |c: &crate::rx_compare::RxCompare| {
-                if c.critical_confirmed_internal {
-                    confirmed += 1;
-                    critical_confirmed += 1;
-                } else if c.weak_confirmed_internal {
-                    confirmed += 1;
-                } else if c.status == "weak_unconfirmed" || c.status == "critical_unconfirmed" {
-                    unconfirmed += 1;
+fn force_requested(q: &SnapshotQuery) -> bool {
+    matches!(q.force.as_deref().map(str::trim),
+        Some("1") | Some("true") | Some("yes"))
+}
+
+/// Ringkasan Dasbor dari snapshot kanonis yang sama dengan
+/// Pusat/TV/Cindy/Briefing (dashboard tertanam di snapshot):
+/// generated_at dan antrean persis sama antarhalaman. ?force=1
+/// (Muat ulang) memaksa hitung segar atau jujur belum selesai.
+async fn get_stats(
+    State(st): State<ApiState>,
+    Query(q): Query<SnapshotQuery>,
+) -> impl IntoResponse {
+    let snapshot = if force_requested(&q) {
+        insights_force_refresh(&st, "admin", None, Duration::from_secs(25)).await
+    } else {
+        insights_cached(&st, "admin", None, Duration::from_secs(10)).await
+    };
+    match snapshot {
+        Ok(snapshot) => {
+            let mut dashboard = snapshot["dashboard"].clone();
+            if dashboard.is_null() {
+                // Snapshot lama tanpa dashboard tertanam: hitung
+                // stats segar dengan cap waktunya sendiri (jujur).
+                let db = st.db.clone();
+                match run_blocking(move || -> anyhow::Result<serde_json::Value> {
+                    let mut stats = db.stats()?;
+                    stats.critical_devices = stats.critical_devices
+                        .into_iter().map(sanitize_device).collect();
+                    let mut v = serde_json::to_value(&stats)
+                        .unwrap_or(serde_json::Value::Null);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("generated_at".into(),
+                            serde_json::json!(crate::db::now_rfc3339()));
+                    }
+                    Ok(v)
+                }).await {
+                    Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e }))).into_response(),
                 }
-                if c.needs_check { needs_check += 1; }
-            };
-            for c in by_dev.values() { tally(c); }
-            for c in by_onu.values() {
-                if !c.matched { tally(c); }
-            }
-            if let Some(items) = v.get_mut("critical_devices").and_then(|x| x.as_array_mut()) {
-                for (item, id) in items.iter_mut().zip(crit_ids.iter()) {
-                    if let (Some(obj), Some(c)) = (item.as_object_mut(), by_dev.get(id)) {
-                        obj.insert("rx_compare".into(), serde_json::to_value(c).unwrap_or(serde_json::Value::Null));
+            } else {
+                if let Some(obj) = dashboard.as_object_mut() {
+                    obj.insert("generated_at".into(),
+                        snapshot["generated_at"].clone());
+                    obj.insert("snapshot_age_secs".into(),
+                        snapshot["snapshot_age_secs"].clone());
+                    obj.insert("snapshot_refreshing".into(),
+                        snapshot["snapshot_refreshing"].clone());
+                    obj.insert("snapshot_stale".into(),
+                        snapshot["snapshot_stale"].clone());
+                    if !snapshot["snapshot_force_timed_out"].is_null() {
+                        obj.insert("snapshot_force_timed_out".into(),
+                            snapshot["snapshot_force_timed_out"].clone());
+                    }
+                    // Antrean persis dari summary snapshot yang sama.
+                    for key in ["pending_tasks", "running_tasks",
+                                "failed_tasks", "queue_tasks"] {
+                        if !snapshot["summary"][key].is_null() {
+                            obj.insert(key.into(),
+                                snapshot["summary"][key].clone());
+                        }
                     }
                 }
+                (StatusCode::OK, Json(dashboard)).into_response()
             }
-            Ok((confirmed, unconfirmed, needs_check, critical_confirmed))
-        })()
-        .ok();
-        if let (Some(obj), Some((confirmed, unconfirmed, needs_check, critical_confirmed))) =
-            (v.as_object_mut(), counts)
-        {
-            obj.insert("rx_weak_confirmed".into(), serde_json::json!(confirmed));
-            obj.insert("rx_weak_unconfirmed".into(), serde_json::json!(unconfirmed));
-            obj.insert("rx_needs_check".into(), serde_json::json!(needs_check));
-            obj.insert(
-                "rx_critical_confirmed".into(),
-                serde_json::json!(critical_confirmed),
-            );
         }
-        if let Some(obj) = v.as_object_mut() {
-            obj.insert(
-                "generated_at".into(),
-                serde_json::json!(crate::db::now_rfc3339()),
-            );
-        }
-        Ok(v)
-    };
-    let (cache, lock) = stats_snapshot_cache();
-    let cache_peek = cache.clone();
-    let cache_store = cache.clone();
-    let result = swr_cached(
-        lock.clone(),
-        "stats",
-        Duration::from_secs(10),
-        SNAPSHOT_WAIT,
-        move || {
-            cache_peek.lock().ok().and_then(|c| {
-                c.as_ref().map(|(at, v)| (at.elapsed(), v.clone()))
-            })
-        },
-        move |value| {
-            if let Ok(mut c) = cache_store.lock() {
-                *c = Some((Instant::now(), value));
-            }
-        },
-        move || async move { run_blocking(work).await },
-    )
-    .await;
-    match result {
-        Ok(outcome) => (StatusCode::OK, Json(outcome.value)),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        ),
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ).into_response(),
     }
 }
 
 /// Pusat Kendali + Mode TV NOC. Boleh dibaca semua role yang sudah login;
-/// bagian sensitif (audit, cek keamanan, status cadangan) disaring di
-/// Db::insights menurut role sesi. Role diambil dari konteks middleware,
-/// bukan dari parameter klien.
-async fn get_insights(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
+/// bagian sensitif (audit, cek keamanan, status cadangan) disaring
+/// per role dari snapshot kanonis. ?force=1 memaksa hitung segar.
+async fn get_insights(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    Query(q): Query<SnapshotQuery>,
+) -> impl IntoResponse {
     let (_actor, role) = current_actor();
-    // Skema hanya terbaca dari header proxy (Cloudflare Tunnel); tanpa
-    // header itu status HTTPS dinyatakan tidak diketahui, tidak dikarang.
     let https = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
         .map(|v| v.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"));
-    match insights_cached(&st, &role, https, Duration::from_secs(10)).await {
+    let result = if force_requested(&q) {
+        insights_force_refresh(&st, &role, https, Duration::from_secs(25)).await
+    } else {
+        insights_cached(&st, &role, https, Duration::from_secs(10)).await
+    };
+    match result {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1397,6 +1533,14 @@ async fn list_devices(
                     .and_then(|v| v.as_str())
                     .and_then(|id| compares.get(id));
                 if let Some(obj) = item.as_object_mut() {
+                    obj.insert("ambiguous".into(),
+                        serde_json::json!(compare.map(|c| c.ambiguous).unwrap_or(false)));
+                    obj.insert("ambiguous_label".into(),
+                        serde_json::json!(compare.map(|c| c.ambiguous_label.clone()).unwrap_or_default()));
+                    obj.insert("needs_check".into(),
+                        serde_json::json!(compare.map(|c| c.needs_check).unwrap_or(false)));
+                    obj.insert("needs_check_reason".into(),
+                        serde_json::json!(compare.and_then(|c| c.needs_check_reason.clone())));
                     obj.insert("rx_compare".into(), serde_json::json!(compare));
                 }
             }
@@ -1429,9 +1573,44 @@ async fn get_device_detail(
         for t in &mut tasks { t.payload = redact_task_payload(&t.payload); }
         let thresholds = db.get_rx_thresholds()?;
         let profile = vendor.profile_for_device(&dev.oui, &dev.manufacturer, &dev.model_name);
-        let params: Vec<_> = params.into_iter().map(|mut pr| {
-            pr.value = mask_param_value(&pr.path, &pr.value, is_admin);
-            pr
+        // Kamus parameter: label + nilai tampil ternormalisasi
+        // (RX mentah 19 tampil -27,21 dBm, bukan 19), password
+        // tersamar. Nilai mentah tidak dikirim untuk parameter
+        // optik/voltase/suhu/uptime agar permukaan biasa tidak
+        // menampilkan angka tanpa skala.
+        let params_map: std::collections::HashMap<String, String> = params.iter()
+            .map(|pr| (pr.path.clone(), pr.value.clone())).collect();
+        let param_summary = crate::vendor::parameter_summary(&params_map);
+        let params: Vec<serde_json::Value> = params.into_iter().map(|pr| {
+            let (label, display, unit) =
+                crate::vendor::parameter_display(&pr.path, &pr.value);
+            let masked = mask_param_value(&pr.path, &pr.value, is_admin);
+            // Admin boleh melihat password WiFi lewat tombol Lihat
+            // (keputusan lama); selain itu nilai tampil kamus.
+            let low = pr.path.to_lowercase();
+            let wifi_password_admin = is_admin
+                && low.contains("wlanconfiguration")
+                && (low.contains("keypassphrase") || low.contains("presharedkey")
+                    || low.contains("wpakey") || low.contains("wpapassphrase"));
+            let value = if masked != pr.value || wifi_password_admin {
+                masked.clone()
+            } else if display.is_some() {
+                display.clone().unwrap_or_default()
+            } else {
+                // Belum terbaca/tidak masuk akal: jujur kosong,
+                // bukan mentah tanpa skala.
+                String::new()
+            };
+            serde_json::json!({
+                "path": pr.path,
+                "value": value,
+                "label": label,
+                "display_value": display,
+                "unit": unit,
+                "known": display.is_some(),
+                "param_type": pr.param_type,
+                "updated_at": pr.updated_at,
+            })
         }).collect();
         let note = db.device_note(&device_id)?;
         // Nama ONU OLT vs PPPoE modem ini: beda = peringatan jujur di UI,
@@ -1455,8 +1634,72 @@ async fn get_device_detail(
         });
         let odp = db.device_odp(&device_id)?;
         let status_history = db.status_history(&device_id, Some(30))?;
+        // Tab INFO satu objek backend (tanpa dobel hitung di
+        // frontend): last inform, online, serial, PPPoE, IP WAN,
+        // RX dua sumber, uptime, suhu, voltase, client, SSID
+        // utama/5 GHz, pelanggan/ODP/catatan.
+        let online = crate::db::is_recent_rfc3339(&dev.last_inform, 600);
+        let info = serde_json::json!({
+            "last_inform": dev.last_inform,
+            "online": online,
+            "serial_number": dev.serial_number,
+            "model_name": dev.model_name,
+            "manufacturer": dev.manufacturer,
+            "software_version": dev.software_version,
+            "hardware_version": dev.hardware_version,
+            "pppoe_username": dev.pppoe_username,
+            "ip_wan": if !dev.pppoe_ip.trim().is_empty() {
+                dev.pppoe_ip.clone()
+            } else {
+                dev.ip_address.clone()
+            },
+            "wan_mac": dev.wan_mac,
+            "vlan_id": dev.vlan_id,
+            "rx_modem_dbm": rx_compare.modem_rx,
+            "rx_modem_at": rx_compare.modem_at,
+            "rx_olt_dbm": rx_compare.olt_rx,
+            "rx_olt_at": rx_compare.olt_at,
+            "rx_diff_db": rx_compare.diff_db,
+            "ambiguous": rx_compare.ambiguous,
+            "ambiguous_label": rx_compare.ambiguous_label,
+            "needs_check": rx_compare.needs_check,
+            "needs_check_reason": rx_compare.needs_check_reason,
+            "temperature_c": param_summary["temperature_c"].clone()
+                .as_f64().or(dev.temperature),
+            "supply_voltage_v": param_summary["supply_voltage_v"],
+            "bias_current_ma": param_summary["bias_current_ma"],
+            "pon_uptime_secs": param_summary["pon_uptime_secs"],
+            "pon_uptime_label": param_summary["pon_uptime_label"],
+            "pppoe_uptime_secs": param_summary["pppoe_uptime_secs"],
+            "pppoe_uptime_label": param_summary["pppoe_uptime_label"],
+            "device_uptime_secs": param_summary["device_uptime_secs"].as_i64()
+                .or(if dev.uptime_seconds > 0 { Some(dev.uptime_seconds) } else { None }),
+            "device_uptime_label": param_summary["device_uptime_label"].clone()
+                .as_str().map(|s| s.to_string())
+                .or_else(|| crate::vendor::human_duration(dev.uptime_seconds)),
+            "total_clients": param_summary["total_clients"].clone()
+                .as_i64().or(if dev.active_devices > 0 {
+                    Some(dev.active_devices)
+                } else { None }),
+            "ssid_main": param_summary["ssid_main"].clone().as_str()
+                .map(|s| s.to_string())
+                .or(if dev.wlan_ssid.trim().is_empty() {
+                    None
+                } else {
+                    Some(dev.wlan_ssid.clone())
+                }),
+            "ssid_5ghz": param_summary["ssid_5ghz"],
+            "ssid_24ghz": param_summary["ssid_24ghz"],
+            "wlan_ssids": dev.wlan_ssids,
+            "customer": dev.pppoe_username,
+            "odp_name": odp.odp_name,
+            "odp_distance_m": odp.odp_distance_m,
+            "note": note,
+        });
         Ok(Some(serde_json::json!({
             "device": sanitize_device(dev),
+            "info": info,
+            "parameter_summary": param_summary,
             "rx_compare": rx_compare,
             "note": note, "olt": olt, "odp": odp, "status_history": status_history,
             "parameters": params,
@@ -2020,7 +2263,12 @@ async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(
         let matched = db.olt_device_match(&onu)?;
         let history = db.olt_history(onu.olt_id, &onu.idx, Some(100))?;
         let rx_compare = db.rx_compare_for_onu(&onu)?;
-        Ok(Ok(serde_json::json!({ "ok": true, "onu": onu, "rx_compare": rx_compare,
+        Ok(Ok(serde_json::json!({ "ok": true, "onu": onu,
+            "ambiguous": rx_compare.ambiguous,
+            "ambiguous_label": rx_compare.ambiguous_label,
+            "needs_check": rx_compare.needs_check,
+            "needs_check_reason": rx_compare.needs_check_reason,
+            "rx_compare": rx_compare,
             "olt": olt.as_ref().map(|o| serde_json::json!({ "id": o.id, "name": o.name,
                 "host": o.host, "port": o.port, "profile": o.profile })),
             "weak": onu.rx_power.map(|rx| rx <= threshold).unwrap_or(false),
@@ -5043,23 +5291,70 @@ mod role_tests {
     }
 
     #[test]
-    fn kunci_insights_dan_pilihan_refresh_berkala() {
-        assert_eq!(
-            parse_insights_key("admin|Some(true)"),
-            Some(("admin".to_string(), Some(true)))
-        );
-        assert_eq!(
-            parse_insights_key("viewer|None"),
-            Some(("viewer".to_string(), None))
-        );
-        assert_eq!(parse_insights_key("rusak"), None);
-        let entries = vec![
-            ("admin|None".to_string(), Duration::from_secs(20)),
-            ("teknisi|None".to_string(), Duration::from_secs(300)),
-            ("viewer|None".to_string(), Duration::from_secs(3_600)),
-        ];
-        // Paling basi dalam jendela 40 detik–15 menit saja.
-        assert_eq!(stalest_insights_key(&entries).as_deref(), Some("teknisi|None"));
-        assert_eq!(stalest_insights_key(&entries[..1]), None);
+    fn snapshot_kanonis_disaring_per_role_jam_sama() {
+        let canonical = serde_json::json!({
+            "generated_at": "2026-12-24T00:05:00Z",
+            "role": "admin",
+            "security": [
+                { "key": "https", "label": "HTTPS", "detail": "lama" },
+                { "key": "lain", "label": "Lain", "detail": "rahasia" },
+            ],
+            "backup": { "status": "ok", "items": [1] },
+            "audit": [{ "title": "x", "detail": "y" }],
+            "priorities": [
+                { "kind": "security", "title": "s" },
+                { "kind": "backup", "title": "b" },
+                { "kind": "rx", "title": "r" },
+            ],
+            "summary": { "priorities": 3, "pending_tasks": 2 },
+        });
+        let viewer = insights_for_role(&canonical, "viewer", Some(true));
+        assert_eq!(viewer["generated_at"], canonical["generated_at"]);
+        assert_eq!(viewer["role"], "viewer");
+        assert_eq!(viewer["security"][0]["key"], "admin_only");
+        assert_eq!(viewer["priorities"].as_array().unwrap().len(), 1);
+        assert_eq!(viewer["summary"]["priorities"], 1);
+        assert_eq!(viewer["summary"]["pending_tasks"], 2);
+        let admin = insights_for_role(&canonical, "admin", Some(false));
+        assert_eq!(admin["security"][0]["ok"], false);
+        assert_eq!(admin["security"][1]["detail"], "rahasia");
+        assert_eq!(admin["priorities"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn force_refresh_menunggu_nilai_baru_atau_jujur_belum_selesai() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache: SwrTestCache = Arc::new(Mutex::new(Some((
+            Instant::now() - Duration::from_secs(600),
+            "basi".to_string(),
+        ))));
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        // Hitung lambat: force dengan tunggu pendek mengembalikan
+        // nilai lama + refreshing (jujur), bukan cap baru palsu.
+        let slow = |calls: Arc<AtomicUsize>| {
+            move || async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                Ok::<String, String>("segar".to_string())
+            }
+        };
+        let outcome = swr_force_refresh(
+            lock.clone(), "tes", Duration::from_millis(200),
+            swr_test_peek(&cache), swr_test_store(&cache),
+            slow(calls.clone()),
+        ).await.unwrap();
+        assert_eq!(outcome.value, "basi");
+        assert!(outcome.refreshing);
+        // Force berikutnya menunggu hitungan yang sama (single-
+        // flight) sampai nilai baru masuk.
+        let outcome2 = swr_force_refresh(
+            lock, "tes", Duration::from_secs(3),
+            swr_test_peek(&cache), swr_test_store(&cache),
+            slow(calls.clone()),
+        ).await.unwrap();
+        assert_eq!(outcome2.value, "segar");
+        assert!(!outcome2.refreshing);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

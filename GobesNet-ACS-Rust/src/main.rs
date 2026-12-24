@@ -102,6 +102,10 @@ async fn main() -> anyhow::Result<()> {
         insights_lock: Arc::new(tokio::sync::Mutex::new(())),
         briefing_preview_cache: Arc::new(Mutex::new(None)),
     };
+    // Snapshot panel dihitung sejak server naik dan disegarkan
+    // berkala di latar: Dasbor/Pusat/TV/Cindy tidak menunggu
+    // halaman pertama dibuka dan tidak basi belasan menit.
+    api::ensure_insights_refresher(&api_state);
     let admin_app = api::admin_router(api_state);
     let nbi_app = nbi::nbi_router(nbi::NbiState {
         db: database.clone(),

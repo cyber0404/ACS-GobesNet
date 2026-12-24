@@ -1,8 +1,8 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
-import { refresh } from '../core/actions.js?v=0.3.23';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.23';
-import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.23';
-import { state } from '../core/state.js?v=0.3.23';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.24';
+import { refresh } from '../core/actions.js?v=0.3.24';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.24';
+import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.24';
+import { state } from '../core/state.js?v=0.3.24';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -184,8 +184,8 @@ async function detail(idx, oltId) {
       <span>OLT <strong>${esc(olt.name || o.olt_name || '-')}</strong>${olt.host ? ` <span class="mono">${esc(olt.host)}:${esc(olt.port)}</span>` : ''}</span>
       <span>SN / MAC <strong class="mono">${esc(o.mac || '-')}</strong></span>
       <span>PON <strong>${o.pon_port || '-'}</strong></span>
-      <span>RX <strong>${o.rx_power == null ? 'N/A' : formatNumber(o.rx_power, 2) + ' dBm'}</strong></span>
-      <span>TX <strong>${o.tx_power == null ? 'N/A' : formatNumber(o.tx_power, 2) + ' dBm'}</strong></span>
+      <span>RX <strong>${o.rx_power == null ? t('belum terbaca') : formatNumber(o.rx_power, 2) + ' dBm'}</strong></span>
+      <span>TX <strong>${o.tx_power == null ? t('belum terbaca') : formatNumber(o.tx_power, 2) + ' dBm'}</strong></span>
       <span>${t('Jarak OLT')} <strong>${o.distance_m == null ? '-' : esc(o.distance_m) + ' m'}</strong></span>
       <span>${t('Terakhir terlihat')} <strong>${o.last_seen ? esc(formatDateTime(o.last_seen)) : '-'}</strong></span>
     </div>
@@ -210,8 +210,8 @@ async function detail(idx, oltId) {
     <div class="row-wrap">${sparkline(r.history || [], 'rx_power', 'RX OLT')}${sparkline(r.history || [], 'tx_power', 'TX OLT')}</div>
     ${(r.history || []).length ? `<div class="table-wrap mt-12"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>Status</th><th>RX</th><th>TX</th><th>${t('Jarak OLT')}</th></tr></thead>
       <tbody>${r.history.slice(0, 20).map((h) => `<tr><td class="mono">${esc(formatDateTime(h.created_at))}</td><td>${esc(h.status || '-')}</td>
-        <td class="mono">${h.rx_power == null ? 'N/A' : formatNumber(h.rx_power, 2) + ' dBm'}</td>
-        <td class="mono">${h.tx_power == null ? 'N/A' : formatNumber(h.tx_power, 2) + ' dBm'}</td>
+        <td class="mono">${h.rx_power == null ? t('belum terbaca') : formatNumber(h.rx_power, 2) + ' dBm'}</td>
+        <td class="mono">${h.tx_power == null ? t('belum terbaca') : formatNumber(h.tx_power, 2) + ' dBm'}</td>
         <td class="mono">${h.distance_m == null ? '-' : esc(h.distance_m) + ' m'}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted mt-12">${t('Belum ada riwayat RX/TX/jarak untuk ONU ini. Riwayat tercatat sesudah polling berikutnya.')}</p>`}`;
 }
 

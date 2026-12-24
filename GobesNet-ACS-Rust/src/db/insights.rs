@@ -1182,28 +1182,32 @@ impl Db {
         // `rx_compare.definition`, bukan dipaksa sama.
         // Sampel riwayat terakhir+sebelumnya per modem/ONU untuk aturan
         // "sumber sama dua sampel berturut-turut lemah".
+        // Sampel terakhir per modem/ONU lewat indeks
+        // (device_id, id DESC)/(olt_id, idx, id DESC): window scan
+        // histori 2 hari seluruh fleet adalah akar hitung snapshot
+        // menit-menitan di STB. Aturan konfirmasi hanya butuh
+        // rantai sampel terakhir; 10 cukup dan jujur.
+        let cutoff_2d = cutoff_prefix(now, time::Duration::days(2));
         let modem_samples: HashMap<String, Vec<crate::rx_compare::HistorySample>> = {
             let mut map: HashMap<String, Vec<crate::rx_compare::HistorySample>> = HashMap::new();
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT device_id, rx_power, created_at FROM (\
-                     SELECT device_id, rx_power, created_at, \
-                            ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY id DESC) AS rn \
-                     FROM rx_history \
-                     WHERE created_at >= ?1) \
-                 WHERE rn <= 50 ORDER BY device_id, rn",
+                "SELECT rx_power, created_at FROM rx_history \
+                 WHERE device_id = ?1 AND created_at >= ?2 \
+                 ORDER BY id DESC LIMIT 10",
             ) {
-                if let Ok(rows) = stmt.query_map(
-                    params![cutoff_prefix(now, time::Duration::days(2))],
-                    |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
-                    },
-                ) {
-                    for row in rows.flatten() {
-                        map.entry(row.0).or_default().push(
+                for dev in &devices {
+                    if let Ok(rows) = stmt.query_map(
+                        params![dev.id, cutoff_2d],
+                        |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?)),
+                    ) {
+                        let samples: Vec<_> = rows.flatten().map(|(rx, at)| {
                             crate::rx_compare::HistorySample {
-                                rx: Some(row.1),
-                                at_unix: rfc3339_unix(&row.2),
-                            });
+                                rx: Some(rx), at_unix: rfc3339_unix(&at),
+                            }
+                        }).collect();
+                        if !samples.is_empty() {
+                            map.insert(dev.id.clone(), samples);
+                        }
                     }
                 }
             }
@@ -1212,26 +1216,23 @@ impl Db {
         let olt_samples: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>> = {
             let mut map: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>> = HashMap::new();
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT olt_id, idx, rx_power, created_at FROM (\
-                     SELECT olt_id, idx, rx_power, created_at, \
-                            ROW_NUMBER() OVER (PARTITION BY olt_id, idx ORDER BY id DESC) AS rn \
-                     FROM olt_history \
-                     WHERE created_at >= ?1) \
-                 WHERE rn <= 50 ORDER BY olt_id, idx, rn",
+                "SELECT rx_power, created_at FROM olt_history \
+                 WHERE olt_id = ?1 AND idx = ?2 AND created_at >= ?3 \
+                 ORDER BY id DESC LIMIT 10",
             ) {
-                if let Ok(rows) = stmt.query_map(
-                    params![cutoff_prefix(now, time::Duration::days(2))],
-                    |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
-                            r.get::<_, Option<f64>>(2)?, r.get::<_, String>(3)?))
-                    },
-                ) {
-                    for row in rows.flatten() {
-                        map.entry((row.0, row.1)).or_default().push(
+                for onu in &onus {
+                    if let Ok(rows) = stmt.query_map(
+                        params![onu.olt_id, onu.idx, cutoff_2d],
+                        |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, String>(1)?)),
+                    ) {
+                        let samples: Vec<_> = rows.flatten().map(|(rx, at)| {
                             crate::rx_compare::HistorySample {
-                                rx: row.2,
-                                at_unix: rfc3339_unix(&row.3),
-                            });
+                                rx, at_unix: rfc3339_unix(&at),
+                            }
+                        }).collect();
+                        if !samples.is_empty() {
+                            map.insert((onu.olt_id, onu.idx.clone()), samples);
+                        }
                     }
                 }
             }
@@ -1467,31 +1468,35 @@ impl Db {
             .filter(|r| (r.class.confirmed || r.class.unconfirmed || r.class.needs_check)
                 && (!r.modem_fresh || !r.olt_fresh))
             .count() as i64;
-        // Contoh per kategori: yang paling lemah/selisih terbesar dulu,
-        // maks 5 per kategori agar Pusat/Briefing/Cindy tetap ringkas.
+        // Contoh per kategori: yang paling lemah/selisih terbesar
+        // dulu. Perlu-cek memuat SEMUA nama (maks 50; sisanya
+        // dinyatakan +N oleh Briefing/Cindy dari hitungan total,
+        // bukan hilang diam-diam seperti 7 perlu-cek hanya 5 nama).
         let examples_for = |pick: &dyn Fn(&RxCompareRow) -> bool,
-                            key: &dyn Fn(&RxCompareRow) -> f64|
+                            key: &dyn Fn(&RxCompareRow) -> f64,
+                            limit: usize|
          -> Vec<Value> {
             let mut rows: Vec<&RxCompareRow> =
                 rx_compare_rows.iter().filter(|r| pick(r)).collect();
             rows.sort_by(|a, b| key(a).partial_cmp(&key(b))
                 .unwrap_or(std::cmp::Ordering::Equal));
-            rows.iter().take(5).map(|r| r.to_json()).collect()
+            rows.iter().take(limit).map(|r| r.to_json()).collect()
         };
         let weakest_key = |r: &RxCompareRow| {
             [r.modem_rx, r.olt_rx].into_iter().flatten()
                 .fold(f64::INFINITY, f64::min)
         };
         let rx_examples_confirmed =
-            examples_for(&|r| r.class.confirmed, &weakest_key);
+            examples_for(&|r| r.class.confirmed, &weakest_key, 10);
         let rx_examples_unconfirmed =
-            examples_for(&|r| r.class.unconfirmed, &weakest_key);
+            examples_for(&|r| r.class.unconfirmed, &weakest_key, 10);
         let rx_examples_needs_check = examples_for(
             &|r| r.class.needs_check,
             // Ambigu (perlu mapping manual) tampil dulu, lalu
             // selisih terbesar.
             &|r| (if r.ambiguous { -1000.0 } else { 0.0 })
                 - r.diff().unwrap_or(0.0),
+            50,
         );
         // Daftar gabungan untuk Briefing/Cindy: perlu-cek dulu (paling
         // butuh tindakan mapping), lalu terkonfirmasi, lalu belum
@@ -1514,7 +1519,7 @@ impl Db {
                 continue;
             }
             rx_examples_merged.push(row.clone());
-            if rx_examples_merged.len() >= 10 {
+            if rx_examples_merged.len() >= 50 {
                 break;
             }
         }
@@ -2606,6 +2611,159 @@ impl Db {
             .cloned()
             .collect();
 
+        // ---- Satu snapshot untuk Dasbor + Briefing ----
+        // Angka Dasbor (/api/stats) dan data Briefing ditanam di
+        // snapshot yang sama ini: generated_at, antrean, dan
+        // hitungan RX Dasbor/Pusat/TV/Cindy/Briefing/badge anomali
+        // tidak lagi berasal dari hitungan terpisah beda jam.
+        let dashboard = {
+            let mut value = match Self::stats_conn(&conn) {
+                Ok(mut stats) => {
+                    let crit_ids: Vec<String> = stats.critical_devices
+                        .iter().map(|d| d.id.clone()).collect();
+                    for d in &mut stats.critical_devices {
+                        d.connection_request_pass.clear();
+                        d.wlan_password.clear();
+                        if let Some(pos) = d.connection_request_url.find('?') {
+                            d.connection_request_url.truncate(pos);
+                        }
+                    }
+                    let mut v = serde_json::to_value(&stats)
+                        .unwrap_or(Value::Null);
+                    if let Some(items) = v.get_mut("critical_devices")
+                        .and_then(|x| x.as_array_mut())
+                    {
+                        for (item, id) in items.iter_mut().zip(crit_ids.iter()) {
+                            if let Some(obj) = item.as_object_mut() {
+                                let cmp = rx_compare_rows.iter()
+                                    .find(|r| r.device_id.as_deref() == Some(id.as_str()))
+                                    .map(|r| r.compare.clone());
+                                obj.insert("rx_compare".into(),
+                                    cmp.unwrap_or(Value::Null));
+                            }
+                        }
+                    }
+                    v
+                }
+                Err(_) => Value::Null,
+            };
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("rx_weak_confirmed".into(), json!(rx_weak_confirmed));
+                obj.insert("rx_weak_unconfirmed".into(), json!(rx_weak_unconfirmed));
+                obj.insert("rx_needs_check".into(), json!(rx_needs_check));
+                obj.insert("rx_critical_confirmed".into(),
+                    json!(rx_critical_confirmed));
+                obj.insert("queue_tasks".into(), json!(queue.queue_tasks()));
+            }
+            value
+        };
+        let briefing_data = {
+            let mut offline_sorted: Vec<&DevRow> = devices.iter()
+                .filter(|d| !d.online).collect();
+            offline_sorted.sort_by(|a, b| {
+                a.last_inform.cmp(&b.last_inform).then_with(|| a.id.cmp(&b.id))
+            });
+            let mut rx_sorted: Vec<&DevRow> = devices.iter()
+                .filter(|d| d.rx.map(|rx| rx <= thresholds.good).unwrap_or(false))
+                .collect();
+            rx_sorted.sort_by(|a, b| {
+                a.rx.partial_cmp(&b.rx).unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            let faults_last_hour: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM faults WHERE created_at >= ?1 \
+                 AND created_at <= ?2",
+                params![
+                    cutoff_prefix(now, time::Duration::hours(1)),
+                    cutoff_prefix(now + time::Duration::minutes(1),
+                        time::Duration::ZERO),
+                ],
+                |r| r.get(0),
+            ).unwrap_or(0);
+            let briefing_olts: Vec<BriefingOltSummary> = olts.iter().map(|olt| {
+                let mine: Vec<&OnuRow> = onus.iter()
+                    .filter(|o| o.olt_id == olt.id).collect();
+                let age_secs = rfc3339_age_secs(&olt.last_success_at);
+                let stale = olt_cache_stale(age_secs, olt.poll_secs);
+                let mut pons: Vec<BriefingPonSummary> = Vec::new();
+                for port in 1..=8i64 {
+                    let members: Vec<&&OnuRow> = mine.iter()
+                        .filter(|o| o.pon_port == port).collect();
+                    if members.is_empty()
+                        && !(olt.profile.contains("E04ID")
+                            && !olt.last_success_at.is_empty() && port <= 4)
+                    {
+                        continue;
+                    }
+                    let online = members.iter()
+                        .filter(|o| o.status == "online").count() as i64;
+                    pons.push(BriefingPonSummary {
+                        port,
+                        total: members.len() as i64,
+                        online,
+                        offline: members.len() as i64 - online,
+                        rx_weak: members.iter().filter(|o| {
+                            o.rx.map(|rx| rx <= o.weak_threshold).unwrap_or(false)
+                        }).count() as i64,
+                        stale,
+                        age_secs,
+                    });
+                }
+                let online = mine.iter()
+                    .filter(|o| o.status == "online").count() as i64;
+                BriefingOltSummary {
+                    name: if olt.name.trim().is_empty() {
+                        "OLT".into()
+                    } else {
+                        olt.name.clone()
+                    },
+                    polling_enabled: olt.polling_enabled,
+                    has_cache: !mine.is_empty() || !olt.last_success_at.is_empty(),
+                    stale,
+                    age_secs,
+                    has_error: !olt.last_error.trim().is_empty(),
+                    total: mine.len() as i64,
+                    online,
+                    offline: mine.len() as i64 - online,
+                    rx_weak: mine.iter().filter(|o| {
+                        o.rx.map(|rx| rx <= o.weak_threshold).unwrap_or(false)
+                    }).count() as i64,
+                    pons,
+                }
+            }).collect();
+            let report = BriefingReportData {
+                base: BriefingSnapshot {
+                    total_devices: total,
+                    online_devices: online,
+                    offline_names: offline_sorted.iter().take(10)
+                        .map(|d| d.label()).collect(),
+                    rx_weak_count: rx_warning,
+                    rx_critical_count: rx_critical,
+                    rx_list: rx_sorted.iter().take(10)
+                        .filter_map(|d| d.rx.map(|rx| (d.label(), rx)))
+                        .collect(),
+                    onu: if onu_total > 0 {
+                        Some(BriefingOnuSummary {
+                            total: onu_total,
+                            online: onu_online,
+                            offline: (onu_total - onu_online).max(0),
+                            rx_weak: onu_weak,
+                        })
+                    } else {
+                        None
+                    },
+                    total_faults: faults_total,
+                    pending_tasks: queue.pending_tasks,
+                    running_tasks: queue.running_tasks,
+                    failed_tasks: queue.failed_tasks,
+                },
+                faults_last_hour,
+                modem_last_inform_age_secs: rfc3339_age_secs(&last_inform),
+                olts: briefing_olts,
+                mikrotik: Some(mikrotik_insight.clone()),
+            };
+            serde_json::to_value(&report).unwrap_or(Value::Null)
+        };
         let isolated_list_count = isolated.len();
         let mut out = json!({
             "ok": true,
@@ -2672,6 +2830,8 @@ impl Db {
             "audit": audit,
             "device_history": history_list,
             "mikrotik": mikrotik_insight,
+            "dashboard": dashboard,
+            "briefing_data": briefing_data,
             "signal_trend": {
                 "days7": signal_7,
                 "days30": signal_days,
@@ -2982,6 +3142,15 @@ mod tests {
         assert_eq!((stats.pending_tasks, stats.running_tasks, stats.failed_tasks), (1, 1, 1));
         assert_eq!((health.pending_tasks, health.running_tasks, health.failed_tasks), (1, 1, 1));
         assert_eq!((briefing.pending_tasks, briefing.running_tasks, briefing.failed_tasks), (1, 1, 1));
+        // Dasbor + Briefing tertanam di snapshot yang sama:
+        // antrean dan hitungan persis summary snapshot ini.
+        assert_eq!(admin["dashboard"]["pending_tasks"], 1);
+        assert_eq!(admin["dashboard"]["queue_tasks"], 2);
+        assert_eq!(admin["dashboard"]["total_devices"],
+            admin["summary"]["total"]);
+        assert_eq!(admin["briefing_data"]["base"]["pending_tasks"], 1);
+        assert_eq!(admin["briefing_data"]["base"]["total_devices"],
+            admin["summary"]["total"]);
         // ODP + modem per ODP.
         let odp = &admin["odp"][0];
         assert_eq!(odp["name"], "ODP-1");

@@ -84,6 +84,10 @@ pub struct RxCompare {
     pub matched: bool,
     pub match_basis: Option<String>,
     pub ambiguous: bool,
+    /// Label ambigu eksplisit untuk semua permukaan (daftar,
+    /// detail, SmartOLT, Pusat); kosong bila tidak ambigu.
+    /// Membedakan ambigu dari belum cocok biasa.
+    pub ambiguous_label: String,
     pub modem_rx: Option<f64>,
     pub modem_at: Option<String>,
     pub modem_age_secs: Option<i64>,
@@ -458,6 +462,11 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
     RxCompare {
         matched: input.matched,
         ambiguous: input.ambiguous,
+        ambiguous_label: if input.ambiguous {
+            "Pasangan ambigu, perlu mapping manual".to_string()
+        } else {
+            String::new()
+        },
         match_basis: if input.matched {
             input.match_basis.clone().filter(|s| !s.trim().is_empty())
         } else {
@@ -986,7 +995,7 @@ mod tests {
         let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
         keys.sort_unstable();
         let mut expected = vec![
-            "matched", "match_basis", "ambiguous", "modem_rx", "modem_at", "modem_age_secs",
+            "matched", "match_basis", "ambiguous", "ambiguous_label", "modem_rx", "modem_at", "modem_age_secs",
             "modem_stale", "modem_weak", "modem_critical", "modem_consecutive_weak",
             "olt_rx", "olt_at", "olt_age_secs", "olt_stale", "olt_weak",
             "olt_critical", "olt_consecutive_weak", "olt_name", "onu_name",

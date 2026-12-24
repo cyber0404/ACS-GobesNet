@@ -1,37 +1,37 @@
-import { $, beginRender, currentRenderSeq as currentSeq, setPageLoading, toast } from './core/api.js?v=0.3.23';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.23';
-import { checkAuth, login } from './core/auth.js?v=0.3.23';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.3.23';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.23';
-import { pageTitles, state } from './core/state.js?v=0.3.23';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.23';
-import { esc } from './core/utils.js?v=0.3.23';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.23';
-import { handleUiEscape, initUiPrefs, openPalette, syncUiPrefsAfterAuth, uiActions } from './core/ui-prefs.js?v=0.3.23';
+import { $, beginRender, checkServerVersion, currentRenderSeq as currentSeq, setPageLoading, toast } from './core/api.js?v=0.3.24';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.24';
+import { checkAuth, login } from './core/auth.js?v=0.3.24';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.3.24';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.24';
+import { pageTitles, state } from './core/state.js?v=0.3.24';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.24';
+import { esc } from './core/utils.js?v=0.3.24';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.24';
+import { handleUiEscape, initUiPrefs, openPalette, syncUiPrefsAfterAuth, uiActions } from './core/ui-prefs.js?v=0.3.24';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.3.23';
-import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.23';
-import { renderDevices } from './pages/devices.js?v=0.3.23';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.3.23';
-import { renderAcs } from './pages/acs.js?v=0.3.23';
-import { renderFaults } from './pages/faults.js?v=0.3.23';
-import { renderOlt } from './pages/olt.js?v=0.3.23';
-import { renderMikrotik } from './pages/mikrotik.js?v=0.3.23';
-import { renderBriefing } from './pages/briefing.js?v=0.3.23';
-import { renderSettings } from './pages/settings/index.js?v=0.3.23';
-import { renderImport } from './pages/import.js?v=0.3.23';
-import { renderProfiles } from './pages/profiles.js?v=0.3.23';
+import { renderDashboard } from './pages/dashboard.js?v=0.3.24';
+import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.24';
+import { renderDevices } from './pages/devices.js?v=0.3.24';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.3.24';
+import { renderAcs } from './pages/acs.js?v=0.3.24';
+import { renderFaults } from './pages/faults.js?v=0.3.24';
+import { renderOlt } from './pages/olt.js?v=0.3.24';
+import { renderMikrotik } from './pages/mikrotik.js?v=0.3.24';
+import { renderBriefing } from './pages/briefing.js?v=0.3.24';
+import { renderSettings } from './pages/settings/index.js?v=0.3.24';
+import { renderImport } from './pages/import.js?v=0.3.24';
+import { renderProfiles } from './pages/profiles.js?v=0.3.24';
 
-import { acsActions } from './actions/acs.js?v=0.3.23';
-import { appActions } from './actions/app.js?v=0.3.23';
-import { deviceActions } from './actions/devices.js?v=0.3.23';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.3.23';
-import { faultsActions, importActions } from './actions/misc.js?v=0.3.23';
-import { settingsActions } from './actions/settings.js?v=0.3.23';
-import { oltActions } from './actions/olt.js?v=0.3.23';
-import { mikrotikActions } from './actions/mikrotik.js?v=0.3.23';
-import { briefingActions } from './actions/briefing.js?v=0.3.23';
-import { initCindy } from './cindy.js?v=0.3.23';
+import { acsActions } from './actions/acs.js?v=0.3.24';
+import { appActions } from './actions/app.js?v=0.3.24';
+import { deviceActions } from './actions/devices.js?v=0.3.24';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.3.24';
+import { faultsActions, importActions } from './actions/misc.js?v=0.3.24';
+import { settingsActions } from './actions/settings.js?v=0.3.24';
+import { oltActions } from './actions/olt.js?v=0.3.24';
+import { mikrotikActions } from './actions/mikrotik.js?v=0.3.24';
+import { briefingActions } from './actions/briefing.js?v=0.3.24';
+import { initCindy } from './cindy.js?v=0.3.24';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -119,7 +119,7 @@ async function renderPage(options = {}) {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       if (generation !== currentSeq()) return;
     }
-    await renderer(view);
+    await renderer(view, options);
     if (generation !== currentSeq()) return;
   } catch (error) {
     if (generation !== currentSeq()) return;
@@ -127,6 +127,8 @@ async function renderPage(options = {}) {
     view.innerHTML = `
       <section class="card">
         <p class="empty-state">${t('Gagal memuat halaman: {error}', { error: esc(error?.message || t('kesalahan tidak diketahui')) })}</p>
+        <p class="empty-state">${t('Data belum diketahui, bukan kosong. Coba muat ulang; bila server lambat, tunggu sebentar lalu coba lagi.')}</p>
+        <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="reload-page">${t('Coba muat ulang')}</button></div>
       </section>`;
     toast(t('Gagal memuat halaman'), 'error');
   } finally {
@@ -293,6 +295,32 @@ function bindEvents() {
   }
 }
 
+// Tab lama sesudah update server: periksa versi berkala (5 menit,
+// hemat data 15 menit) dan saat tab kembali terlihat. Hasil beda
+// versi hanya memunculkan banner Muat ulang (core/api.js), tidak
+// memuat ulang paksa dan tidak mengganggu pekerjaan yang berjalan.
+let versionCheckTimer = null;
+async function checkVersionNow() {
+  if (document.hidden || document.body.classList.contains('auth-locked')) return;
+  try {
+    const response = await fetch('/api/health', { cache: 'no-store' });
+    checkServerVersion(response.headers.get('x-app-version'));
+    const data = await response.json().catch(() => null);
+    if (data?.version) checkServerVersion(data.version);
+  } catch (_) { /* server restart/sibuk: pemeriksaan berikutnya mencoba lagi */ }
+}
+let versionCheckBound = false;
+function startVersionCheck() {
+  if (versionCheckTimer) clearInterval(versionCheckTimer);
+  versionCheckTimer = setInterval(checkVersionNow, state.dataSaver ? 15 * 60 * 1000 : 5 * 60 * 1000);
+  if (versionCheckBound) return;
+  versionCheckBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkVersionNow();
+  });
+  window.addEventListener('ui-prefs-changed', startVersionCheck);
+}
+
 function startClock() {
   const update = () => {
     if (state.dataSaver && new Date().getSeconds() % 30 !== 0 && $('#clock')?.textContent) return;
@@ -325,6 +353,7 @@ async function initApp() {
   initUiPrefs();
   initCindy(); // Cindy: status nyata + navigasi/refresh, aksi berisiko wajib konfirmasi server
   startClock();
+  startVersionCheck();
   startAutoPoll();
   applyLogo();
 

@@ -19,9 +19,10 @@
 // - TTS hanya untuk balasan penting (field `speak` pendek dari
 //   server + prompt konfirmasi), bisa dimatikan, tidak menumpuk.
 
-import { api } from './core/api.js?v=0.3.23';
-import { refresh } from './core/actions.js?v=0.3.23';
-import { state } from './core/state.js?v=0.3.23';
+import { api } from './core/api.js?v=0.3.24';
+import { refresh } from './core/actions.js?v=0.3.24';
+import { state } from './core/state.js?v=0.3.24';
+import { snapshotStampText } from './core/utils.js?v=0.3.24';
 
 const VOICE_KEY = 'rust_acs_cindy_voice';
 const WAKE_KEY = 'rust_acs_cindy_wake';
@@ -159,10 +160,25 @@ function addMessage(who, text) {
   return row;
 }
 
-function reply(text, speakText) {
+function reply(text, speakText, snapshotAt) {
   lastReply = String(text || '').slice(0, 600);
-  addMessage('cindy', text);
+  const row = addMessage('cindy', text);
+  // Jam snapshot tiap jawaban dari server, kata/ambang sama dengan
+  // Dasbor/Pusat/TV. Jawaban lokal (bantuan/tes suara) tanpa data
+  // panel tidak diberi cap palsu.
+  if (snapshotAt !== undefined) {
+    const stamp = el('small', 'cindy-snapshot-stamp', snapshotStampText(snapshotAt));
+    row.appendChild(stamp);
+  }
   speak(speakText || text);
+}
+
+function snapshotOf(data) {
+  if (!data || typeof data !== 'object') return undefined;
+  if ('snapshot_at' in data) return data.snapshot_at;
+  if ('generated_at' in data) return data.generated_at;
+  if ('snapshotAt' in data) return data.snapshotAt;
+  return undefined;
 }
 
 // Selama menunggu server: tombol kirim/chip/mic nonaktif supaya
@@ -207,7 +223,7 @@ function showProgress(label, timeoutMs, { cancellableAction = false } = {}) {
   const limitSecs = Math.round(timeoutMs / 1000);
   const render = () => {
     const secs = Math.floor((Date.now() - startedAt) / 1000);
-    const stage = secs < 3
+    const stage = secs < 2
       ? 'Mengirim ke server…'
       : secs < 8
         ? 'Menunggu jawaban server…'
@@ -265,6 +281,17 @@ function showConfirm(data) {
 
 async function runFrontendAction(action) {
   if (!action || typeof action !== 'object') return;
+  // Aksi tampilan (navigasi/refresh) tidak boleh membuat Cindy
+  // berstatus sibuk tanpa batas bila render halaman lambat:
+  // jawaban sudah tampil, render diteruskan di latar.
+  const work = runFrontendActionInner(action);
+  await Promise.race([
+    work,
+    new Promise((resolve) => setTimeout(resolve, 15000)),
+  ]);
+}
+
+async function runFrontendActionInner(action) {
   // Daftar putih kedua di frontend: payload server pun tidak bisa
   // mengarahkan ke halaman/filter di luar yang dikenal panel.
   if (action.kind === 'navigate' && PAGES.has(action.page)) {
@@ -290,7 +317,7 @@ async function runFrontendAction(action) {
     });
     await refresh({ skeleton: true });
   } else if (action.kind === 'refresh_page') {
-    await refresh({ skeleton: false });
+    await refresh({ skeleton: false, force: true });
   }
 }
 
@@ -370,11 +397,11 @@ async function resolvePending(confirmed) {
         : { progressLabel: 'Membatalkan…' },
     );
     if (data?.ok === false) {
-      reply(data.error || 'Aksi gagal dijalankan.', 'Aksi gagal dijalankan.');
+      reply(data.error || 'Aksi gagal dijalankan.', 'Aksi gagal dijalankan.', snapshotOf(data));
       return;
     }
+    reply(data.reply || 'Selesai.', data.speak, snapshotOf(data));
     if (data.action) await runFrontendAction(data.action);
-    reply(data.reply || 'Selesai.', data.speak);
   } catch (err) {
     if (err?.cindyReason === 'timeout') {
       reply(
@@ -479,20 +506,24 @@ async function handleCommand(rawText) {
   try {
     const data = await postCindy({ text }, { progressLabel });
     if (!data || data.ok === false) {
-      reply(data?.error || 'Perintah gagal diproses server.', 'Perintah gagal diproses.');
+      reply(data?.error || 'Perintah gagal diproses server.', 'Perintah gagal diproses.', snapshotOf(data));
       return;
     }
     if (data.kind === 'confirm' && data.confirm_token) {
-      addMessage('cindy', data.reply);
+      const row = addMessage('cindy', data.reply);
+      if (snapshotOf(data) !== undefined) {
+        row.appendChild(el('small', 'cindy-snapshot-stamp', snapshotStampText(snapshotOf(data))));
+      }
       speak(data.speak || data.reply);
       showConfirm(data);
       return;
     }
-    reply(data.reply || 'Baik.', data.speak);
+    reply(data.reply || 'Baik.', data.speak, snapshotOf(data));
+    if (data.action) await runFrontendAction(data.action);
   } catch (err) {
     if (err?.cindyReason === 'timeout') {
       reply(
-        `Server belum menjawab dalam ${err.timeoutSecs} detik, jadi saya berhenti menunggu dan tidak mengarang angka. Server/DB mungkin sedang sibuk — coba lagi sebentar lagi.`,
+        `Server belum menjawab dalam ${err.timeoutSecs} detik, jadi saya berhenti menunggu dan tidak mengarang angka. Server mungkin sedang sibuk — coba lagi sebentar lagi.`,
         'Server belum menjawab, saya berhenti menunggu.',
       );
     } else if (err?.cindyReason === 'cancelled') {

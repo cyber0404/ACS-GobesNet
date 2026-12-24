@@ -1,17 +1,17 @@
-import { esc, formatUptime, rxCompareHtml } from '../../../core/utils.js?v=0.3.23';
-import { icon } from '../../../core/icons.js?v=0.3.23';
-import { state } from '../../../core/state.js?v=0.3.23';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.23';
+import { dbmText, esc, formatUptime, isOnline, primarySsidInfo, rxCompareHtml } from '../../../core/utils.js?v=0.3.24';
+import { icon } from '../../../core/icons.js?v=0.3.24';
+import { state } from '../../../core/state.js?v=0.3.24';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.24';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.23';
+} from '../derive.js?v=0.3.24';
 
 function formatMetric(value, unit, digits = 2) {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return t('belum terbaca');
   return `${formatNumber(value, digits)} ${unit}`;
 }
 
@@ -66,6 +66,9 @@ export function renderSummaryTab({
   rxCompare = null,
   odp = {},
   statusHistory = [],
+  customerName = null,
+  ponUptimeSeconds = null,
+  pppoeUptimeSeconds = null,
 }) {
   const informPath = device.data_model === 'TR-181'
     ? 'Device.ManagementServer.PeriodicInformInterval'
@@ -175,7 +178,81 @@ export function renderSummaryTab({
         </span>`).join('')
     : `<span class="detail-empty-inline">${t('Belum ada tag')}</span>`;
 
+  // ---- Tab INFO satu layar: semua yang paling sering dicari di
+  // atas, form ODP/catatan di tempat yang sama. Rincian lama tetap
+  // di bawah, tidak ada tab dobel. Field yang backend belum kirim
+  // ditulis belum terbaca, bukan dikarang.
+  const onlineNow = isOnline(device.last_inform);
+  const canEditInfo = state.role === 'admin' || state.role === 'teknisi';
+  const ssidInfo = primarySsidInfo(device);
+  const readableWlans = allWlans.filter((wlan) => wlan.ssid);
+  const primaryWlan = readableWlans.find((wlan) => wlan.enabled) || readableWlans[0] || null;
+  const primarySsid = primaryWlan?.ssid || ssidInfo.primary || '';
+  const otherSsidCount = Math.max(0, readableWlans.length - (primarySsid ? 1 : 0));
+  const ssid5 = readableWlans.filter((wlan) => wlan.enabled && /5\s*GHz|5G/i.test(String(wlan.band || '')));
+  const leafUptime = (pattern) => {
+    for (const [path, value] of Object.entries(pmap || {})) {
+      if (pattern.test(path)) {
+        const n = Number(value);
+        if (Number.isFinite(n) && n > 0) return n;
+      }
+    }
+    return null;
+  };
+  const ponUptime = ponUptimeSeconds ?? leafUptime(/(PON|GPON|EPON|Optical)[^.]*(Uptime|UpTime|ConnectionTime)$/i);
+  const pppoeUptime = pppoeUptimeSeconds ?? leafUptime(/(PPP|PPPoE)[^.]*(Uptime|UpTime|ConnectionTime)$/i);
+  const infoItem = (label, value, note = '') => `
+    <div class="info-item"><span>${esc(label)}</span><strong>${value}</strong>${note ? `<small>${esc(note)}</small>` : ''}</div>`;
+  const infoPanel = `
+    <section class="detail-section info-panel"><div class="detail-section-body">
+      <span class="section-label">${t('INFO modem')}</span>
+      <div class="info-grid">
+        ${infoItem(t('Keadaan'), `<span class="tag ${onlineNow ? 'tag-on' : 'tag-warn'}">${onlineNow ? t('Online') : t('Offline')}</span>`,
+          device.last_inform ? t('Inform terakhir {time}', { time: formatDateTime(device.last_inform) }) : t('Inform terakhir belum terbaca'))}
+        ${infoItem(t('Nomor seri / model'), esc(device.serial_number || t('belum terbaca')),
+          [device.model_name, device.manufacturer].filter(Boolean).join(' · ') || t('Model belum terbaca'))}
+        ${customerName ? infoItem(t('Pelanggan'), esc(customerName)) : ''}
+        ${infoItem(t('Akun internet (PPPoE)'), esc(device.pppoe_username || t('belum terbaca')),
+          customerName ? '' : t('Nama pelanggan belum disediakan server; identitas yang ada akun PPPoE ini.'))}
+        ${infoItem(t('IP WAN / PPPoE'), esc(device.pppoe_ip || t('belum terbaca')),
+          device.ip_address && device.ip_address !== device.pppoe_ip
+            ? t('IP modem ke ACS {ip}', { ip: device.ip_address }) : '')}
+        ${infoItem(t('RX Modem | RX OLT | Selisih | Jam data'), rxValue)}
+        ${infoItem(t('Lama menyala modem'), esc(device.uptime_seconds > 0 ? formatUptime(device.uptime_seconds) : t('belum terbaca')))}
+        ${infoItem(t('Lama koneksi PON'), esc(ponUptime > 0 ? formatUptime(ponUptime) : t('belum terbaca')))}
+        ${infoItem(t('Lama koneksi PPPoE'), esc(pppoeUptime > 0 ? formatUptime(pppoeUptime) : t('belum terbaca')))}
+        ${infoItem(t('Suhu modul optik'), esc(formatMetric(optical.temperature, '°C', 1)))}
+        ${infoItem(t('Voltase modul optik'), esc(formatMetric(optical.supplyVoltage, 'V', 3)))}
+        ${infoItem(t('SSID utama'), primarySsid
+          ? `${esc(primarySsid)}${otherSsidCount ? ` <span class="tag">+${otherSsidCount} ${t('SSID lain')}</span>` : ''}`
+          : esc(t('belum terbaca')),
+          readableWlans.length ? readableWlans.map((wlan) => wlan.ssid).join(' · ') : '')}
+        ${infoItem(t('SSID 5GHz aktif'), ssid5.length
+          ? esc(ssid5.map((wlan) => wlan.ssid).join(' · '))
+          : esc(t('belum terbaca / tidak ada yang aktif terbaca')))}
+        ${infoItem(t('Total klien WiFi'), esc(t('{count} klien', { count: wifi.activeClientCount })),
+          t('2,4 GHz {a} · 5 GHz {b}', {
+            a: wifi.clientsByBand?.['2.4GHz'] ?? 0,
+            b: wifi.clientsByBand?.['5GHz'] ?? 0,
+          }))}
+        ${infoItem(t('ODP'), odp.odp_name ? esc(odp.odp_name) : esc(t('ODP belum diisi')),
+          odp.odp_distance_m == null ? t('Jarak ke ODP belum diisi') : t('Jarak {n} meter', { n: odp.odp_distance_m }))}
+      </div>
+      <div class="info-form-grid">
+        <div class="field"><label for="infoOdpName">${t('Nama ODP')}</label>
+          <input id="infoOdpName" maxlength="120" value="${esc(odp.odp_name || '')}" placeholder="ODP-…" ${canEditInfo ? '' : 'disabled'}></div>
+        <div class="field"><label for="infoOdpDistance">${t('Jarak modem ke ODP (meter)')}</label>
+          <input id="infoOdpDistance" type="number" min="0" max="100000" value="${odp.odp_distance_m == null ? '' : esc(odp.odp_distance_m)}" ${canEditInfo ? '' : 'disabled'}></div>
+        <div class="field"><label for="infoDeviceNote">${t('Catatan teknisi')}</label>
+          <textarea id="infoDeviceNote" rows="2" maxlength="2000" placeholder="${t('Catatan lapangan, ODP, port, keluhan…')}" ${canEditInfo ? '' : 'disabled'}>${esc(note)}</textarea></div>
+      </div>
+      ${canEditInfo
+        ? `<div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-info" data-id="${esc(device.id)}">${t('Simpan ODP & catatan')}</button></div>`
+        : `<p class="muted">${t('Peran Anda hanya bisa melihat; ODP dan catatan diubah admin/teknisi.')}</p>`}
+    </div></section>`;
+
   return `
+    ${infoPanel}
     <div class="detail-sections">
       ${renderSection('deviceInfo', t('Informasi perangkat'), 'router', deviceInfoBody)}
       ${renderSection('connection', t('Info koneksi'), 'globe', connectionBody)}
@@ -189,7 +266,7 @@ export function renderSummaryTab({
         ${infoRow('OLT', esc(olt.olt_name || '-'))}
         ${infoRow(t('Status OLT'), esc(olt.status || '-'))}
         ${infoRow(t('PON OLT'), esc(olt.pon_port ? 'PON ' + olt.pon_port : '-'))}
-        ${infoRow('RX / TX OLT', `<span class="mono">${olt.rx_power == null ? 'N/A' : formatNumber(olt.rx_power, 2) + ' dBm'} / ${olt.tx_power == null ? 'N/A' : formatNumber(olt.tx_power, 2) + ' dBm'}</span>`)}
+        ${infoRow('RX / TX OLT', `<span class="mono">${dbmText(olt.rx_power)} / ${dbmText(olt.tx_power)}</span>`)}
         ${infoRow(t('Jarak dari OLT'), `<span class="mono">${olt.distance_m == null ? '-' : esc(olt.distance_m) + ' m'}</span>`)}
         ${infoRow(t('Nama / MAC OLT'), esc((olt.name || '-') + ' · ' + (olt.mac || '-')))}
         ${olt.name_mismatch || olt.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(olt.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: olt.name || '-', pppoe: device.pppoe_username || '-' }))}</p>` : ''}
@@ -197,8 +274,8 @@ export function renderSummaryTab({
       ${infoRow(t('Nama ODP'), odp.odp_name ? esc(odp.odp_name) : `<span class="muted">${t(t('belum diisi'))}</span>`)}
       ${infoRow(t('Jarak dari ODP'), `<span class="mono">${odp.odp_distance_m == null ? t('belum diisi') : esc(odp.odp_distance_m) + ' m'}</span>`)}
       <div class="form-grid">
-        <div class="field"><label for="odpName">${t('Nama ODP')}</label><input id="odpName" maxlength="120" value="${esc(odp.odp_name || '')}" placeholder="ODP-…"></div>
-        <div class="field"><label for="odpDistance">${t('Jarak modem ke ODP (meter)')}</label><input id="odpDistance" type="number" min="0" max="100000" value="${odp.odp_distance_m == null ? '' : esc(odp.odp_distance_m)}"></div>
+        <div class="field"><label for="odpName">${t('Nama ODP')}</label><input id="odpName" maxlength="120" value="${esc(odp.odp_name || '')}" placeholder="ODP-…" ${canEditInfo ? '' : 'disabled'}></div>
+        <div class="field"><label for="odpDistance">${t('Jarak modem ke ODP (meter)')}</label><input id="odpDistance" type="number" min="0" max="100000" value="${odp.odp_distance_m == null ? '' : esc(odp.odp_distance_m)}" ${canEditInfo ? '' : 'disabled'}></div>
       </div>
       <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-odp" data-id="${esc(device.id)}">${t('Simpan ODP')}</button></div>
       <span class="section-label">${t('Riwayat online/offline di ACS')}</span>
@@ -210,7 +287,7 @@ export function renderSummaryTab({
     </div></section>
     <section class="detail-section"><div class="detail-section-body">
       <label class="section-label" for="deviceNote">${t('Catatan teknisi')}</label>
-      <textarea id="deviceNote" rows="3" maxlength="2000" placeholder="${t('Catatan lapangan, ODP, port, keluhan…')}">${esc(note)}</textarea>
+      <textarea id="deviceNote" rows="3" maxlength="2000" placeholder="${t('Catatan lapangan, ODP, port, keluhan…')}" ${canEditInfo ? '' : 'disabled'}>${esc(note)}</textarea>
       <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-note" data-id="${esc(device.id)}">${t('Simpan catatan')}</button></div>
     </div></section>
     <div class="detail-summary-tags">

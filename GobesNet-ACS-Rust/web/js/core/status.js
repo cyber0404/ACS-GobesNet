@@ -1,7 +1,7 @@
-import { $ } from './api.js?v=0.3.23';
-import { refresh } from './actions.js?v=0.3.23';
-import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.23';
-import { t } from './i18n.js?v=0.3.23';
+import { $ } from './api.js?v=0.3.24';
+import { refresh } from './actions.js?v=0.3.24';
+import { AUTO_POLL_OPTIONS, state } from './state.js?v=0.3.24';
+import { t } from './i18n.js?v=0.3.24';
 
 let autoPollTimer = null;
 
@@ -62,7 +62,9 @@ export function updateAutoPollUi() {
     label.textContent = t('TV otomatis 30 dtk');
     button.classList.remove('paused');
   } else if (!state.autoPollOn) {
-    label.textContent = t('Manual');
+    // Label wajib terbaca sebagai mode, bukan sekadar kata "Manual"
+    // yang bisa dikira tombol: data tidak diperbarui sendiri.
+    label.textContent = t('Manual · tidak otomatis');
   } else if (heldBySelection) {
     label.textContent = t('Dijeda ({count} dipilih)', { count: selectedCount });
   } else {

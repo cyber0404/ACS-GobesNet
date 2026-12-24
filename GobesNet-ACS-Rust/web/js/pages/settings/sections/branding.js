@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.23';
-import { icon } from '../../../core/icons.js?v=0.3.23';
-import { t } from '../../../core/i18n.js?v=0.3.23';
+import { esc } from '../../../core/utils.js?v=0.3.24';
+import { icon } from '../../../core/icons.js?v=0.3.24';
+import { t } from '../../../core/i18n.js?v=0.3.24';
 
 export function renderBrandingSection(settings) {
   const authOn = settings.auth_enabled === 'true';
@@ -45,7 +45,11 @@ export function renderBrandingSection(settings) {
           <div class="settings-block">
             <span class="section-label">${t('Logo panel')}</span>
             <div class="field mb-8">
-              <input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp" aria-label="${t('Upload logo custom')}">
+              <span class="file-picker">
+                <input type="file" id="logoFile" class="file-picker-input" accept="image/png,image/jpeg,image/webp" aria-label="${t('Pilih berkas logo')}" data-change="logo-file-picked">
+                <label class="btn btn-ghost btn-sm file-picker-btn" for="logoFile">${t('Pilih berkas logo')}</label>
+                <span class="file-picker-name" id="logoFileName">${t('Belum ada berkas dipilih')}</span>
+              </span>
             </div>
             <div class="row">
               <button type="button" class="btn btn-sm" data-action="upload-logo">${t('Upload')}</button>

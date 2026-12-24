@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.23';
-import { icon } from '../core/icons.js?v=0.3.23';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.23';
-import { renderPagination } from '../core/pagination.js?v=0.3.23';
-import { state } from '../core/state.js?v=0.3.23';
-import { cleanDisplayText, esc, searchMatches, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.23';
+import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.24';
+import { icon } from '../core/icons.js?v=0.3.24';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.24';
+import { renderPagination } from '../core/pagination.js?v=0.3.24';
+import { state } from '../core/state.js?v=0.3.24';
+import { cleanDisplayText, esc, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.24';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -493,6 +493,9 @@ function renderTasks(tasksPage) {
           <h2>${t('Riwayat perintah ke modem')}</h2>
           <p>${t('Semua tugas yang dijadwalkan/diproses ACS. Antrean aktif hanya yang menunggu + berjalan. Riwayat selesai/gagal disimpan 500 terbaru; tugas baru dapat menghapus yang paling lama, jadi total bisa berubah antar muat ulang.')}</p>
         </div>
+        <p class="snapshot-stamp-line">${(tasksPage.generated_at ?? tasksPage.snapshot_at)
+          ? snapshotStampHtml(tasksPage.generated_at ?? tasksPage.snapshot_at)
+          : `<span class="snapshot-stamp is-unknown"><strong>● ${esc(t('Antrean per jam muat halaman ini; server belum mengirim jam snapshot antrean.'))}</strong></span>`}</p>
         <span class="page-count">${t('Antrean tugas: {queue} ({pending} menunggu · {running} berjalan) · {done} selesai · {failed} gagal · {cancelled} dibatalkan · Riwayat total: {total}', { queue: (tasksPage.pending_tasks || 0) + (tasksPage.running_tasks || 0), pending: tasksPage.pending_tasks || 0, running: tasksPage.running_tasks || 0, done: tasksPage.done_tasks || 0, failed: tasksPage.failed_tasks || 0, cancelled: tasksPage.cancelled_tasks || 0, total })}</span>
       </div>
       <div class="table-wrap tasks-table-wrap">

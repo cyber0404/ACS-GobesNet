@@ -1,7 +1,8 @@
-import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.23';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.23';
-import { state } from '../core/state.js?v=0.3.23';
-import { esc, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.23';
+import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.24';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.24';
+import { state } from '../core/state.js?v=0.3.24';
+import { esc, rxCompareHtml, searchMatches, snapshotStampText } from '../core/utils.js?v=0.3.24';
+import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.24';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -519,19 +520,8 @@ function dataFreshness(generatedAt, now = Date.now()) {
 }
 
 function freshnessInnerHtml(generatedAt) {
-  const info = dataFreshness(generatedAt);
-  const threshold = t('Segar bila umur data \u2264 {n} detik (3\u00d7 muat ulang TV 30 detik)',
-    { n: fmtNum(DATA_FRESH_MAX_SECS) });
-  if (info.status === 'unknown') {
-    const why = info.future
-      ? t('waktu data {when} di depan jam perangkat ini; periksa jam perangkat/server',
-        { when: fmtWhen(info.ms) })
-      : t('server belum mengirim waktu data yang bisa dibaca');
-    return `<strong>\u25cf ${esc(t('Kesegaran belum diketahui'))}</strong><span>${esc(why)} \u00b7 ${esc(threshold)}</span>`;
-  }
-  const ageText = info.ageSecs < 5 ? t('baru saja') : relativeAgeText(info.ageSecs);
-  const label = info.status === 'fresh' ? t('Segar') : t('Basi');
-  return `<strong>\u25cf ${esc(label)}</strong><span>${esc(t('data {age}', { age: ageText }))} \u00b7 ${esc(fmtWhen(info.ms))} \u00b7 ${esc(threshold)}</span>`;
+  // Kata + ambang sama persis Dasbor/TV/Cindy (core/utils.js).
+  return `<strong>\u25cf ${esc(snapshotStampText(generatedAt))}</strong>`;
 }
 
 function freshnessHtml(generatedAt, { tv = false } = {}) {
@@ -1928,7 +1918,7 @@ function schedulePusatRetry(view, generation, attempt) {
   }, retryDelayMs(attempt));
 }
 
-export async function renderPusat(view, { attempt = 0 } = {}) {
+export async function renderPusat(view, { attempt = 0, force = false } = {}) {
   const generation = ++pusatGeneration;
   if (pusatFreshTimer) { clearInterval(pusatFreshTimer); pusatFreshTimer = null; }
   if (pusatRetryTimer) { clearTimeout(pusatRetryTimer); pusatRetryTimer = null; }
@@ -1939,7 +1929,8 @@ export async function renderPusat(view, { attempt = 0 } = {}) {
   if (cached && !alreadyPainted) {
     paintPusat(view, cached.data, { staleAt: cached.at, generation });
   }
-  const raw = await api('/api/insights', { timeoutMs: 12000 }).catch(() => null);
+  const raw = await api(force ? '/api/insights?force=1' : '/api/insights',
+    { timeoutMs: force ? 20000 : 12000, ...(force ? { cache: 'no-store' } : {}) }).catch(() => null);
   // Pengguna bisa pindah menu selagi data dimuat; hasil lama tidak boleh
   // menimpa halaman yang sedang dibuka.
   if (generation !== pusatGeneration || state.page !== 'pusat') return;
@@ -1967,7 +1958,10 @@ export async function renderPusat(view, { attempt = 0 } = {}) {
     return;
   }
   storeLastGood('insights', insightsScope(), raw);
-  paintPusat(view, raw, { generation });
+  noteInsightsSnapshot(raw);
+  const forceFailed = force
+    && dataFreshness(normalize(raw, true).generatedAt).status !== 'fresh';
+  paintPusat(view, raw, { generation, forceFailed });
 }
 
 function paintPusat(view, raw, meta = {}) {
@@ -1993,7 +1987,9 @@ function paintPusat(view, raw, meta = {}) {
     <p class="page-help">${esc(t('Cara pakai: mulai dari Prioritas hari ini, lalu cek peta ODP dan grafik sinyal. Tiket pelanggan tetap di Billing, bukan di sini.'))}</p>
     ${unavailable
       ? `<p class="pusat-banner" role="alert" data-pusat-banner>${esc(t('Data Pusat Kendali belum tersedia dari server, jadi angka belum diketahui (bukan kosong). Halaman ini mencoba lagi otomatis; menu lain tetap bisa dipakai.'))}</p>`
-      : `<p class="pusat-banner" role="status" data-pusat-banner${meta.staleAt ? '' : ' hidden'}>${meta.staleAt ? esc(staleBannerText(pusatPaintedSnapshotMs, meta.retrying)) : ''}</p>`}
+      : `<p class="pusat-banner" role="status" data-pusat-banner${meta.staleAt || meta.forceFailed ? '' : ' hidden'}>${meta.forceFailed
+        ? `${esc(t('Muat ulang belum menghasilkan data segar dari server; angka di bawah masih snapshot terakhir.'))} <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${esc(t('Coba muat ulang lagi'))}</button>`
+        : meta.staleAt ? esc(staleBannerText(pusatPaintedSnapshotMs, meta.retrying)) : ''}</p>`}
     <p class="pusat-updated">${freshnessHtml(d.generatedAt)} <span class="pusat-reload-mode">${esc(state.autoPollOn === false
       ? t('Mode manual: halaman ini tidak muat ulang otomatis, label di atas menunjukkan umur datanya. Mode TV tetap muat ulang otomatis tiap 30 detik.')
       : t('Muat ulang otomatis aktif di halaman ini.'))}</span></p>
@@ -2203,7 +2199,9 @@ function paintTv(view, d, unavailable, meta = {}) {
     </header>
     ${unavailable
       ? `<p class="pusat-banner" role="alert" data-tv-banner>${esc(t('Data belum tersedia dari server, jadi angka belum diketahui (bukan nol). Halaman ini mencoba lagi otomatis.'))}</p>`
-      : `<p class="pusat-banner" role="status" data-tv-banner${meta.staleAt ? '' : ' hidden'}>${meta.staleAt ? esc(staleBannerText(snapshotMsOf(d.generatedAt, meta.staleAt), meta.retrying)) : ''}</p>`}
+      : `<p class="pusat-banner" role="status" data-tv-banner${meta.staleAt || meta.forceFailed ? '' : ' hidden'}>${meta.forceFailed
+        ? esc(t('Muat ulang belum menghasilkan data segar dari server; angka di bawah masih snapshot terakhir. Mode TV mencoba lagi otomatis.'))
+        : meta.staleAt ? esc(staleBannerText(snapshotMsOf(d.generatedAt, meta.staleAt), meta.retrying)) : ''}</p>`}
     <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
       ${[
         [t('Online'), online, 'ok', ''],
@@ -2308,7 +2306,7 @@ function paintTv(view, d, unavailable, meta = {}) {
 // bersama Pusat/TV berlabel basi + jamnya, bukan layar kosong selama
 // server sibuk. Data segar menggantikannya begitu tiba; gagal dicoba
 // lagi lebih cepat daripada siklus segar 30 detik.
-export async function renderTv(view) {
+export async function renderTv(view, { force = false } = {}) {
   const generation = ++tvGeneration;
   if (tvTimer) { clearInterval(tvTimer); tvTimer = null; }
   const cached = readInsightsCache();
@@ -2345,7 +2343,8 @@ export async function renderTv(view) {
       renderTv(view).catch(() => {});
     }
   }, 1000);
-  const raw = await api('/api/insights', { timeoutMs: 12000 }).catch(() => null);
+  const raw = await api(force ? '/api/insights?force=1' : '/api/insights',
+    { timeoutMs: force ? 20000 : 12000, ...(force ? { cache: 'no-store' } : {}) }).catch(() => null);
   if (generation !== tvGeneration || state.page !== 'tv') return;
   if (!raw || raw.ok === false) {
     // Lukisan "belum tersedia" juga berpenanda ready; yang menentukan
@@ -2377,5 +2376,8 @@ export async function renderTv(view) {
   tvFailAttempt = 0;
   tvRetryDelaySecs = 30;
   storeLastGood('insights', insightsScope(), raw);
-  paintTv(view, normalize(raw, true), false);
+  noteInsightsSnapshot(raw);
+  const tvData = normalize(raw, true);
+  paintTv(view, tvData, false,
+    { forceFailed: force && dataFreshness(tvData.generatedAt).status !== 'fresh' });
 }

@@ -11,11 +11,11 @@
 //   (/api/insights): lencana + panel, toast hanya untuk anomali baru
 //   dengan jeda anti-spam, tanpa bunyi dan tanpa endpoint tambahan.
 // - urutan kartu dasbor naik/turun (diingat)
-import { $, api, toast } from './api.js?v=0.3.23';
-import { getAction, refresh } from './actions.js?v=0.3.23';
-import { state } from './state.js?v=0.3.23';
-import { t } from './i18n.js?v=0.3.23';
-import { esc, searchMatches } from './utils.js?v=0.3.23';
+import { $, api, toast } from './api.js?v=0.3.24';
+import { getAction, refresh } from './actions.js?v=0.3.24';
+import { state } from './state.js?v=0.3.24';
+import { t } from './i18n.js?v=0.3.24';
+import { esc, searchMatches, snapshotMsOf, snapshotStampText } from './utils.js?v=0.3.24';
 
 const KEY = {
   collapsed: 'rust_acs_sidebar_collapsed',
@@ -277,6 +277,7 @@ const anomaly = {
   items: [],
   counts: null,
   checkedAt: null,
+  snapshotAt: null,
   failed: false,
   lastToastAt: 0,
   inflight: false,
@@ -319,6 +320,7 @@ function parseInsights(raw) {
   }).filter((item) => item.title);
   return {
     items,
+    snapshotAt: root.generated_at ?? root.snapshot_at ?? root.updated_at ?? null,
     counts: {
       priorities: priorities.length,
       offline: pickNum(summary, ['offline', 'offline_devices', 'modem_offline', 'total_offline']),
@@ -336,9 +338,10 @@ function updateAnomalyBadge() {
   const count = anomaly.counts?.priorities ?? null;
   badge.hidden = !count;
   badge.textContent = count > 99 ? '99+' : String(count || '');
+  const stamp = anomaly.snapshotAt ? ` · ${snapshotStampText(anomaly.snapshotAt)}` : '';
   btn.title = count
-    ? t('Anomali: {count} perlu tindakan (dari Pusat Kendali)', { count })
-    : t('Anomali jaringan (dari Pusat Kendali)');
+    ? t('Anomali: {count} perlu tindakan (dari Pusat Kendali)', { count }) + stamp
+    : t('Anomali jaringan (dari Pusat Kendali)') + stamp;
   btn.setAttribute('aria-label', btn.title);
 }
 
@@ -369,7 +372,7 @@ function renderAnomalyPanel() {
       <span class="anomaly-chip">${esc(label)} <strong>${esc(value)}</strong></span>`).join('')}
     </div>
     ${list}
-    <p class="ui-panel-note">${esc(t('Diperiksa {time} WIB · sumber data Pusat Kendali, tanpa bunyi.', {
+    <p class="ui-panel-note">${esc(snapshotStampText(anomaly.snapshotAt))} · ${esc(t('Diperiksa {time} WIB · sumber data Pusat Kendali, tanpa bunyi.', {
       time: new Date(anomaly.checkedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }),
     }))}</p>`;
 }
@@ -385,6 +388,28 @@ async function pollAnomalies() {
       return;
     }
     anomaly.failed = false;
+    applyInsights(raw, { toastAllowed: true });
+  } finally {
+    anomaly.inflight = false;
+  }
+}
+
+// Satu sumber badge anomali: snapshot yang sedang ditampilkan
+// Pusat/TV langsung memperbarui badge (tanpa toast), dan polling
+// latar memakai jalur yang sama. Badge tidak boleh beda angka dari
+// halaman Pusat yang sedang dibuka hanya karena jam ambilnya beda.
+export function noteInsightsSnapshot(raw) {
+  if (!raw || raw.ok === false) return;
+  const incomingMs = snapshotMsOf(raw.generated_at ?? raw.snapshot_at ?? raw.updated_at);
+  const currentMs = snapshotMsOf(anomaly.snapshotAt);
+  // Snapshot tampil yang lebih lama dari yang sudah diketahui badge
+  // (mis. lukisan cache) tidak menimpa badge yang lebih segar;
+  // snapshot sama/lebih baru selalu menyelaraskan badge.
+  if (incomingMs !== null && currentMs !== null && incomingMs < currentMs) return;
+  applyInsights(raw, { toastAllowed: false });
+}
+
+function applyInsights(raw, { toastAllowed }) {
     const parsed = parseInsights(raw);
     const titles = new Set(parsed.items.map((item) => item.title));
     const newTitles = [...titles].filter((title) => !anomaly.titles.has(title));
@@ -395,6 +420,7 @@ async function pollAnomalies() {
 
     anomaly.items = parsed.items;
     anomaly.counts = parsed.counts;
+    anomaly.snapshotAt = parsed.snapshotAt;
     anomaly.checkedAt = Date.now();
     updateAnomalyBadge();
     if ($('#anomalyPanel')?.hidden === false) renderAnomalyPanel();
@@ -404,7 +430,7 @@ async function pollAnomalies() {
     // minimal 10 menit antar-toast, dan tidak mengganggu saat pengguna
     // sudah membuka Pusat Kendali/Mode TV.
     const now = Date.now();
-    const mayToast = anomaly.baselineDone
+    const mayToast = toastAllowed && anomaly.baselineDone
       && now - anomaly.lastToastAt >= 10 * 60 * 1000
       && state.page !== 'pusat' && state.page !== 'tv';
     if (mayToast && newTitles.length) {
@@ -422,9 +448,6 @@ async function pollAnomalies() {
     anomaly.offline = parsed.counts.offline;
     anomaly.critical = parsed.counts.critical;
     anomaly.baselineDone = true;
-  } finally {
-    anomaly.inflight = false;
-  }
 }
 
 function scheduleAnomalyPoll() {
@@ -462,7 +485,7 @@ function paletteCatalog(query) {
     });
   }
   const actions = [
-    { label: t('Muat ulang halaman'), keywords: 'refresh reload muat ulang', run: () => refresh({ skeleton: true }) },
+    { label: t('Muat ulang halaman'), keywords: 'refresh reload muat ulang', run: () => refresh({ skeleton: true, force: true }) },
     { label: t('Cari modem / ONU'), hint: t('Kotak pencarian modem di atas'), keywords: 'cari modem onu pppoe ssid mac serial',
       run: async () => { if (isFocusMode()) await setFocusMode(false); const s = $('#globalSearch'); if (s) { s.focus(); s.select(); } } },
     { label: isFocusMode() ? t('Keluar mode fokus') : t('Mode fokus halaman ini'),

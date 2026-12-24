@@ -1,5 +1,5 @@
-import { esc } from '../../../core/utils.js?v=0.3.23';
-import { t } from '../../../core/i18n.js?v=0.3.23';
+import { esc } from '../../../core/utils.js?v=0.3.24';
+import { t } from '../../../core/i18n.js?v=0.3.24';
 
 export function renderLanTab({ params, pmap, editCell }) {
   const lhBase = 'InternetGatewayDevice.LANDevice.1.LANHostConfigManagement';
@@ -24,7 +24,30 @@ export function renderLanTab({ params, pmap, editCell }) {
   });
 
   const ethernetPorts = Object.values(ethMap).sort((a, b) => a.idx - b.idx);
-  const hosts = Object.values(hostMap);
+  // IP yang sama sering dilaporkan dua kali (satu aktif, satu sisa
+  // tidak aktif). Satu IP = satu baris; entri aktif menang, lalu
+  // yang paling lengkap nama/MAC/jalurnya. IP kosong/0.0.0.0 tidak
+  // digabung karena bukan identitas perangkat.
+  const hostScore = (host) => {
+    const active = ['1', 'true', 'yes'].includes(String(host.Active ?? '').trim().toLowerCase());
+    const knownInactive = ['0', 'false', 'no'].includes(String(host.Active ?? '').trim().toLowerCase());
+    return (active ? 100 : knownInactive ? 0 : 10)
+      + (host.HostName ? 4 : 0) + (host.MACAddress ? 2 : 0) + (host.InterfaceType ? 1 : 0);
+  };
+  const hostsByIp = new Map();
+  const hostsNoIp = [];
+  let duplicateHosts = 0;
+  for (const host of Object.values(hostMap)) {
+    const ip = String(host.IPAddress || '').trim();
+    if (!ip || ip === '0.0.0.0') { hostsNoIp.push(host); continue; }
+    const previous = hostsByIp.get(ip);
+    if (!previous) { hostsByIp.set(ip, host); continue; }
+    duplicateHosts += 1;
+    if (hostScore(host) > hostScore(previous)) hostsByIp.set(ip, host);
+  }
+  const hosts = [...hostsByIp.values(), ...hostsNoIp]
+    .sort((a, b) => hostScore(b) - hostScore(a)
+      || String(a.IPAddress || '').localeCompare(String(b.IPAddress || ''), undefined, { numeric: true }));
 
   const hasValue = (value) => value !== undefined && value !== null && String(value).trim() !== '';
   const lanKeys = Object.keys(pmap)
@@ -196,6 +219,7 @@ export function renderLanTab({ params, pmap, editCell }) {
     </div>
 
     <h4 class="mb-10">${t('Perangkat terhubung ({count})', { count: hosts.length })}</h4>
+    ${duplicateHosts ? `<p class="muted fs-115">${esc(t('{count} baris IP yang sama digabung jadi satu; yang aktif ditampilkan.', { count: duplicateHosts }))}</p>` : ''}
     <div class="table-wrap">
       <table class="fit-table">
         <thead>

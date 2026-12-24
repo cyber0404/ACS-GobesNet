@@ -948,13 +948,13 @@ fn answer_text(topic: &str, data: &Value) -> String {
             rx_compare_text(data, false)
         ),
         "spam" => format!(
-            "Peringatan/alarm sinyal hanya untuk yang terkonfirmasi (dua sumber segar sama-sama lemah, atau dua bacaan berturut-turut); yang belum terkonfirmasi bukan alarm.\n{}\nAntrean tugas sekarang: {} menunggu, {} berjalan, {} gagal. Gangguan 24 jam terakhir: {}. Saya hanya membaca snapshot ini, tidak mengirim/menghentikan notifikasi dari sini. Bila ada peringatan berulang, sebutkan nama modem/jamnya, nanti dicek dari riwayatnya.",
+            "Peringatan/alarm sinyal hanya untuk yang terkonfirmasi (dua sumber segar sama-sama lemah, atau dua bacaan berturut-turut); yang belum terkonfirmasi bukan alarm.\n{}\nAntrean tugas per snapshot panel ini: {} menunggu, {} berjalan, {} gagal. Gangguan 24 jam terakhir: {}. Saya hanya membaca snapshot ini, tidak mengirim/menghentikan notifikasi dari sini. Bila ada peringatan berulang, sebutkan nama modem/jamnya, nanti dicek dari riwayatnya.",
             rx_compare_text(data, false),
             num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
             num(&s["faults_24h"])
         ),
         "antrean" => format!(
-            "Antrean tugas: {} menunggu, {} berjalan, {} gagal. Gangguan (fault) 24 jam terakhir: {} dari total riwayat {}.",
+            "Antrean tugas per snapshot panel ini: {} menunggu, {} berjalan, {} gagal. Gangguan (fault) 24 jam terakhir: {} dari total riwayat {}.",
             num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
             num(&s["faults_24h"]), num(&s["faults_total"])
         ),
@@ -971,7 +971,7 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["firmware_old_devices"])
         ),
         _ => format!(
-            "Modem online {} dari {} ({} offline). Sinyal RX modem {}, perlu tindakan {}.\n{}\nAntrean tugas: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
+            "Modem online {} dari {} ({} offline). Sinyal RX modem {}, perlu tindakan {}.\n{}\nAntrean tugas per snapshot panel ini: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
             num(&s["online"]), num(&s["total"]), num(&s["offline"]),
             weak_total_text(s), num(&s["priorities"]),
             rx_compare_text(data, false),
@@ -1159,6 +1159,8 @@ pub async fn cindy_command(
                     );
                     let mut out = reply_json("answer", &body);
                     out["snapshot_at"] = data["generated_at"].clone();
+                    out["snapshot_age_secs"] = data["snapshot_age_secs"].clone();
+                    out["snapshot_stale"] = data["snapshot_stale"].clone();
                     (StatusCode::OK, Json(out)).into_response()
                 }
                 Err(e) if e != "timeout" => (StatusCode::OK, Json(reply_json(
@@ -1644,7 +1646,7 @@ mod tests {
                 "routers": [] }
         });
         let umum = answer_text("umum", &data);
-        assert!(umum.contains("Antrean tugas: 2 menunggu, 4 berjalan, 1 gagal."), "{umum}");
+        assert!(umum.contains("Antrean tugas per snapshot panel ini: 2 menunggu, 4 berjalan, 1 gagal."), "{umum}");
         let antrean = answer_text("antrean", &data);
         assert!(antrean.contains("2 menunggu, 4 berjalan, 1 gagal"), "{antrean}");
         // 17:30 UTC = 00:30 WIB hari berikutnya.
@@ -1833,7 +1835,7 @@ mod tests {
         assert!(laporan.contains("tidak mengirim pesan"), "{laporan}");
         // Ringkasan/antrean tidak regresi.
         let umum = answer_text("umum", &data);
-        assert!(umum.contains("Antrean tugas: 0 menunggu, 0 berjalan, 0 gagal."),
+        assert!(umum.contains("Antrean tugas per snapshot panel ini: 0 menunggu, 0 berjalan, 0 gagal."),
             "{umum}");
     }
 

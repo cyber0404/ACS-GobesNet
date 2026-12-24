@@ -1,14 +1,14 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
-import { checkAuth } from '../core/auth.js?v=0.3.23';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.23';
-import { refresh } from '../core/actions.js?v=0.3.23';
-import { t } from '../core/i18n.js?v=0.3.23';
-import { esc } from '../core/utils.js?v=0.3.23';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.24';
+import { checkAuth } from '../core/auth.js?v=0.3.24';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.24';
+import { refresh } from '../core/actions.js?v=0.3.24';
+import { t } from '../core/i18n.js?v=0.3.24';
+import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.24';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.23';
+} from '../core/vendor-ui.js?v=0.3.24';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -330,8 +330,11 @@ export const settingsActions = {
     if (box) box.textContent = t('Mengecek GitHub…');
     if (btn) btn.disabled = true;
     const st = await api('/api/update/status').catch(() => null);
-    const logHtml = st?.log?.length
-      ? `<br><span class="muted">${esc(t('Log update terakhir'))}:<br>${st.log.map((l) => esc(l)).join('<br>')}</span>` : '';
+    // Laporan verifikasi update terakhir selalu tampil, juga saat
+    // ada versi baru (dulu hilang tepat pada keadaan itu).
+    const verifyBox = $('#updateVerify');
+    if (verifyBox) verifyBox.innerHTML = updateVerificationHtml(st);
+    const logHtml = '';
     const r = await api('/api/update/check').catch((e) => ({ ok: false, error: e?.message || String(e) }));
     if (!r.ok) {
       if (box) box.innerHTML = esc(r.error || t('Cek versi gagal')) + logHtml;
@@ -340,8 +343,8 @@ export const settingsActions = {
     if (r.update_available) {
       if (box) box.innerHTML = `<strong>${esc(t('Ada versi baru'))}: v${esc(r.latest_version)}</strong> (${esc(t('sekarang'))} v${esc(r.current_version)})`
         + (r.asset_ready
-          ? `<br>${esc(t('Binary siap'))}: ${esc(r.asset_name)}. ${esc(t('Klik Update Sekarang untuk memasang.'))}`
-          : `<br>${esc(t('Binary rilis untuk perangkat ini belum tersedia; tunggu rilis lengkap atau update lewat PuTTY.'))}`)
+          ? `<br>${esc(t('Binary siap'))}: ${esc(r.asset_name)}. ${esc(t('Klik Pasang pembaruan sekarang untuk memasang.'))}`
+          : `<br>${esc(t('Paket rilis untuk perangkat ini belum tersedia; tunggu rilis lengkap.'))}`)
         + (r.notes ? `<br><span class="muted">${esc(String(r.notes).slice(0, 600))}</span>` : '');
       if (btn) btn.disabled = !r.asset_ready;
     } else if (box) {
@@ -350,11 +353,11 @@ export const settingsActions = {
   },
 
   'apply-update': async () => {
-    if (!await confirmDialog({ title: t('Pasang pembaruan sekarang?'), message: t('Binary lama dan database dibackup dulu, lalu ACS restart sendiri sekitar 1 menit. Data tidak hilang. Bila gagal sehat, ACS kembali ke versi lama.'), confirmLabel: t('Ya, pasang pembaruan') })) return;
+    if (!await confirmDialog({ title: t('Pasang pembaruan sekarang?'), message: t('Program lama dan data panel dicadangkan dulu, lalu ACS restart sendiri sekitar 1 menit. Data tidak hilang. Bila gagal sehat, ACS kembali ke versi lama.'), confirmLabel: t('Ya, pasang pembaruan') })) return;
     const box = $('#updateRes');
     const btn = $('#applyUpdateBtn');
     if (btn) btn.disabled = true;
-    if (box) box.textContent = t('Mengunduh, mengecek SHA256, backup, memasang… jangan tutup halaman ini.');
+    if (box) box.textContent = t('Mengunduh, memeriksa sidik berkas, mencadangkan data, memasang… jangan tutup halaman ini.');
     const r = await api('/api/update/apply', { method: 'POST' })
       .catch((e) => ({ ok: false, error: e?.message || String(e) }));
     if (!r.ok) {
@@ -475,6 +478,11 @@ export const settingsActions = {
     }
   },
 
+  'logo-file-picked': (el) => {
+    const name = el.files?.[0]?.name;
+    const label = $('#logoFileName');
+    if (label) label.textContent = name || t('Belum ada berkas dipilih');
+  },
   'upload-logo': async () => {
     const file = $('#logoFile')?.files?.[0];
     if (!file) {
@@ -642,7 +650,7 @@ export const settingsActions = {
       toast(result.message || t('Task SuperUser diantrekan'));
       setBulkResult(
         '#bulkSuResult',
-        t('{message} (total perangkat di DB: {total})', {
+        t('{message} (total perangkat tersimpan: {total})', {
           message: result.message || t('Task SuperUser diantrekan'),
           total: result.total_devices ?? '-',
         })
@@ -701,7 +709,7 @@ export const settingsActions = {
       toast(result.message || t('Task User Biasa diantrekan'));
       setBulkResult(
         '#bulkRuResult',
-        t('{message} (total perangkat di DB: {total})', {
+        t('{message} (total perangkat tersimpan: {total})', {
           message: result.message || t('Task User Biasa diantrekan'),
           total: result.total_devices ?? '-',
         })
@@ -760,7 +768,7 @@ export const settingsActions = {
       toast(result.message || t('Task WAN Remote User diantrekan'));
       setBulkResult(
         '#bulkWuResult',
-        t('{message} (total perangkat di DB: {total})', {
+        t('{message} (total perangkat tersimpan: {total})', {
           message: result.message || t('Task WAN Remote User diantrekan'),
           total: result.total_devices ?? '-',
         })

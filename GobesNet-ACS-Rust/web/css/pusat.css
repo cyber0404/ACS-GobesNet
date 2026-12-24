@@ -215,3 +215,20 @@ body.tv-mode .content{padding:18px 22px 22px}
 @media(max-width:560px){
   .pusat-row-side .btn{min-height:44px}
 }
+
+/* Cap snapshot seragam Dasbor/Pusat/TV/Cindy + banner versi baru */
+.snapshot-stamp-line{margin:0 0 12px}
+.snapshot-stamp{display:inline-flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;max-width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--muted);font-size:.82rem;line-height:1.45}
+.snapshot-stamp strong{color:var(--text)}
+.snapshot-stamp.is-fresh{border-color:var(--accent);background:var(--accent-soft)}
+.snapshot-stamp.is-fresh strong{color:var(--accent)}
+.snapshot-stamp.is-stale{border:2px solid var(--warn);background:var(--warn-soft);font-weight:600}
+.snapshot-stamp.is-stale strong{color:var(--warn)}
+.snapshot-stamp-mode{color:var(--muted)}
+.cindy-snapshot-stamp{display:block;margin-top:6px;color:var(--muted);font-size:.72rem;line-height:1.4}
+.version-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(18px + env(safe-area-inset-bottom));z-index:120;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;width:min(680px,calc(100vw - 24px));padding:10px 12px;border:2px solid var(--accent);border-radius:14px;background:var(--surface);color:var(--text);box-shadow:var(--shadow-lg,0 18px 48px rgb(0 0 0/.35));font-size:.88rem;line-height:1.45}
+.version-banner-text{flex:1 1 280px;min-width:0}
+@media (max-width:760px){.version-banner{bottom:calc(76px + env(safe-area-inset-bottom))}}
+@media (min-width:761px){
+  body:has(.cindy-root.is-open:not(.is-minimized)) .version-banner{left:calc(50% - 186px)}
+}

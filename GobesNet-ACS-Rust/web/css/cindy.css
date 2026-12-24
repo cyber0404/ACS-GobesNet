@@ -137,3 +137,25 @@ body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:520
 .cindy-stop-speak{min-height:40px;padding:7px 14px;border:1.5px solid var(--danger);border-radius:999px;background:var(--surface);color:var(--danger);font:inherit;font-size:13px;font-weight:800;cursor:pointer}
 .cindy-stop-speak:hover{background:var(--danger);color:var(--surface)}
 .cindy-stop-speak:focus-visible{outline:none;box-shadow:var(--ring)}
+
+/* Cindy tidak menimpa isi: desktop isi menyusut dari kanan, HP
+   panel lebih pendek dan isi bisa digulir keluar dari belakangnya.
+   Panel yang diminimalkan tidak menyisakan ruang kosong. */
+@media (min-width:761px){
+  body:has(.cindy-root.is-open:not(.is-minimized)) .app-main,
+  body:has(.cindy-root.is-open:not(.is-minimized)) .footer{
+    margin-right:372px;
+  }
+  .app-main,.footer{transition:margin-right .22s ease}
+  body:has(.cindy-root.is-open) { padding-bottom: 24px; }
+}
+@media (max-width:760px){
+  .cindy-root.is-open{max-height:52dvh}
+  .cindy-panel{max-height:52dvh}
+  body:has(.cindy-root.is-open:not(.is-minimized)){
+    padding-bottom:calc(52dvh + 96px);
+  }
+}
+@media (prefers-reduced-motion:reduce){
+  .app-main,.footer{transition:none}
+}

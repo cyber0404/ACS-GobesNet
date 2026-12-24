@@ -733,8 +733,386 @@ pub fn normalize_temperature(raw: &str) -> Option<f64> {
     Some((c * 10.0).round() / 10.0)
 }
 
+
+// ---------------------------------------------------------------------------
+// Kamus parameter lintas merk (0.3.24): nilai mentah modem tidak
+// pernah tampil apa adanya di permukaan biasa. RX mentah 19 adalah
+// -27,21 dBm (0,1 uW), voltase 32440 adalah 3,244 V (100 uV),
+// suhu 11776 adalah 46,0 °C (1/256 °C), uptime detik jadi bahasa
+// manusia. Yang tidak terbaca = None (belum terbaca), bukan 0.
+// ---------------------------------------------------------------------------
+
+/// Tegangan suplai modul optik dalam volt dari nilai mentah
+/// lintas merk: V langsung (3,3), mV (3300), atau satuan
+/// 100 uV SFF-8472 (32440 -> 3,244 V).
+pub fn normalize_voltage(raw: &str) -> Option<f64> {
+    let val: f64 = raw.trim().trim_end_matches('V').trim().parse().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    let v = if val >= 10_000.0 {
+        val / 10_000.0
+    } else if val > 100.0 {
+        val / 1_000.0
+    } else {
+        val
+    };
+    if !(1.0..=6.0).contains(&v) {
+        return None;
+    }
+    Some((v * 1000.0).round() / 1000.0)
+}
+
+/// Arus bias laser dalam mA: langsung, atau satuan 2 uA
+/// SFF-8472 (6825 -> 13,65 mA).
+pub fn normalize_bias_current(raw: &str) -> Option<f64> {
+    let val: f64 = raw.trim().parse().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    let ma = if val > 100.0 { val / 500.0 } else { val };
+    if !(0.1..=100.0).contains(&ma) {
+        return None;
+    }
+    Some((ma * 100.0).round() / 100.0)
+}
+
+/// Durasi detik -> bahasa manusia persis (tidak dibulatkan
+/// menyesatkan): "2 hari 3 jam", "1 jam 5 menit", "45 detik".
+pub fn human_duration(secs: i64) -> Option<String> {
+    if secs <= 0 {
+        return None;
+    }
+    let (d, h, m, s) = (
+        secs / 86_400,
+        (secs % 86_400) / 3_600,
+        (secs % 3_600) / 60,
+        secs % 60,
+    );
+    let mut parts = Vec::new();
+    if d > 0 { parts.push(format!("{d} hari")); }
+    if h > 0 { parts.push(format!("{h} jam")); }
+    if m > 0 { parts.push(format!("{m} menit")); }
+    if s > 0 && d == 0 && h == 0 { parts.push(format!("{s} detik")); }
+    if parts.is_empty() {
+        return Some("0 detik".into());
+    }
+    Some(parts.join(" "))
+}
+
+fn param_leaf(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
+}
+
+/// Label bahasa biasa + nilai tampil ternormalisasi untuk satu
+/// parameter modem. Mengembalikan (label, nilai_tampil, satuan).
+/// Nilai tampil None = belum terbaca/tidak masuk akal, jangan
+/// tampilkan mentahnya. Password selalu tersamar di sini.
+pub fn parameter_display(
+    path: &str,
+    raw: &str,
+) -> (String, Option<String>, Option<&'static str>) {
+    let low = path.to_lowercase();
+    let leaf = param_leaf(path);
+    let value = raw.trim();
+    let fmt2 = |v: f64| format!("{v:.2}").replace('.', ",");
+    let fmt1 = |v: f64| format!("{v:.1}").replace('.', ",");
+    let fmt3 = |v: f64| format!("{v:.3}").replace('.', ",");
+
+    if low.contains("password") || low.contains("keypassphrase")
+        || low.contains("presharedkey") || low.contains("wpakey")
+        || low.contains("sharedsecret") || low.contains("authkey")
+    {
+        return ("Kata sandi".into(),
+                if value.is_empty() { None } else { Some("••••••".into()) },
+                None);
+    }
+    if leaf.eq_ignore_ascii_case("RXPower") || leaf.eq_ignore_ascii_case("RxPower")
+        || leaf.eq_ignore_ascii_case("OpticalPower")
+    {
+        return ("Sinyal masuk RX".into(),
+                normalize_rx_power(value).map(fmt2), Some("dBm"));
+    }
+    if leaf.eq_ignore_ascii_case("TXPower") || leaf.eq_ignore_ascii_case("TxPower") {
+        return ("Sinyal keluar TX".into(),
+                normalize_tx_power(value).map(fmt2), Some("dBm"));
+    }
+    if low.contains("supplyvo") || leaf.eq_ignore_ascii_case("Voltage") {
+        return ("Tegangan suplai".into(),
+                normalize_voltage(value).map(fmt3), Some("V"));
+    }
+    if leaf.eq_ignore_ascii_case("BiasCurrent") {
+        return ("Arus bias laser".into(),
+                normalize_bias_current(value).map(fmt2), Some("mA"));
+    }
+    if leaf.eq_ignore_ascii_case("TransceiverTemperature")
+        || (leaf.eq_ignore_ascii_case("Temperature")
+            && (low.contains("optical") || low.contains("interfaceconfig")
+                || low.contains("pon")))
+    {
+        return ("Suhu modul optik".into(),
+                normalize_temperature(value).map(fmt1), Some("°C"));
+    }
+    if leaf.eq_ignore_ascii_case("UpTime") || leaf.eq_ignore_ascii_case("Uptime") {
+        let label = if low.contains("wanpppconnection") || low.contains("ppp.interface") {
+            "Lama sesi PPPoE"
+        } else if low.contains("pon") || low.contains("optical") {
+            "Lama sambungan PON"
+        } else if low.contains("deviceinfo") {
+            "Lama modem menyala"
+        } else {
+            "Lama berjalan"
+        };
+        let secs = value.parse::<i64>().ok().filter(|n| *n > 0);
+        return (label.into(), secs.and_then(human_duration), None);
+    }
+    if leaf.eq_ignore_ascii_case("SSID") {
+        return ("Nama WiFi (SSID)".into(),
+                if value.is_empty() { None } else { Some(value.to_string()) },
+                None);
+    }
+    if leaf.eq_ignore_ascii_case("TotalAssociations")
+        || leaf.eq_ignore_ascii_case("AssociatedDeviceNumberOfEntries")
+    {
+        let n = value.parse::<i64>().ok().filter(|n| *n >= 0);
+        return ("Jumlah client WiFi".into(),
+                n.map(|n| n.to_string()), Some("client"));
+    }
+    if leaf.eq_ignore_ascii_case("Username") && low.contains("ppp") {
+        return ("Akun PPPoE".into(),
+                if value.is_empty() { None } else { Some(value.to_string()) },
+                None);
+    }
+    if leaf.eq_ignore_ascii_case("ExternalIPAddress") {
+        return ("Alamat IP WAN".into(),
+                if value.is_empty() || value == "0.0.0.0" {
+                    None
+                } else {
+                    Some(value.to_string())
+                },
+                None);
+    }
+    // Parameter lain: label dari daun path, nilai apa adanya
+    // (bukan angka optik mentah — yang itu sudah ditangani di atas).
+    (leaf.to_string(),
+     if value.is_empty() { None } else { Some(value.to_string()) },
+     None)
+}
+
+/// Cari nilai parameter pertama yang cocok predikat path
+/// (urutan kunci deterministik, nilai kosong dilewati).
+fn find_param<'a>(
+    params: &'a HashMap<String, String>,
+    pred: impl Fn(&str) -> bool,
+) -> Option<(&'a str, &'a str)> {
+    let mut keys: Vec<&String> = params.keys()
+        .filter(|k| pred(k) && !params[*k].trim().is_empty())
+        .collect();
+    keys.sort();
+    keys.first().map(|k| (k.as_str(), params[*k].trim()))
+}
+
+/// Band WLAN satu slot dari parameternya: kanal > 14 atau
+/// band/standard 5 GHz; slot >= 5 adalah patokan Huawei/ZTE
+/// dual-band (WLAN5-8 = 5 GHz) bila parameter band tidak ada.
+pub fn wlan_band(params: &HashMap<String, String>, idx: i64) -> &'static str {
+    let prefix = format!(".WLANConfiguration.{idx}.");
+    let leaf = |name: &str| find_param(params, |k| {
+        k.contains(&prefix) && param_leaf(k).eq_ignore_ascii_case(name)
+    }).map(|(_, v)| v.to_string());
+    if let Some(ch) = leaf("Channel").and_then(|v| v.parse::<i64>().ok()) {
+        if ch > 0 {
+            return if ch > 14 { "5 GHz" } else { "2,4 GHz" };
+        }
+    }
+    for name in ["OperatingFrequencyBand", "X_ZTE-COM_OperatingFrequencyBand",
+                 "Radio", "Standard", "X_HW_Radio"] {
+        if let Some(v) = leaf(name) {
+            let low = v.to_lowercase();
+            if low.contains('5') || low.contains("11a") || low.contains("11ac")
+                || low.contains("11ax")
+            {
+                return "5 GHz";
+            }
+            if low.contains("2.4") || low.contains("11b") || low.contains("11g") {
+                return "2,4 GHz";
+            }
+        }
+    }
+    if idx >= 5 { "5 GHz" } else { "2,4 GHz" }
+}
+
+/// Ringkasan kamus parameter satu modem untuk tab INFO:
+/// voltase, PON uptime, PPPoE uptime, total client, SSID utama
+/// + SSID 5 GHz, suhu — semua ternormalisasi, yang belum
+/// terbaca null (jujur), tanpa password apa pun.
+pub fn parameter_summary(
+    params: &HashMap<String, String>,
+) -> serde_json::Value {
+    let voltage = find_param(params, |k| {
+        let low = k.to_lowercase();
+        low.contains("supplyvo") || param_leaf(k).eq_ignore_ascii_case("Voltage")
+    }).and_then(|(_, v)| normalize_voltage(v));
+    let bias = find_param(params, |k| {
+        param_leaf(k).eq_ignore_ascii_case("BiasCurrent")
+    }).and_then(|(_, v)| normalize_bias_current(v));
+    let temperature = find_param(params, |k| {
+        let leaf = param_leaf(k);
+        leaf.eq_ignore_ascii_case("TransceiverTemperature")
+            || (leaf.eq_ignore_ascii_case("Temperature")
+                && (k.to_lowercase().contains("optical")
+                    || k.to_lowercase().contains("interfaceconfig")
+                    || k.to_lowercase().contains("pon")))
+    }).and_then(|(_, v)| normalize_temperature(v));
+    let pon_uptime = find_param(params, |k| {
+        let low = k.to_lowercase();
+        param_leaf(k).eq_ignore_ascii_case("UpTime")
+            && (low.contains("pon") || low.contains("optical"))
+            && !low.contains("wanpppconnection")
+    }).and_then(|(_, v)| v.parse::<i64>().ok()).filter(|n| *n > 0);
+    // PPPoE uptime: slot WANPPPConnection dengan UpTime terbesar
+    // (sesi internet aktif; slot TR069 biasanya tidak punya sesi
+    // PPPoE pelanggan).
+    let pppoe_uptime = params.iter()
+        .filter(|(k, _)| {
+            let low = k.to_lowercase();
+            param_leaf(k).eq_ignore_ascii_case("UpTime")
+                && (low.contains("wanpppconnection") || low.contains("ppp.interface"))
+        })
+        .filter_map(|(_, v)| v.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .max();
+    let device_uptime = find_param(params, |k| {
+        k.to_lowercase().contains("deviceinfo")
+            && param_leaf(k).eq_ignore_ascii_case("UpTime")
+    }).and_then(|(_, v)| v.parse::<i64>().ok()).filter(|n| *n > 0);
+    // Total client: jumlah TotalAssociations semua slot; tanpa
+    // sumber parameter apa pun = null, bukan 0 karangan. Nol
+    // hanya bila modem benar-benar melaporkan 0.
+    let mut client_total: Option<i64> = None;
+    for (k, v) in params {
+        if k.contains("WLANConfiguration.")
+            && param_leaf(k).eq_ignore_ascii_case("TotalAssociations")
+        {
+            if let Ok(n) = v.trim().parse::<i64>() {
+                if n >= 0 {
+                    client_total = Some(client_total.unwrap_or(0) + n);
+                }
+            }
+        }
+    }
+    if client_total.is_none() {
+        let assoc: std::collections::HashSet<String> = params.iter()
+            .filter(|(k, v)| k.contains(".AssociatedDevice.")
+                && param_leaf(k).eq_ignore_ascii_case("MACAddress")
+                && !v.trim().is_empty())
+            .map(|(_, v)| v.trim().to_uppercase())
+            .collect();
+        if !assoc.is_empty() {
+            client_total = Some(assoc.len() as i64);
+        }
+    }
+    // SSID utama (slot 1 aktif pertama) + SSID 5 GHz pertama aktif.
+    let mut ssid_main: Option<String> = None;
+    let mut ssid_5ghz: Option<String> = None;
+    let mut ssid_24ghz: Option<String> = None;
+    for idx in 1..=16i64 {
+        let prefix = format!(".WLANConfiguration.{idx}.");
+        let ssid = find_param(params, |k| {
+            k.contains(&prefix) && param_leaf(k).eq_ignore_ascii_case("SSID")
+        }).map(|(_, v)| v.to_string());
+        let Some(ssid) = ssid.filter(|v| !v.trim().is_empty()) else { continue };
+        let enable = find_param(params, |k| {
+            k.contains(&prefix) && param_leaf(k).eq_ignore_ascii_case("Enable")
+        }).map(|(_, v)| v.to_string());
+        let active = enable.as_deref()
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(true);
+        if ssid_main.is_none() && active {
+            ssid_main = Some(ssid.clone());
+        }
+        match wlan_band(params, idx) {
+            "5 GHz" if ssid_5ghz.is_none() && active => ssid_5ghz = Some(ssid),
+            "2,4 GHz" if ssid_24ghz.is_none() && active => ssid_24ghz = Some(ssid),
+            _ => {}
+        }
+    }
+    serde_json::json!({
+        "supply_voltage_v": voltage,
+        "bias_current_ma": bias,
+        "temperature_c": temperature,
+        "pon_uptime_secs": pon_uptime,
+        "pon_uptime_label": pon_uptime.and_then(human_duration),
+        "pppoe_uptime_secs": pppoe_uptime,
+        "pppoe_uptime_label": pppoe_uptime.and_then(human_duration),
+        "device_uptime_secs": device_uptime,
+        "device_uptime_label": device_uptime.and_then(human_duration),
+        "total_clients": client_total,
+        "ssid_main": ssid_main,
+        "ssid_5ghz": ssid_5ghz,
+        "ssid_24ghz": ssid_24ghz,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kamus_parameter_mentah_jadi_manusiawi() {
+        // RX mentah 19 = -27,21 dBm, bukan "19".
+        let (label, display, unit) = parameter_display(
+            "InternetGatewayDevice.WANDevice.1.X_GPONInterfaceConfig.RXPower", "19");
+        assert_eq!(label, "Sinyal masuk RX");
+        assert_eq!(display.as_deref(), Some("-27,21"));
+        assert_eq!(unit, Some("dBm"));
+        assert_eq!(normalize_voltage("32440"), Some(3.244));
+        assert_eq!(normalize_voltage("3300"), Some(3.3));
+        assert_eq!(normalize_voltage("3.3"), Some(3.3));
+        assert_eq!(normalize_voltage("99999"), None);
+        assert_eq!(normalize_voltage(""), None);
+        assert_eq!(human_duration(183_900).as_deref(), Some("2 hari 3 jam 5 menit"));
+        assert_eq!(human_duration(0), None);
+        let (_, pw, _) = parameter_display(
+            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Password",
+            "rahasia");
+        assert_eq!(pw.as_deref(), Some("••••••"));
+    }
+
+    #[test]
+    fn ringkasan_parameter_uptime_client_ssid_5ghz() {
+        let mut params = HashMap::new();
+        let base = "InternetGatewayDevice.LANDevice.1.WLANConfiguration";
+        params.insert(format!("{base}.1.SSID"), "Rumah".into());
+        params.insert(format!("{base}.1.Enable"), "1".into());
+        params.insert(format!("{base}.1.Channel"), "6".into());
+        params.insert(format!("{base}.1.TotalAssociations"), "3".into());
+        params.insert(format!("{base}.5.SSID"), "Rumah-5G".into());
+        params.insert(format!("{base}.5.Enable"), "1".into());
+        params.insert(format!("{base}.5.Channel"), "36".into());
+        params.insert(format!("{base}.5.TotalAssociations"), "2".into());
+        params.insert(
+            "InternetGatewayDevice.WANDevice.1.X_GPONInterfaceConfig.SupplyVoltage".into(),
+            "32440".into());
+        params.insert(
+            "InternetGatewayDevice.WANDevice.1.X_GPONInterfaceConfig.UpTime".into(),
+            "86400".into());
+        params.insert(
+            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.UpTime".into(),
+            "3600".into());
+        let summary = parameter_summary(&params);
+        assert_eq!(summary["supply_voltage_v"], 3.244);
+        assert_eq!(summary["pon_uptime_label"], "1 hari");
+        assert_eq!(summary["pppoe_uptime_label"], "1 jam");
+        assert_eq!(summary["total_clients"], 5);
+        assert_eq!(summary["ssid_main"], "Rumah");
+        assert_eq!(summary["ssid_5ghz"], "Rumah-5G");
+        assert_eq!(summary["ssid_24ghz"], "Rumah");
+        // Tanpa sumber: belum terbaca jujur, bukan 0 karangan.
+        let empty = parameter_summary(&HashMap::new());
+        assert!(empty["total_clients"].is_null());
+        assert!(empty["supply_voltage_v"].is_null());
+        assert!(empty["ssid_5ghz"].is_null());
+    }
+
     use super::*;
 
     #[test]

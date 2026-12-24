@@ -1,7 +1,7 @@
-import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.23';
+import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.24';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.23';
+export const APP_VERSION = '0.3.24';
 let versionReloading = false;
 
 // Penjaga race navigasi: tiap renderPage menaikkan nomor render.
@@ -146,19 +146,56 @@ export function weakConfirmedSummaryText(source, criticalCount) {
   return parts.join(' • ');
 }
 
-// SPA yang sudah terbuka sebelum deploy tidak memuat modul baru hanya
-// karena server berganti. Setiap respons API membawa X-App-Version;
-// bila beda, muat ulang sekali agar UI lama tidak terus berjalan.
+// Tab lama sesudah server berganti versi: tampilkan banner jelas
+// dengan tombol Muat ulang, JANGAN memuat ulang paksa di tengah
+// pekerjaan (form bisa hilang) dan jangan mengganggu berulang.
+// Banner muncul sekali per versi server per sesi; tombol Nanti
+// menyembunyikannya untuk sesi ini, pemeriksaan berkala/visibility
+// (app.js) tetap menemukan versi yang lebih baru lagi.
+let bannerVersionShown = '';
 export function checkServerVersion(serverVersion) {
-  if (!serverVersion || serverVersion === APP_VERSION || versionReloading) return false;
+  const version = String(serverVersion || '').trim().replace(/^v/i, '');
+  if (!version || version === APP_VERSION || versionReloading) return false;
+  if (bannerVersionShown === version) return false;
   try {
-    const key = `rust_acs_version_reload_${serverVersion}`;
-    if (sessionStorage.getItem(key)) return false;
-    sessionStorage.setItem(key, '1');
+    if (sessionStorage.getItem(`rust_acs_version_banner_dismissed_${version}`)) return false;
   } catch (_) {}
-  versionReloading = true;
-  window.location.reload();
-  return true;
+  bannerVersionShown = version;
+  showVersionBanner(version);
+  return false;
+}
+
+function showVersionBanner(version) {
+  document.getElementById('versionBanner')?.remove();
+  const banner = document.createElement('div');
+  banner.id = 'versionBanner';
+  banner.className = 'version-banner';
+  banner.setAttribute('role', 'status');
+  const text = document.createElement('span');
+  text.className = 'version-banner-text';
+  text.textContent = t('Versi baru v{version} sudah terpasang di server. Tab ini masih memakai v{current}; muat ulang agar tampilan dan data memakai versi baru.', {
+    version, current: APP_VERSION,
+  });
+  const reload = document.createElement('button');
+  reload.type = 'button';
+  reload.className = 'btn btn-sm version-banner-reload';
+  reload.textContent = t('Muat ulang');
+  reload.addEventListener('click', () => {
+    versionReloading = true;
+    window.location.reload();
+  });
+  const later = document.createElement('button');
+  later.type = 'button';
+  later.className = 'btn btn-ghost btn-sm version-banner-later';
+  later.textContent = t('Nanti');
+  later.addEventListener('click', () => {
+    try {
+      sessionStorage.setItem(`rust_acs_version_banner_dismissed_${version}`, '1');
+    } catch (_) {}
+    banner.remove();
+  });
+  banner.append(text, reload, later);
+  document.body.appendChild(banner);
 }
 
 // ---------- Bahasa sederhana untuk teks dari server ----------
@@ -261,7 +298,18 @@ export function plainServerText(value) {
     .replace(/(?:\/(?:opt|root|usr|var|etc|home|tmp|srv|data)(?:\/[\w.\-~]+)+\/?)/g,
       t('folder aplikasi di server'))
     .replace(/\bPUT\s+https?:\/\/\S+/gi, t('unggah lewat jalur aplikasi lain'))
+    .replace(/\bKEYPASSPHRASE\b/gi, t('kata sandi WiFi'))
+    .replace(/\bKeyPassphrase\b/g, t('kata sandi WiFi'))
+    .replace(/\bBEACONTYPE\b/gi, t('keamanan WiFi'))
+    .replace(/\bBeaconType\b/g, t('keamanan WiFi'))
+    .replace(/\bFault CWMP\b/gi, t('gangguan jalur modem'))
+    .replace(/\bCWMP fault\b/gi, t('gangguan jalur modem'))
+    .replace(/\bWAL\b/g, t('catatan sementara data'))
+    .replace(/\bDB\b/g, t('data panel'))
+    .replace(/\bN\/A\b/g, t('belum terbaca'))
     .replace(/\bgeneratedAt\b/g, t('waktu data server'))
+    .replace(/\bgenerated_at\b/g, t('waktu data server'))
+    .replace(/\bsnapshot_at\b/g, t('jam data'))
     .replace(/\bmac_serial\b/gi, t('MAC + nomor seri'))
     .replace(/\bget_params\b/gi, t('ambil data modem'))
     .replace(/\bset_params\b/gi, t('ubah pengaturan modem'))

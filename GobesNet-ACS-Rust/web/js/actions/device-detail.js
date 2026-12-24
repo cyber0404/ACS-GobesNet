@@ -1,9 +1,9 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.23';
-import { state } from '../core/state.js?v=0.3.23';
-import { refresh } from '../core/actions.js?v=0.3.23';
-import { t } from '../core/i18n.js?v=0.3.23';
-import { getSecret } from '../pages/device/context.js?v=0.3.23';
-import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.23';
+import { $, api, confirmDialog, plainServerText, toast } from '../core/api.js?v=0.3.24';
+import { state } from '../core/state.js?v=0.3.24';
+import { refresh } from '../core/actions.js?v=0.3.24';
+import { t } from '../core/i18n.js?v=0.3.24';
+import { getSecret } from '../pages/device/context.js?v=0.3.24';
+import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.24';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -115,15 +115,60 @@ async function addTag(id) {
 }
 
 export const deviceDetailActions = {
+  // Simpan dari panel INFO satu layar: konfirmasi ringkas dulu,
+  // lalu ODP + catatan disimpan berurutan dan hasil tiap bagian
+  // dilaporkan jujur (tidak mengklaim semua tersimpan bila satu gagal).
+  'save-device-info': async (el) => {
+    const odpName = document.querySelector('#infoOdpName')?.value.trim() || '';
+    const raw = document.querySelector('#infoOdpDistance')?.value || '';
+    const note = document.querySelector('#infoDeviceNote')?.value || '';
+    const summary = [
+      t('ODP: {value}', { value: odpName || t('belum diisi (dikosongkan)') }),
+      t('Jarak: {value}', { value: raw === '' ? t('belum diisi') : `${raw} meter` }),
+      t('Catatan: {value}', { value: note.trim() ? note.trim().slice(0, 120) : t('(kosong)') }),
+    ].join('\n');
+    if (!await confirmDialog({
+      title: t('Simpan ODP & catatan?'),
+      message: summary,
+      confirmLabel: t('Ya, simpan'),
+    })) return;
+    const id = encodeURIComponent(el.dataset.id);
+    const odpResult = await api(`/api/devices/${id}/odp`, { method: 'POST', body: JSON.stringify({
+      odp_name: odpName,
+      odp_distance_m: raw === '' ? null : Number(raw),
+    }) });
+    const noteResult = await api(`/api/devices/${id}/note`, { method: 'POST', body: JSON.stringify({ note }) });
+    if (odpResult.ok && noteResult.ok) {
+      toast(t('ODP & catatan tersimpan'));
+      await refresh();
+    } else {
+      toast(t('Belum semua tersimpan: ODP {odp}, catatan {note}.', {
+        odp: odpResult.ok ? t('tersimpan') : (odpResult.error || t('gagal')),
+        note: noteResult.ok ? t('tersimpan') : (noteResult.error || t('gagal')),
+      }), 'error');
+      if (odpResult.ok || noteResult.ok) await refresh();
+    }
+  },
   'save-device-note': async (el) => {
     const note = document.querySelector('#deviceNote')?.value || '';
+    if (!note.trim() && !await confirmDialog({
+      title: t('Kosongkan catatan teknisi?'),
+      message: t('Catatan yang tersimpan akan dihapus.'),
+      confirmLabel: t('Ya, kosongkan'),
+    })) return;
     const r = await api(`/api/devices/${encodeURIComponent(el.dataset.id)}/note`, { method: 'POST', body: JSON.stringify({ note }) });
     toast(r.ok ? t('Catatan teknisi tersimpan') : (r.error || t('Gagal menyimpan catatan')), r.ok ? 'info' : 'error');
   },
   'save-device-odp': async (el) => {
+    const odpName = document.querySelector('#odpName')?.value.trim() || '';
+    if (!odpName && !await confirmDialog({
+      title: t('Kosongkan data ODP?'),
+      message: t('Nama ODP yang tersimpan akan dihapus.'),
+      confirmLabel: t('Ya, kosongkan'),
+    })) return;
     const raw = document.querySelector('#odpDistance')?.value || '';
     const r = await api(`/api/devices/${encodeURIComponent(el.dataset.id)}/odp`, { method: 'POST', body: JSON.stringify({
-      odp_name: document.querySelector('#odpName')?.value || '',
+      odp_name: odpName,
       odp_distance_m: raw === '' ? null : Number(raw),
     }) });
     toast(r.ok ? t('Data ODP tersimpan') : (r.error || t('Gagal menyimpan ODP')), r.ok ? 'info' : 'error');
@@ -165,8 +210,13 @@ export const deviceDetailActions = {
     const path = el.dataset.path;
     const currentValue = el.dataset.value || '';
     const sensitive = /pass(word|phrase)?/i.test(path);
+    // Label manusiawi dulu; path teknis hanya di baris kecil sesudahnya.
+    const leaf = path.split('.').pop() || path;
+    const humanLeaf = plainServerText(leaf);
     const newValue = prompt(
-      sensitive ? t('Masukkan nilai baru (kosong = batal):\n{path}', { path }) : t('Edit parameter:\n{path}', { path }),
+      sensitive
+        ? t('Masukkan nilai baru untuk {label} (kosong = batal):', { label: humanLeaf })
+        : t('Edit {label}:\n({path})', { label: humanLeaf, path }),
       sensitive ? '' : currentValue,
     );
     if (newValue === null || newValue === currentValue) return;

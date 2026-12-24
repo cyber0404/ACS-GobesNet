@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.23';
-import { icon } from '../core/icons.js?v=0.3.23';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.23';
-import { renderPagination } from '../core/pagination.js?v=0.3.23';
-import { state } from '../core/state.js?v=0.3.23';
-import { backendSearchTerms, deviceSearchFields, esc, onlineTag, primarySsidInfo, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.23';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.24';
+import { icon } from '../core/icons.js?v=0.3.24';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.24';
+import { renderPagination } from '../core/pagination.js?v=0.3.24';
+import { state } from '../core/state.js?v=0.3.24';
+import { backendSearchTerms, deviceSearchFields, esc, onlineTag, primarySsidInfo, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.24';
 
 const FILTERS = [
   ['all', t('Semua')],
