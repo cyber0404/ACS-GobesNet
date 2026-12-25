@@ -1,8 +1,8 @@
-import { api, toast, currentRenderSeq, readLastGood, renderStale, storeLastGood } from '../core/api.js?v=0.3.25';
-import { icon } from '../core/icons.js?v=0.3.25';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
-import { esc, snapshotAgeText, snapshotMsOf } from '../core/utils.js?v=0.3.25';
+import { api, toast, currentRenderSeq, readLastGood, renderStale, storeLastGood } from '../core/api.js?v=0.3.26';
+import { icon } from '../core/icons.js?v=0.3.26';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
+import { esc, liveAgeHtml, snapshotAgeText, snapshotMsOf } from '../core/utils.js?v=0.3.26';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -484,6 +484,8 @@ export async function renderBriefing(view, { force = false } = {}) {
         <div class="panel-body">
           ${briefingPreviewStatusText(data) ? `<p class="field-hint" id="briefingPreviewStatus">${esc(briefingPreviewStatusText(data))}</p>` : ''}
           ${!data.preview && cachedPreview ? `<p class="field-hint">${esc(previewAgeLabel(shownPreviewAt))}</p>` : ''}
+          <p class="field-hint">${t('Angka sinyal di pratinjau dibedakan sumbernya: laporan modem saja, bacaan OLT saja (SmartOLT), dan pembanding modem vs OLT (terkonfirmasi/belum terkonfirmasi/perlu cek mapping). Ketiganya menghitung hal berbeda, jadi angkanya wajar tidak sama; jangan dijumlahkan.')}</p>
+          ${shownPreviewAt ? `<p class="field-hint">${t('Jam snapshot pratinjau')}: ${liveAgeHtml(shownPreviewAt, 'stamp')}</p>` : ''}
           ${shownPreview
             ? `<pre class="briefing-preview">${esc(shownPreview)}</pre>`
             : `<p class="empty-state">${data.preview_pending === true ? t('Pratinjau sedang dibuat di server dan belum ada pratinjau terakhir tersimpan. Tekan Coba muat ulang sebentar lagi.') : t('Pratinjau belum tersedia.')}</p>`}

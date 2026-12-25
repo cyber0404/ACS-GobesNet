@@ -1,7 +1,7 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.25';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.25';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.26';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
+import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.26';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -163,11 +163,11 @@ function ponCard(p) {
   const capacityPct = Math.round((p.total / capacity) * 100);
   const capacityLabel = p.total >= capacity ? t('Penuh') : p.total * 100 >= capacity * 90 ? t('Hampir penuh') : '';
   return `<div class="pon-card ${p.offline || capacityLabel ? 'pon-warn' : ''}">
-    <div class="pon-card-head"><strong>PON ${p.port}</strong><span>${esc(formatNumber(p.online))}/${esc(formatNumber(p.total))} online${p.weak ? ` · ${esc(formatNumber(p.weak))} ${t('lemah')}` : ''}</span></div>
+    <div class="pon-card-head"><strong>PON ${p.port}</strong><span>${esc(formatNumber(p.online))}/${esc(formatNumber(p.total))} online${p.weak ? ` · ${esc(formatNumber(p.weak))} ${t('lemah (bacaan OLT)')}` : ''}</span></div>
     <div class="pon-card-row"><span>${t('Kondisi jalur (PON)')}</span><strong title="${esc(t(PON_SCORE_HELP))}">${p.health_score == null ? t('belum terbaca') : esc(formatNumber(p.health_score)) + '/100 · ' + (p.health_score >= 90 ? t('Baik') : p.health_score >= 75 ? t('Sedang') : t('Perlu cek'))}</strong></div>
     <div class="pon-card-row"><span>${t('Kapasitas jalur (PON)')}</span><strong>${esc(formatNumber(p.total))}/${esc(formatNumber(capacity))} ONU · ${esc(formatNumber(capacityPct))}%${capacityLabel ? ` · ${capacityLabel}` : ''}</strong></div>
-    <div class="pon-card-row"><span>${t('Rata-rata sinyal (RX)')}</span><strong>${p.avg_rx == null ? t('belum terbaca') : formatNumber(p.avg_rx, 2) + ' dBm'}</strong></div>
-    <div class="pon-card-row"><span>${t('Sinyal terlemah')}</span><strong>${p.weakest_rx == null ? t('belum terbaca') : `${esc(oltText(p.weakest_name))} ${formatNumber(p.weakest_rx, 2)} dBm`}</strong></div>
+    <div class="pon-card-row"><span>${t('Rata-rata sinyal RX (bacaan OLT)')}</span><strong>${p.avg_rx == null ? t('belum terbaca') : formatNumber(p.avg_rx, 2) + ' dBm'}</strong></div>
+    <div class="pon-card-row"><span>${t('Sinyal terlemah (bacaan OLT)')}</span><strong>${p.weakest_rx == null ? t('belum terbaca') : `${esc(oltText(p.weakest_name))} ${formatNumber(p.weakest_rx, 2)} dBm`}</strong></div>
     <div class="pon-card-row"><span>${t('Jarak terjauh')}</span><strong>${p.farthest_distance_m == null ? t('belum terbaca') : `${esc(oltText(p.farthest_name))} ${esc(formatNumber(p.farthest_distance_m))} m`}</strong></div>
   </div>`;
 }
@@ -281,7 +281,7 @@ export async function renderOlt(view) {
       <td data-label="${t('Nama')}" class="olt-cell-name"><strong>${esc(oltText(o.name))}</strong></td>
       <td data-label="SN / MAC" class="mono olt-cell-mac">${esc(oltText(o.mac))}</td>
       <td data-label="${t('Jalur (PON)')}" class="olt-cell-nowrap">${o.pon_port ? `PON ${o.pon_port}` : t('PON belum terbaca')}</td>
-      <td data-label="Status"><span class="olt-status-tags"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak && !o.rx_compare ? `<span class="tag tag-off" title="${t('Sinyal lemah (RX)')}">${t('Lemah')}</span>` : ''}</span></td>
+      <td data-label="Status"><span class="olt-status-tags"><span class="tag ${o.status === 'online' ? 'tag-on' : 'tag-warn'}">${esc(o.status)}</span>${o.weak && !o.rx_compare ? `<span class="tag tag-off" title="${t('Sinyal lemah dari bacaan OLT saja')}">${t('Lemah (OLT)')}</span>` : ''}</span></td>
       <td data-label="${t('Sinyal masuk RX (Modem | OLT)')}" class="olt-cell-rx">${rxCompareHtml(o.rx_compare, { fallbackOltRx: o.rx_power, unmatched: 'modem' })}</td>
       <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : formatNumber(o.tx_power, 2) + ' dBm'}</td>
       <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? t('belum terbaca') : esc(formatNumber(o.distance_m)) + ' m'}</td>
@@ -327,7 +327,7 @@ export async function renderOlt(view) {
           ${['', '1', '2', '3', '4'].map((v) => `<option value="${v}" ${state.oltPort === v ? 'selected' : ''}>${v ? 'PON ' + v : t('Semua jalur (PON)')}</option>`).join('')}
         </select>
         <select id="oltStatus" class="input-compact" aria-label="${t('Pilih status ONU')}" data-change="olt-filter">
-          ${[['', t('Semua status')], ['online', 'Online'], ['offline', 'Offline'], ['weak', t('Sinyal lemah (RX)')]].map(([v, l]) => `<option value="${v}" ${state.oltStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
+          ${[['', t('Semua status')], ['online', 'Online'], ['offline', 'Offline'], ['weak', t('Sinyal lemah (bacaan OLT)')]].map(([v, l]) => `<option value="${v}" ${state.oltStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
         <select id="oltSort" class="input-compact" aria-label="${t('Urutkan daftar ONU')}" data-change="olt-filter">
           <option value="rx_asc" ${state.oltSort === 'rx_asc' ? 'selected' : ''}>${t('Urut sinyal terlemah (RX)')}</option>

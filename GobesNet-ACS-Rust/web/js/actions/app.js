@@ -1,15 +1,15 @@
-import { $, api, clearApiCache, toast } from '../core/api.js?v=0.3.25';
-import { logout } from '../core/auth.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
+import { $, api, clearApiCache, toast } from '../core/api.js?v=0.3.26';
+import { logout } from '../core/auth.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.3.25';
-import { refresh } from '../core/actions.js?v=0.3.25';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.25';
-import { backendSearchTerms, deviceSearchFields, esc, parseWlanSsids, searchMatches } from '../core/utils.js?v=0.3.25';
-import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.25';
+} from '../core/status.js?v=0.3.26';
+import { refresh } from '../core/actions.js?v=0.3.26';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.26';
+import { backendSearchTerms, deviceSearchFields, esc, parseWlanSsids, searchMatches } from '../core/utils.js?v=0.3.26';
+import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.26';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);
@@ -20,6 +20,7 @@ function setSidebar(open) {
 let suggestTimer;
 let suggestSeq = 0;
 let oltSuggestCache = { at: 0, items: [] };
+let suggestInFlight = null; // janji pencarian saran yang sedang jalan (Enter menunggu ini)
 
 function hideSuggest() {
   clearTimeout(suggestTimer);
@@ -161,14 +162,16 @@ export const appActions = {
       box.hidden = false;
       $('#globalSearch')?.setAttribute('aria-expanded', 'true');
     };
-    suggestTimer = setTimeout(async () => {
+    suggestTimer = setTimeout(() => {
+      suggestInFlight = (async () => {
       // Batas tunggu nyata: "Mencari…" tidak boleh menggantung tanpa
-      // batas. Lewat 8 detik tampil gagal jujur + tombol Coba lagi.
+      // batas. Lewat batas tampil gagal jujur + tombol Coba lagi,
+      // tidak pernah berubah jadi "tidak ada hasil".
       const renderSearchFailed = () => {
         if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
         const box = $('#globalSearchSuggest');
         if (!box) return;
-        box.innerHTML = `<span class="global-suggest-empty">${esc(t('Pencarian belum dijawab server dalam 8 detik, jadi hasilnya belum diketahui (bukan tidak ada).'))}</span>`
+        box.innerHTML = `<span class="global-suggest-empty">${esc(t('Pencarian gagal, coba lagi — server belum menjawab, jadi hasilnya belum diketahui (bukan tidak ada hasil).'))}</span>`
           + `<button type="button" class="global-suggest-item" data-action="global-search-retry"><strong>${esc(t('Coba cari lagi'))}</strong><small>${esc(t('Atau tekan Enter untuk mencari di daftar perangkat.'))}</small></button>`;
         box.hidden = false;
         $('#globalSearch')?.setAttribute('aria-expanded', 'true');
@@ -182,14 +185,14 @@ export const appActions = {
       // dinyatakan jujur, tidak berubah jadi "tidak ada hasil".
       const oltPromise = Date.now() - oltSuggestCache.at <= 30000
         ? Promise.resolve({ items: oltSuggestCache.items, failed: false })
-        : api('/api/olt', { timeoutMs: 8000 })
+        : api('/api/olt', { timeoutMs: 12000 })
           .then((r) => {
             if (r?.items) oltSuggestCache = { at: Date.now(), items: r.items };
             return { items: r?.items || [], failed: !r?.items };
           })
           .catch(() => ({ items: [], failed: true }));
       const devResps = await Promise.all(terms.map((term) =>
-        api(`/api/devices?page=1&limit=50&q=${encodeURIComponent(term)}`, { timeoutMs: 8000 }).catch(() => null)));
+        api(`/api/devices?page=1&limit=50&q=${encodeURIComponent(term)}`, { timeoutMs: 12000 }).catch(() => null)));
       if (seq !== suggestSeq || $('#globalSearch')?.value.trim() !== q) return;
       const devicesFailed = !devResps.some((r) => r && r.ok !== false);
       const byId = new Map();
@@ -200,9 +203,13 @@ export const appActions = {
       // kata itu tidak dibuang penyaringan frontend — backend bisa
       // cocok lewat field yang tidak dikenal frontend. Penyaringan
       // ternormalisasi hanya untuk gabungan multi-potongan.
-      const singleTerm = terms.length === 1;
+      // Hasil backend ditampilkan apa adanya: penyaringan frontend
+      // hanya mengurutkan yang paling cocok ke atas, tidak membuang
+      // hasil backend (backend bisa cocok lewat bidang yang tidak
+      // dikenal frontend; membuangnya = "Tidak ada saran" palsu).
       const modemItems = [...byId.values()]
-        .filter((d) => singleTerm || searchMatches(q, deviceSearchFields(d)))
+        .sort((a, b) => Number(searchMatches(q, deviceSearchFields(b)))
+          - Number(searchMatches(q, deviceSearchFields(a))))
         .slice(0, 6).map((d) => {
         const ssids = parseWlanSsids(d).map((x) => x.name);
         const label = d.customer_name || d.pppoe_username || d.serial_number || d.id;
@@ -223,11 +230,12 @@ export const appActions = {
           <small>ONU SmartOLT · ${esc(o.mac || '-')} · PON ${esc(o.pon_port ?? '-')}${o.name_mismatch ? ` · ${esc(t('nama beda'))} (${esc(o.pppoe_username || '-')})` : ''}</small>
         </button>`);
       const partialNote = devicesFailed
-        ? t('Pencarian modem belum dijawab server dalam 8 detik, jadi hasil modem belum diketahui (bukan tidak ada); hasil ONU di bawah bila ada.')
+        ? t('Pencarian gagal, coba lagi — pencarian modem belum dijawab server, jadi hasil modem belum diketahui (bukan tidak ada hasil); hasil ONU di bawah bila ada.')
         : olt.failed
-          ? t('Pencarian ONU belum dijawab server dalam 8 detik, jadi hasil ONU belum diketahui; hasil modem di atas tetap ditampilkan.')
+          ? t('Pencarian ONU gagal, coba lagi — server belum menjawab, jadi hasil ONU belum diketahui; hasil modem di atas tetap ditampilkan apa adanya.')
           : '';
       renderSuggest(modemItems, onuItems, true, partialNote);
+      })();
     }, 200);
   },
 
@@ -247,9 +255,17 @@ export const appActions = {
     if (event?.key === 'Escape') { hideSuggest(); return; }
     if (event && event.key !== 'Enter') return;
     const q = el.value.trim();
-    // Enter memilih saran yang ditandai (panah/hover), bukan selalu yang pertama.
-    const picked = document.querySelector('#globalSearchSuggest:not([hidden]) .global-suggest-item.active[data-action="global-search-pick"]')
+    const pickFirst = () => document.querySelector('#globalSearchSuggest:not([hidden]) .global-suggest-item.active[data-action="global-search-pick"]')
       || document.querySelector('#globalSearchSuggest:not([hidden]) .global-suggest-item[data-action="global-search-pick"]');
+    // Enter memilih saran yang ditandai (panah/hover), bukan selalu yang pertama.
+    let picked = pickFirst();
+    if (!picked && q && suggestInFlight) {
+      // Enter ditekan selagi "Mencari…": tunggu pencarian itu selesai
+      // lalu buka hasil pertama, jangan lompat ke Perangkat 0 hasil.
+      await suggestInFlight.catch(() => {});
+      if (el.value.trim() !== q) return;
+      picked = pickFirst();
+    }
     if (picked) { await pickSuggestion(picked); return; }
     if (document.querySelector('#globalSearchSuggest:not([hidden]) [data-action="global-search-retry"]')) {
       appActions['global-search-retry']();
@@ -258,7 +274,7 @@ export const appActions = {
     hideSuggest();
     if (q) {
       try {
-        const r = await api('/api/olt', { timeoutMs: 8000 });
+        const r = await api('/api/olt', { timeoutMs: 12000 });
         const hit = (r.items || []).some((o) => searchMatches(q, [o.name, o.mac, o.pppoe_username, o.odp_name]));
         if (hit) {
           Object.assign(state, { oltSearch: q, oltFilterOlt: '', oltPort: '', oltStatus: '', page: 'olt', deviceId: null });

@@ -1,7 +1,7 @@
-import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.25';
+import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.26';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.25';
+export const APP_VERSION = '0.3.26';
 let versionReloading = false;
 
 // Penjaga race navigasi: tiap renderPage menaikkan nomor render.
@@ -143,7 +143,13 @@ export function weakConfirmedSummaryText(source, criticalCount) {
   if (needsCheck !== null) {
     parts.push(t('perlu cek mapping/konektor {n}', { n: formatNumber(needsCheck) }));
   }
-  return parts.join(' • ');
+  // Sumber eksplisit: angka ini hasil PEMBANDING dua sumber
+  // (RX laporan modem vs RX bacaan OLT), bukan angka kartu
+  // "Sinyal lemah (laporan modem)" dan bukan angka SmartOLT
+  // (bacaan OLT saja) — ketiganya wajar beda.
+  return parts.length
+    ? `${t('pembanding modem vs OLT')}: ${parts.join(' • ')}`
+    : '';
 }
 
 // Tab lama sesudah server berganti versi: tampilkan banner jelas

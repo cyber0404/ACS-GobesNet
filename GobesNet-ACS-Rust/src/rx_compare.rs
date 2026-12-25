@@ -305,12 +305,16 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
     // Pasangan ambigu tidak boleh mengonfirmasi antar sumber: ONU
     // yang dipasangkan belum tentu milik modem ini. Konfirmasi dua
     // sampel berturut-turut satu sumber tetap berlaku.
+    // OLT berturut-turut hanya mengonfirmasi bila ONU terbukti
+    // pasangan modem ini. ONU belum cocok/ambigu yang lemah di OLT
+    // saja = belum terkonfirmasi modem, tidak ikut hitungan
+    // terkonfirmasi (temuan audit 2026-12-25).
     let weak_confirmed = (input.matched && !input.ambiguous && modem.fresh_weak && olt.fresh_weak)
         || (modem.fresh_weak && modem.consecutive_weak >= 2)
-        || (olt.fresh_weak && olt.consecutive_weak >= 2);
+        || (input.matched && !input.ambiguous && olt.fresh_weak && olt.consecutive_weak >= 2);
     let critical_confirmed = (input.matched && !input.ambiguous && modem.fresh_critical && olt.fresh_critical)
         || (modem.fresh_critical && modem.consecutive_critical >= 2)
-        || (olt.fresh_critical && olt.consecutive_critical >= 2);
+        || (input.matched && !input.ambiguous && olt.fresh_critical && olt.consecutive_critical >= 2);
 
     let any_fresh_critical = modem.fresh_critical || olt.fresh_critical;
     let any_weak_reading = modem.weak || olt.weak;
@@ -413,7 +417,13 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
             "Lemah terkonfirmasi, tetapi kritisnya belum terkonfirmasi (baru satu bacaan kritis atau sumber pembandingnya tidak ikut kritis)".to_string()),
         "critical_unconfirmed" | "weak_unconfirmed" => (
             None,
-            "Belum terkonfirmasi: baru satu bacaan lemah/kritis atau sumber pembandingnya basi/hilang, bukan alarm".to_string()),
+            if olt.weak && !modem.weak && !input.matched {
+                "Lemah dari bacaan OLT saja, modemnya belum cocok: belum terkonfirmasi modem, bukan alarm".to_string()
+            } else if olt.weak && !modem.weak && input.ambiguous {
+                "Lemah dari bacaan OLT saja, pasangan modemnya ambigu: belum terkonfirmasi, perlu mapping manual".to_string()
+            } else {
+                "Belum terkonfirmasi: baru satu bacaan lemah/kritis atau sumber pembandingnya basi/hilang, bukan alarm".to_string()
+            }),
         _ => (None, String::new()),
     };
 
@@ -607,13 +617,25 @@ mod tests {
         assert_eq!(out.status, "weak_confirmed");
         assert!(out.weak_confirmed_internal);
 
-        // Sama untuk OLT tanpa pasangan modem sama sekali.
+        // OLT berturut-turut TANPA pasangan modem terbukti tidak
+        // ikut terkonfirmasi (audit 2026-12-25): lemah OLT saja,
+        // belum terkonfirmasi modem.
         let out = evaluate(&input(
             None,
             Some(olt(Some(-26.8), 120, vec![(-26.5, 720)])),
             false,
         ));
         assert_eq!(out.olt_consecutive_weak, 2);
+        assert_eq!(out.status, "weak_unconfirmed");
+        assert!(!out.weak_confirmed_internal);
+        assert!(out.confirmation_reason.contains("OLT saja"), "{}", out.confirmation_reason);
+
+        // OLT berturut-turut dengan pasangan terbukti: terkonfirmasi.
+        let out = evaluate(&input(
+            Some(reading(Some(-25.9), 60, vec![])),
+            Some(olt(Some(-26.8), 120, vec![(-26.5, 720)])),
+            true,
+        ));
         assert_eq!(out.status, "weak_confirmed");
         assert!(out.weak_confirmed_internal);
     }

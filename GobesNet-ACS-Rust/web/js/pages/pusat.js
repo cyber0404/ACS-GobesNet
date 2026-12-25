@@ -1,8 +1,8 @@
-import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.25';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
-import { esc, rxCompareHtml, searchMatches, snapshotFreshness, snapshotStampText } from '../core/utils.js?v=0.3.25';
-import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.25';
+import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.26';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
+import { esc, liveAgeHtml, queueCountsOf, queueLabelText, rxCompareHtml, searchMatches, snapshotFreshness, snapshotStampText } from '../core/utils.js?v=0.3.26';
+import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.26';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -547,7 +547,8 @@ function freshnessInnerHtml(generatedAt) {
 
 function freshnessHtml(generatedAt, { tv = false } = {}) {
   const info = dataFreshness(generatedAt);
-  return `<span class="pusat-freshness${tv ? ' tv-freshness' : ''} is-${info.status}" data-freshness${tv ? ' data-freshness-tv="true"' : ''} title="${esc(t('Umur dihitung dari waktu data dibuat server. Lewat {n} detik label berubah jadi Basi.', { n: fmtNum(DATA_FRESH_MAX_SECS) }))}">${freshnessInnerHtml(generatedAt)}</span>`;
+  const live = info.ms === null ? '' : ` data-live-at="${info.ms}" data-live-kind="stamp-dot"`;
+  return `<span class="pusat-freshness${tv ? ' tv-freshness' : ''} is-${info.status}" data-freshness${tv ? ' data-freshness-tv="true"' : ''} title="${esc(t('Umur dihitung dari waktu data dibuat server. Lewat {n} detik label berubah jadi Basi.', { n: fmtNum(DATA_FRESH_MAX_SECS) }))}"><strong${live}>\u25cf ${esc(snapshotStampText(generatedAt))}</strong></span>`;
 }
 
 // Umur diperbarui di tempat (timer Pusat/TV) supaya label Segar bisa
@@ -569,12 +570,8 @@ function ageSecsOf(row) {
 }
 
 function queueCounts(d) {
-  const pending = countOf(d.summary, ['pending_tasks', 'task_pending', 'pending']);
-  const running = countOf(d.summary, ['running_tasks', 'task_running', 'running']);
-  const failed = countOf(d.summary, ['failed_tasks', 'task_failed', 'failed']);
-  const queue = countOf(d.summary, ['queue_tasks', 'task_queue', 'queue'])
-    ?? (pending !== null || running !== null ? (pending || 0) + (running || 0) : null);
-  return { pending, running, failed, queue };
+  // Satu definisi antrean semua halaman (core/utils.js).
+  return queueCountsOf(d.summary);
 }
 
 // Label ambang persis dari pengaturan server; belum termuat = belum
@@ -589,10 +586,7 @@ function thresholdNote(d, withCritical = null) {
 }
 
 function queueNote(q) {
-  if (q.pending === null && q.running === null && q.failed === null) return t('antrean belum terbaca');
-  return t('{pending} menunggu · {running} berjalan · {failed} gagal', {
-    pending: fmtNum(q.pending || 0), running: fmtNum(q.running || 0), failed: fmtNum(q.failed || 0),
-  });
+  return queueLabelText(q);
 }
 
 // Satu jam snapshot untuk semua angka di halaman: antrean diberi
@@ -723,12 +717,22 @@ function summaryCounts(d) {
   let online = countOf(s, ['online', 'online_devices', 'modem_online', 'total_online']);
   let offline = countOf(s, ['offline', 'offline_devices', 'modem_offline', 'total_offline']);
   let total = countOf(s, ['total_devices', 'total_modem', 'devices', 'total']);
-  // Turunkan yang belum dikirim dari dua angka lain, jangan tampil "-"
-  // padahal bisa dihitung pasti.
-  if (total === null && online !== null && offline !== null) total = online + offline;
-  if (offline === null && total !== null && online !== null) offline = Math.max(0, total - online);
-  if (online === null && total !== null && offline !== null) online = Math.max(0, total - offline);
-  const weak = countOf(s, ['weak', 'weak_signal', 'sinyal_lemah', 'high_rx_devices', 'rx_critical']);
+  const notYetEarly = countOf(s, ['belum_melapor_sejak_restart', 'not_reported_since_restart', 'belum_melapor', 'belum_melapor_devices']);
+  // Rekonsiliasi: online + belum melapor + offline = total. Yang
+  // belum melapor TIDAK boleh hilang/terserap ke offline.
+  if (total === null && online !== null && offline !== null) {
+    total = online + (notYetEarly || 0) + offline;
+  }
+  if (offline === null && total !== null && online !== null) {
+    offline = Math.max(0, total - online - (notYetEarly || 0));
+  }
+  if (online === null && total !== null && offline !== null) {
+    online = Math.max(0, total - offline - (notYetEarly || 0));
+  }
+  const weakWarn = countOf(s, ['rx_warning']);
+  const weakCrit = countOf(s, ['rx_critical']);
+  const weak = countOf(s, ['weak', 'weak_signal', 'sinyal_lemah', 'high_rx_devices'])
+    ?? (weakWarn !== null || weakCrit !== null ? (weakWarn || 0) + (weakCrit || 0) : null);
   // Backend menyatakan isolir belum diketahui (data ada di Billing):
   // tampil "-", bukan 0 yang berarti tidak ada yang terisolir.
   const isolatedKnown = d.isolatedStatus?.known !== false;
@@ -747,7 +751,7 @@ function summaryCounts(d) {
   const mapping = d.available ? d.mapping.length
     : countOf(s, ['mapping_suggestions_total', 'mapping_suggestions']);
   const queue = queueCounts(d);
-  const notYetReported = countOf(s, ['belum_melapor_sejak_restart', 'not_reported_since_restart', 'belum_melapor']);
+  const notYetReported = notYetEarly;
   return { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue, notYetReported };
 }
 
@@ -756,7 +760,9 @@ function summaryCards(d) {
   const critical = countOf(d.summary, ['rx_critical']);
   const unmatched = countOf(d.summary, ['onu_unmatched']);
   const cards = [
-    [t('Modem online'), online, total !== null ? t('dari {total} modem', { total: fmtNum(total) }) : t('sedang terhubung')],
+    [t('Modem online'), online, total !== null && online !== null && offline !== null && notYetReported !== null
+      ? t('{online} online + {belum} belum melapor + {offline} offline = {total} total', { online: fmtNum(online), belum: fmtNum(notYetReported), offline: fmtNum(offline), total: fmtNum(total) })
+      : total !== null ? t('dari {total} modem', { total: fmtNum(total) }) : t('sedang terhubung')],
     [t('Modem offline'), offline, notYetReported !== null
       ? t('tidak melapor ke ACS · {n} belum melapor sejak ACS restart (belum tentu offline)', { n: fmtNum(notYetReported) })
       : t('tidak melapor ke ACS')],
@@ -910,7 +916,7 @@ function odpMapHtml(d) {
     const labelX = Math.min(W - 54, Math.max(54, points[i].x));
     const labelY = Math.min(H - 6, points[i].y + r + 14);
     return `<g class="pusat-odp-node ${status}">
-      <title>${esc(name)} · ${st.online}/${st.total} online${st.weak ? ` · ${st.weak} ${esc(t('sinyal lemah'))}` : ''}</title>
+      <title>${esc(name)} · ${st.known ? `${st.online}/${st.total} online` : esc(t('belum ada angka modem di ODP ini'))}${st.weak ? ` · ${st.weak} ${esc(t('sinyal lemah'))}` : ''}</title>
       <circle cx="${points[i].x.toFixed(1)}" cy="${points[i].y.toFixed(1)}" r="${r.toFixed(1)}"></circle>
       <text class="pusat-odp-count" font-size="${countSize}" x="${points[i].x.toFixed(1)}" y="${(points[i].y + 4).toFixed(1)}" text-anchor="middle">${countText}</text>
       <text class="pusat-odp-label" x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle">${esc(label)}</text>
@@ -922,7 +928,7 @@ function odpMapHtml(d) {
     const name = pickText(row, ['name', 'nama', 'odp_name', 'odp', 'label']) || text(row) || `ODP ${i + 1}`;
     const avg = pick(row, ['avg_rx', 'rx_avg', 'rata_rata_rx']);
     return `<span class="pusat-chip ${st.offline ? 'is-danger' : st.weak ? 'is-warn' : ''}">
-      <strong>${esc(name)}</strong> ${st.known ? `${st.online}/${st.total} online` : esc(t('belum ada angka'))}${st.weak ? ` · ${st.weak} ${esc(t('lemah'))}` : ''}${avg !== undefined && num(avg) !== null ? ` · RX ${esc(fmtRx(avg))}` : ''}
+      <strong>${esc(name)}</strong> ${st.known ? `${st.online}/${st.total} online` : esc(t('ODP kosong — belum ada modem terdaftar'))}${st.weak ? ` · ${st.weak} ${esc(t('lemah'))}` : ''}${avg !== undefined && num(avg) !== null ? ` · RX ${esc(fmtRx(avg))}` : ''}
     </span>`;
   }).join('');
   return `<div class="pusat-map" role="img" aria-label="${esc(t('Peta sederhana ODP'))}">
@@ -1343,7 +1349,8 @@ function groupBulkRows(rows, keyOf) {
   let runKey = null;
   const flush = () => {
     if (!run.length) return;
-    if (run.length >= BULK_GROUP_MIN) groups.push({ row: run[0], rows: run });
+    const min = runKey && runKey.startsWith('gabung|') ? 2 : BULK_GROUP_MIN;
+    if (run.length >= min) groups.push({ row: run[0], rows: run });
     else run.forEach((row) => groups.push({ row, rows: [row] }));
     run = [];
     runKey = null;
@@ -1352,8 +1359,9 @@ function groupBulkRows(rows, keyOf) {
     const key = isObj(row) ? keyOf(row) : null;
     const ms = eventTimeMs(row);
     const prevMs = run.length ? eventTimeMs(run[run.length - 1]) : null;
+    const gap = key && key.startsWith('gabung|') ? 60 * 60 * 1000 : BULK_GROUP_GAP_MS;
     const joins = key !== null && key === runKey && ms !== null && prevMs !== null
-      && Math.abs(ms - prevMs) <= BULK_GROUP_GAP_MS;
+      && Math.abs(ms - prevMs) <= gap;
     if (!joins) flush();
     run.push(row);
     runKey = key;
@@ -1371,7 +1379,28 @@ function historyGroupKey(row) {
 function auditGroupKey(row) {
   const actor = pickText(row, ['actor', 'oleh', 'name', 'nama']);
   const action = pickText(row, ['action', 'aksi', 'title', 'judul', 'event', 'label']);
-  return action ? `${actor.toLowerCase()}|${action.toLowerCase()}` : null;
+  if (!action) return null;
+  // Restart ACS & login gagal berurutan digabung walau aktornya
+  // beda/kosong: satu baris ×N + penjelasan, bukan memenuhi panel.
+  if (/restart|reboot|login_failed|login gagal|gagal login/i.test(action)) {
+    return `gabung|${action.toLowerCase()}`;
+  }
+  return `${actor.toLowerCase()}|${action.toLowerCase()}`;
+}
+
+// Penjelasan bahasa biasa untuk kejadian yang sering membingungkan.
+function eventExplanation(row, title) {
+  const hay = `${pickText(row, ['action', 'aksi', 'event', 'kind', 'type'])} ${title}`.toLowerCase();
+  if (/login_failed|login gagal|gagal login/.test(hay)) {
+    return t('Artinya: ada percobaan masuk panel yang ditolak (kata sandi salah/belum cocok). Ini soal login panel, bukan modem pelanggan; bila berulang dari aktor/IP yang tidak dikenal, ganti kata sandi admin.');
+  }
+  if (/acs.*(restart|reboot)|(restart|reboot).*acs|server.*(restart|mulai ulang)/.test(hay)) {
+    return t('Artinya: program ACS mulai ulang. Modem yang belum melapor sesudahnya belum tentu offline; tunggu modem melapor lagi sebelum menyimpulkan gangguan.');
+  }
+  if (/reboot|restart|nyala ulang/.test(hay)) {
+    return t('Artinya: modem/server nyala ulang; internet bisa putus sebentar lalu kembali sendiri.');
+  }
+  return '';
 }
 
 function eventRowHtml(row, { showKind = false, actions = true, group = null } = {}) {
@@ -1393,7 +1422,7 @@ function eventRowHtml(row, { showKind = false, actions = true, group = null } = 
   const when = pick(row, ['at', 'created_at', 'time', 'timestamp', 'waktu', 'occurred_at']);
   // Audit wajib jelas siapa mengubah apa, tanpa mengulang aktor/peran
   // yang sudah terkandung di nama gabungan dari server.
-  const grouped = Array.isArray(group) && group.length >= BULK_GROUP_MIN;
+  const grouped = Array.isArray(group) && group.length >= 2;
   const metaParts = [];
   const addMeta = (part) => {
     if (part && part !== title && !metaParts.some((m) => m.includes(part))) metaParts.push(part);
@@ -1432,6 +1461,7 @@ function eventRowHtml(row, { showKind = false, actions = true, group = null } = 
   return `<li data-history-kind="${esc(kind)}">
     <div class="pusat-row-main"><strong>${esc(title)}${grouped ? ` <span class="tag tag-info">×${group.length}</span>` : ''}</strong>
       ${shownDetail && shownDetail !== title ? `<small>${esc(shownDetail)}</small>` : ''}
+      ${eventExplanation(row, title) ? `<small class="pusat-meta">${esc(eventExplanation(row, title))}</small>` : ''}
       ${meta ? `<small class="pusat-meta">${esc(meta)}</small>` : ''}
     </div>
     <div class="pusat-row-side">
@@ -1536,7 +1566,7 @@ function fmtMbpsPusat(bps) {
 // diketahui (null) ditulis belum diketahui, bukan 0 dan bukan
 // jumlah sebagian dari router yang masih segar.
 function reconciliationHtml(d) {
-  const { online: acsOnline, offline: acsOffline, total: acsTotal } = summaryCounts(d);
+  const { online: acsOnline, offline: acsOffline, total: acsTotal, notYetReported: acsBelum } = summaryCounts(d);
   const onuTotal = countOf(d.summary, ['onu_total']);
   const onuOnline = countOf(d.summary, ['onu_online']);
   const onuOffline = countOf(d.summary, ['onu_offline'])
@@ -1560,8 +1590,11 @@ function reconciliationHtml(d) {
         { online: fmtNum(onuOnline ?? 0), offline: fmtNum(onuOffline ?? 0), total: fmtNum(onuTotal) })
       : t('belum ada data ONU dari OLT')],
     [t('Modem di ACS'), acsTotal !== null
-      ? t('{online} online, {offline} offline, dari {total} modem',
-        { online: fmtNum(acsOnline ?? 0), offline: fmtNum(acsOffline ?? 0), total: fmtNum(acsTotal) })
+      ? (acsBelum !== null
+        ? t('{online} online + {belum} belum melapor sejak ACS restart + {offline} offline = {total} total modem',
+          { online: fmtNum(acsOnline ?? 0), belum: fmtNum(acsBelum), offline: fmtNum(acsOffline ?? 0), total: fmtNum(acsTotal) })
+        : t('{online} online, {offline} offline, dari {total} modem',
+          { online: fmtNum(acsOnline ?? 0), offline: fmtNum(acsOffline ?? 0), total: fmtNum(acsTotal) }))
       : t('belum diketahui')],
     [t('PPPoE di MikroTik'), pppActive !== null
       ? (pppTotal !== null
@@ -2026,7 +2059,7 @@ function paintPusat(view, raw, meta = {}) {
     ${summaryCards(d)}
     <div class="pusat-grid">
       ${panel(t('Prioritas hari ini'), t('Yang paling perlu ditangani dulu.'), prioritiesHtml(d, 10, { expandable: true }), 'pusat-span-2')}
-      ${panel(t('MikroTik'), t('Trafik live, PPPoE, dan voucher tiap router.'), mikrotikHtml(d), 'pusat-span-2')}
+      ${panel(t('MikroTik'), t('Trafik, PPPoE, dan voucher tiap router dari cache snapshot jam di atas; halaman MikroTik manual saja, tidak membebani MikroTik.'), mikrotikHtml(d), 'pusat-span-2')}
       ${panel(t('Riwayat peringatan'), t('Peringatan MikroTik offline yang benar-benar dibunyikan di Mode TV pada browser/perangkat ini. Pengulangan router dan jenis yang sama dalam 10 menit digabung jadi hitungan, bukan baris baru.'), `<div data-alert-history>${alertHistoryHtml(8)}</div>`, 'pusat-span-2')}
       ${panel(t('Rekonsiliasi OLT, ACS & PPPoE'), t('Kenapa jumlah ONU, modem, dan sesi PPPoE bisa beda.'), reconciliationHtml(d), 'pusat-span-2')}
       ${panel(t('Peta ODP'), t('ODP adalah kotak pembagi kabel ke pelanggan.'), odpMapHtml(d), 'pusat-span-2')}
@@ -2199,7 +2232,7 @@ function tvSkeletonHtml() {
 }
 
 function paintTv(view, d, unavailable, meta = {}) {
-  const { online, offline, weak, isolated: isolatedCount, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities: prioritiesCount, queue } = summaryCounts(d);
+  const { online, offline, weak, isolated: isolatedCount, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities: prioritiesCount, queue, notYetReported, total: tvTotal } = summaryCounts(d);
   const critical = countOf(d.summary, ['rx_critical']);
   const problemOdpAll = d.odp
     .map((row, i) => ({ row, i, st: odpStats(row) }))
@@ -2234,7 +2267,10 @@ function paintTv(view, d, unavailable, meta = {}) {
         : meta.staleAt ? esc(staleBannerText(snapshotMsOf(d.generatedAt, meta.staleAt), meta.retrying)) : ''}</p>`}
     <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
       ${[
-        [t('Online'), online, online === null ? 'info' : 'ok', ''],
+        [t('Online'), online, online === null ? 'info' : 'ok',
+          notYetReported !== null && tvTotal !== null && offline !== null && online !== null
+            ? t('{online} + {belum} belum melapor + {offline} offline = {total} total', { online: fmtNum(online), belum: fmtNum(notYetReported), offline: fmtNum(offline), total: fmtNum(tvTotal) })
+            : notYetReported !== null ? t('{n} belum melapor sejak ACS restart', { n: fmtNum(notYetReported) }) : ''],
         [t('Offline'), offline, offline === null ? 'info' : offline ? 'danger' : 'ok', ''],
         [t('Sinyal lemah (laporan modem)'), weak, weak === null ? 'info' : weak ? 'warn' : 'ok',
 [thresholdNote(d), weakConfirmedSummaryText(d.summary, critical)].filter(Boolean).join(' • ')],

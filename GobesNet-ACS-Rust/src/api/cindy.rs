@@ -1414,50 +1414,10 @@ async fn execute_action(st: &ApiState, action: CindyAction) -> axum::response::R
             }
         }
         CindyAction::PollMikrotik => {
-            let db = st.db.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let routers: Vec<_> = db
-                    .list_mikrotiks()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .filter(|m| m.enabled)
-                    .collect();
-                // Paralel per router: satu router timeout tidak
-                // menahan router lain (sama seperti poll berkala).
-                let results: Vec<(String, bool)> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = routers
-                        .iter()
-                        .map(|m| {
-                            let db = db.clone();
-                            scope.spawn(move || {
-                                (m.name.clone(), crate::mikrotik::poll_one(&db, m.id).is_ok())
-                            })
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or_else(|_| ("MikroTik".into(), false)))
-                        .collect()
-                });
-                let ok: Vec<String> = results.iter().filter(|(_, s)| *s).map(|(n, _)| n.clone()).collect();
-                let failed: Vec<String> = results.iter().filter(|(_, s)| !*s).map(|(n, _)| n.clone()).collect();
-                Ok::<_, String>((ok, failed))
-            }).await;
-            match result {
-                Ok(Ok((ok, failed))) => {
-                    audit(st, "cindy_mikrotik_poll", "", &format!("Poll MikroTik via Cindy sesudah konfirmasi: berhasil {}, gagal {}", ok.len(), failed.len()));
-                    if ok.is_empty() && failed.is_empty() {
-                        done_reply(false, "Belum ada MikroTik aktif, jadi tidak ada yang di-refresh.")
-                    } else if failed.is_empty() {
-                        done_reply(true, &format!("Refresh MikroTik selesai: {} terbaca.", ok.join(", ")))
-                    } else if ok.is_empty() {
-                        done_reply(false, &format!("Refresh MikroTik gagal: {}. Data lama tetap ditandai basi, bukan dianggap sekarang.", failed.join(", ")))
-                    } else {
-                        done_reply(true, &format!("Refresh MikroTik selesai sebagian: terbaca {}; gagal {}.", ok.join(", "), failed.join(", ")))
-                    }
-                }
-                _ => done_reply(false, "Refresh MikroTik gagal dijalankan. Coba tombol poll di halaman MikroTik."),
-            }
+            // Imam 2026-12-25: ACS jangan membebani MikroTik.
+            // Cindy tidak membaca router; baca manual hanya dari
+            // halaman MikroTik tombol Muat ulang.
+            done_reply(false, "MikroTik tidak dibaca dari Cindy agar CPU router tidak terbebani. Buka halaman MikroTik lalu pencet Muat ulang bila memang perlu data baru; halaman lain memakai data terakhir berlabel jam.")
         }
         _ => done_reply(false, "Aksi tidak dikenal, tidak dijalankan."),
     }

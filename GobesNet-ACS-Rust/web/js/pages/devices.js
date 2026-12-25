@@ -1,13 +1,14 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.25';
-import { icon } from '../core/icons.js?v=0.3.25';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.25';
-import { renderPagination } from '../core/pagination.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
-import { backendSearchTerms, deviceSearchFields, esc, onlineTagForDevice, primarySsidInfo, rxCompareHtml, searchMatches, temperatureText, vendorProfileLabel } from '../core/utils.js?v=0.3.25';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.26';
+import { icon } from '../core/icons.js?v=0.3.26';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.26';
+import { renderPagination } from '../core/pagination.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
+import { backendSearchTerms, deviceSearchFields, esc, onlineTagForDevice, primarySsidInfo, rxCompareHtml, searchMatches, temperatureText, vendorProfileLabel } from '../core/utils.js?v=0.3.26';
 
 const FILTERS = [
   ['all', t('Semua')],
   ['online', t('Online')],
+  ['belum_melapor_sejak_restart', t('Belum melapor')],
   ['offline', t('Offline')],
   ['crit', t('Sinyal kritis')],
   ['incomplete', t('Belum lengkap')],
@@ -33,7 +34,7 @@ function buildQuery() {
   params.set('page', String(state.devPage));
   params.set('limit', String(state.devLimit));
   if (state.devSearch.trim()) params.set('q', state.devSearch.trim());
-  if (['online', 'offline', 'crit', 'incomplete'].includes(state.devFilter)) {
+  if (['online', 'offline', 'belum_melapor_sejak_restart', 'crit', 'incomplete'].includes(state.devFilter)) {
     params.set('status', state.devFilter);
   } else if (state.devFilter !== 'all') {
     params.set('vendor', state.devFilter);
@@ -284,8 +285,15 @@ async function renderDevicesInner(view, seq, force = false) {
     for (const r of responses) {
       for (const item of r?.items || []) if (!byId.has(item.id)) byId.set(item.id, item);
     }
-    const matched = [...byId.values()]
+    const filtered = [...byId.values()]
       .filter((device) => searchMatches(query, deviceSearchFields(device)));
+    // Hasil backend tidak boleh berubah jadi 0 oleh saringan
+    // frontend: bila saringan kosong padahal backend memberi hasil,
+    // tampilkan hasil backend apa adanya (paling cocok di atas).
+    const matched = filtered.length ? filtered
+      : [...byId.values()].sort((a, b) =>
+        Number(searchMatches(query, deviceSearchFields(b)))
+        - Number(searchMatches(query, deviceSearchFields(a))));
     total = matched.length;
     const totalPages = Math.max(1, Math.ceil(total / state.devLimit));
     state.devPage = Math.min(Math.max(1, state.devPage), totalPages);
@@ -443,6 +451,13 @@ async function renderDevicesInner(view, seq, force = false) {
             </button>`;
           }).join('')}
         </div>
+        ${(() => {
+          const on = counts.online; const belum = counts.belum_melapor_sejak_restart;
+          const off = counts.offline; const tot = counts.all;
+          return [on, belum, off, tot].every((v) => v !== null && v !== undefined)
+            ? `<p class="muted fs-115 chip-count-note">${t('Rekonsiliasi: {online} online + {belum} belum melapor sejak ACS restart + {offline} offline = {total} total perangkat.', { online: on, belum, offline: off, total: tot })}</p>`
+            : '';
+        })()}
         ${state.devSearch.trim() ? `<p class="muted fs-115 chip-count-note">${t('Angka pada chip adalah total semua perangkat sebelum pencarian; hasil pencarian "{q}": {count} perangkat.', { q: esc(state.devSearch.trim()), count: total })}</p>` : ''}
       </section>
 

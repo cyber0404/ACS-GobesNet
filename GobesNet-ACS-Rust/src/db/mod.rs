@@ -1619,9 +1619,13 @@ pub fn device_search_ids_conn(
             }
         }
     }
-    // Nama tampil ONU SmartOLT ditempelkan ke modem pasangannya
-    // (resolver yang sama; ambigu tidak ditebak).
-    {
+    // Nama tampil ONU SmartOLT hanya cadangan bila identitas/SSID/
+    // ODP modem tidak ada yang cocok: resolver ONU tidak dijalankan
+    // untuk pencarian yang sudah ketemu (mis. ROFIQ di PPPoE),
+    // agar pencarian nama tidak timeout di data asli.
+    let identity_matched = fields.values()
+        .any(|list| search_fields_match(list, &tokens));
+    if !identity_matched {
         let mut match_onus: Vec<MatchOnu> = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT olt_id, idx, name, mac, pon_port FROM olt_onus",

@@ -179,3 +179,6 @@ body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:520
 @media (prefers-reduced-motion:reduce){
   .app-main{transition:none}
 }
+
+/* Cap jam snapshot Cindy: umur berjalan tiap detik, terbaca jelas. */
+.cindy-snapshot-stamp { display: block; margin-top: 4px; font-size: 11px; color: var(--muted, #64748b); overflow-wrap: anywhere; }

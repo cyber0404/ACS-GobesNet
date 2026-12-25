@@ -19,10 +19,10 @@
 // - TTS hanya untuk balasan penting (field `speak` pendek dari
 //   server + prompt konfirmasi), bisa dimatikan, tidak menumpuk.
 
-import { api } from './core/api.js?v=0.3.25';
-import { refresh } from './core/actions.js?v=0.3.25';
-import { state } from './core/state.js?v=0.3.25';
-import { snapshotStampText } from './core/utils.js?v=0.3.25';
+import { api } from './core/api.js?v=0.3.26';
+import { refresh } from './core/actions.js?v=0.3.26';
+import { state } from './core/state.js?v=0.3.26';
+import { snapshotMsOf, snapshotStampText } from './core/utils.js?v=0.3.26';
 
 const VOICE_KEY = 'rust_acs_cindy_voice';
 const WAKE_KEY = 'rust_acs_cindy_wake';
@@ -160,18 +160,35 @@ function addMessage(who, text) {
   return row;
 }
 
-function reply(text, speakText, snapshotAt) {
+function stampEl(snapshotAt, { help = false } = {}) {
+  // Bantuan adalah penjelasan umum, bukan data jaringan saat ini:
+  // labeli begitu, jangan beri cap jam snapshot seolah angka live.
+  if (help) {
+    return el('small', 'cindy-snapshot-stamp',
+      'Bantuan umum — bukan data jaringan saat ini, jadi tidak ada jam snapshot untuk jawaban ini.');
+  }
+  const stamp = el('small', 'cindy-snapshot-stamp',
+    snapshotAt === null || snapshotAt === ''
+      ? 'Jam data belum dikirim server untuk jawaban ini; angka di atas belum bisa dipastikan umurnya.'
+      : snapshotStampText(snapshotAt));
+  const ms = snapshotMsOf(snapshotAt);
+  if (ms !== null) {
+    // Umur berjalan tiap detik (app.js), satu jam snapshot yang
+    // sama dengan badge/Dasbor/Pusat/TV.
+    stamp.dataset.liveAt = String(ms);
+    stamp.dataset.liveKind = 'stamp';
+  }
+  return stamp;
+}
+
+function reply(text, speakText, snapshotAt, opts = {}) {
   lastReply = String(text || '').slice(0, 600);
   const row = addMessage('cindy', text);
-  // Jam snapshot tiap jawaban dari server, kata/ambang sama dengan
-  // Dasbor/Pusat/TV. Jawaban lokal (bantuan/tes suara) tanpa data
-  // panel tidak diberi cap palsu.
-  if (snapshotAt !== undefined) {
-    const stamp = el('small', 'cindy-snapshot-stamp',
-      snapshotAt === null || snapshotAt === ''
-        ? 'Jam data belum dikirim server untuk jawaban ini; angka di atas belum bisa dipastikan umurnya.'
-        : snapshotStampText(snapshotAt));
-    row.appendChild(stamp);
+  // Jam snapshot tiap jawaban data dari server, kata/ambang sama
+  // dengan Dasbor/Pusat/TV. Semua intent data berlabel jam;
+  // Bantuan berlabel bantuan umum (bukan data).
+  if (snapshotAt !== undefined || opts.help) {
+    row.appendChild(stampEl(snapshotAt, opts));
   }
   speak(speakText || text);
 }
@@ -519,16 +536,14 @@ async function handleCommand(rawText) {
     }
     if (data.kind === 'confirm' && data.confirm_token) {
       const row = addMessage('cindy', data.reply);
-      const snap = snapshotOf(data);
-      row.appendChild(el('small', 'cindy-snapshot-stamp',
-        snap === null
-          ? 'Jam data belum dikirim server untuk jawaban ini; angka di atas belum bisa dipastikan umurnya.'
-          : snapshotStampText(snap)));
+      row.appendChild(stampEl(snapshotOf(data)));
       speak(data.speak || data.reply);
       showConfirm(data);
       return;
     }
-    reply(data.reply || 'Baik.', data.speak, snapshotOf(data));
+    const isHelp = /^(help|bantuan)$/i.test(String(data.kind || ''))
+      || /^(bantuan|help|tolong)$/.test(normalized);
+    reply(data.reply || 'Baik.', data.speak, snapshotOf(data), { help: isHelp });
     if (data.action) await runFrontendAction(data.action);
   } catch (err) {
     if (err?.cindyReason === 'timeout') {

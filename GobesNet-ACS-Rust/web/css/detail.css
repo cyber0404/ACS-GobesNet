@@ -720,3 +720,31 @@
 .info-item strong{overflow-wrap:anywhere}
 .info-form-grid{display:grid;grid-template-columns:1fr 200px 1.4fr;gap:12px;margin-top:12px}
 @media (max-width:900px){.info-form-grid{grid-template-columns:1fr}}
+
+/* Audit 2026-12-25 item 10: INFO 1366x543 fungsi utama tanpa gulir,
+   tab tidak di bawah lipatan. Lebih padat lagi dari aturan di atas;
+   tidak ada fungsi disembunyikan selain teks duplikat/bantuan. */
+@media (max-height: 620px) and (min-width: 761px) {
+  .detail-shell-summary { gap: 6px; }
+  .detail-shell-summary .detail-hero { padding: 6px 12px; }
+  .detail-shell-summary .detail-hero-title { font-size: 16px; line-height: 1.2; }
+  .detail-shell-summary .detail-hero-sub { display: none; }
+  .detail-shell-summary .detail-actions { margin: 4px 0; }
+  .detail-shell-summary .detail-action-btn { min-height: 28px; padding: 3px 8px; }
+  .detail-shell-summary .snapshot-stamp-line { margin: 2px 0; font-size: 11px; }
+  .detail-shell-summary .detail-tabs { padding: 2px 6px; gap: 2px; }
+  .detail-shell-summary .detail-tab { min-height: 28px; padding: 3px 8px; font-size: 12px; }
+  .detail-shell-summary .detail-tab-content { padding: 6px 10px; }
+  .detail-shell-summary .info-panel .detail-section-label { display: none; }
+  .detail-shell-summary .info-panel .detail-section-body { padding: 6px 10px; }
+  .detail-shell-summary .info-grid { gap: 4px 10px; }
+  .detail-shell-summary .info-item { gap: 0; }
+  .detail-shell-summary .info-item strong { font-size: 12px; line-height: 1.25; }
+  .detail-shell-summary .info-form-grid { margin-top: 6px; gap: 6px; align-items: end; }
+  .detail-shell-summary .info-form-grid label { font-size: 11px; }
+  .detail-shell-summary .info-form-grid textarea { min-height: 30px; }
+  .detail-shell-summary .detail-section-toggle { min-height: 30px; padding: 4px 10px; }
+}
+@media (max-height: 620px) and (min-width: 1100px) {
+  .detail-shell-summary .info-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}

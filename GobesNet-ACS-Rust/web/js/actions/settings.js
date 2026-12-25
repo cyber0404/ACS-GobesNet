@@ -1,14 +1,14 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.25';
-import { checkAuth } from '../core/auth.js?v=0.3.25';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.25';
-import { refresh } from '../core/actions.js?v=0.3.25';
-import { t } from '../core/i18n.js?v=0.3.25';
-import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.25';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.26';
+import { checkAuth } from '../core/auth.js?v=0.3.26';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.26';
+import { refresh } from '../core/actions.js?v=0.3.26';
+import { t } from '../core/i18n.js?v=0.3.26';
+import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.26';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.25';
+} from '../core/vendor-ui.js?v=0.3.26';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -356,25 +356,51 @@ export const settingsActions = {
     if (!await confirmDialog({ title: t('Pasang pembaruan sekarang?'), message: t('Program lama dan data panel dicadangkan dulu, lalu ACS restart sendiri sekitar 1 menit. Data tidak hilang. Bila gagal sehat, ACS kembali ke versi lama.'), confirmLabel: t('Ya, pasang pembaruan') })) return;
     const box = $('#updateRes');
     const btn = $('#applyUpdateBtn');
+    const verifyBox = $('#updateVerify');
     if (btn) btn.disabled = true;
     if (box) box.textContent = t('Mengunduh, memeriksa sidik berkas, mencadangkan data, memasang… jangan tutup halaman ini.');
+    // Progres tahap update tampil saat berjalan: poll status server
+    // berkala (tahap terakhir dari log + laporan verifikasi), bukan
+    // hanya menunggu health hidup tanpa kabar.
+    let polling = true;
+    const pollStatus = async () => {
+      while (polling) {
+        const st = await api('/api/update/status', { timeoutMs: 5000 }).catch(() => null);
+        if (!polling) break;
+        if (st) {
+          if (verifyBox) verifyBox.innerHTML = updateVerificationHtml(st);
+          const lastStage = Array.isArray(st.log) && st.log.length
+            ? String(st.log[st.log.length - 1]) : '';
+          if (box && (st.updating || lastStage)) {
+            box.textContent = `${t('Update sedang berjalan…')}${lastStage ? ` ${t('Tahap terakhir')}: ${lastStage}` : ''} ${t('Jangan tutup halaman ini.')}`;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    };
+    const pollPromise = pollStatus();
     const r = await api('/api/update/apply', { method: 'POST' })
       .catch((e) => ({ ok: false, error: e?.message || String(e) }));
     if (!r.ok) {
+      polling = false;
+      await pollPromise.catch(() => {});
       if (box) box.textContent = r.error || t('Update gagal; versi lama tetap jalan.');
       toast(r.error || t('Update gagal'), 'error');
+      if (btn) btn.disabled = false;
       return;
     }
     if (box) box.textContent = r.message + ' ' + t('Menunggu ACS hidup lagi…');
     toast(t('Update terpasang, ACS restart'), 'info');
-    // Tunggu health hidup, lalu muat ulang panel agar versi baru tampil.
+    // Tunggu health hidup (poll status tetap jalan menampilkan
+    // tahap), lalu muat ulang panel agar versi baru tampil.
     for (let i = 0; i < 45; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
       try {
         const h = await fetch('/api/health', { cache: 'no-store' }).then((x) => x.json());
-        if (h?.status === 'ok') { window.location.reload(); return; }
+        if (h?.status === 'ok') { polling = false; window.location.reload(); return; }
       } catch (_) { /* masih restart */ }
     }
+    polling = false;
     if (box) box.textContent = t('ACS belum menjawab. Tunggu sebentar lalu muat ulang halaman; bila tetap gagal, rollback otomatis berjalan.');
   },
 

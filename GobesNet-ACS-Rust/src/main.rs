@@ -221,18 +221,14 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Polling MikroTik tiap 5 detik (grafik live + akumulasi trafik).
-    // Router nonaktif dilewati; satu router timeout tidak menahan lain.
-    let mikrotik_db = database.clone();
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            let db = mikrotik_db.clone();
-            let _ = tokio::task::spawn_blocking(move || mikrotik::poll_all(&db)).await;
-        }
-    });
+    // MikroTik TIDAK dipolling latar (keputusan Imam 2026-12-25:
+    // CPU router naik, ACS fokus modem/OLT saja). Tidak ada polling
+    // berkala PPPoE/voucher/trafik/top pengguna dan tidak ada backup
+    // terjadwal otomatis. Router hanya dibaca manual saat Imam
+    // membuka halaman MikroTik dan menekan Muat ulang (endpoint
+    // poll, jeda minimum di lapisan API, satu koneksi per router
+    // lewat poll_lock). Halaman lain memakai cache terakhir
+    // berlabel jam.
 
     // Penjadwal Briefing Harian WhatsApp teknisi: bot hanya dimulai bila
     // briefing diaktifkan (atau admin menekan hubungkan di panel).
@@ -266,5 +262,17 @@ mod version_consistency_tests {
         let v = env!("CARGO_PKG_VERSION");
         assert!(include_str!("../web/index.html").contains(&format!("v{v}")), "footer/login tertinggal");
         assert!(include_str!("../web/js/core/api.js").contains(&format!("APP_VERSION = '{v}'")), "APP_VERSION/TV tertinggal");
+    }
+
+    #[test]
+    fn tidak_ada_polling_mikrotik_latar() {
+        // Imam 2026-12-25: CPU MikroTik naik, ACS fokus modem/OLT.
+        // MikroTik hanya dibaca manual dari halaman MikroTik.
+        let main = include_str!("main.rs");
+        assert!(!main.contains(concat!("mikrotik::", "poll_all")), "polling latar MikroTik hidup lagi");
+        assert!(!include_str!("mikrotik.rs").contains("pub fn poll_all"),
+            "poll_all MikroTik ada lagi");
+        assert!(!include_str!("api/cindy.rs").contains("mikrotik::poll_one"),
+            "Cindy membaca MikroTik lagi");
     }
 }

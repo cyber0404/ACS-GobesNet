@@ -1919,8 +1919,8 @@ html,body{overflow-x:clip}
   .topbar{gap:6px}
   .topbar-actions{gap:4px}
   #autoPollBtn:not(.paused) #autoPollLabel{display:none}
-  #autoPollBtn.paused{max-width:46vw}
-  #autoPollBtn.paused #autoPollLabel{display:inline;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #autoPollBtn.paused{max-width:none}
+  #autoPollBtn.paused #autoPollLabel{display:inline;overflow:visible;white-space:normal;text-align:left;line-height:1.25}
   .status-pill{padding:4px 7px}
 }
 /* Tabel muat: lebar penuh panel, sel membungkus (dashboard kritis, fault,
@@ -2382,3 +2382,24 @@ html,body{overflow-x:clip}
 .filter-tab{flex-wrap:wrap;min-width:0;text-align:left}
 .filter-tab .filter-count{flex:none;white-space:nowrap}
 .devices-controls{min-width:0}
+
+/* Audit 2026-12-25 item 11: Gangguan tidak meluber — kode parameter,
+   ID perangkat, dan XML mentah membungkus di kotaknya sendiri. */
+.fault-param code, .fault-message, .fault-detail summary { overflow-wrap: anywhere; word-break: break-word; }
+.fault-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto; max-width: 100%; }
+.table-wrap .fit-table td { overflow-wrap: anywhere; }
+/* Tabel perbandingan update sebelum→sesudah tidak meluber. */
+.update-compare { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.update-compare th, .update-compare td { padding: 4px 8px; text-align: left; border-bottom: 1px solid var(--border, #ddd); overflow-wrap: anywhere; }
+.update-compare td.num, .update-compare th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Audit 2026-12-25 item 11: topbar tidak memotong teks — judul
+   membungkus, label Manual utuh (aria-label juga utuh di JS),
+   pengguna saat ini membungkus, bukan ellipsis. */
+.topbar { flex-wrap: wrap; row-gap: 6px; }
+.topbar-title { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+#autoPollBtn { white-space: normal; }
+#autoPollLabel { overflow-wrap: anywhere; }
+.current-user { overflow-wrap: anywhere; }
+.footer { flex-wrap: wrap; overflow-wrap: anywhere; }
+.endpoint-row span, .endpoint-row strong { overflow-wrap: anywhere; }

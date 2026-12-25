@@ -402,6 +402,23 @@ pub async fn poll_mikrotik(
     State(st): State<ApiState>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
+    // Manual saja (Imam 2026-12-25: jangan bebani MikroTik).
+    // Jeda minimum 60 detik antar baca manual router yang sama:
+    // klik berulang memakai cache terakhir berlabel jam, tanpa
+    // koneksi baru ke router.
+    if let Ok(Some(m)) = st.db.get_mikrotik(id) {
+        let mut r = m.to_api_json();
+        sanitize_router_json(&mut r);
+        if let Some(age) = r["data_age_secs"].as_i64() {
+            if age < 60 {
+                return (StatusCode::OK, Json(serde_json::json!({
+                    "ok": true, "cached": true, "router": r,
+                    "warning": format!(
+                        "Data MikroTik terakhir {age} detik lalu dipakai lagi agar router tidak terbebani. Coba muat ulang sesudah 60 detik."),
+                }))).into_response();
+            }
+        }
+    }
     let db = st.db.clone();
     match tokio::task::spawn_blocking(move || crate::mikrotik::poll_one(&db, id)).await {
         Ok(Ok(_)) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),

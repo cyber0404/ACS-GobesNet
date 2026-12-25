@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.25';
-import { icon } from '../../../core/icons.js?v=0.3.25';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.25';
+import { esc, liveAgeHtml, queueLabelText } from '../../../core/utils.js?v=0.3.26';
+import { icon } from '../../../core/icons.js?v=0.3.26';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.26';
 
 export function renderHealthAlarmSection(settings, healthResp) {
   const h = healthResp?.health || {};
@@ -11,12 +11,12 @@ export function renderHealthAlarmSection(settings, healthResp) {
   return `
     <section class="panel settings-span-12">
       <div class="panel-head"><div><h2>${t('Kesehatan ACS, alarm & backup')}</h2>
-      <p>${t('Versi {version} · aktif {uptime} · data panel {db} · catatan sementara {wal} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: uptimeText, db: fmtBytes(h.db_bytes), wal: fmtBytes(h.wal_bytes), last: h.last_inform ? formatDateTime(h.last_inform) : '-' })}</p></div>
+      <p>${t('Versi {version} · aktif {uptime} · data panel {db} · catatan sementara {wal} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: uptimeText, db: fmtBytes(h.db_bytes), wal: fmtBytes(h.wal_bytes), last: h.last_inform ? formatDateTime(h.last_inform) : '-' })}${h.last_inform ? ` (${liveAgeHtml(h.last_inform, 'age')})` : ''}</p></div>
       <span class="tag ${settings.alarm_webhook_enabled === 'true' ? 'tag-on' : 'tag-warn'}">${settings.alarm_webhook_enabled === 'true' ? t('Alarm aktif') : t('Alarm nonaktif')}</span></div>
       <div class="panel-body">
         <div class="health-grid mb-12">
-          <span>${t('Online/offline/kritis')} <strong>${h.online_devices || 0}/${h.offline_devices || 0}/${h.critical_devices || 0}</strong></span>
-          <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${h.pending_tasks || 0}/${h.running_tasks || 0}/${h.failed_tasks || 0}</strong></span>
+          <span>${t('Online / belum melapor / offline')} <strong>${h.online_devices || 0} / ${h.belum_melapor_devices ?? h.belum_melapor_sejak_restart ?? '-'} / ${h.offline_devices || 0}</strong></span>
+          <span>${t('Antrean tugas')} <strong>${esc(queueLabelText(h))}</strong></span>
           <span>${t('Gangguan')} <strong>${h.total_faults || 0}</strong></span>
           <span>${t('Serial duplikat')} <strong>${h.duplicate_serial_groups || 0}</strong></span>
           <span>${t('RX memburuk 24 jam')} <strong>${h.rx_worsening_24h || 0}</strong></span>

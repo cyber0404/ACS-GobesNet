@@ -1,14 +1,14 @@
-import { dbmText, deviceOnlineInfo, esc, formatUptime, primarySsidInfo, rxCompareHtml, temperatureText, vendorProfileLabel } from '../../../core/utils.js?v=0.3.25';
-import { icon } from '../../../core/icons.js?v=0.3.25';
-import { state } from '../../../core/state.js?v=0.3.25';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.25';
+import { dbmText, deviceOnlineInfo, esc, formatUptime, liveAgeHtml, primarySsidInfo, rxCompareHtml, temperatureText, vendorProfileLabel } from '../../../core/utils.js?v=0.3.26';
+import { icon } from '../../../core/icons.js?v=0.3.26';
+import { state } from '../../../core/state.js?v=0.3.26';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.26';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.25';
+} from '../derive.js?v=0.3.26';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return t('belum terbaca');
@@ -207,6 +207,16 @@ export function renderSummaryTab({
   const ssid5Names = [...new Set(readableWlans
     .filter((wlan) => wlan.enabled && /5\s*GHz|5G/i.test(String(wlan.band || '')))
     .map((wlan) => wlan.ssid))];
+  // Nama sama di 2,4 + 5 GHz (mis. Adelle_Home): tampil SEKALI
+  // dengan label band gabungan, bukan SSID utama + SSID 5GHz dobel.
+  const primaryBands = [...new Set(readableWlans
+    .filter((wlan) => wlan.ssid === primarySsid)
+    .map((wlan) => shortBand(wlan.band)).filter((b) => b && b !== '-'))]
+    .map((b) => (b === '5G' ? '5 GHz' : '2,4 GHz'));
+  const primaryBandLabel = primaryBands.length > 1
+    ? t('band gabungan {bands}', { bands: primaryBands.join(' + ') })
+    : primaryBands[0] || '';
+  const other5Names = ssid5Names.filter((name) => name !== primarySsid);
   const leafUptime = (pattern) => {
     for (const [path, value] of Object.entries(pmap || {})) {
       if (pattern.test(path)) {
@@ -224,7 +234,7 @@ export function renderSummaryTab({
     <section class="detail-section info-panel"><div class="detail-section-body">
       <span class="section-label">${t('INFO modem')}</span>
       <div class="info-grid">
-        ${infoItem(t('Keadaan'), `<span class="tag ${onlineInfo.tagClass}">${esc(onlineInfo.label)}</span>`,
+        ${infoItem(t('Keadaan'), `<span class="tag ${onlineInfo.tagClass}">${esc(onlineInfo.label)}</span>${device.last_inform ? ` <small>${liveAgeHtml(device.last_inform, 'age')}</small>` : ''}`,
           [onlineInfo.note,
             device.last_inform ? t('Inform terakhir {time}', { time: formatDateTime(device.last_inform) }) : t('Inform terakhir belum terbaca'),
           ].filter(Boolean).join(' · '))}
@@ -244,12 +254,10 @@ export function renderSummaryTab({
         ${infoItem(t('Suhu modul optik'), esc(temperatureText(optical.temperature)))}
         ${infoItem(t('Voltase modul optik'), esc(formatMetric(optical.supplyVoltage, 'V', 3)))}
         ${infoItem(t('SSID utama'), primarySsid
-          ? `${esc(primarySsid)}${otherSsidCount ? ` <span class="tag">+${otherSsidCount} ${t('SSID lain')}</span>` : ''}`
+          ? `${esc(primarySsid)}${primaryBandLabel ? ` <span class="tag">${esc(primaryBandLabel)}</span>` : ''}${otherSsidCount ? ` <span class="tag">+${otherSsidCount} ${t('SSID lain')}</span>` : ''}`
           : esc(t('belum terbaca')),
-          uniqueSsidNames.length ? uniqueSsidNames.join(' · ') : '')}
-        ${infoItem(t('SSID 5GHz aktif'), ssid5Names.length
-          ? esc(ssid5Names.join(' · '))
-          : esc(t('belum terbaca / tidak ada yang aktif terbaca')))}
+          uniqueSsidNames.length > 1 ? uniqueSsidNames.join(' · ') : '')}
+        ${other5Names.length ? infoItem(t('SSID 5GHz aktif (nama lain)'), esc(other5Names.join(' · '))) : ''}
         ${infoItem(t('Total klien WiFi'), esc(t('{count} klien', { count: wifi.activeClientCount })),
           t('2,4 GHz {a} · 5 GHz {b}', {
             a: wifi.clientsByBand?.['2.4GHz'] ?? 0,

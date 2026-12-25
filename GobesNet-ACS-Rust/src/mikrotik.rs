@@ -13,7 +13,7 @@ use crate::db::{
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -908,38 +908,6 @@ pub fn poll_one(db: &Db, id: i64) -> Result<PollSnapshot, String> {
             Err(e)
         }
     }
-}
-
-static POLLING: AtomicBool = AtomicBool::new(false);
-
-/// Poll semua MikroTik aktif paralel (tiap router thread sendiri agar
-/// satu router timeout tidak menahan yang lain), lalu backup terjadwal.
-pub fn poll_all(db: &Db) {
-    if POLLING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let routers: Vec<MikrotikRecord> = db.list_mikrotiks().unwrap_or_default()
-        .into_iter().filter(|m| m.enabled).collect();
-    std::thread::scope(|scope| {
-        for m in &routers {
-            let db = db.clone();
-            let id = m.id;
-            scope.spawn(move || {
-                let _ = poll_one(&db, id);
-            });
-        }
-    });
-    // Backup config terjadwal: sekali sehari sesudah jam yang diatur (WIB).
-    let now_hhmm = wib_hhmm(now_ts());
-    for m in &routers {
-        if m.backup_enabled && now_hhmm >= m.backup_time && !db.mikrotik_backup_done_today(m.id) {
-            match backup_config(db, m.id, "jadwal") {
-                Ok(name) => tracing::info!("Backup config MikroTik {} tersimpan: {name}", m.name),
-                Err(e) => tracing::warn!("Backup config MikroTik {} gagal: {e}", m.name),
-            }
-        }
-    }
-    POLLING.store(false, Ordering::SeqCst);
 }
 
 /// Backup config .rsc: /export di router lalu unduh lewat FTP pasif,

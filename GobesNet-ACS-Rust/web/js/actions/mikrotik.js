@@ -1,9 +1,9 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.25';
-import { refresh } from '../core/actions.js?v=0.3.25';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.25';
-import { esc } from '../core/utils.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
-import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.25';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.26';
+import { refresh } from '../core/actions.js?v=0.3.26';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.26';
+import { esc } from '../core/utils.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.26';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');
@@ -82,7 +82,7 @@ function openForm(router = null) {
 
 // Panel konfirmasi hapus tepat di kolom aksi: penjelasan + Yakin hapus
 // + Batal eksplisit, berlaku 30 detik. State di modul halaman membuat
-// refresh live 5 detik tidak menimpa panel dan tidak mengulang durasi.
+// muat ulang manual tidak menimpa panel dan tidak mengulang durasi.
 let mtDeleteTimer = null;
 function closeMtDeleteConfirm(id, { focus = false } = {}) {
   const key = CSS.escape(String(id));
@@ -93,7 +93,7 @@ function closeMtDeleteConfirm(id, { focus = false } = {}) {
   if (mtDeleteTimer) { clearTimeout(mtDeleteTimer); mtDeleteTimer = null; }
   let btn = document.querySelector(`[data-action="mt-delete"][data-id="${key}"]:not([data-confirm="1"])`);
   if (!btn && panel) {
-    // Sesudah refresh live tombol Hapus memang tidak dirender selama
+    // Sesudah muat ulang manual tombol Hapus memang tidak dirender selama
     // konfirmasi menunggu; kembalikan tombolnya saat panel ditutup.
     const actions = panel.closest('td')?.querySelector('.mt-actions');
     if (actions) {

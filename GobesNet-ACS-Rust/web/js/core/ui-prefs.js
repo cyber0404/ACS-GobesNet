@@ -11,11 +11,11 @@
 //   (/api/insights): lencana + panel, toast hanya untuk anomali baru
 //   dengan jeda anti-spam, tanpa bunyi dan tanpa endpoint tambahan.
 // - urutan kartu dasbor naik/turun (diingat)
-import { $, api, toast } from './api.js?v=0.3.25';
-import { getAction, refresh } from './actions.js?v=0.3.25';
-import { state } from './state.js?v=0.3.25';
-import { t } from './i18n.js?v=0.3.25';
-import { esc, searchMatches, snapshotMsOf, snapshotStampText } from './utils.js?v=0.3.25';
+import { $, api, toast } from './api.js?v=0.3.26';
+import { getAction, refresh } from './actions.js?v=0.3.26';
+import { state } from './state.js?v=0.3.26';
+import { t } from './i18n.js?v=0.3.26';
+import { esc, liveAgeHtml, searchMatches, snapshotMsOf, snapshotStampText } from './utils.js?v=0.3.26';
 
 const KEY = {
   collapsed: 'rust_acs_sidebar_collapsed',
@@ -377,7 +377,7 @@ function renderAnomalyPanel() {
       <span class="anomaly-chip">${esc(label)} <strong>${esc(value)}</strong></span>`).join('')}
     </div>
     ${list}
-    <p class="ui-panel-note">${esc(snapshotStampText(anomaly.snapshotAt))} · ${esc(t('Diperiksa {time} WIB · sumber data Pusat Kendali, tanpa bunyi.', {
+    <p class="ui-panel-note">${anomaly.snapshotAt ? liveAgeHtml(anomaly.snapshotAt, 'stamp') : esc(snapshotStampText(anomaly.snapshotAt))} · ${esc(t('Diperiksa {time} WIB · sumber data Pusat Kendali, tanpa bunyi.', {
       time: new Date(anomaly.checkedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }),
     }))}</p>`;
 }
@@ -457,7 +457,19 @@ function applyInsights(raw, { toastAllowed }) {
     anomaly.baselineDone = true;
 }
 
+// Judul/aria badge anomali memuat label Segar/Basi + umur: perbarui
+// tiap detik dari jam snapshot yang sama, jangan membeku (audit:
+// badge "Segar 16 detik lalu" masih tampil 3 menit kemudian).
+let anomalyStampTimer = null;
+function startAnomalyStampTimer() {
+  if (anomalyStampTimer) return;
+  anomalyStampTimer = setInterval(() => {
+    if (anomaly.snapshotAt) updateAnomalyBadge();
+  }, 1000);
+}
+
 function scheduleAnomalyPoll() {
+  startAnomalyStampTimer();
   if (anomaly.timer) clearTimeout(anomaly.timer);
   const interval = state.dataSaver ? 5 * 60 * 1000 : 2 * 60 * 1000;
   anomaly.timer = setTimeout(async () => {

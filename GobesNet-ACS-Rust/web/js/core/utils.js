@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.25';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.26';
 
 export function esc(value) {
   return String(value ?? '')
@@ -230,7 +230,10 @@ export function vendorProfileLabel(raw) {
 export function temperatureText(value, digits = 1) {
   if (value === null || value === undefined || value === '') return t('belum terbaca');
   const n = Number(value);
-  if (!Number.isFinite(n) || n < -10 || n > 95) return t('belum terbaca');
+  // Modul optik/router yang hidup di ruangan tidak mungkin 1,6 °C:
+  // bacaan di bawah 10 °C adalah register/sensor belum valid,
+  // tampil belum terbaca, bukan angka yang menyesatkan teknisi.
+  if (!Number.isFinite(n) || n < 10 || n > 95) return t('belum terbaca');
   return `${formatNumber(n, digits)} °C`;
 }
 
@@ -471,8 +474,18 @@ function rxSourceLine(name, rx, at, stale, ageSecs, weak, critical) {
   const age = rxAgeText(ageSecs);
   const bits = [];
   if (clock) bits.push(clock);
-  if (stale === true) bits.push(age ? t('basi • umur {age}', { age }) : t('basi'));
-  const when = bits.length ? ` <span class="rx-when">• ${esc(bits.join(' • '))}</span>` : '';
+  // Umur berjalan tiap detik (data-live-at diurus app.js): label
+  // basi tidak membeku di umur saat halaman dilukis.
+  const atMs = snapshotMsOf(at);
+  const ageBit = stale === true
+    ? (age && atMs !== null
+      ? `<span data-live-at="${atMs}" data-live-kind="age-basi">${esc(t('basi • umur {age}', { age }))}</span>`
+      : esc(age ? t('basi • umur {age}', { age }) : t('basi')))
+    : (age && atMs !== null
+      ? `<span data-live-at="${atMs}" data-live-kind="age-umur">${esc(t('umur {age}', { age }))}</span>`
+      : '');
+  if (ageBit) bits.push(ageBit);
+  const when = bits.length ? ` <span class="rx-when">• ${bits.map((b) => (b.startsWith('<span') ? b : esc(b))).join(' • ')}</span>` : '';
   const tone = critical ? ' is-critical' : weak ? ' is-weak' : '';
   const staleClass = stale === true ? ' is-stale' : '';
   if (value === null) {
@@ -696,9 +709,59 @@ export function snapshotStampHtml(value, { manual = false, tv = false } = {}) {
   // supaya label Segar berubah Basi sendiri walau halaman diam
   // (mode Manual / muat ulang gagal), bukan membeku di umur lama.
   const atAttr = info.ms === null ? '' : ` data-snapshot-at="${info.ms}"`;
+  const liveAttr = info.ms === null ? '' : ` data-live-at="${info.ms}" data-live-kind="stamp-dot"`;
   return `<span class="snapshot-stamp is-${info.status}" data-snapshot-stamp${atAttr}>`
-    + `<strong>● ${esc(snapshotStampText(value))}</strong>`
+    + `<strong${liveAttr}>● ${esc(snapshotStampText(value))}</strong>`
     + ` <span class="snapshot-stamp-mode">${esc(mode)}</span></span>`;
+}
+
+// Label antrean SATU definisi di semua halaman (Dasbor, Pusat, TV,
+// ACS, detail modem, Pengaturan, Briefing): field API yang sama
+// pending_tasks/running_tasks/failed_tasks, kata yang sama.
+// Nilai belum dikirim server = belum diketahui, bukan 0 karangan.
+export function queueCountsOf(source) {
+  const pick = (...keys) => {
+    for (const key of keys) {
+      const v = source?.[key];
+      if (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) {
+        return Math.max(0, Math.round(Number(v)));
+      }
+    }
+    return null;
+  };
+  const pending = pick('pending_tasks', 'task_pending', 'pending');
+  const running = pick('running_tasks', 'task_running', 'running');
+  const failed = pick('failed_tasks', 'task_failed', 'failed');
+  const queue = pick('queue_tasks', 'task_queue', 'queue')
+    ?? (pending !== null || running !== null ? (pending || 0) + (running || 0) : null);
+  return { pending, running, failed, queue };
+}
+
+export function queueLabelText(source) {
+  const q = source && 'pending' in source && 'running' in source && 'failed' in source
+    && !('pending_tasks' in source) ? source : queueCountsOf(source);
+  if (q.pending === null && q.running === null && q.failed === null) {
+    return t('antrean belum terbaca');
+  }
+  return t('{pending} menunggu · {running} berjalan · {failed} gagal', {
+    pending: formatNumber(q.pending || 0),
+    running: formatNumber(q.running || 0),
+    failed: formatNumber(q.failed || 0),
+  });
+}
+
+// Umur hidup: elemen ber-data-live-at diperbarui tiap detik oleh
+// app.js (kind: stamp, stamp-dot, age, age-basi, age-umur).
+export function liveAgeHtml(value, kind = 'age') {
+  const ms = snapshotMsOf(value);
+  if (ms === null) return '';
+  const info = snapshotFreshness(ms);
+  const text = kind === 'stamp' ? snapshotStampText(ms)
+    : kind === 'stamp-dot' ? `● ${snapshotStampText(ms)}`
+    : kind === 'age-basi' ? t('basi • umur {age}', { age: rxAgeText(info.ageSecs) })
+    : kind === 'age-umur' ? t('umur {age}', { age: rxAgeText(info.ageSecs) })
+    : snapshotAgeText(info.ageSecs);
+  return `<span data-live-at="${ms}" data-live-kind="${kind}">${esc(text)}</span>`;
 }
 
 // Nilai daya manusiawi: dua desimal koma lokal + dBm; belum terbaca
@@ -800,7 +863,9 @@ export function updateVerificationOf(status) {
   const log = Array.isArray(status.log) ? status.log.map(String).filter(Boolean) : [];
   const joined = log.join('\n').toLowerCase();
   let state = 'unknown';
-  if (structured?.status || structured?.result || structured?.state) {
+  if (status.updating === true) {
+    state = 'updating';
+  } else if (structured?.status || structured?.result || structured?.state) {
     const raw = String(structured.status || structured.result || structured.state).toLowerCase();
     state = /rollback|kembali/.test(raw) ? 'rollback'
       : /fail|gagal|error/.test(raw) ? 'failed'
@@ -876,7 +941,31 @@ export function updateVerificationOf(status) {
     backupLabel: structured?.backup_label || structured?.backup
       || status.last_backup_label || status.last_backup || null,
     history,
-    log: log.slice(-8).map(humanizeUpdateLine),
+    // Sebelum -> sesudah berdampingan dari field backend
+    // verification.before/after (hitungan data inti), status kini,
+    // dan riwayat health gagal lama yang BUKAN hasil terakhir.
+    before: (structured?.before && typeof structured.before === 'object') ? structured.before : null,
+    after: (structured?.after && typeof structured.after === 'object') ? structured.after : null,
+    dataIntact: structured?.data_intact ?? null,
+    decreased: Array.isArray(structured?.decreased) ? structured.decreased : [],
+    detail: structured?.detail ? humanizeUpdateLine(structured.detail) : '',
+    source: structured?.source ? humanizeUpdateLine(structured.source) : '',
+    statusKini: humanizeUpdateLine(structured?.status_kini || status.status_kini || ''),
+    healthFailHistory: structured?.riwayat_health_gagal === true
+      || status.riwayat_health_gagal === true,
+    healthFailLast: humanizeUpdateLine(
+      structured?.health_gagal_terakhir || status.health_gagal_terakhir || ''),
+    updating: status.updating === true,
+    // Urutan tahap/jam benar: urutkan stabil menurut cap waktu di
+    // baris log bila ada; tanpa cap, urutan server dipertahankan.
+    log: log.slice(-12)
+      .map((line, idx) => {
+        const m = line.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?/);
+        const ms = m ? Date.parse(m[0].replace(' ', 'T')) : NaN;
+        return { line: humanizeUpdateLine(line), idx, ms: Number.isFinite(ms) ? ms : null };
+      })
+      .sort((a, b) => (a.ms !== null && b.ms !== null ? (a.ms - b.ms) || (a.idx - b.idx) : a.idx - b.idx))
+      .map((entry) => entry.line),
   };
 }
 
@@ -887,6 +976,7 @@ export function updateVerificationHtml(status) {
       + `<p class="muted">${t('Belum ada laporan update yang terbaca dari server. Sesudah memasang pembaruan, hasil pemeriksaan sehat/cadangan akan tampil di sini.')}</p></div>`;
   }
   const stateLabel = {
+    updating: t('Update sedang berjalan…'),
     healthy: t('Sehat sesudah update'),
     rollback: t('Kembali ke versi lama (rollback)'),
     failed: t('Update terakhir bermasalah'),
@@ -910,11 +1000,55 @@ export function updateVerificationHtml(status) {
     ...report.checks,
     report.message || '',
   ].filter(Boolean);
+  const countLabels = {
+    devices: t('Modem'), olt_onus: t('ONU di OLT'), olts: 'OLT',
+    settings: t('Pengaturan'), panel_users: t('Pengguna panel'),
+    onu_device_map: t('Cocokan ONU-modem'), mikrotiks: 'MikroTik',
+  };
+  const countKeys = [...new Set([
+    ...Object.keys(report.before || {}), ...Object.keys(report.after || {}),
+  ])];
+  const beforeAfter = countKeys.length
+    ? `<div class="table-wrap"><table class="fit-table update-compare"><thead><tr>`
+      + `<th>${t('Data')}</th><th>${t('Sebelum update')}</th><th>${t('Sesudah update')}</th><th>${t('Selisih')}</th></tr></thead><tbody>`
+      + countKeys.map((key) => {
+        const b = report.before?.[key]; const a = report.after?.[key];
+        const bn = b === null || b === undefined ? null : Number(b);
+        const an = a === null || a === undefined ? null : Number(a);
+        const diff = bn !== null && an !== null && Number.isFinite(bn) && Number.isFinite(an)
+          ? an - bn : null;
+        return `<tr><td>${esc(countLabels[key] || key.replace(/[_-]+/g, ' '))}</td>`
+          + `<td class="mono">${bn === null ? esc(t('belum terbaca')) : esc(formatNumber(bn))}</td>`
+          + `<td class="mono">${an === null ? esc(t('belum terbaca')) : esc(formatNumber(an))}</td>`
+          + `<td class="mono">${diff === null ? '-' : esc((diff > 0 ? '+' : '') + formatNumber(diff))}</td></tr>`;
+      }).join('')
+      + `</tbody></table></div>`
+      + (report.source ? `<p class="muted">${esc(t('Sumber angka sebelum: {source}.', { source: report.source }))}</p>` : '')
+      + (report.dataIntact === true
+        ? `<p><strong>${esc(t('Data utuh sesudah update (tidak ada yang berkurang).'))}</strong></p>`
+        : report.dataIntact === false
+          ? `<p class="text-danger"><strong>${esc(t('Ada data berkurang sesudah update — periksa selisih di atas.'))}</strong></p>`
+          : '')
+    : '';
+  // Baris health gagal yang disusul baris sehat sesudahnya adalah
+  // RIWAYAT lama, bukan hasil update terakhir: labeli tegas.
+  const lastHealthyIdx = report.log.reduce(
+    (acc, line, idx) => (/sehat|berhasil|terpasang/i.test(line) ? idx : acc), -1);
+  const logRows = report.log.map((line, idx) => {
+    const isOldFail = /health gagal|gagal/i.test(line) && idx < lastHealthyIdx;
+    return `<li>${isOldFail ? `<span class="tag tag-warn">${esc(t('Riwayat lama'))}</span> ` : ''}${esc(line)}</li>`;
+  }).join('');
   return `<div class="update-verify"><h4>${t('Laporan verifikasi update terakhir')}</h4>`
     + `<p><strong>${esc(stateLabel)}</strong></p>`
+    + (report.updating
+      ? `<p class="muted" role="status">${esc(t('Update sedang berjalan di server; tahap terakhir ada di catatan di bawah dan halaman ini memeriksa statusnya berkala. Jangan tutup halaman.'))}</p>` : '')
+    + (report.statusKini ? `<p>${esc(report.statusKini)}</p>` : '')
     + (rows.length ? `<ul>${rows.map((row) => `<li>${esc(row)}</li>`).join('')}</ul>` : '')
+    + beforeAfter
+    + (report.healthFailHistory
+      ? `<p class="muted">${esc(t('Riwayat health gagal lama (bukan hasil update terakhir)'))}${report.healthFailLast ? `: ${esc(report.healthFailLast)}` : ''}</p>` : '')
     + (report.log.length
-      ? `<p class="muted">${t('Catatan update terakhir')}:</p><ul>${report.log.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
+      ? `<p class="muted">${t('Catatan update terakhir (urutan tahap/jam)')}:</p><ol>${logRows}</ol>`
       : '')
     + (report.history?.length
       ? `<p class="muted">${t('Riwayat rollback lama (bukan hasil update terakhir)')}:</p>`

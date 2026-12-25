@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.25';
-import { icon } from '../core/icons.js?v=0.3.25';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.25';
-import { renderPagination } from '../core/pagination.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
-import { cleanDisplayText, esc, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../core/utils.js?v=0.3.25';
+import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.26';
+import { icon } from '../core/icons.js?v=0.3.26';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.26';
+import { renderPagination } from '../core/pagination.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
+import { cleanDisplayText, esc, queueCountsOf, queueLabelText, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../core/utils.js?v=0.3.26';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -497,7 +497,7 @@ function renderTasks(tasksPage) {
           ? snapshotStampHtml(tasksPage.generated_at ?? tasksPage.snapshot_at, { manual: state.autoPollOn === false })
           : snapshotStampHtml(tasksPage._loadedAt || Date.now(), { manual: state.autoPollOn === false })
             + ` <span class="muted">${esc(t('(jam halaman dimuat; server belum mengirim jam snapshot antrean)'))}</span>`}</p>
-        <span class="page-count">${t('Antrean tugas: {queue} ({pending} menunggu · {running} berjalan) · {done} selesai · {failed} gagal · {cancelled} dibatalkan · Riwayat total: {total}', { queue: (tasksPage.pending_tasks || 0) + (tasksPage.running_tasks || 0), pending: tasksPage.pending_tasks || 0, running: tasksPage.running_tasks || 0, done: tasksPage.done_tasks || 0, failed: tasksPage.failed_tasks || 0, cancelled: tasksPage.cancelled_tasks || 0, total })}</span>
+        <span class="page-count">${t('Antrean tugas: {queue} ({label}) · {done} selesai · {cancelled} dibatalkan · Riwayat total: {total}', { queue: queueCountsOf(tasksPage).queue ?? t('belum terbaca'), label: queueLabelText(tasksPage), done: tasksPage.done_tasks || 0, cancelled: tasksPage.cancelled_tasks || 0, total })}</span>
       </div>
       <div class="table-wrap tasks-table-wrap">
         <table class="tasks-table">

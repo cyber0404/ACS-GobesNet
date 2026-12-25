@@ -1,15 +1,15 @@
-import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.25';
-import { icon } from '../../core/icons.js?v=0.3.25';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.25';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.25';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.25';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.25';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.25';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.25';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.25';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.25';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.25';
-import { cleanDisplayText, esc, updateVerificationHtml } from '../../core/utils.js?v=0.3.25';
+import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.26';
+import { icon } from '../../core/icons.js?v=0.3.26';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.26';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.26';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.26';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.26';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.26';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.26';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.26';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.26';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.26';
+import { cleanDisplayText, esc, updateVerificationHtml } from '../../core/utils.js?v=0.3.26';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -119,7 +119,7 @@ export async function renderSettings(view) {
               </div></div>
               <div id="updateRes" class="result-text">${t('Klik Cek versi terbaru untuk memeriksa versi baru di GitHub.')}</div>
               <div id="updateVerify">${updateVerificationHtml(updateStatus)}</div>
-              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.25.')}</p>
+              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.26.')}</p>
               </div></section>
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>
@@ -144,7 +144,31 @@ export async function renderSettings(view) {
               <p>${t('Unduh cadangan seluruh data dan lihat riwayat aksi admin terakhir. Cadangan berisi data modem, simpan di tempat aman.')}</p>
               <div class="settings-data-actions"><a class="btn btn-ghost btn-sm" href="/api/backup.db" download>${t('Unduh cadangan data panel')}</a><a class="btn btn-ghost btn-sm" href="/api/devices/export.csv" download>${t('Unduh daftar semua modem (CSV)')}</a></div>
               ${(deleted.items || []).length ? `<h3>${t('Perangkat terhapus (tidak didaftarkan lagi)')}</h3><div class="table-wrap"><table class="fit-table"><thead><tr><th>${t('Modem')}</th><th>${t('Dihapus')}</th><th></th></tr></thead><tbody>${deleted.items.map((d) => `<tr><td>${esc(plainServerText(d.id))}</td><td class="mono">${esc(formatDateTime(d.deleted_at))}</td><td><button type="button" class="btn btn-ghost btn-sm" data-action="restore-deleted-device" data-id="${esc(d.id)}">${t('Pulihkan pendaftaran')}</button></td></tr>`).join('')}</tbody></table></div>` : ''}
-              ${(audit.items || []).length ? `<div class="table-wrap settings-audit-table"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>${t('Aktor')}</th><th>${t('Peran')}</th><th>${t('Aksi')}</th><th>${t('Target')}</th><th>${t('Detail')}</th></tr></thead><tbody>${audit.items.map((a) => `<tr><td class="mono">${esc(formatDateTime(a.created_at))}</td><td>${esc(a.actor || 'admin')}</td><td>${esc(a.role_label || a.role || 'Admin')}</td><td>${esc(auditActionLabel(a.action))}</td><td>${esc(plainServerText(a.target || '-'))}</td><td>${esc(plainServerText(cleanDisplayText(a.detail || '-')))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="muted">${t('Belum ada log audit.')}</p>`}
+              ${(audit.items || []).length ? `<div class="table-wrap settings-audit-table"><table class="fit-table"><thead><tr><th>${t('Waktu')}</th><th>${t('Aktor')}</th><th>${t('Peran')}</th><th>${t('Aksi')}</th><th>${t('Target')}</th><th>${t('Detail')}</th></tr></thead><tbody>${(() => {
+                // Restart ACS & login gagal berurutan digabung ×N +
+                // penjelasan, bukan baris berulang memenuhi tabel.
+                const explain = (a) => /login_failed/i.test(String(a.action || ''))
+                  ? t('Percobaan masuk panel ditolak (kata sandi salah/belum cocok); bukan gangguan modem. Bila berulang dari aktor/IP tidak dikenal, ganti kata sandi admin.')
+                  : /restart|reboot/i.test(String(a.action || ''))
+                    ? t('Program ACS/modem nyala ulang; modem belum melapor sesudahnya belum tentu offline.')
+                    : '';
+                const groups = [];
+                for (const a of audit.items) {
+                  const key = /restart|reboot|login_failed/i.test(String(a.action || ''))
+                    ? `gabung|${String(a.action).toLowerCase()}` : null;
+                  const last = groups[groups.length - 1];
+                  if (key && last && last.key === key) last.rows.push(a);
+                  else groups.push({ key, rows: [a] });
+                }
+                return groups.map(({ rows }) => {
+                  const a = rows[0];
+                  const note = explain(a);
+                  const detail = [plainServerText(cleanDisplayText(a.detail || '-')),
+                    rows.length > 1 ? t('digabung dari {n} kejadian serupa berurutan', { n: rows.length }) : '',
+                    note].filter((x) => x && x !== '-').join(' · ') || '-';
+                  return `<tr><td class="mono">${esc(formatDateTime(a.created_at))}${rows.length > 1 ? ` – ${esc(formatDateTime(rows[rows.length - 1].created_at))}` : ''}</td><td>${esc(a.actor || 'admin')}</td><td>${esc(a.role_label || a.role || 'Admin')}</td><td>${esc(auditActionLabel(a.action))}${rows.length > 1 ? ` <span class="tag tag-info">×${rows.length}</span>` : ''}</td><td>${esc(plainServerText(a.target || '-'))}</td><td>${esc(detail)}</td></tr>`;
+                }).join('');
+              })()}</tbody></table></div>` : `<p class="muted">${t('Belum ada log audit.')}</p>`}
             </section>
           `)}
           ${renderTabPanel('user', activeTab, (() => {
@@ -175,10 +199,10 @@ export async function renderSettings(view) {
               <p>${t('Username dan password dipakai untuk login. Nama orang dan jabatan hanya keterangan siapa pemilik akun, tidak dipakai login. Admin utama dari Identitas selalu paling atas dan tidak bisa dihapus.')}</p></div></div>
               <div class="panel-body">
                 <div class="form-grid mb-12">
-                  <div class="field"><label for="u_username">${t('Username (untuk login)')}</label><input id="u_username" class="mono" autocomplete="off" placeholder="budi"><p class="field-hint">${t('3-32 karakter: huruf, angka, titik, garis bawah, strip.')}</p></div>
+                  <div class="field"><label for="u_username">${t('Username (untuk login)')}</label><input id="u_username" class="mono" autocomplete="off" placeholder="Contoh: budi"><p class="field-hint">${t('3-32 karakter: huruf, angka, titik, garis bawah, strip.')}</p></div>
                   <div class="field"><label for="u_password">${t('Password')}</label><input id="u_password" type="password" autocomplete="new-password"><p class="field-hint">${t('Pengguna baru minimal 8 karakter. Saat edit, kosongkan bila password tidak diganti.')}</p></div>
-                  <div class="field"><label for="u_display_name">${t('Nama orang')}</label><input id="u_display_name" autocomplete="off" placeholder="Budi Santoso"><p class="field-hint">${t('Nama asli pemilik akun, bukan untuk login.')}</p></div>
-                  <div class="field"><label for="u_title">${t('Jabatan')}</label><input id="u_title" autocomplete="off" placeholder="Owner / NOC / Teknisi"><p class="field-hint">${t('Tulis bebas, contoh: Owner, NOC, Teknisi Lapangan.')}</p></div>
+                  <div class="field"><label for="u_display_name">${t('Nama orang')}</label><input id="u_display_name" autocomplete="off" placeholder="Contoh: Budi Santoso"><p class="field-hint">${t('Nama asli pemilik akun, bukan untuk login.')}</p></div>
+                  <div class="field"><label for="u_title">${t('Jabatan')}</label><input id="u_title" autocomplete="off" placeholder="Contoh: Owner / NOC / Teknisi"><p class="field-hint">${t('Tulis bebas, contoh: Owner, NOC, Teknisi Lapangan.')}</p></div>
                   <div class="field"><label for="u_enabled">${t('Status')}</label><select id="u_enabled"><option value="true">${t('Aktif')}</option><option value="false">${t('Nonaktif')}</option></select><p class="field-hint">${t('Nonaktif = akun tidak bisa login, data tetap tersimpan.')}</p></div>
                   <div class="field"><label for="u_role">${t('Hak akses')}</label><select id="u_role"><option value="teknisi">${t('Teknisi')}</option><option value="viewer">${t('Hanya lihat')}</option><option value="admin">${t('Admin')}</option></select><p class="field-hint">${t('Admin: semua pengaturan termasuk pengguna. Teknisi: lihat detail, ganti password WiFi, summon/refresh, reboot, catatan/ODP, polling OLT. Hanya lihat: hanya melihat, tidak mengubah apa pun.')}</p></div>
                 </div>
@@ -192,4 +216,17 @@ export async function renderSettings(view) {
         </div>
       </div>
     </div>`;
+
+  // Update yang sedang berjalan saat halaman dibuka: progres tahap
+  // diperiksa berkala sampai selesai/pindah halaman.
+  if (updateStatus?.updating) {
+    const timer = setInterval(async () => {
+      const box = document.querySelector('#updateVerify');
+      if (!box || !box.isConnected) { clearInterval(timer); return; }
+      const st = await api('/api/update/status', { timeoutMs: 5000 }).catch(() => null);
+      if (!st) return;
+      box.innerHTML = updateVerificationHtml(st);
+      if (!st.updating) clearInterval(timer);
+    }, 2000);
+  }
 }

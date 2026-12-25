@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.25';
-import { icon } from '../core/icons.js?v=0.3.25';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.25';
-import { state } from '../core/state.js?v=0.3.25';
-import { esc, primarySsidInfo, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml, temperatureText } from '../core/utils.js?v=0.3.25';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.25';
+import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.26';
+import { icon } from '../core/icons.js?v=0.3.26';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.26';
+import { state } from '../core/state.js?v=0.3.26';
+import { esc, liveAgeHtml, primarySsidInfo, queueCountsOf, queueLabelText, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml, temperatureText } from '../core/utils.js?v=0.3.26';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.26';
 
 // Akar bug audit 0.3.21 (angka 0 + "ambang belum terbaca" >35 detik):
 // timeout /api/stats mengembalikan { ok:false } lalu tetap dirender
@@ -83,6 +83,16 @@ export async function renderDashboard(view, { attempt = 0, force = false } = {})
     return;
   }
   storeLastGood('dashboard-stats', scope, stats);
+  // Tiba di Dasbor dengan snapshot basi: segarkan otomatis sekali
+  // (force) tanpa menunggu muat ulang berkala; Mode Manual tetap
+  // manual, label umur jujur tetap tampil selama menunggu.
+  if (!force && attempt === 0 && state.autoPollOn !== false
+      && snapshotFreshness(stats.generated_at).status === 'stale') {
+    paintDashboard(view, stats, healthUsable ? healthResp : (cachedHealth?.data || null),
+      { staleAt: Date.parse(stats.generated_at) || Date.now(), loading: true });
+    renderDashboard(view, { attempt: 1, force: true }).catch(() => {});
+    return;
+  }
   const forceFailed = force && snapshotFreshness(stats.generated_at).status !== 'fresh';
   paintDashboard(view, stats, healthUsable ? healthResp : (cachedHealth?.data || null),
     { ...(healthUsable ? {} : { healthStaleAt: cachedHealth?.at || null }), forceFailed });
@@ -163,11 +173,9 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
   // Antrean satu sumber dari /api/stats (definisi server yang sama
   // dengan Pusat/TV/ACS/Pengaturan/Briefing); health hanya cadangan
   // bila stats lama belum memuat rinciannya.
-  const queue = {
-    pending: stats.pending_tasks ?? health.pending_tasks ?? 0,
-    running: stats.running_tasks ?? health.running_tasks ?? 0,
-    failed: stats.failed_tasks ?? health.failed_tasks ?? 0,
-  };
+  const queueFromStats = queueCountsOf(stats);
+  const queue = queueFromStats.pending === null && queueFromStats.running === null
+    && queueFromStats.failed === null ? queueCountsOf(health) : queueFromStats;
   const thr = (value) => (value === null ? t('belum terbaca') : formatNumber(value, 1));
   // Hitungan dua sumber satu definisi dengan Pusat/TV: total
   // terkonfirmasi sudah termasuk kritis, tampil "4 terkonfirmasi
@@ -227,21 +235,26 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
         <div class="overview-cell">
           <span class="overview-label">${t('Sedang online')}</span>
           <strong class="overview-value text-accent">${esc(stats.online_devices || 0)}</strong>
-          <span class="overview-note">${t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices || 0) })}${(() => { const n = stats.belum_melapor_sejak_restart ?? stats.not_reported_since_restart; return n != null && Number.isFinite(Number(n)) ? ` · ${t('{count} belum melapor sejak ACS restart (belum tentu offline)', { count: esc(n) })}` : ''; })()}</span>
+          <span class="overview-note">${(() => {
+            const belum = stats.belum_melapor_sejak_restart ?? stats.not_reported_since_restart ?? stats.belum_melapor_devices;
+            return belum != null && Number.isFinite(Number(belum))
+              ? t('{online} online + {belum} belum melapor sejak ACS restart + {offline} offline = {total} total', { online: esc(stats.online_devices || 0), belum: esc(belum), offline: esc(stats.offline_devices || 0), total: esc(stats.total_devices || 0) })
+              : t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices || 0) });
+          })()}</span>
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Sinyal lemah (laporan modem)')}</span>
           <strong class="overview-value ${(stats.rx_warning || 0) + (stats.rx_critical || 0) ? 'text-danger' : ''}">${esc((stats.rx_warning || 0) + (stats.rx_critical || 0))}</strong>
           <span class="overview-note">${thresholdsKnown
             ? (weakSummary
-              ? t('RX &le; {good} dBm; kritis &le; {alarm} dBm', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)) })
+              ? t('dari laporan modem saja: RX &le; {good} dBm; kritis &le; {alarm} dBm', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)) })
               : t('RX &le; {good} dBm; kritis &le; {alarm} dBm: {n} modem', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)), n: esc(stats.rx_critical || 0) }))
             : t('ambang sinyal belum terbaca dari pengaturan')}${weakSummary ? ` • ${esc(weakSummary)}` : ''}</span>
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Antrean tugas')}</span>
-          <strong class="overview-value">${esc(queue.pending + queue.running)}</strong>
-          <span class="overview-note">${t('{pending} menunggu · {running} berjalan · {failed} gagal', { pending: esc(queue.pending), running: esc(queue.running), failed: esc(queue.failed) })}${stats.generated_at ? ` · ${t('data {time}', { time: esc(formatDateTime(stats.generated_at)) })}` : ''}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
+          <strong class="overview-value">${queue.queue === null ? esc(t('belum terbaca')) : esc(queue.queue)}</strong>
+          <span class="overview-note">${esc(queueLabelText(queue))}${stats.generated_at ? ` · ${t('data {time}', { time: esc(formatDateTime(stats.generated_at)) })}` : ''}${state.role === 'admin' ? ` · <button type="button" class="overview-link" data-action="go" data-page="acs" data-tab="tasks">${t('Lihat daftar tugas')}</button>` : ''}</span>
         </div>
       </section>
 
@@ -321,10 +334,10 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
 
 
         <section class="panel dashboard-span-12" data-card-id="kesehatan" style="${dashOrderStyle('kesehatan')}">
-          <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${healthKnown ? t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' }) : t('Bagian ini belum terbaca dari server; angka di bawah belum diketahui, bukan nol.')}</p></div>${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a>` : ''}${dashMoveHtml('kesehatan')}</div>
+          <div class="panel-head"><div><h2>${t('Kesehatan ACS')}</h2><p>${healthKnown ? t('Versi {version} · aktif {uptime} · inform terakhir {last}', { version: healthResp?.version || '-', uptime: fmtUptime(healthResp?.uptime_secs), last: health.last_inform ? formatDateTime(health.last_inform) : '-' }) : t('Bagian ini belum terbaca dari server; angka di bawah belum diketahui, bukan nol.')}${healthKnown && health.last_inform ? ` (${liveAgeHtml(health.last_inform, 'age')})` : ''}${healthKnown && (healthResp?.generated_at || health.generated_at) ? ` · ${liveAgeHtml(healthResp?.generated_at || health.generated_at, 'stamp')}` : ''}</p></div>${state.role === 'admin' ? `<a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan CSV')}</a>` : ''}${dashMoveHtml('kesehatan')}</div>
           <div class="panel-body"><div class="health-grid">
             <span>${t('Ukuran data panel')} <strong>${healthKnown ? fmtBytes(health.db_bytes) : '-'}</strong></span><span>${t('Catatan sementara data')} <strong>${healthKnown ? fmtBytes(health.wal_bytes) : '-'}</strong></span>
-            <span>${t('Tugas menunggu/berjalan/gagal')} <strong>${queue.pending}/${queue.running}/${queue.failed}</strong></span>
+            <span>${t('Antrean tugas')} <strong>${esc(queueLabelText(queue))}</strong></span>
             <span>${t('Gangguan jalur modem (total riwayat, bukan tugas gagal)')} <strong>${healthKnown ? (health.total_faults ?? '-') : '-'}</strong></span>
             <span>${t('Modem baru 24 jam')} <strong>${healthKnown ? (health.new_devices_24h ?? '-') : '-'}</strong></span>
             <span>${t('Nomor seri dobel')} <strong>${healthKnown ? (health.duplicate_serial_groups ?? '-') : '-'}</strong></span>

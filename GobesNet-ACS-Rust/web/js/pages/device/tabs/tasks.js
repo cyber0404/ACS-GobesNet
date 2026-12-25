@@ -1,12 +1,17 @@
-import { cleanDisplayText, esc, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../../../core/utils.js?v=0.3.25';
-import { state } from '../../../core/state.js?v=0.3.25';
-import { plainServerText, taskTypeLabel } from '../../../core/api.js?v=0.3.25';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.25';
+import { cleanDisplayText, esc, queueLabelText, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../../../core/utils.js?v=0.3.26';
+import { state } from '../../../core/state.js?v=0.3.26';
+import { plainServerText, taskTypeLabel } from '../../../core/api.js?v=0.3.26';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.26';
 
 const TASK_ROW_LIMIT = 50;
 
 export function renderTasksTab({ tasks, snapshotAt = null, loadedAt = null }) {
   const queue = tasks.filter((task) => ['pending', 'running'].includes(task.status)).length;
+  const queueLabel = queueLabelText({
+    pending: tasks.filter((task) => task.status === 'pending').length,
+    running: tasks.filter((task) => task.status === 'running').length,
+    failed: tasks.filter((task) => task.status === 'failed').length,
+  });
   // Ringkas tabel besar: 50 riwayat pertama saja, tetapi tugas yang
   // masih antre/berjalan di luar itu tetap tampil (tombol Batalkan
   // tidak boleh ikut tersembunyi).
@@ -19,7 +24,7 @@ export function renderTasksTab({ tasks, snapshotAt = null, loadedAt = null }) {
       ? snapshotStampHtml(snapshotAt, { manual: state.autoPollOn === false })
       : snapshotStampHtml(loadedAt || Date.now(), { manual: state.autoPollOn === false })
         + ` <span class="muted">${esc(t('(jam halaman dimuat; server belum mengirim jam snapshot antrean)'))}</span>`}</p>
-    <p class="muted fs-115 gap-bottom">${t('Antrean perangkat ini (menunggu + berjalan): {queue} · Riwayat terbaca: {total}', { queue, total: tasks.length })}</p>
+    <p class="muted fs-115 gap-bottom">${t('Antrean perangkat ini: {queue} ({label}) · Riwayat terbaca: {total}', { queue, label: queueLabel, total: tasks.length })}</p>
     <div class="table-wrap">
       <table class="fit-table">
         <thead>
