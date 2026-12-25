@@ -52,6 +52,9 @@ struct DevRow {
     rx: Option<f64>,
     last_inform: String,
     online: bool,
+    online_state: String,
+    online_label: String,
+    online_reason: String,
     wan_mac: String,
     wlan_password: String,
     tags: Vec<String>,
@@ -247,49 +250,63 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
 /// Kemiripan nama ONU dengan nama PPPoE modem: 0..=1.
 /// Menggabungkan jarak ejaan, kemiripan sesudah angka akhir dibuang,
 /// dan tumpang-tindih kata. Bukan bukti kecocokan, hanya saran.
-fn name_similarity(onu_name: &str, pppoe: &str) -> f64 {
-    let a = norm_alnum(onu_name).to_lowercase();
-    let b = norm_alnum(pppoe).to_lowercase();
-    if a.len() < 4 || b.len() < 4 {
+struct PreparedName {
+    norm: String,
+    chars: Vec<char>,
+    stripped: String,
+    tokens: HashSet<String>,
+}
+
+fn prepare_name(name: &str) -> PreparedName {
+    let norm = norm_alnum(name).to_lowercase();
+    let chars: Vec<char> = norm.chars().take(64).collect();
+    let stripped = norm.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+    let tokens: HashSet<String> = name.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3)
+        .map(|t| t.to_string())
+        .collect();
+    PreparedName { norm, chars, stripped, tokens }
+}
+
+fn name_similarity_prepared(a: &PreparedName, b: &PreparedName) -> f64 {
+    let (a_norm, b_norm) = (&a.norm, &b.norm);
+    if a_norm.len() < 4 || b_norm.len() < 4 {
         return 0.0;
     }
-    let ac: Vec<char> = a.chars().take(64).collect();
-    let bc: Vec<char> = b.chars().take(64).collect();
-    let dist = levenshtein(&ac, &bc) as f64;
-    let mut score = 1.0 - dist / ac.len().max(bc.len()) as f64;
-
-    let strip_digits = |s: &str| s.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
-    let (sa, sb) = (strip_digits(&a), strip_digits(&b));
-    if sa.len() >= 5 && sa == sb {
-        // Skor tetap bergantung panjang angka akhir yang berbeda, bukan
-        // angka seragam untuk semua pasangan.
-        let ratio = a.len().min(b.len()) as f64 / a.len().max(b.len()) as f64;
-        score = score.max(0.84 + ratio * 0.13);
+    // Pangkas pasangan yang mustahil mencapai ambang saran sebelum
+    // Levenshtein: beda panjang besar + tanpa kata bersama + tanpa
+    // kandungan + awalan tanpa angka berbeda = skor pasti rendah.
+    let len_ratio = a_norm.len().min(b_norm.len()) as f64
+        / a_norm.len().max(b_norm.len()) as f64;
+    let shared_token = a.tokens.iter().any(|t| b.tokens.contains(t));
+    if len_ratio < 0.55 && !shared_token && a.stripped != b.stripped
+        && !a_norm.contains(b_norm.as_str()) && !b_norm.contains(a_norm.as_str())
+    {
+        return 0.0;
     }
-    // Nama pendek (mis. "agus" di dalam "agus123") terlalu umum untuk
-    // dijadikan saran; kandungan hanya dihitung bila sisi pendek cukup khas.
-    if a.len().min(b.len()) >= 5 && (a.contains(&b) || b.contains(&a)) {
-        let ratio = a.len().min(b.len()) as f64 / a.len().max(b.len()) as f64;
-        score = score.max(0.55 + ratio * 0.4);
+    let dist = levenshtein(&a.chars, &b.chars) as f64;
+    let mut score = 1.0 - dist / a.chars.len().max(b.chars.len()) as f64;
+    if a.stripped.len() >= 5 && a.stripped == b.stripped {
+        score = score.max(0.84 + len_ratio * 0.13);
     }
-    let tokens = |s: &str| -> HashSet<String> {
-        s.to_lowercase()
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|t| t.len() >= 3)
-            .map(|t| t.to_string())
-            .collect()
-    };
-    let (ta, tb) = (tokens(onu_name), tokens(pppoe));
-    if !ta.is_empty() && !tb.is_empty() {
-        let inter = ta.intersection(&tb).count() as f64;
-        let union = ta.union(&tb).count() as f64;
+    if a_norm.len().min(b_norm.len()) >= 5
+        && (a_norm.contains(b_norm.as_str()) || b_norm.contains(a_norm.as_str()))
+    {
+        score = score.max(0.55 + len_ratio * 0.4);
+    }
+    if !a.tokens.is_empty() && !b.tokens.is_empty() {
+        let inter = a.tokens.intersection(&b.tokens).count() as f64;
+        let union = a.tokens.union(&b.tokens).count() as f64;
         if union > 0.0 {
-            // Gabung dengan kemiripan ejaan agar skornya nyata/desimal,
-            // bukan 100% seragam hanya karena kata-katanya sama.
             score = score.max((inter / union) * 0.75 + score * 0.25);
         }
     }
     score.clamp(0.0, 1.0)
+}
+
+fn name_similarity(onu_name: &str, pppoe: &str) -> f64 {
+    name_similarity_prepared(&prepare_name(onu_name), &prepare_name(pppoe))
 }
 
 /// Banding versi firmware secara natural: V1.0.10 > V1.0.9.
@@ -374,13 +391,21 @@ impl Db {
         // satu hitungan menahan 2–3 koneksi pool sekaligus — saat
         // pool (6) habis oleh pemanggil bersarang, antrean menunggu
         // limpahan 15 detik berulang (audit live 0.3.22).
+        let compute_started = std::time::Instant::now();
         let (mut mikrotik_insight, mikrotik_priorities) = self.mikrotik_insights();
         let conn = self.conn();
         let thresholds = rx_thresholds_from_conn(&conn)?;
         let now = OffsetDateTime::now_utc();
         let generated_at = now_rfc3339();
+        // Hanya kunci yang dipakai snapshot ini; nilai besar (mis.
+        // catatan verifikasi update) tidak ikut dibaca tiap hitung.
         let settings: HashMap<String, String> = {
-            let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+            let mut stmt = conn.prepare(
+                "SELECT key, value FROM settings WHERE key IN \
+                 ('backup_auto_enabled','backup_retention_days',\
+                  'auth_enabled','admin_pass','admin_user',\
+                  'cwmp_auth_enabled','cwmp_auth_pass',\
+                  'nbi_auth_enabled','nbi_auth_pass','cr_password')")?;
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut map = HashMap::new();
             for row in rows {
@@ -392,7 +417,7 @@ impl Db {
         let setting = |key: &str| settings.get(key).map(|v| v.as_str()).unwrap_or("");
 
         // ---- Modem + ODP ----
-        let devices: Vec<DevRow> = {
+        let mut devices: Vec<DevRow> = {
             let sql = format!(
                 "SELECT d.id, d.pppoe_username, d.serial_number, d.model_name, d.manufacturer, \
                         d.product_class, d.hardware_version, d.software_version, d.rx_power, \
@@ -419,6 +444,9 @@ impl Db {
                     rx: r.get(8)?,
                     last_inform: r.get(9)?,
                     online: r.get::<_, i64>(10)? != 0,
+                    online_state: String::new(),
+                    online_label: String::new(),
+                    online_reason: String::new(),
                     wan_mac: r.get(11)?,
                     wlan_password: r.get(12)?,
                     tags: serde_json::from_str(&tags_str).unwrap_or_default(),
@@ -432,12 +460,23 @@ impl Db {
             }
             out
         };
+        // Satu definisi online backend untuk snapshot ini: inform +
+        // bukti PPPoE aktif/ONU online + masa tenggang restart.
+        // online + belum_melapor + offline = total, sama dengan
+        // stats/daftar/detail/briefing/Cindy.
+        let (online_states, online, belum_melapor, offline) = online_states_conn(
+            &conn, now.unix_timestamp(), self.started_unix);
+        for d in devices.iter_mut() {
+            if let Some(info) = online_states.get(&d.id) {
+                d.online = info.is_online();
+                d.online_state = info.state.clone();
+                d.online_label = info.label.clone();
+                d.online_reason = info.reason.clone();
+            }
+        }
         let dev_by_id: HashMap<&str, &DevRow> =
             devices.iter().map(|d| (d.id.as_str(), d)).collect();
-
         let total = devices.len() as i64;
-        let online = devices.iter().filter(|d| d.online).count() as i64;
-        let offline = total - online;
         let rx_warning = devices
             .iter()
             .filter(|d| d.rx.map(|rx| rx <= thresholds.good && rx > thresholds.alarm).unwrap_or(false))
@@ -478,6 +517,8 @@ impl Db {
             .map(|(name, members)| {
                 let m_total = members.len() as i64;
                 let m_online = members.iter().filter(|d| d.online).count() as i64;
+                let m_belum = members.iter()
+                    .filter(|d| d.online_state == ONLINE_STATE_BELUM).count() as i64;
                 let m_weak = members
                     .iter()
                     .filter(|d| d.rx.map(|rx| rx <= thresholds.good).unwrap_or(false))
@@ -487,7 +528,8 @@ impl Db {
                     "name": name,
                     "total": m_total,
                     "online": m_online,
-                    "offline": m_total - m_online,
+                    "belum_melapor_sejak_restart": m_belum,
+                    "offline": m_total - m_online - m_belum,
                     "weak": m_weak,
                     "avg_rx": if m_rx.is_empty() { Value::Null } else { json!(round2(m_rx.iter().sum::<f64>() / m_rx.len() as f64)) },
                     "weakest_rx": m_rx.iter().cloned().fold(f64::INFINITY, f64::min).is_finite()
@@ -497,6 +539,9 @@ impl Db {
                         "name": d.label(),
                         "pppoe_username": d.pppoe,
                         "online": d.online,
+                        "online_state": d.online_state,
+                        "online_label": d.online_label,
+                        "online_reason": d.online_reason,
                         "rx_power": d.rx.map(round2),
                         "odp_distance_m": d.odp_distance_m,
                         "last_inform": d.last_inform,
@@ -1195,7 +1240,9 @@ impl Db {
                  WHERE device_id = ?1 AND created_at >= ?2 \
                  ORDER BY id DESC LIMIT 10",
             ) {
-                for dev in &devices {
+                for dev in devices.iter().filter(|d| {
+                    d.rx.map(|rx| rx <= thresholds.good).unwrap_or(false)
+                }) {
                     if let Ok(rows) = stmt.query_map(
                         params![dev.id, cutoff_2d],
                         |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?)),
@@ -1220,7 +1267,9 @@ impl Db {
                  WHERE olt_id = ?1 AND idx = ?2 AND created_at >= ?3 \
                  ORDER BY id DESC LIMIT 10",
             ) {
-                for onu in &onus {
+                for onu in onus.iter().filter(|o| {
+                    o.rx.map(|rx| rx <= o.weak_threshold).unwrap_or(false)
+                }) {
                     if let Ok(rows) = stmt.query_map(
                         params![onu.olt_id, onu.idx, cutoff_2d],
                         |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, String>(1)?)),
@@ -1581,7 +1630,9 @@ impl Db {
         population_notes.push(weak_note);
         let population = json!({
             "acs": {
-                "devices": total, "online": online, "offline": offline,
+                "devices": total, "online": online,
+                "belum_melapor_sejak_restart": belum_melapor,
+                "offline": offline,
                 "weak": weak, "rx_unknown": rx_unknown,
                 "devices_without_matched_onu": acs_without_onu,
             },
@@ -1933,8 +1984,8 @@ impl Db {
             }
         }
         // Modem offline terlama.
-        let mut offline_devices: Vec<&DevRow> =
-            devices.iter().filter(|d| !d.online).collect();
+        let mut offline_devices: Vec<&DevRow> = devices.iter()
+            .filter(|d| d.online_state == ONLINE_STATE_OFFLINE).collect();
         offline_devices.sort_by(|a, b| a.last_inform.cmp(&b.last_inform));
         for d in offline_devices.iter().take(8) {
             let age = parse_ts(&d.last_inform)
@@ -2325,26 +2376,38 @@ impl Db {
             // Reboot + ganti WiFi dari antrean perintah nyata. Payload
             // task tidak pernah dikeluarkan (berisi kata sandi WiFi);
             // hanya nama parameternya yang dibaca untuk tahu jenisnya.
-            let mut stmt = conn.prepare(
-                "SELECT device_id, task_type, payload, status, result, created_at \
-                 FROM tasks \
-                 WHERE task_type = 'reboot' \
-                    OR (task_type = 'set_params' AND (payload LIKE '%WLANConfiguration%' \
-                        OR payload LIKE '%WiFi.SSID%' OR payload LIKE '%WLAN%')) \
-                 ORDER BY created_at DESC, id DESC LIMIT 60",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })?;
-            for row in rows {
-                let (device_id, task_type, payload, status, result, created_at) = row?;
+            // Dua bacaan terindeks (task_type, created_at): reboot
+            // terbaru dan set_params terbaru; LIKE payload hanya di
+            // dalam 200 set_params terbaru, bukan seluruh tasks.
+            let mut task_rows: Vec<(String, String, String, String, String, String)> =
+                Vec::new();
+            for (task_type, limit) in [("reboot", 60i64), ("set_params", 200i64)] {
+                let mut stmt = conn.prepare(
+                    "SELECT device_id, task_type, payload, status, result, created_at \
+                     FROM tasks WHERE task_type = ?1 \
+                     ORDER BY created_at DESC, id DESC LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![task_type, limit], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })?;
+                for row in rows { task_rows.push(row?); }
+            }
+            task_rows.retain(|(_, task_type, payload, _, _, _)| {
+                task_type == "reboot"
+                    || payload.contains("WLANConfiguration")
+                    || payload.contains("WiFi.SSID")
+                    || payload.contains("WLAN")
+            });
+            task_rows.sort_by(|a, b| b.5.cmp(&a.5));
+            task_rows.truncate(60);
+            for (device_id, task_type, payload, status, result, created_at) in task_rows {
                 let dev = dev_by_id.get(device_id.as_str());
                 let label = dev.map(|d| d.label()).unwrap_or_else(|| device_id.clone());
                 let status_text = match status.as_str() {
@@ -2617,7 +2680,7 @@ impl Db {
         // hitungan RX Dasbor/Pusat/TV/Cindy/Briefing/badge anomali
         // tidak lagi berasal dari hitungan terpisah beda jam.
         let dashboard = {
-            let mut value = match Self::stats_conn(&conn) {
+            let mut value = match Self::stats_conn(&conn, self.started_unix) {
                 Ok(mut stats) => {
                     let crit_ids: Vec<String> = stats.critical_devices
                         .iter().map(|d| d.id.clone()).collect();
@@ -2659,7 +2722,12 @@ impl Db {
         };
         let briefing_data = {
             let mut offline_sorted: Vec<&DevRow> = devices.iter()
-                .filter(|d| !d.online).collect();
+                .filter(|d| d.online_state == ONLINE_STATE_OFFLINE).collect();
+            let mut belum_sorted: Vec<&DevRow> = devices.iter()
+                .filter(|d| d.online_state == ONLINE_STATE_BELUM).collect();
+            belum_sorted.sort_by(|a, b| {
+                a.last_inform.cmp(&b.last_inform).then_with(|| a.id.cmp(&b.id))
+            });
             offline_sorted.sort_by(|a, b| {
                 a.last_inform.cmp(&b.last_inform).then_with(|| a.id.cmp(&b.id))
             });
@@ -2735,6 +2803,9 @@ impl Db {
                 base: BriefingSnapshot {
                     total_devices: total,
                     online_devices: online,
+                    belum_melapor_devices: belum_melapor,
+                    belum_melapor_names: belum_sorted.iter().take(10)
+                        .map(|d| d.label()).collect(),
                     offline_names: offline_sorted.iter().take(10)
                         .map(|d| d.label()).collect(),
                     rx_weak_count: rx_warning,
@@ -2857,6 +2928,7 @@ impl Db {
         ] {
             out["summary"][key] = json!(value);
         }
+        out["summary"]["belum_melapor_sejak_restart"] = json!(belum_melapor);
         out["summary"]["isolated_list_count"] = json!(isolated_list_count);
         // Hitungan pembanding RX di luar makro json! besar (batas
         // rekursi makro), dekat hitungan weak lama secara makna.
@@ -2866,6 +2938,10 @@ impl Db {
         out["summary"]["rx_needs_check"] = json!(rx_needs_check);
         out["summary"]["device_ambiguous"] =
             json!(resolution.ambiguous_devices.len() as i64);
+        out["process_started_at"] = json!(self.process_started_at());
+        out["computed_at"] = json!(now_rfc3339());
+        out["compute_ms"] =
+            json!(compute_started.elapsed().as_millis() as i64);
         Ok(out)
     }
 }
@@ -2906,6 +2982,11 @@ mod tests {
             vlan_id: String::new(),
             active_devices: 0,
             uptime_seconds: 0,
+            online: false,
+            online_state: String::new(),
+            online_label: String::new(),
+            online_reason: String::new(),
+            online_evidence: Vec::new(),
         }
     }
 

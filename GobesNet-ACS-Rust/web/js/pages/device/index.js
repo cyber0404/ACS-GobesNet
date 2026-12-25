@@ -1,18 +1,18 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.24';
-import { icon } from '../../core/icons.js?v=0.3.24';
-import { state } from '../../core/state.js?v=0.3.24';
-import { esc, formatUptime, isOnline, rxLevel, snapshotStampHtml } from '../../core/utils.js?v=0.3.24';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.24';
-import { createDeviceContext } from './context.js?v=0.3.24';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.24';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.24';
-import { renderWanTab } from './tabs/wan.js?v=0.3.24';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.24';
-import { renderLanTab } from './tabs/lan.js?v=0.3.24';
-import { renderUserTab } from './tabs/user.js?v=0.3.24';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.24';
-import { renderParamsTab } from './tabs/params.js?v=0.3.24';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.24';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.25';
+import { icon } from '../../core/icons.js?v=0.3.25';
+import { state } from '../../core/state.js?v=0.3.25';
+import { deviceOnlineInfo, esc, formatUptime, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.25';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.25';
+import { createDeviceContext } from './context.js?v=0.3.25';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.25';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.25';
+import { renderWanTab } from './tabs/wan.js?v=0.3.25';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.25';
+import { renderLanTab } from './tabs/lan.js?v=0.3.25';
+import { renderUserTab } from './tabs/user.js?v=0.3.25';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.25';
+import { renderParamsTab } from './tabs/params.js?v=0.3.25';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.25';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -53,7 +53,7 @@ function actionButton(action, label, iconName, id, extraClass = '', title = '') 
     </button>`;
 }
 
-export async function renderDeviceDetail(view) {
+export async function renderDeviceDetail(view, { force = false } = {}) {
   const seq = currentRenderSeq();
   if (!state.deviceId) {
     view.innerHTML = `
@@ -69,8 +69,10 @@ export async function renderDeviceDetail(view) {
   }
 
   const [response, rxHistoryResponse] = await Promise.all([
-    api('/api/devices/' + encodeURIComponent(state.deviceId)),
-    api('/api/devices/' + encodeURIComponent(state.deviceId) + '/rx-history?limit=288').catch(() => ({ items: [] })),
+    api('/api/devices/' + encodeURIComponent(state.deviceId),
+      { timeoutMs: 20000, ...(force ? { cache: 'no-store' } : {}) }),
+    api('/api/devices/' + encodeURIComponent(state.deviceId) + '/rx-history?limit=288',
+      { timeoutMs: 15000, ...(force ? { cache: 'no-store' } : {}) }).catch(() => ({ items: [] })),
   ]);
   if (renderStale(seq)) return;
   const device = response.device;
@@ -96,7 +98,8 @@ export async function renderDeviceDetail(view) {
   };
   const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile, rxHistoryResponse.items || [], response.note || '', response);
   const { optical, wifi } = context;
-  const online = isOnline(device.last_inform);
+  const onlineInfo = deviceOnlineInfo(device);
+  const online = onlineInfo.state === 'online';
   const txPowerLabel = optical.tx != null
     ? t('Sinyal keluar (TX) {value}', { value: formatDbm(optical.tx, true) })
     : t('Sinyal keluar (TX) -');
@@ -108,7 +111,7 @@ export async function renderDeviceDetail(view) {
   const ponLabel = ({'1':'EPON','2':'GPON','3':'XG-PON','4':'XPON'}[String(device.pon_mode||'').trim()] || device.pon_mode || device.data_model || '-');
 
   view.innerHTML = `
-    <div class="detail-shell">
+    <div class="detail-shell${state.tab === 'summary' ? ' detail-shell-summary' : ''}">
       <section class="detail-hero">
         <div class="detail-hero-main">
           <div class="detail-hero-left">
@@ -138,9 +141,9 @@ export async function renderDeviceDetail(view) {
             </div>
           </div>
           <div class="detail-hero-right">
-            <span class="detail-status ${online ? 'online' : 'offline'}">
+            <span class="detail-status ${online ? 'online' : 'offline'}" title="${esc(onlineInfo.note || '')}">
               <span class="detail-status-dot" aria-hidden="true"></span>
-              ${online ? t('Online') : t('Offline')}
+              ${esc(onlineInfo.label)}
             </span>
             <button
               type="button"
@@ -165,7 +168,8 @@ export async function renderDeviceDetail(view) {
       </div>
       <p class="snapshot-stamp-line">${context.snapshotAt
         ? snapshotStampHtml(context.snapshotAt, { manual: state.autoPollOn === false })
-        : `<span class="snapshot-stamp is-unknown"><strong>● ${esc(t('Data detail dimuat {time}; server belum mengirim jam snapshot detail, jadi kesegarannya belum diketahui.', { time: new Date(context.loadedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB' }))}</strong></span>`}</p>
+        : snapshotStampHtml(context.loadedAt, { manual: state.autoPollOn === false })
+          + ` <span class="muted">${esc(t('(jam halaman dimuat; server belum mengirim jam snapshot detail)'))}</span>`}</p>
       <p class="page-help">${t('Aksi utama ada di tombol di atas: Panggil modem sekarang menyuruh modem melapor saat ini juga. Ganti nama dan kata sandi WiFi di tab WiFi, akun internet di tab Internet. RX adalah sinyal yang masuk ke modem, TX sinyal yang keluar.')}</p>
 
       <section class="detail-metrics" aria-label="${t('Ringkasan metrik perangkat')}">
@@ -185,7 +189,7 @@ export async function renderDeviceDetail(view) {
             ${icon('therm', 'icon-sm')}
           </div>
           <div class="detail-metric-value">
-            ${optical.temperature != null ? `${esc(formatNumber(optical.temperature, 1))} °C` : '-'}
+            ${esc(temperatureText(optical.temperature))}
           </div>
           <div class="detail-metric-note">
             ${optical.biasCurrent != null

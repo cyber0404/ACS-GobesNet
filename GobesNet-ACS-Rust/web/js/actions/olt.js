@@ -1,8 +1,8 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.24';
-import { refresh } from '../core/actions.js?v=0.3.24';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.24';
-import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.25';
+import { refresh } from '../core/actions.js?v=0.3.25';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.25';
+import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).

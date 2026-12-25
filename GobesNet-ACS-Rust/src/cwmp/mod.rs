@@ -646,6 +646,11 @@ pub async fn cwmp_handler(
                     prev_active_devices
                 },
                 uptime_seconds: tel.uptime_seconds,
+                online: false,
+                online_state: String::new(),
+                online_label: String::new(),
+                online_reason: String::new(),
+                online_evidence: Vec::new(),
             };
 
             let is_new = existing_device.is_none();

@@ -304,6 +304,11 @@ pub async fn import_from_genieacs_nbi(
             vlan_id: tel.vlan_id,
             active_devices: tel.active_devices,
             uptime_seconds: tel.uptime_seconds,
+                online: false,
+                online_state: String::new(),
+                online_label: String::new(),
+                online_reason: String::new(),
+                online_evidence: Vec::new(),
         };
 
         match db.upsert_device_inform(&rec, &raw_params) {

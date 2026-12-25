@@ -1,9 +1,9 @@
-import { $, api, confirmDialog, plainServerText, toast } from '../core/api.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { refresh } from '../core/actions.js?v=0.3.24';
-import { t } from '../core/i18n.js?v=0.3.24';
-import { getSecret } from '../pages/device/context.js?v=0.3.24';
-import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.24';
+import { $, api, confirmDialog, plainServerText, toast } from '../core/api.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { refresh } from '../core/actions.js?v=0.3.25';
+import { t } from '../core/i18n.js?v=0.3.25';
+import { getSecret } from '../pages/device/context.js?v=0.3.25';
+import { refreshParamPageDom } from '../pages/device/tabs/params.js?v=0.3.25';
 
 function refreshIfDetail(delay) {
   setTimeout(() => {
@@ -177,7 +177,7 @@ export const deviceDetailActions = {
   'print-device-label': async (el) => {
     const r = await api('/api/devices/' + encodeURIComponent(el.dataset.id));
     const d = r.device || {};
-    const ssids = (d.wlan_ssids && d.wlan_ssids.length ? d.wlan_ssids : [d.wlan_ssid]).filter(Boolean);
+    const ssids = [...new Set((d.wlan_ssids && d.wlan_ssids.length ? d.wlan_ssids : [d.wlan_ssid]).filter(Boolean))];
     const w = window.open('', '_blank', 'width=420,height=520');
     if (!w) { toast(t('Popup cetak diblokir browser'), 'error'); return; }
     const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -194,7 +194,7 @@ export const deviceDetailActions = {
     const section = el.dataset.section;
     if (!section) return;
 
-    const currentlyExpanded = state.detailSections[section] !== false;
+    const currentlyExpanded = state.detailSections[section] === true;
     const expanded = !currentlyExpanded;
     state.detailSections[section] = expanded;
 

@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.24';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.25';
 
 export function esc(value) {
   return String(value ?? '')
@@ -196,10 +196,110 @@ export function deviceSearchFields(device) {
     device.pppoe_username, device.serial_number, device.wlan_ssid,
     device.wlan_ssids, device.model_name, device.product_class,
     device.manufacturer, device.id, device.wan_mac, device.mac,
-    device.name, device.display_name, device.odp_name,
+    device.name, device.display_name, device.customer_name,
+    device.onu_name, device.olt_name, device.odp_name, device.odp,
     device.pppoe_ip, device.ip_address, device.vendor_profile,
-    device.tags,
+    device.tags, device.ssid, device.ssids,
   ];
+}
+
+// Profil modem dari backend berupa kode (ciot_xpon, generic, ...).
+// Permukaan biasa menampilkan bahasa sederhana, bukan kode mentah.
+export function vendorProfileLabel(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value || /^(null|undefined|-)$/i.test(value)) return t('Profil modem belum terbaca');
+  const known = {
+    generic: t('Profil modem umum'),
+    ciot_xpon: t('Profil modem CIOT XPON'),
+    ciot_gpon: t('Profil modem CIOT GPON'),
+    ciot_epon: t('Profil modem CIOT EPON'),
+  };
+  const key = value.toLowerCase();
+  if (known[key]) return known[key];
+  const words = value.replace(/[_-]+/g, ' ').split(/\s+/)
+    .map((word) => (/^(xpon|gpon|epon|xgpon|ciot|zte|huawei|nokia|fiberhome|zicg)$/i.test(word)
+      ? word.toUpperCase()
+      : word.charAt(0).toUpperCase() + word.slice(1)))
+    .join(' ');
+  return t('Profil modem {name}', { name: words });
+}
+
+// Suhu modul optik di luar rentang wajar (mis. 255 °C dari register
+// kosong) adalah bacaan rusak: tampil belum terbaca, bukan angka
+// yang membuat teknisi panik/percaya begitu saja.
+export function temperatureText(value, digits = 1) {
+  if (value === null || value === undefined || value === '') return t('belum terbaca');
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < -10 || n > 95) return t('belum terbaca');
+  return `${formatNumber(n, digits)} °C`;
+}
+
+// Keadaan online satu definisi. Field baru backend
+// (online_state / belum_melapor_sejak_restart) dipakai bila ada:
+// modem yang belum melapor sejak ACS restart BUKAN offline biasa
+// dan bukan online; tanpa field itu, jendela inform 10 menit lama.
+export function deviceOnlineInfo(device) {
+  const raw = String(device?.online_state ?? device?.onlineState ?? '').trim().toLowerCase();
+  const notYet = device?.belum_melapor_sejak_restart === true
+    || device?.not_reported_since_restart === true
+    || /belum_melapor|not_reported|sejak_restart|since_restart/.test(raw);
+  if (notYet) {
+    return {
+      state: 'belum_melapor',
+      label: t('Belum melapor sejak ACS restart'),
+      note: t('Belum tentu offline; modem belum melapor lagi sejak ACS restart.'),
+      tagClass: 'tag-warn',
+    };
+  }
+  if (raw === 'online' || raw === 'aktif') {
+    return { state: 'online', label: t('Online'), note: '', tagClass: 'tag-on' };
+  }
+  if (raw === 'offline' || raw === 'tidak_aktif') {
+    return { state: 'offline', label: t('Offline'), note: '', tagClass: 'tag-off' };
+  }
+  if (raw && raw !== 'unknown') {
+    return {
+      state: 'unknown',
+      label: t('Keadaan belum diketahui'),
+      note: t('Server belum mengirim keadaan online yang bisa dibaca.'),
+      tagClass: 'tag-warn',
+    };
+  }
+  const online = isOnline(device?.last_inform);
+  return online
+    ? { state: 'online', label: t('Online'), note: '', tagClass: 'tag-on' }
+    : { state: 'offline', label: t('Offline'), note: '', tagClass: 'tag-off' };
+}
+
+export function onlineTagForDevice(device) {
+  const info = deviceOnlineInfo(device);
+  const title = info.note ? ` title="${esc(info.note)}"` : '';
+  return `<span class="tag ${info.tagClass}"${title}>${esc(info.label)}</span>`;
+}
+
+// Tugas antre/berjalan yang umurnya jauh melewati wajar diberi label
+// macet supaya tidak terlihat seperti antrean sehat. Field stuck dari
+// backend menang; tanpa itu umur dari created_at yang menentukan
+// (menunggu > 30 menit, berjalan > 15 menit).
+export function taskStuckInfo(task, now = Date.now()) {
+  const status = String(task?.status || '').toLowerCase();
+  if (!['pending', 'running'].includes(status)) return null;
+  const created = parseServerDate(task?.created_at ?? task?.queued_at ?? task?.started_at);
+  const ageSecs = created ? Math.max(0, Math.floor((now - created.getTime()) / 1000)) : null;
+  const backendStuck = task?.stuck === true || task?.is_stuck === true
+    || String(task?.stuck_reason || '').trim() !== '';
+  const limitSecs = status === 'running' ? 15 * 60 : 30 * 60;
+  if (!backendStuck && (ageSecs === null || ageSecs <= limitSecs)) return null;
+  const ageText = ageSecs === null ? '' : snapshotAgeText(ageSecs).replace(/ lalu$/, '');
+  return {
+    ageSecs,
+    label: ageText
+      ? t('Macet — {status} {age}', {
+        status: status === 'running' ? t('berjalan') : t('menunggu'), age: ageText,
+      })
+      : t('Macet'),
+    reason: String(task?.stuck_reason || '').trim(),
+  };
 }
 
 // ---------- SSID ringkas kartu/tabel perangkat ----------
@@ -259,11 +359,20 @@ export function parseWlanSsids(device) {
 export function primarySsidInfo(device) {
   const ssids = parseWlanSsids(device);
   if (!ssids.length) return { primary: '', others: 0, all: [] };
-  const primary = ssids.find((s) => s.active === true) || ssids[0];
+  // Nama sama persis di beberapa slot (2,4 + 5 GHz satu nama) adalah
+  // satu nama WiFi bagi pengguna: jangan tampil "+1 SSID lain" untuk
+  // nama yang sama. Slot aktif menang sebagai wakil nama itu.
+  const byName = new Map();
+  for (const ssid of ssids) {
+    const prev = byName.get(ssid.name);
+    if (!prev || (prev.active !== true && ssid.active === true)) byName.set(ssid.name, ssid);
+  }
+  const unique = [...byName.values()];
+  const primary = unique.find((s) => s.active === true) || unique[0];
   return {
     primary: primary.name,
-    others: ssids.length - 1,
-    all: ssids.map((s) => s.name),
+    others: unique.length - 1,
+    all: unique.map((s) => s.name),
   };
 }
 
@@ -507,6 +616,10 @@ export function rxCompareHtml(compare, opts = {}) {
 // Jam yang ditampilkan selalu jam snapshot server (generated_at /
 // snapshot_at), bukan jam browser membuka halaman.
 export const SNAPSHOT_FRESH_MAX_SECS = 90;
+// Basi berat: lewat 10 menit data terakhir tidak boleh lagi dipakai
+// menyimpulkan keadaan sekarang (mis. "tidak ada prioritas").
+// Angkanya tetap tampil berlabel umur; kesimpulannya belum diketahui.
+export const SNAPSHOT_HEAVY_STALE_SECS = 600;
 
 export function snapshotMsOf(value) {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
@@ -518,16 +631,17 @@ export function snapshotMsOf(value) {
 
 export function snapshotFreshness(value, now = Date.now()) {
   const ms = snapshotMsOf(value);
-  if (ms === null) return { status: 'unknown', ageSecs: null, ms: null };
+  if (ms === null) return { status: 'unknown', ageSecs: null, ms: null, heavyStale: false };
   const diffMs = now - ms;
   if (diffMs < -SNAPSHOT_FRESH_MAX_SECS * 1000) {
-    return { status: 'unknown', ageSecs: null, ms };
+    return { status: 'unknown', ageSecs: null, ms, heavyStale: false };
   }
   const ageSecs = Math.max(0, Math.floor(diffMs / 1000));
   return {
     status: ageSecs <= SNAPSHOT_FRESH_MAX_SECS ? 'fresh' : 'stale',
     ageSecs,
     ms,
+    heavyStale: ageSecs > SNAPSHOT_HEAVY_STALE_SECS,
   };
 }
 
@@ -578,7 +692,11 @@ export function snapshotStampHtml(value, { manual = false, tv = false } = {}) {
     : manual
       ? t('Mode manual: halaman ini tidak muat ulang otomatis, label di atas menunjukkan umur datanya. Mode TV tetap muat ulang otomatis tiap 30 detik.')
       : t('Muat ulang otomatis aktif di halaman ini.');
-  return `<span class="snapshot-stamp is-${info.status}" data-snapshot-stamp>`
+  // data-snapshot-at: umur label diperbarui tiap detik oleh app.js
+  // supaya label Segar berubah Basi sendiri walau halaman diam
+  // (mode Manual / muat ulang gagal), bukan membeku di umur lama.
+  const atAttr = info.ms === null ? '' : ` data-snapshot-at="${info.ms}"`;
+  return `<span class="snapshot-stamp is-${info.status}" data-snapshot-stamp${atAttr}>`
     + `<strong>● ${esc(snapshotStampText(value))}</strong>`
     + ` <span class="snapshot-stamp-mode">${esc(mode)}</span></span>`;
 }
@@ -608,55 +726,163 @@ export function rxWeakSummaryText(source) {
 // field terstruktur bila backend menyediakannya (verification /
 // last_update), selain itu menurunkan status hati-hati dari log
 // bahasa biasa /api/update/status. Tidak mengarang hasil: log
-// kosong = belum ada laporan.
+// kosong = belum ada laporan. Cap waktu mentah di log (ISO/epoch)
+// selalu diubah jadi jam manusiawi WIB; rollback lama di riwayat
+// dibedakan dari hasil update terakhir.
+export function humanizeUpdateLine(line) {
+  return String(line ?? '')
+    .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b/g,
+      (raw) => formatDateTime(raw))
+    .replace(/\b(1[6-9]\d{8}|2\d{9})(?:\.\d+)?\b/g,
+      (raw) => formatDateTime(new Date(Number(raw) * 1000).toISOString()))
+    .replace(/\b(1[6-9]\d{11}|2\d{12})\b/g,
+      (raw) => formatDateTime(new Date(Number(raw)).toISOString()))
+    .replace(/(?:\/(?:opt|root|usr|var|etc|home|tmp|srv|data)(?:\/[\w.\-~]+)+\/?)/g,
+      t('folder aplikasi di server'))
+    .replace(/\bDB\b/g, t('data panel'))
+    .replace(/\bWAL\b/g, t('catatan sementara data'))
+    .replace(/\btrue\b/gi, t('Aktif'))
+    .replace(/\bfalse\b/gi, t('Nonaktif'))
+    .replace(/\bnull\b/gi, t('belum ada'))
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function updateCheckRows(structured) {
+  const rows = [];
+  const flag = (value, okText, badText) => {
+    if (value === true) rows.push(okText);
+    else if (value === false && badText) rows.push(badText);
+  };
+  if (!structured || typeof structured !== 'object') return rows;
+  flag(structured.sha256_ok ?? structured.checksum_ok,
+    t('Sidik berkas unduhan (SHA256) cocok'), t('Sidik berkas unduhan (SHA256) tidak cocok'));
+  flag(structured.backup_ok ?? structured.backup_done,
+    t('Cadangan sebelum update selesai'), t('Cadangan sebelum update belum selesai'));
+  flag(structured.health_ok ?? structured.healthy,
+    t('Pemeriksaan sehat sesudah update lulus'), t('Pemeriksaan sehat sesudah update belum lulus'));
+  flag(structured.data_ok ?? structured.database_ok,
+    t('Data panel utuh sesudah update'), t('Data panel belum terverifikasi utuh'));
+  flag(structured.rollback ?? structured.rolled_back,
+    t('Sudah kembali ke versi lama'), '');
+  // Bentuk checks: [{label/name, ok/status, detail}] atau peta nama->bool.
+  const checks = structured.checks ?? structured.verifications ?? null;
+  const pushCheck = (label, ok, detail) => {
+    const name = humanizeUpdateLine(label || '');
+    if (!name) return;
+    const verdict = ok === true ? t('lulus') : ok === false ? t('belum lulus') : '';
+    rows.push([name, verdict, detail ? humanizeUpdateLine(detail) : '']
+      .filter(Boolean).join(' — '));
+  };
+  if (Array.isArray(checks)) {
+    for (const check of checks) {
+      if (check && typeof check === 'object') {
+        const ok = typeof check.ok === 'boolean' ? check.ok
+          : /^(ok|pass|lulus|sehat|berhasil)$/i.test(String(check.status || ''))
+            ? true
+            : /^(fail|gagal|error)$/i.test(String(check.status || '')) ? false : null;
+        pushCheck(check.label || check.name || check.title, ok, check.detail || check.message);
+      } else if (check) pushCheck(String(check), null, '');
+    }
+  } else if (checks && typeof checks === 'object') {
+    for (const [name, value] of Object.entries(checks)) {
+      pushCheck(name.replace(/[_-]+/g, ' '),
+        typeof value === 'boolean' ? value : null,
+        typeof value === 'string' ? value : '');
+    }
+  }
+  return [...new Set(rows.filter(Boolean))];
+}
+
 export function updateVerificationOf(status) {
   if (!status || typeof status !== 'object') return null;
   const structured = status.verification || status.last_update || null;
   const log = Array.isArray(status.log) ? status.log.map(String).filter(Boolean) : [];
   const joined = log.join('\n').toLowerCase();
   let state = 'unknown';
-  if (structured?.status) {
-    const raw = String(structured.status).toLowerCase();
+  if (structured?.status || structured?.result || structured?.state) {
+    const raw = String(structured.status || structured.result || structured.state).toLowerCase();
     state = /rollback|kembali/.test(raw) ? 'rollback'
       : /fail|gagal|error/.test(raw) ? 'failed'
       : /ok|sehat|health|sukses|berhasil/.test(raw) ? 'healthy' : 'unknown';
-  } else if (/rollback|kembali ke versi lama/.test(joined)) state = 'rollback';
-  else if (/gagal|failed|health.*(gagal|fail)/.test(joined)) state = 'failed';
-  else if (/sehat|health.*(ok|berhasil)|update.*(berhasil|selesai)|terpasang/.test(joined)) state = 'healthy';
-  const checks = [];
-  const flag = (value, okText, badText) => {
-    if (value === true) checks.push(okText);
-    else if (value === false) checks.push(badText);
-  };
-  if (structured) {
-    flag(structured.sha256_ok ?? structured.checksum_ok,
-      t('Sidik berkas unduhan (SHA256) cocok'), t('Sidik berkas unduhan (SHA256) tidak cocok'));
-    flag(structured.backup_ok, t('Cadangan sebelum update selesai'), t('Cadangan sebelum update belum selesai'));
-    flag(structured.health_ok, t('Pemeriksaan sehat sesudah update lulus'), t('Pemeriksaan sehat sesudah update belum lulus'));
-    flag(structured.rollback, t('Sudah kembali ke versi lama'), '');
   } else {
+    // Kejadian TERAKHIR di log yang menentukan hasil, bukan rollback
+    // lama yang sudah disusul update sehat (audit: riwayat rollback
+    // lama terbaca seolah hasil update terakhir).
+    for (const line of log) {
+      const text = line.toLowerCase();
+      if (/rollback|kembali ke versi lama/.test(text)) state = 'rollback';
+      else if (/sehat|health.*(ok|berhasil)|update.*(berhasil|selesai)|terpasang/.test(text)) state = 'healthy';
+      else if (/gagal|failed|health.*(gagal|fail)/.test(text) && state !== 'rollback') state = 'failed';
+    }
+  }
+  const checks = updateCheckRows(structured);
+  if (!structured) {
     if (/sha256.*(cocok|ok|sesuai)/.test(joined)) checks.push(t('Sidik berkas unduhan (SHA256) cocok'));
     if (/backup.*(selesai|ok|berhasil)|cadangan.*(selesai|tersimpan)/.test(joined)) {
       checks.push(t('Cadangan sebelum update selesai'));
     }
     if (/sehat|health.*(ok|berhasil)/.test(joined)) checks.push(t('Pemeriksaan sehat sesudah update lulus'));
   }
+  // Versi sebelum -> sesudah dari field terstruktur (termasuk bentuk
+  // before/after), atau dari log "v0.3.23 -> v0.3.24" bila ada.
+  const versionOf = (value) => {
+    if (value && typeof value === 'object') {
+      return value.version || value.app_version || null;
+    }
+    return value || null;
+  };
+  let versionFrom = versionOf(structured?.version_from ?? structured?.from_version
+    ?? structured?.previous_version ?? structured?.before_version ?? structured?.before);
+  let versionTo = versionOf(structured?.version_to ?? structured?.to_version
+    ?? structured?.new_version ?? structured?.after_version ?? structured?.after)
+    || status.current_version || status.version || null;
+  if (!versionFrom || !versionTo) {
+    const match = joined.match(/v?(\d+\.\d+\.\d+)\s*(?:->|→|ke|menjadi)\s*v?(\d+\.\d+\.\d+)/);
+    if (match) {
+      versionFrom = versionFrom || match[1];
+      versionTo = versionTo || match[2];
+    }
+  }
+  const cleanVersion = (value) => (value ? String(value).trim().replace(/^v/i, '') : null);
+  // Riwayat rollback lama: terpisah tegas dari hasil terakhir.
+  const historyRaw = structured?.rollback_history ?? structured?.history
+    ?? status.rollback_history ?? status.update_history ?? [];
+  const history = (Array.isArray(historyRaw) ? historyRaw : [])
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return humanizeUpdateLine(entry);
+      const when = entry.at ?? entry.finished_at ?? entry.checked_at ?? entry.time;
+      const from = cleanVersion(versionOf(entry.version_from ?? entry.from_version));
+      const to = cleanVersion(versionOf(entry.version_to ?? entry.to_version));
+      const label = humanizeUpdateLine(entry.message || entry.status || entry.result || t('Kembali ke versi lama (rollback)'));
+      return [
+        when ? formatDateTime(when) : '',
+        from && to ? `v${from} → v${to}` : '',
+        label,
+      ].filter(Boolean).join(' · ');
+    })
+    .filter(Boolean)
+    .slice(-5);
   return {
     state,
     structured: Boolean(structured),
-    versionFrom: structured?.version_from || structured?.from_version || null,
-    versionTo: structured?.version_to || structured?.to_version || status.current_version || null,
-    checkedAt: structured?.checked_at || structured?.finished_at || structured?.at || null,
-    message: structured?.message ? String(structured.message) : '',
-    checks: checks.filter(Boolean),
-    backupLabel: status.last_backup_label || status.last_backup || null,
-    log: log.slice(-8),
+    versionFrom: cleanVersion(versionFrom),
+    versionTo: cleanVersion(versionTo),
+    startedAt: structured?.started_at || structured?.begin_at || null,
+    checkedAt: structured?.checked_at || structured?.finished_at || structured?.at
+      || structured?.completed_at || null,
+    message: structured?.message ? humanizeUpdateLine(structured.message) : '',
+    checks: [...new Set(checks.filter(Boolean))],
+    backupLabel: structured?.backup_label || structured?.backup
+      || status.last_backup_label || status.last_backup || null,
+    history,
+    log: log.slice(-8).map(humanizeUpdateLine),
   };
 }
 
 export function updateVerificationHtml(status) {
   const report = updateVerificationOf(status);
-  if (!report || (!report.log.length && !report.structured && !report.backupLabel)) {
+  if (!report || (!report.log.length && !report.structured && !report.backupLabel && !report.history?.length)) {
     return `<div class="update-verify"><h4>${t('Laporan verifikasi update terakhir')}</h4>`
       + `<p class="muted">${t('Belum ada laporan update yang terbaca dari server. Sesudah memasang pembaruan, hasil pemeriksaan sehat/cadangan akan tampil di sini.')}</p></div>`;
   }
@@ -666,23 +892,33 @@ export function updateVerificationHtml(status) {
     failed: t('Update terakhir bermasalah'),
     unknown: t('Hasil akhir belum terbaca jelas dari log'),
   }[report.state];
-  const cleanLine = (line) => String(line)
-    .replace(/(?:\/[\w.@-]+)+\/?/g, t('[lokasi di server]'))
-    .replace(/\bDB\b/g, t('data panel'))
-    .replace(/\bWAL\b/g, t('catatan sementara data'));
   const rows = [
-    report.versionTo ? t('Versi terpasang sekarang v{version}', { version: report.versionTo }) : '',
-    report.versionFrom ? t('Dari versi v{version}', { version: report.versionFrom }) : '',
-    report.checkedAt ? t('Diperiksa {time}', { time: formatDateTime(report.checkedAt) }) : '',
-    report.backupLabel ? cleanLine(report.backupLabel) : t('Cadangan update terakhir belum terbaca'),
+    report.versionFrom && report.versionTo
+      ? t('Versi sebelum update v{from} → sesudah update v{to}',
+        { from: report.versionFrom, to: report.versionTo })
+      : report.versionTo
+        ? t('Versi terpasang sekarang v{version}; versi sebelum update belum terbaca dari server',
+          { version: report.versionTo })
+        : t('Versi sebelum/sesudah update belum terbaca dari server'),
+    report.startedAt ? t('Update dimulai {time}', { time: formatDateTime(report.startedAt) }) : '',
+    report.checkedAt
+      ? t('Selesai diperiksa {time}', { time: formatDateTime(report.checkedAt) })
+      : t('Jam selesai update belum terbaca dari server'),
+    report.backupLabel
+      ? humanizeUpdateLine(report.backupLabel)
+      : t('Cadangan update terakhir belum terbaca'),
     ...report.checks,
-    report.message ? cleanLine(report.message) : '',
+    report.message || '',
   ].filter(Boolean);
   return `<div class="update-verify"><h4>${t('Laporan verifikasi update terakhir')}</h4>`
     + `<p><strong>${esc(stateLabel)}</strong></p>`
     + (rows.length ? `<ul>${rows.map((row) => `<li>${esc(row)}</li>`).join('')}</ul>` : '')
     + (report.log.length
-      ? `<p class="muted">${t('Catatan update terakhir')}:</p><ul>${report.log.map((line) => `<li>${esc(cleanLine(line))}</li>`).join('')}</ul>`
+      ? `<p class="muted">${t('Catatan update terakhir')}:</p><ul>${report.log.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
+      : '')
+    + (report.history?.length
+      ? `<p class="muted">${t('Riwayat rollback lama (bukan hasil update terakhir)')}:</p>`
+        + `<ul>${report.history.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
       : '')
     + `</div>`;
 }

@@ -711,13 +711,30 @@ pub fn normalize_tx_power(raw: &str) -> Option<f64> {
     Some((dbm * 100.0).round() / 100.0)
 }
 
-/// Normalize transceiver temperature (handles direct °C, raw 1/256 °C, and linear sensor values)
+/// Suhu modul optik yang masuk akal (°C). Di luar rentang ini nilai
+/// dianggap belum terbaca, bukan ditampilkan apa adanya: audit live
+/// menemukan "1,6°C" (nilai mentah sensor yang salah tafsir) tampil
+/// seperti suhu asli. Batas bawah 10°C: modul optik modem yang
+/// menyala di Indonesia tidak pernah 1,6°C.
+pub fn sane_temperature_c(value: f64) -> Option<f64> {
+    if value.is_finite() && (10.0..=100.0).contains(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+/// Normalize transceiver temperature (handles direct °C, raw 1/256 °C, and linear sensor values).
+/// Hasil konversi apa pun wajib lolos sane_temperature_c.
 pub fn normalize_temperature(raw: &str) -> Option<f64> {
     let cleaned = raw.trim().trim_end_matches('C').trim_end_matches('°').trim();
     let val: f64 = cleaned.parse().ok()?;
-    if val <= 0.0 || val.is_nan() {
+    if !val.is_finite() || val <= 0.0 {
         return None;
     }
+    // Konversi lama dipertahankan persis (langsung °C / 1-256 °C /
+    // linear sensor); yang baru: hasilnya wajib masuk akal, jadi
+    // 1,6°C dan hasil linear sangat rendah menjadi belum terbaca.
     let c = if val < 150.0 {
         val
     } else {
@@ -727,10 +744,7 @@ pub fn normalize_temperature(raw: &str) -> Option<f64> {
         }
         t
     };
-    if c <= 0.0 || c > 120.0 {
-        return None;
-    }
-    Some((c * 10.0).round() / 10.0)
+    sane_temperature_c(c).map(|t| (t * 10.0).round() / 10.0)
 }
 
 
@@ -1114,6 +1128,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn suhu_tidak_wajar_belum_terbaca() {
+        assert_eq!(normalize_temperature("1.6"), None);
+        assert_eq!(normalize_temperature("1,6"), None);
+        assert_eq!(normalize_temperature("46"), Some(46.0));
+        assert_eq!(normalize_temperature("11776"), Some(46.0));
+        assert_eq!(sane_temperature_c(1.6), None);
+        assert_eq!(sane_temperature_c(46.0), Some(46.0));
+        let (_, display, _) = parameter_display(
+            "InternetGatewayDevice.WANDevice.1.X_GPONInterfaceConfig.TransceiverTemperature",
+            "1.6");
+        assert_eq!(display, None);
+    }
 
     #[test]
     fn uptime_only_from_device_info_and_clients_from_all_wlans() {

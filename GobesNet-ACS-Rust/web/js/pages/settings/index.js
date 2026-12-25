@@ -1,15 +1,15 @@
-import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.24';
-import { icon } from '../../core/icons.js?v=0.3.24';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.24';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.24';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.24';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.24';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.24';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.24';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.24';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.24';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.24';
-import { cleanDisplayText, esc, updateVerificationHtml } from '../../core/utils.js?v=0.3.24';
+import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.25';
+import { icon } from '../../core/icons.js?v=0.3.25';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.25';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.25';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.25';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.25';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.25';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.25';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.25';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.25';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.25';
+import { cleanDisplayText, esc, updateVerificationHtml } from '../../core/utils.js?v=0.3.25';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -49,12 +49,12 @@ function renderTabPanel(id, activeTab, content) {
 export async function renderSettings(view) {
   const seq = currentRenderSeq();
   const [settings, profiles, audit, health, users, deleted, updateStatus] = await Promise.all([
-    api('/api/settings'),
-    api('/api/profiles'),
-    api('/api/audit-log?page=1&limit=50').catch(() => ({ items: [] })),
-    api('/api/system-health').catch(() => null),
-    api('/api/users').catch(() => ({ items: [], main_admin: 'admin' })),
-    api('/api/devices/deleted').catch(() => ({ items: [] })),
+    api('/api/settings', { timeoutMs: 15000 }),
+    api('/api/profiles', { timeoutMs: 15000 }),
+    api('/api/audit-log?page=1&limit=50', { timeoutMs: 15000 }).catch(() => ({ items: [] })),
+    api('/api/system-health', { timeoutMs: 15000 }).catch(() => null),
+    api('/api/users', { timeoutMs: 15000 }).catch(() => ({ items: [], main_admin: 'admin' })),
+    api('/api/devices/deleted', { timeoutMs: 15000 }).catch(() => ({ items: [] })),
     // Laporan verifikasi update terakhir langsung tampil; gagal
     // ambil tidak boleh menjatuhkan halaman Pengaturan.
     api('/api/update/status', { timeoutMs: 8000 }).catch(() => null),
@@ -77,8 +77,8 @@ export async function renderSettings(view) {
         <div class="settings-header-tags">
           <span class="tag ${autoRefreshOn ? 'tag-on' : 'tag-warn'}">${autoRefreshOn ? t('Cek ulang otomatis aktif') : t('Cek ulang otomatis mati')}</span>
           <span class="tag ${authOn ? 'tag-on' : 'tag-warn'}">${authOn ? t('Login admin wajib') : t('Login admin mati')}</span>
-          <span class="tag ${nbiOn ? 'tag-on' : 'tag-warn'}">${nbiOn ? t('NBI terkunci kata sandi') : t('NBI terbuka tanpa kata sandi')}</span>
-          <span class="tag ${cwmpOn ? 'tag-on' : 'tag-warn'}">${cwmpOn ? t('CWMP terkunci kata sandi') : t('CWMP terbuka tanpa kata sandi')}</span>
+          <span class="tag ${nbiOn ? 'tag-on' : 'tag-warn'}">${nbiOn ? t('Jalur aplikasi lain terkunci kata sandi') : t('Jalur aplikasi lain terbuka tanpa kata sandi')}</span>
+          <span class="tag ${cwmpOn ? 'tag-on' : 'tag-warn'}">${cwmpOn ? t('Jalur modem melapor terkunci kata sandi') : t('Jalur modem melapor terbuka tanpa kata sandi')}</span>
         </div>
       </header>
       <p class="page-help">${t('Cara pakai: pilih bagian di daftar, ubah yang perlu, lalu klik tombol Simpan di bagian itu. Perubahan belum berlaku sebelum disimpan.')}</p>
@@ -119,7 +119,7 @@ export async function renderSettings(view) {
               </div></div>
               <div id="updateRes" class="result-text">${t('Klik Cek versi terbaru untuk memeriksa versi baru di GitHub.')}</div>
               <div id="updateVerify">${updateVerificationHtml(updateStatus)}</div>
-              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.24.')}</p>
+              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.25.')}</p>
               </div></section>
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>

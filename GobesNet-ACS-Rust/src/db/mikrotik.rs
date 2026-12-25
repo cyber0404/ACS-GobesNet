@@ -1079,6 +1079,11 @@ fn cleanup_mt_outliers(conn: &Connection) {
     let _ = conn.execute("UPDATE mikrotik_user_usage SET rx_bytes=MAX(rx_bytes,0),tx_bytes=MAX(tx_bytes,0) WHERE rx_bytes<0 OR tx_bytes<0", []);
 }
 fn ensure_mt_columns(conn: &Connection) {
+    // Kolom per tabel dibaca sekali per panggilan (bukan per kolom,
+    // dan bukan cache lintas database).
+    let mut mt_columns_cache: std::collections::HashMap<
+        String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
     for (table, column, ddl) in [
         ("mikrotiks", "last_ping_attempt_at",
          "ALTER TABLE mikrotiks ADD COLUMN last_ping_attempt_at INTEGER NOT NULL DEFAULT 0"),
@@ -1137,12 +1142,20 @@ fn ensure_mt_columns(conn: &Connection) {
         ("mikrotik_user_usage", "last_uptime_secs",
          "ALTER TABLE mikrotik_user_usage ADD COLUMN last_uptime_secs INTEGER"),
     ] {
-        let has: bool = conn.query_row(
-            &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"),
-            params![column], |r| r.get::<_, i64>(0))
-            .map(|n| n > 0).unwrap_or(false);
-        if !has {
+        let existing = mt_columns_cache.entry(table.to_string())
+            .or_insert_with(|| {
+                let mut cols = std::collections::HashSet::new();
+                if let Ok(mut stmt) = conn.prepare(
+                    &format!("SELECT name FROM pragma_table_info('{table}')")) {
+                    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                        cols.extend(rows.flatten());
+                    }
+                }
+                cols
+            });
+        if !existing.contains(column) {
             let _ = conn.execute(ddl, []);
+            existing.insert(column.to_string());
         }
     }
 }

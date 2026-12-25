@@ -1,7 +1,7 @@
-import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.24';
+import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.25';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.24';
+export const APP_VERSION = '0.3.25';
 let versionReloading = false;
 
 // Penjaga race navigasi: tiap renderPage menaikkan nomor render.
@@ -304,6 +304,12 @@ export function plainServerText(value) {
     .replace(/\bBeaconType\b/g, t('keamanan WiFi'))
     .replace(/\bFault CWMP\b/gi, t('gangguan jalur modem'))
     .replace(/\bCWMP fault\b/gi, t('gangguan jalur modem'))
+    .replace(/\bciot_xpon\b/gi, t('profil modem CIOT XPON'))
+    .replace(/\bciot_gpon\b/gi, t('profil modem CIOT GPON'))
+    .replace(/\bgeneric\b/gi, t('profil modem umum'))
+    .replace(/\bpppoe\b/g, 'PPPoE')
+    .replace(/\bCWMP\b/g, t('jalur modem melapor'))
+    .replace(/\bNBI\b/g, t('jalur aplikasi lain'))
     .replace(/\bWAL\b/g, t('catatan sementara data'))
     .replace(/\bDB\b/g, t('data panel'))
     .replace(/\bN\/A\b/g, t('belum terbaca'))
@@ -425,10 +431,41 @@ function loadingSkeletonHtml() {
 // Loading tampil sinkron sebelum fetch/debounce. Mode skeleton/results
 // mengosongkan konten lama seketika, jadi hasil lama tidak pernah tampil
 // seolah hasil menu/filter/search yang baru.
+// Memuat tidak boleh menggantung tanpa batas (audit: >7 menit):
+// lewat 20 detik skeleton diganti pesan jujur + tombol Coba muat
+// ulang. Render yang akhirnya selesai tetap menimpa pesan ini.
+let pageLoadingTimer = null;
+const PAGE_LOADING_LIMIT_MS = 20000;
+function armPageLoadingLimit() {
+  if (pageLoadingTimer) clearTimeout(pageLoadingTimer);
+  pageLoadingTimer = setTimeout(() => {
+    pageLoadingTimer = null;
+    const el = document.getElementById('pageLoading');
+    if (!el) return;
+    el.classList.remove('page-loading-skeleton');
+    el.innerHTML = '';
+    const text = document.createElement('p');
+    text.className = 'stale-data-banner';
+    text.setAttribute('role', 'alert');
+    text.textContent = t('Server belum menjawab dalam 20 detik, jadi data halaman ini belum diketahui (bukan kosong). Periksa koneksi panel, lalu coba muat ulang.');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-sm';
+    retry.dataset.action = 'reload-page';
+    retry.textContent = t('Coba muat ulang');
+    const wrap = document.createElement('div');
+    wrap.className = 'row-wrap';
+    wrap.appendChild(retry);
+    el.append(text, wrap);
+    $('#view')?.removeAttribute('aria-busy');
+  }, PAGE_LOADING_LIMIT_MS);
+}
+
 export function setPageLoading(on, options = {}) {
   const view = $('#view');
   if (!view) return;
   if (on) {
+    armPageLoadingLimit();
     view.setAttribute('aria-busy', 'true');
     if (options.resultsSelector) {
       const results = view.querySelector(options.resultsSelector);
@@ -453,6 +490,7 @@ export function setPageLoading(on, options = {}) {
       view.prepend(el);
     }
   } else {
+    if (pageLoadingTimer) { clearTimeout(pageLoadingTimer); pageLoadingTimer = null; }
     document.getElementById('pageLoading')?.remove();
     view.removeAttribute('aria-busy');
   }

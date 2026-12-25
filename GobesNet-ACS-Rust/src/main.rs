@@ -100,6 +100,7 @@ async fn main() -> anyhow::Result<()> {
         briefing_wa: briefing_wa.clone(),
         insights_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         insights_lock: Arc::new(tokio::sync::Mutex::new(())),
+        snapshot_state: Arc::new(Mutex::new(api::SnapshotState::default())),
         briefing_preview_cache: Arc::new(Mutex::new(None)),
     };
     // Snapshot panel dihitung sejak server naik dan disegarkan

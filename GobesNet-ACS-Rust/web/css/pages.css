@@ -2373,3 +2373,12 @@ html,body{overflow-x:clip}
 .update-verify{margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,var(--surface))}
 .update-verify h4{margin:0 0 6px;font-size:.92rem}
 .update-verify ul{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:.82rem;line-height:1.55}
+
+/* Perangkat: catatan angka chip tidak terpotong di tepi kiri panel
+   (audit terlihat "ngka"), chip saringan membungkus rapi dan angka
+   chip tidak menyusut/terpotong. */
+.chip-count-note{padding:0 16px 12px;margin:0;overflow-wrap:anywhere}
+.filter-tabs{flex-wrap:wrap}
+.filter-tab{flex-wrap:wrap;min-width:0;text-align:left}
+.filter-tab .filter-count{flex:none;white-space:nowrap}
+.devices-controls{min-width:0}

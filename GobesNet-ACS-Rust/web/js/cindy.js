@@ -19,10 +19,10 @@
 // - TTS hanya untuk balasan penting (field `speak` pendek dari
 //   server + prompt konfirmasi), bisa dimatikan, tidak menumpuk.
 
-import { api } from './core/api.js?v=0.3.24';
-import { refresh } from './core/actions.js?v=0.3.24';
-import { state } from './core/state.js?v=0.3.24';
-import { snapshotStampText } from './core/utils.js?v=0.3.24';
+import { api } from './core/api.js?v=0.3.25';
+import { refresh } from './core/actions.js?v=0.3.25';
+import { state } from './core/state.js?v=0.3.25';
+import { snapshotStampText } from './core/utils.js?v=0.3.25';
 
 const VOICE_KEY = 'rust_acs_cindy_voice';
 const WAKE_KEY = 'rust_acs_cindy_wake';
@@ -167,18 +167,24 @@ function reply(text, speakText, snapshotAt) {
   // Dasbor/Pusat/TV. Jawaban lokal (bantuan/tes suara) tanpa data
   // panel tidak diberi cap palsu.
   if (snapshotAt !== undefined) {
-    const stamp = el('small', 'cindy-snapshot-stamp', snapshotStampText(snapshotAt));
+    const stamp = el('small', 'cindy-snapshot-stamp',
+      snapshotAt === null || snapshotAt === ''
+        ? 'Jam data belum dikirim server untuk jawaban ini; angka di atas belum bisa dipastikan umurnya.'
+        : snapshotStampText(snapshotAt));
     row.appendChild(stamp);
   }
   speak(speakText || text);
 }
 
 function snapshotOf(data) {
-  if (!data || typeof data !== 'object') return undefined;
-  if ('snapshot_at' in data) return data.snapshot_at;
-  if ('generated_at' in data) return data.generated_at;
-  if ('snapshotAt' in data) return data.snapshotAt;
-  return undefined;
+  // Jawaban server selalu diberi cap: jam snapshot bila dikirim,
+  // atau label jujur jam data belum dikirim (null). Hanya jawaban
+  // lokal tanpa panggilan server yang tanpa cap.
+  if (!data || typeof data !== 'object') return null;
+  for (const key of ['snapshot_at', 'generated_at', 'snapshotAt', 'generatedAt', 'data_at', 'dataAt']) {
+    if (key in data && data[key] !== null && data[key] !== '') return data[key];
+  }
+  return null;
 }
 
 // Selama menunggu server: tombol kirim/chip/mic nonaktif supaya
@@ -407,14 +413,16 @@ async function resolvePending(confirmed) {
       reply(
         `Belum ada kabar dari server dalam ${err.timeoutSecs} detik, jadi saya berhenti menunggu. Aksi yang sudah terkirim bisa tetap jalan di server — periksa halaman terkait sebelum mengulang, supaya tidak dobel.`,
         'Server belum menjawab, saya berhenti menunggu.',
+        null,
       );
     } else if (err?.cindyReason === 'cancelled') {
       reply(
         'Menunggu dibatalkan. Aksi yang sudah terkirim bisa tetap jalan di server — periksa halaman terkait sebelum mengulang.',
         'Menunggu dibatalkan.',
+        null,
       );
     } else {
-      reply('Server tidak terjangkau. Bila aksi sempat terkirim, periksa halaman terkait sebelum mengulang.', 'Server tidak terjangkau.');
+      reply('Server tidak terjangkau. Bila aksi sempat terkirim, periksa halaman terkait sebelum mengulang.', 'Server tidak terjangkau.', null);
     }
   } finally {
     busy = false;
@@ -511,9 +519,11 @@ async function handleCommand(rawText) {
     }
     if (data.kind === 'confirm' && data.confirm_token) {
       const row = addMessage('cindy', data.reply);
-      if (snapshotOf(data) !== undefined) {
-        row.appendChild(el('small', 'cindy-snapshot-stamp', snapshotStampText(snapshotOf(data))));
-      }
+      const snap = snapshotOf(data);
+      row.appendChild(el('small', 'cindy-snapshot-stamp',
+        snap === null
+          ? 'Jam data belum dikirim server untuk jawaban ini; angka di atas belum bisa dipastikan umurnya.'
+          : snapshotStampText(snap)));
       speak(data.speak || data.reply);
       showConfirm(data);
       return;
@@ -525,11 +535,12 @@ async function handleCommand(rawText) {
       reply(
         `Server belum menjawab dalam ${err.timeoutSecs} detik, jadi saya berhenti menunggu dan tidak mengarang angka. Server mungkin sedang sibuk — coba lagi sebentar lagi.`,
         'Server belum menjawab, saya berhenti menunggu.',
+        null,
       );
     } else if (err?.cindyReason === 'cancelled') {
-      reply('Menunggu dibatalkan. Silakan kirim perintah lain bila perlu.', 'Menunggu dibatalkan.');
+      reply('Menunggu dibatalkan. Silakan kirim perintah lain bila perlu.', 'Menunggu dibatalkan.', null);
     } else {
-      reply('Server tidak terjangkau. Periksa koneksi panel, lalu coba lagi.', 'Server tidak terjangkau.');
+      reply('Server tidak terjangkau. Periksa koneksi panel, lalu coba lagi.', 'Server tidak terjangkau.', null);
     }
   } finally {
     busy = false;
@@ -781,6 +792,7 @@ function setOpen(open) {
   root.classList.toggle('is-open', open);
   if (open) {
     panelEl.classList.remove('is-minimized');
+    root.classList.remove('is-minimized');
     minimizeBtn?.setAttribute('aria-expanded', 'true');
     inputEl.focus({ preventScroll: true });
     scrollLog();
@@ -849,6 +861,10 @@ export function initCindy() {
   minimizeBtn.innerHTML = ICON_MINIMIZE;
   minimizeBtn.addEventListener('click', () => {
     const minimized = panelEl.classList.toggle('is-minimized');
+    // Root ikut berlabel supaya CSS ruang isi tahu panel menyusut
+    // (sebelumnya selector CSS mencari is-minimized di root yang
+    // tidak pernah ada, jadi ruang kanan tidak pernah dilepas).
+    root.classList.toggle('is-minimized', minimized);
     minimizeBtn.setAttribute('aria-expanded', String(!minimized));
     minimizeBtn.title = minimized ? 'Besarkan panel Cindy' : 'Kecilkan panel Cindy';
     minimizeBtn.setAttribute('aria-label', minimizeBtn.title);
@@ -961,6 +977,7 @@ export function initCindy() {
       stopSpeaking();
       clearPending();
       if (panelEl) panelEl.hidden = true;
+      root.classList.remove('is-open', 'is-minimized');
     } else {
       scheduleWakeRestart();
     }

@@ -1,6 +1,7 @@
-import { cleanDisplayText, esc, snapshotStampHtml, taskStatusLabel, taskStatusTagClass } from '../../../core/utils.js?v=0.3.24';
-import { plainServerText, taskTypeLabel } from '../../../core/api.js?v=0.3.24';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.24';
+import { cleanDisplayText, esc, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../../../core/utils.js?v=0.3.25';
+import { state } from '../../../core/state.js?v=0.3.25';
+import { plainServerText, taskTypeLabel } from '../../../core/api.js?v=0.3.25';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.25';
 
 const TASK_ROW_LIMIT = 50;
 
@@ -15,8 +16,9 @@ export function renderTasksTab({ tasks, snapshotAt = null, loadedAt = null }) {
   const hiddenCount = tasks.length - shownTasks.length;
   return `
     <p class="snapshot-stamp-line">${snapshotAt
-      ? snapshotStampHtml(snapshotAt)
-      : `<span class="snapshot-stamp is-unknown"><strong>● ${esc(t('Antrean per jam muat halaman ini {time}; server belum mengirim jam snapshot antrean.', { time: loadedAt ? new Date(loadedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB' : t('belum diketahui') }))}</strong></span>`}</p>
+      ? snapshotStampHtml(snapshotAt, { manual: state.autoPollOn === false })
+      : snapshotStampHtml(loadedAt || Date.now(), { manual: state.autoPollOn === false })
+        + ` <span class="muted">${esc(t('(jam halaman dimuat; server belum mengirim jam snapshot antrean)'))}</span>`}</p>
     <p class="muted fs-115 gap-bottom">${t('Antrean perangkat ini (menunggu + berjalan): {queue} · Riwayat terbaca: {total}', { queue, total: tasks.length })}</p>
     <div class="table-wrap">
       <table class="fit-table">
@@ -35,7 +37,7 @@ export function renderTasksTab({ tasks, snapshotAt = null, loadedAt = null }) {
                 <tr>
                   <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                   <td><strong>${esc(taskTypeLabel(task.task_type))}</strong></td>
-                  <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span></td>
+                  <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span>${(() => { const stuck = taskStuckInfo(task); return stuck ? `<br><span class="tag tag-warn" title="${esc(plainServerText(stuck.reason || ''))}">${esc(stuck.label)}</span>` : ''; })()}</td>
                   <td>${esc(plainServerText(cleanDisplayText(task.result || '-')))}</td>
                     <td>${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                 </tr>`).join('')}

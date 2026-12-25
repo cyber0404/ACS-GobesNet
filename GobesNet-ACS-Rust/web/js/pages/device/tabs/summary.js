@@ -1,14 +1,14 @@
-import { dbmText, esc, formatUptime, isOnline, primarySsidInfo, rxCompareHtml } from '../../../core/utils.js?v=0.3.24';
-import { icon } from '../../../core/icons.js?v=0.3.24';
-import { state } from '../../../core/state.js?v=0.3.24';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.24';
+import { dbmText, deviceOnlineInfo, esc, formatUptime, primarySsidInfo, rxCompareHtml, temperatureText, vendorProfileLabel } from '../../../core/utils.js?v=0.3.25';
+import { icon } from '../../../core/icons.js?v=0.3.25';
+import { state } from '../../../core/state.js?v=0.3.25';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.25';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.24';
+} from '../derive.js?v=0.3.25';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return t('belum terbaca');
@@ -24,7 +24,7 @@ function infoRow(label, valueHtml, valueClass = '') {
 }
 
 function renderSection(section, title, iconName, body) {
-  const expanded = state.detailSections[section] !== false;
+  const expanded = state.detailSections[section] === true;
   return `
     <section class="detail-section">
       <button
@@ -98,12 +98,27 @@ export function renderSummaryTab({
     if (!prev || (prev.synthetic && !wlan.synthetic) || (!prev.ssid && wlan.ssid)) wlanByIdx.set(wlan.idx, wlan);
   }
   const allWlans = [...wlanByIdx.values()].sort((a, b) => a.idx - b.idx);
-  const allSsidTags = allWlans.map((wlan) => {
+  // Dedup tampilan SSID bernama sama persis (2,4+5 GHz satu nama):
+  // satu tag per nama, slot/bandnya digabung, bukan "+1 SSID lain".
+  const ssidGroups = new Map();
+  for (const wlan of allWlans) {
+    const key = wlan.ssid ? `name:${wlan.ssid}` : `empty:${wlan.idx}`;
+    if (!ssidGroups.has(key)) ssidGroups.set(key, []);
+    ssidGroups.get(key).push(wlan);
+  }
+  const uniqueSsidNames = [...ssidGroups.values()]
+    .map((group) => group[0].ssid).filter(Boolean);
+  const activeSsidNames = [...new Set(allWlans
+    .filter((wlan) => wlan.ssid && wlan.enabled && !wlan.synthetic)
+    .map((wlan) => wlan.ssid))];
+  const allSsidTags = [...ssidGroups.values()].map((group) => {
+    const first = group[0];
     const bits = [
-      `WLAN ${wlan.idx}`,
-      wlan.ssid ? esc(wlan.ssid) : t('(SSID kosong)'),
-      shortBand(wlan.band) ? esc(shortBand(wlan.band)) : '',
-      wlan.synthetic ? t('Belum terbaca') : wlan.enabled ? t('Aktif') : t('Nonaktif'),
+      group.map((wlan) => `WLAN ${wlan.idx}`).join('+'),
+      first.ssid ? esc(first.ssid) : t('(SSID kosong)'),
+      [...new Set(group.map((wlan) => shortBand(wlan.band)).filter(Boolean))].map(esc).join(' + '),
+      group.some((wlan) => wlan.enabled && !wlan.synthetic) ? t('Aktif')
+        : group.every((wlan) => wlan.synthetic) ? t('Belum terbaca') : t('Nonaktif'),
     ].filter(Boolean).join(' · ');
     return `<span class="detail-tag">${bits}</span>`;
   }).join('');
@@ -130,8 +145,8 @@ export function renderSummaryTab({
     <p class="muted">${t('Lama menyala dihitung modem sejak terakhir reboot. Inform terakhir adalah kapan modem terakhir melapor ke ACS; keduanya bisa berbeda.')}</p>`;
 
   const connectionBody = `
-    ${infoRow(t('Username PPPoE'), esc(device.pppoe_username || '-'))}
-    ${infoRow(t('PPPoE IP'), `<span class="mono">${esc(device.pppoe_ip || '-')}</span>`)}
+    ${infoRow(t('Akun internet (PPPoE)'), esc(device.pppoe_username || '-'))}
+    ${infoRow(t('IP akun internet (PPPoE)'), `<span class="mono">${esc(device.pppoe_ip || '-')}</span>`)}
     ${infoRow(t('Alamat IP modem ke ACS'), `<span class="mono">${esc(device.ip_address || '-')}</span>`)}
     ${infoRow(t('Mode PON'), `<strong>${esc(formatPonMode(device.pon_mode, device.data_model))}</strong>`)}
     ${infoRow(t('VLAN Aktif'), vlanValue)}
@@ -150,7 +165,7 @@ export function renderSummaryTab({
       : '-')}
     ${infoRow(t('Daya RX (Modem | OLT)'), rxValue, 'rx-compare-cell')}
     ${infoRow(t('Daya TX'), `<span class="mono">${esc(formatDbm(optical.tx, true))}</span>`)}
-    ${infoRow(t('Suhu'), `<span class="mono">${esc(formatMetric(optical.temperature, '°C', 1))}</span>`)}
+    ${infoRow(t('Suhu'), `<span class="mono">${esc(temperatureText(optical.temperature))}</span>`)}
     ${infoRow(t('Arus bias'), `<span class="mono">${esc(formatMetric(optical.biasCurrent, 'mA', 2))}</span>`)}
     ${infoRow(t('Tegangan suplai'), `<span class="mono">${esc(formatMetric(optical.supplyVoltage, 'V', 3))}</span>`)}
     ${infoRow(t('Histori RX (laporan modem)'), rxHistoryHtml(rxHistory))}
@@ -161,7 +176,7 @@ export function renderSummaryTab({
     ${infoRow(t('Klien WiFi terhubung'), `<strong>${t('{count} klien', { count: esc(wifi.activeClientCount) })}</strong>`)}
     ${infoRow(t('Klien per SSID'), ssidClientListHtml(wifi, esc))}
     ${infoRow(t('Distribusi band'), bandSummary)}
-    ${infoRow(t('Total SSID'), t('{count} SSID ({active} aktif)', { count: esc(allWlans.length), active: esc(wifi.activeWlans.length) }))}`;
+    ${infoRow(t('Total SSID'), t('{count} nama SSID ({active} aktif)', { count: esc(uniqueSsidNames.length), active: esc(activeSsidNames.length) }))}`;
 
   const tags = device.tags || [];
   const tagItems = tags.length > 0
@@ -182,14 +197,16 @@ export function renderSummaryTab({
   // atas, form ODP/catatan di tempat yang sama. Rincian lama tetap
   // di bawah, tidak ada tab dobel. Field yang backend belum kirim
   // ditulis belum terbaca, bukan dikarang.
-  const onlineNow = isOnline(device.last_inform);
+  const onlineInfo = deviceOnlineInfo(device);
   const canEditInfo = state.role === 'admin' || state.role === 'teknisi';
   const ssidInfo = primarySsidInfo(device);
   const readableWlans = allWlans.filter((wlan) => wlan.ssid);
   const primaryWlan = readableWlans.find((wlan) => wlan.enabled) || readableWlans[0] || null;
   const primarySsid = primaryWlan?.ssid || ssidInfo.primary || '';
-  const otherSsidCount = Math.max(0, readableWlans.length - (primarySsid ? 1 : 0));
-  const ssid5 = readableWlans.filter((wlan) => wlan.enabled && /5\s*GHz|5G/i.test(String(wlan.band || '')));
+  const otherSsidCount = Math.max(0, uniqueSsidNames.length - (primarySsid ? 1 : 0));
+  const ssid5Names = [...new Set(readableWlans
+    .filter((wlan) => wlan.enabled && /5\s*GHz|5G/i.test(String(wlan.band || '')))
+    .map((wlan) => wlan.ssid))];
   const leafUptime = (pattern) => {
     for (const [path, value] of Object.entries(pmap || {})) {
       if (pattern.test(path)) {
@@ -207,10 +224,13 @@ export function renderSummaryTab({
     <section class="detail-section info-panel"><div class="detail-section-body">
       <span class="section-label">${t('INFO modem')}</span>
       <div class="info-grid">
-        ${infoItem(t('Keadaan'), `<span class="tag ${onlineNow ? 'tag-on' : 'tag-warn'}">${onlineNow ? t('Online') : t('Offline')}</span>`,
-          device.last_inform ? t('Inform terakhir {time}', { time: formatDateTime(device.last_inform) }) : t('Inform terakhir belum terbaca'))}
+        ${infoItem(t('Keadaan'), `<span class="tag ${onlineInfo.tagClass}">${esc(onlineInfo.label)}</span>`,
+          [onlineInfo.note,
+            device.last_inform ? t('Inform terakhir {time}', { time: formatDateTime(device.last_inform) }) : t('Inform terakhir belum terbaca'),
+          ].filter(Boolean).join(' · '))}
         ${infoItem(t('Nomor seri / model'), esc(device.serial_number || t('belum terbaca')),
           [device.model_name, device.manufacturer].filter(Boolean).join(' · ') || t('Model belum terbaca'))}
+        ${infoItem(t('Profil modem'), esc(vendorProfileLabel(device.vendor_profile)))}
         ${customerName ? infoItem(t('Pelanggan'), esc(customerName)) : ''}
         ${infoItem(t('Akun internet (PPPoE)'), esc(device.pppoe_username || t('belum terbaca')),
           customerName ? '' : t('Nama pelanggan belum disediakan server; identitas yang ada akun PPPoE ini.'))}
@@ -221,14 +241,14 @@ export function renderSummaryTab({
         ${infoItem(t('Lama menyala modem'), esc(device.uptime_seconds > 0 ? formatUptime(device.uptime_seconds) : t('belum terbaca')))}
         ${infoItem(t('Lama koneksi PON'), esc(ponUptime > 0 ? formatUptime(ponUptime) : t('belum terbaca')))}
         ${infoItem(t('Lama koneksi PPPoE'), esc(pppoeUptime > 0 ? formatUptime(pppoeUptime) : t('belum terbaca')))}
-        ${infoItem(t('Suhu modul optik'), esc(formatMetric(optical.temperature, '°C', 1)))}
+        ${infoItem(t('Suhu modul optik'), esc(temperatureText(optical.temperature)))}
         ${infoItem(t('Voltase modul optik'), esc(formatMetric(optical.supplyVoltage, 'V', 3)))}
         ${infoItem(t('SSID utama'), primarySsid
           ? `${esc(primarySsid)}${otherSsidCount ? ` <span class="tag">+${otherSsidCount} ${t('SSID lain')}</span>` : ''}`
           : esc(t('belum terbaca')),
-          readableWlans.length ? readableWlans.map((wlan) => wlan.ssid).join(' · ') : '')}
-        ${infoItem(t('SSID 5GHz aktif'), ssid5.length
-          ? esc(ssid5.map((wlan) => wlan.ssid).join(' · '))
+          uniqueSsidNames.length ? uniqueSsidNames.join(' · ') : '')}
+        ${infoItem(t('SSID 5GHz aktif'), ssid5Names.length
+          ? esc(ssid5Names.join(' · '))
           : esc(t('belum terbaca / tidak ada yang aktif terbaca')))}
         ${infoItem(t('Total klien WiFi'), esc(t('{count} klien', { count: wifi.activeClientCount })),
           t('2,4 GHz {a} · 5 GHz {b}', {
@@ -271,24 +291,12 @@ export function renderSummaryTab({
         ${infoRow(t('Nama / MAC OLT'), esc((olt.name || '-') + ' · ' + (olt.mac || '-')))}
         ${olt.name_mismatch || olt.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(olt.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: olt.name || '-', pppoe: device.pppoe_username || '-' }))}</p>` : ''}
       ` : `<p class="muted">${t('Belum cocok dengan cache SmartOLT. Polling OLT dulu atau periksa MAC/serial modem.')}</p>`}
-      ${infoRow(t('Nama ODP'), odp.odp_name ? esc(odp.odp_name) : `<span class="muted">${t(t('belum diisi'))}</span>`)}
-      ${infoRow(t('Jarak dari ODP'), `<span class="mono">${odp.odp_distance_m == null ? t('belum diisi') : esc(odp.odp_distance_m) + ' m'}</span>`)}
-      <div class="form-grid">
-        <div class="field"><label for="odpName">${t('Nama ODP')}</label><input id="odpName" maxlength="120" value="${esc(odp.odp_name || '')}" placeholder="ODP-…" ${canEditInfo ? '' : 'disabled'}></div>
-        <div class="field"><label for="odpDistance">${t('Jarak modem ke ODP (meter)')}</label><input id="odpDistance" type="number" min="0" max="100000" value="${odp.odp_distance_m == null ? '' : esc(odp.odp_distance_m)}" ${canEditInfo ? '' : 'disabled'}></div>
-      </div>
-      <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-odp" data-id="${esc(device.id)}">${t('Simpan ODP')}</button></div>
       <span class="section-label">${t('Riwayat online/offline di ACS')}</span>
       <p class="muted">${t('Online sejak = awal periode modem melapor ke ACS (WIB). Sesudah reboot, awal periode diperkirakan dari inform terakhir dikurangi lama menyala modem, jadi bisa selisih beberapa menit dari jam boot sebenarnya. Lama menyala = uptime modem sejak reboot terakhir.')}</p>
       ${statusHistory.length ? statusHistory.slice(0, 10).map((h) => infoRow(
         h.status === 'online' ? t('Online di ACS sejak') : t('Offline di ACS sejak'),
         `<span class="mono">${esc(formatDateTime(h.started_at))} s/d ${h.ended_at ? esc(formatDateTime(h.ended_at)) : t('sekarang')} · ${t('durasi periode')} ${esc(formatUptime(h.duration_seconds > 0 ? h.duration_seconds : Math.max(0, Math.floor(((h.ended_at ? new Date(h.ended_at) : new Date()) - new Date(h.started_at)) / 1000))))}</span>`)).join('')
         : `<p class="muted">${t('Riwayat mulai tercatat sesudah versi ini berjalan.')}</p>`}
-    </div></section>
-    <section class="detail-section"><div class="detail-section-body">
-      <label class="section-label" for="deviceNote">${t('Catatan teknisi')}</label>
-      <textarea id="deviceNote" rows="3" maxlength="2000" placeholder="${t('Catatan lapangan, ODP, port, keluhan…')}" ${canEditInfo ? '' : 'disabled'}>${esc(note)}</textarea>
-      <div class="row-wrap"><button type="button" class="btn btn-sm" data-action="save-device-note" data-id="${esc(device.id)}">${t('Simpan catatan')}</button></div>
     </div></section>
     <div class="detail-summary-tags">
       <div class="detail-summary-tags-head">

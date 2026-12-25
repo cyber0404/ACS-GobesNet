@@ -17,11 +17,43 @@ impl Drop for UpdateGuard {
     fn drop(&mut self) { UPDATING.store(false, std::sync::atomic::Ordering::SeqCst); }
 }
 
+fn human_wib_from_unix(secs: i64) -> String {
+    use time::{OffsetDateTime};
+    OffsetDateTime::from_unix_timestamp(secs + 7 * 3600)
+        .map(|dt| format!("{:02}/{:02}/{} {:02}.{:02}.{:02} WIB",
+            dt.day(), u8::from(dt.month()), dt.year(),
+            dt.hour(), dt.minute(), dt.second()))
+        .unwrap_or_else(|_| "waktu tidak terbaca".to_string())
+}
+
+fn human_wib_rfc3339(raw: &str) -> Option<String> {
+    crate::db::rfc3339_unix(raw).map(human_wib_from_unix)
+}
+
+/// Baris log lama diawali cap epoch mentah "[179...]": tampilkan
+/// sebagai jam manusiawi WIB, bukan angka mentah di UI.
+fn sanitize_update_log_line(line: &str) -> String {
+    let line = crate::db::audit_detail_label(line);
+    if let Some(rest) = line.strip_prefix('[') {
+        if let Some((stamp, msg)) = rest.split_once(']') {
+            if let Ok(secs) = stamp.trim().parse::<i64>() {
+                if secs > 1_000_000_000 {
+                    return format!("[{}]{}", human_wib_from_unix(secs), msg);
+                }
+            }
+        }
+    }
+    line
+}
+
 fn log_line(dir: &std::path::Path, msg: &str) {
     let _ = std::fs::create_dir_all(dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
         .open(dir.join("update.log")) {
-        let _ = writeln!(f, "[{}] {}", chrono_stamp(), msg);
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64).unwrap_or(0);
+        let _ = writeln!(f, "[{}] {}", human_wib_from_unix(secs), msg);
     }
 }
 
@@ -70,7 +102,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.24.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.25.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -238,12 +270,12 @@ i=0
 while [ $i -lt 30 ]; do
   sleep 2
   if curl -fs "http://127.0.0.1:{admin_port}/api/health" 2>/dev/null | grep -q '"version":"{version}"'; then
-    echo "update {version} sehat $(date)" >> "{log}"
+    echo "update {version} sehat $(date '+%d/%m/%Y %H.%M.%S %Z')" >> "{log}"
     exit 0
   fi
   i=$((i+1))
 done
-echo "health gagal, rollback $(date)" >> "{log}"
+echo "health gagal, rollback $(date '+%d/%m/%Y %H.%M.%S %Z')" >> "{log}"
 cp "{bak}" "{exe}"
 chmod 755 "{exe}"
 systemctl restart rust-acs 2>/dev/null || true
@@ -310,6 +342,21 @@ mod tests {
     }
 
     #[test]
+    fn log_update_epoch_jadi_jam_manusiawi_dan_health_lama_riwayat() {
+        let line = sanitize_update_log_line("[1790000000] Mulai update");
+        assert!(!line.contains("1790000000"), "{line}");
+        assert!(line.contains("WIB"), "{line}");
+        let log = "[1790000000] health gagal, rollback\nupdate 0.3.25 sehat 25/12/2026";
+        let (status, riwayat, _) = update_health_status(log, "0.3.25");
+        assert!(riwayat);
+        assert!(status.contains("sehat"), "{status}");
+        let (status, riwayat, _) = update_health_status(
+            "health gagal, rollback", "0.3.24");
+        assert!(riwayat);
+        assert!(status.contains("rollback"), "{status}");
+    }
+
+    #[test]
     fn update_version_compare() {
         assert!(is_newer("v0.3.6", "0.3.5"));
         assert!(is_newer("0.4.0", "0.3.9"));
@@ -363,18 +410,71 @@ fn counts_label(counts: &serde_json::Value) -> String {
         get("panel_users"), get("onu_device_map"), get("mikrotiks"))
 }
 
-fn latest_backup_dir() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let base = exe.parent()?.join("update-backups");
-    let mut latest: Option<std::path::PathBuf> = None;
-    if let Ok(entries) = std::fs::read_dir(&base) {
+fn backup_dir_stamp(path: &std::path::Path) -> Option<i64> {
+    let name = path.file_name()?.to_str()?;
+    let stamp = name.strip_prefix("backup-")?;
+    stamp.parse::<i64>().ok().filter(|v| *v > 0)
+}
+
+fn latest_backup_dir_in(base: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut best: Option<(i64, std::path::PathBuf)> = None;
+    if let Ok(entries) = std::fs::read_dir(base) {
         for e in entries.flatten() {
-            if latest.as_ref().map(|l| e.path() > *l).unwrap_or(true) {
-                latest = Some(e.path());
+            let path = e.path();
+            if !path.is_dir() { continue; }
+            let Some(stamp) = backup_dir_stamp(&path) else { continue };
+            if best.as_ref().map(|(s, _)| stamp > *s).unwrap_or(true) {
+                best = Some((stamp, path));
             }
         }
     }
-    latest
+    best.map(|(_, p)| p)
+}
+
+fn latest_backup_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    latest_backup_dir_in(&exe.parent()?.join("update-backups"))
+}
+
+fn read_update_log(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("update.log")).unwrap_or_default()
+}
+
+/// Pisahkan riwayat health gagal lama dari status kini: versi
+/// yang sedang jalan sehat = health gagal sebelumnya riwayat;
+/// rollback = versi lama yang jalan sekarang dinyatakan jujur.
+fn update_health_status(
+    log: &str,
+    current_version: &str,
+) -> (String, bool, Option<String>) {
+    let mut last_health_fail: Option<String> = None;
+    let mut last_healthy_version: Option<String> = None;
+    let mut rolled_back = false;
+    for line in log.lines() {
+        let clean = sanitize_update_log_line(line);
+        if clean.contains("health gagal") {
+            last_health_fail = Some(clean.clone());
+            if clean.contains("rollback") { rolled_back = true; }
+        }
+        if clean.contains(" sehat") {
+            if let Some(pos) = clean.find("update ") {
+                let rest = &clean[pos + "update ".len()..];
+                if let Some(v) = rest.split_whitespace().next() {
+                    last_healthy_version = Some(v.to_string());
+                }
+            }
+        }
+    }
+    let status = if last_healthy_version.as_deref() == Some(current_version) {
+        format!("Versi {current_version} yang berjalan sekarang sehat menurut catatan update terakhir")
+    } else if rolled_back {
+        format!("Update terakhir rollback; versi {current_version} yang berjalan sekarang adalah versi sebelum update itu")
+    } else if last_health_fail.is_some() {
+        format!("Ada catatan health gagal pada percobaan update; versi {current_version} yang berjalan sekarang perlu dilihat dari log terakhir di bawah")
+    } else {
+        format!("Versi {current_version} sedang berjalan; tidak ada catatan health gagal pada log update terakhir")
+    };
+    (status, last_health_fail.is_some(), last_health_fail)
 }
 
 /// Verifikasi data sesudah Update: "sebelum" dari catatan yang
@@ -387,34 +487,90 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
     let recorded = st.db.get_all_settings().ok()
         .and_then(|m| m.get("update_verification").cloned())
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
-    let (before, source, from_version, to_version, at) = match recorded {
-        Some(rec) if !rec["before"].is_null() => (
-            rec["before"].clone(),
-            "catatan saat update dimulai".to_string(),
-            rec["from_version"].as_str().map(|s| s.to_string()),
-            rec["to_version"].as_str().map(|s| s.to_string()),
-            rec["at"].as_str().map(|s| s.to_string()),
-        ),
-        _ => {
-            let before = latest_backup_dir()
-                .map(|dir| dir.join("rust-acs.db.bak"))
-                .as_deref()
-                .and_then(crate::db::data_counts_from_file);
-            (
-                before.unwrap_or(serde_json::Value::Null),
+    let backup_dir = latest_backup_dir();
+    let backup_stamp = backup_dir.as_deref().and_then(backup_dir_stamp);
+    let backup_before = backup_dir.as_ref()
+        .map(|dir| dir.join("rust-acs.db.bak"))
+        .as_deref()
+        .and_then(crate::db::data_counts_from_file);
+    let log = backup_dir.as_deref().map(read_update_log).unwrap_or_default();
+    let (status_kini, riwayat_health_gagal, health_gagal_terakhir) =
+        update_health_status(&log, env!("CARGO_PKG_VERSION"));
+    let recorded_at = recorded.as_ref()
+        .and_then(|rec| rec["at"].as_str().map(|v| v.to_string()));
+    let recorded_unix = recorded_at.as_deref()
+        .and_then(crate::db::rfc3339_unix);
+    // Sumber "sebelum" yang paling baru menang: catatan lama tidak
+    // boleh menutupi backup/update yang lebih baru, dan sebaliknya.
+    let use_backup = match (recorded_unix, backup_stamp) {
+        (Some(rec), Some(bak)) => bak > rec + 60,
+        (None, Some(_)) => backup_before.is_some(),
+        _ => false,
+    };
+    let (before, source, from_version, to_version, at) = if use_backup {
+        (
+            backup_before.unwrap_or(serde_json::Value::Null),
+            "database cadangan update terakhir".to_string(),
+            None, None,
+            backup_stamp.map(|secs| {
+                time::OffsetDateTime::from_unix_timestamp(secs)
+                    .map(|dt| dt.format(
+                        &time::format_description::well_known::Rfc3339)
+                        .unwrap_or_default())
+                    .unwrap_or_default()
+            }),
+        )
+    } else {
+        match recorded {
+            Some(rec) if !rec["before"].is_null() => (
+                rec["before"].clone(),
+                "catatan saat update dimulai".to_string(),
+                rec["from_version"].as_str().map(|v| v.to_string()),
+                rec["to_version"].as_str().map(|v| v.to_string()),
+                recorded_at,
+            ),
+            _ => (
+                backup_before.unwrap_or(serde_json::Value::Null),
                 "database cadangan update terakhir".to_string(),
-                None, None, None,
-            )
+                None, None,
+                backup_stamp.map(|secs| {
+                    time::OffsetDateTime::from_unix_timestamp(secs)
+                        .map(|dt| dt.format(
+                            &time::format_description::well_known::Rfc3339)
+                            .unwrap_or_default())
+                        .unwrap_or_default()
+                }),
+            ),
         }
     };
+    let at_human = at.as_deref().and_then(human_wib_rfc3339);
+    let last_backup_at = backup_stamp.map(|secs| {
+        time::OffsetDateTime::from_unix_timestamp(secs)
+            .map(|dt| dt.format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default())
+            .unwrap_or_default()
+    });
+    let last_backup_label = backup_stamp.map(|secs| format!(
+        "Cadangan update terakhir {} tersimpan di server",
+        human_wib_from_unix(secs)));
     if before.is_null() || after.is_null() {
         return serde_json::json!({
             "available": false,
             "data_intact": serde_json::Value::Null,
+            "decreased": [],
             "detail": "Belum ada cadangan/catatan update untuk dibandingkan; jumlah data sekarang tetap ditampilkan.",
             "before": before,
             "after": after,
             "source": source,
+            "from_version": from_version,
+            "to_version": to_version,
+            "at": at,
+            "at_human": at_human,
+            "last_backup_at": last_backup_at,
+            "last_backup_label": last_backup_label,
+            "status_kini": status_kini,
+            "riwayat_health_gagal": riwayat_health_gagal,
+            "health_gagal_terakhir": health_gagal_terakhir,
             "current_version": env!("CARGO_PKG_VERSION"),
         });
     }
@@ -424,11 +580,12 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
         "data_intact": intact,
         "decreased": decreased,
         "detail": if intact {
-            format!("Data utuh sesudah update: sebelum ({}) -> sesudah ({}).",
-                counts_label(&before), counts_label(&after))
+            format!("Data utuh sesudah update: sebelum ({}) -> sesudah ({}). {}",
+                counts_label(&before), counts_label(&after), status_kini)
         } else {
-            format!("Ada data berkurang sesudah update: {}. Sebelum ({}), sesudah ({}).",
-                decreased.join(", "), counts_label(&before), counts_label(&after))
+            format!("Ada data berkurang sesudah update: {}. Sebelum ({}), sesudah ({}). {}",
+                decreased.join(", "), counts_label(&before),
+                counts_label(&after), status_kini)
         },
         "before": before,
         "after": after,
@@ -436,36 +593,34 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
         "from_version": from_version,
         "to_version": to_version,
         "at": at,
+        "at_human": at_human,
+        "last_backup_at": last_backup_at,
+        "last_backup_label": last_backup_label,
+        "status_kini": status_kini,
+        "riwayat_health_gagal": riwayat_health_gagal,
+        "health_gagal_terakhir": health_gagal_terakhir,
         "current_version": env!("CARGO_PKG_VERSION"),
     })
 }
 
 /// Status + log update terakhir, agar hasil jelas di UI.
 pub async fn update_status(State(st): State<ApiState>) -> impl IntoResponse {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let base = exe.parent().map(|d| d.join("update-backups")).unwrap_or_default();
-    let mut latest: Option<std::path::PathBuf> = None;
-    if let Ok(entries) = std::fs::read_dir(&base) {
-        for e in entries.flatten() {
-            if latest.as_ref().map(|l| e.path() > *l).unwrap_or(true) {
-                latest = Some(e.path());
-            }
-        }
-    }
-    let log = latest.as_ref()
-        .and_then(|d| std::fs::read_to_string(d.join("update.log")).ok())
-        .unwrap_or_default();
+    let latest = latest_backup_dir();
+    let log = latest.as_deref().map(read_update_log).unwrap_or_default();
     let tail: Vec<&str> = log.lines().rev().take(20).collect();
+    let verification = update_verification(&st);
     Json(serde_json::json!({
         "ok": true,
         "current_version": env!("CARGO_PKG_VERSION"),
         "updating": UPDATING.load(std::sync::atomic::Ordering::SeqCst),
-        // Permukaan biasa: label saja, tanpa path folder server.
-        "last_backup": latest.as_ref().map(|_| "Cadangan update terakhir tersimpan di server"),
-        "last_backup_label": latest.as_ref().map(|_| "Cadangan update terakhir tersimpan di server"),
-        "verification": update_verification(&st),
+        "last_backup": verification["last_backup_label"].clone(),
+        "last_backup_label": verification["last_backup_label"].clone(),
+        "last_backup_at": verification["last_backup_at"].clone(),
+        "status_kini": verification["status_kini"].clone(),
+        "riwayat_health_gagal": verification["riwayat_health_gagal"].clone(),
+        "verification": verification,
         "log": tail.into_iter().rev()
-            .map(|line| crate::db::audit_detail_label(line))
+            .map(sanitize_update_log_line)
             .collect::<Vec<_>>(),
     }))
 }

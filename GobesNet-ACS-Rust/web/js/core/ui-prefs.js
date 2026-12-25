@@ -11,11 +11,11 @@
 //   (/api/insights): lencana + panel, toast hanya untuk anomali baru
 //   dengan jeda anti-spam, tanpa bunyi dan tanpa endpoint tambahan.
 // - urutan kartu dasbor naik/turun (diingat)
-import { $, api, toast } from './api.js?v=0.3.24';
-import { getAction, refresh } from './actions.js?v=0.3.24';
-import { state } from './state.js?v=0.3.24';
-import { t } from './i18n.js?v=0.3.24';
-import { esc, searchMatches, snapshotMsOf, snapshotStampText } from './utils.js?v=0.3.24';
+import { $, api, toast } from './api.js?v=0.3.25';
+import { getAction, refresh } from './actions.js?v=0.3.25';
+import { state } from './state.js?v=0.3.25';
+import { t } from './i18n.js?v=0.3.25';
+import { esc, searchMatches, snapshotMsOf, snapshotStampText } from './utils.js?v=0.3.25';
 
 const KEY = {
   collapsed: 'rust_acs_sidebar_collapsed',
@@ -339,9 +339,11 @@ function updateAnomalyBadge() {
   badge.hidden = !count;
   badge.textContent = count > 99 ? '99+' : String(count || '');
   const stamp = anomaly.snapshotAt ? ` · ${snapshotStampText(anomaly.snapshotAt)}` : '';
-  btn.title = count
-    ? t('Anomali: {count} perlu tindakan (dari Pusat Kendali)', { count }) + stamp
-    : t('Anomali jaringan (dari Pusat Kendali)') + stamp;
+  const failedNote = anomaly.failed
+    ? ` · ${t('pemeriksaan terakhir gagal, angka ini data terakhir')}` : '';
+  btn.title = (count
+    ? t('Anomali: {count} perlu tindakan (dari Pusat Kendali)', { count })
+    : t('Anomali jaringan (dari Pusat Kendali)')) + stamp + failedNote;
   btn.setAttribute('aria-label', btn.title);
 }
 
@@ -366,8 +368,11 @@ function renderAnomalyPanel() {
     ? `<ul class="anomaly-list">${anomaly.items.slice(0, 8).map((item) => `
         <li><strong>${esc(item.title)}</strong>${item.detail && item.detail !== item.title ? `<small>${esc(item.detail)}</small>` : ''}</li>`).join('')}
       </ul>${anomaly.items.length > 8 ? `<p class="ui-panel-note">${esc(t('…dan {count} lainnya di Pusat Kendali.', { count: anomaly.items.length - 8 }))}</p>` : ''}`
-    : `<p class="ui-panel-note">${esc(t('Tidak ada anomali yang perlu tindakan saat ini.'))}</p>`;
+    : `<p class="ui-panel-note">${esc(anomaly.failed
+      ? t('Pada data terakhir tidak ada anomali, tetapi pemeriksaan terakhir gagal jadi keadaan sekarang belum diketahui.')
+      : t('Tidak ada anomali yang perlu tindakan saat ini.'))}</p>`;
   body.innerHTML = `
+    ${anomaly.failed ? `<p class="ui-panel-note">${esc(t('Pemeriksaan anomali terakhir gagal (server belum menjawab dalam 12 detik); angka di bawah data terakhir berlabel jam snapshot.'))}</p>` : ''}
     <div class="anomaly-chips">${chips.map(([label, value]) => `
       <span class="anomaly-chip">${esc(label)} <strong>${esc(value)}</strong></span>`).join('')}
     </div>
@@ -381,9 +386,10 @@ async function pollAnomalies() {
   if (anomaly.inflight || !isAuthedUi() || document.hidden || state.page === 'tv') return;
   anomaly.inflight = true;
   try {
-    const raw = await api('/api/insights').catch(() => null);
+    const raw = await api('/api/insights', { timeoutMs: 12000 }).catch(() => null);
     if (!raw || raw.ok === false) {
       anomaly.failed = true;
+      updateAnomalyBadge();
       if ($('#anomalyPanel')?.hidden === false) renderAnomalyPanel();
       return;
     }
@@ -418,6 +424,7 @@ function applyInsights(raw, { toastAllowed }) {
     const criticalUp = anomaly.critical !== null && parsed.counts.critical !== null
       && parsed.counts.critical > anomaly.critical;
 
+    anomaly.failed = false;
     anomaly.items = parsed.items;
     anomaly.counts = parsed.counts;
     anomaly.snapshotAt = parsed.snapshotAt;
@@ -454,7 +461,10 @@ function scheduleAnomalyPoll() {
   if (anomaly.timer) clearTimeout(anomaly.timer);
   const interval = state.dataSaver ? 5 * 60 * 1000 : 2 * 60 * 1000;
   anomaly.timer = setTimeout(async () => {
-    await pollAnomalies();
+    // Mode Manual: polling latar berhenti (pemeriksaan awal dan
+    // sinkronisasi snapshot Pusat/TV yang sedang ditampilkan tetap
+    // jalan, badge tetap seumur halaman).
+    if (state.autoPollOn !== false) await pollAnomalies();
     scheduleAnomalyPoll();
   }, interval);
 }
@@ -727,7 +737,7 @@ export function initUiPrefs() {
   // Kembali ke tab sesudah lama di latar: periksa anomali sekali
   // (tetap tunduk jeda toast), bukan menunggu jadwal berikutnya.
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+    if (document.hidden || state.autoPollOn === false) return;
     if (!anomaly.checkedAt || Date.now() - anomaly.checkedAt > 60 * 1000) pollAnomalies();
   });
 }

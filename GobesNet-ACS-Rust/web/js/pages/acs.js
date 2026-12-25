@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.24';
-import { icon } from '../core/icons.js?v=0.3.24';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.24';
-import { renderPagination } from '../core/pagination.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { cleanDisplayText, esc, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass } from '../core/utils.js?v=0.3.24';
+import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.25';
+import { icon } from '../core/icons.js?v=0.3.25';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.25';
+import { renderPagination } from '../core/pagination.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { cleanDisplayText, esc, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../core/utils.js?v=0.3.25';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -447,7 +447,7 @@ function renderFiles(files) {
           </thead>
           <tbody>
             ${files.length === 0
-              ? `<tr><td colspan="6" class="empty-state">${t('Belum ada file pembaruan tersimpan. File pembaruan diunggah admin lewat jalur aplikasi lain (NBI), lalu muncul di sini dan siap dikirim ke modem.')}</td></tr>`
+              ? `<tr><td colspan="6" class="empty-state">${t('Belum ada file pembaruan tersimpan. File pembaruan diunggah admin lewat jalur aplikasi lain, lalu muncul di sini dan siap dikirim ke modem.')}</td></tr>`
               : files.map((file) => `
                   <tr>
                     <td>
@@ -494,8 +494,9 @@ function renderTasks(tasksPage) {
           <p>${t('Semua tugas yang dijadwalkan/diproses ACS. Antrean aktif hanya yang menunggu + berjalan. Riwayat selesai/gagal disimpan 500 terbaru; tugas baru dapat menghapus yang paling lama, jadi total bisa berubah antar muat ulang.')}</p>
         </div>
         <p class="snapshot-stamp-line">${(tasksPage.generated_at ?? tasksPage.snapshot_at)
-          ? snapshotStampHtml(tasksPage.generated_at ?? tasksPage.snapshot_at)
-          : `<span class="snapshot-stamp is-unknown"><strong>● ${esc(t('Antrean per jam muat halaman ini; server belum mengirim jam snapshot antrean.'))}</strong></span>`}</p>
+          ? snapshotStampHtml(tasksPage.generated_at ?? tasksPage.snapshot_at, { manual: state.autoPollOn === false })
+          : snapshotStampHtml(tasksPage._loadedAt || Date.now(), { manual: state.autoPollOn === false })
+            + ` <span class="muted">${esc(t('(jam halaman dimuat; server belum mengirim jam snapshot antrean)'))}</span>`}</p>
         <span class="page-count">${t('Antrean tugas: {queue} ({pending} menunggu · {running} berjalan) · {done} selesai · {failed} gagal · {cancelled} dibatalkan · Riwayat total: {total}', { queue: (tasksPage.pending_tasks || 0) + (tasksPage.running_tasks || 0), pending: tasksPage.pending_tasks || 0, running: tasksPage.running_tasks || 0, done: tasksPage.done_tasks || 0, failed: tasksPage.failed_tasks || 0, cancelled: tasksPage.cancelled_tasks || 0, total })}</span>
       </div>
       <div class="table-wrap tasks-table-wrap">
@@ -517,7 +518,7 @@ function renderTasks(tasksPage) {
                     <td class="mono">${esc(formatDateTime(task.created_at))}</td>
                     <td class="mono">${esc(acsDisplayValue(task.device_id))}</td>
                     <td><strong>${esc(taskTypeLabel(task.task_type))}</strong></td>
-                    <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span></td>
+                    <td><span class="tag ${taskStatusTagClass(task.status)}">${esc(taskStatusLabel(task.status))}</span>${(() => { const stuck = taskStuckInfo(task); return stuck ? `<br><span class="tag tag-warn" title="${esc(plainServerText(stuck.reason || ''))}">${esc(stuck.label)}</span>` : ''; })()}</td>
                     <td class="task-result">${esc(plainServerText(cleanDisplayText(acsDisplayValue(task.result))))}</td>
                     <td class="task-action">${task.status === 'pending' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-task" data-id="${esc(task.id)}">${t('Batalkan')}</button>` : ['failed','cancelled'].includes(task.status) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="retry-task" data-id="${esc(task.id)}">${t('Coba lagi')}</button>` : '-'}</td>
                   </tr>`).join('')}
@@ -528,16 +529,19 @@ function renderTasks(tasksPage) {
     </div>`;
 }
 
-export async function renderAcs(view) {
+export async function renderAcs(view, { force = false } = {}) {
   const seq = currentRenderSeq();
+  const loadedAt = Date.now();
+  const fetchOpts = { timeoutMs: 15000, ...(force ? { cache: 'no-store' } : {}) };
   const [presets, provisions, vparams, files, tasksPage, settings] = await Promise.all([
-    api('/api/acs/presets'),
-    api('/api/acs/provisions'),
-    api('/api/acs/virtual_parameters'),
-    api('/api/acs/files'),
-    api(`/api/tasks?page=${state.acsTaskPage}&limit=${state.acsTaskLimit}`),
-    api('/api/settings').catch(() => null),
+    api('/api/acs/presets', fetchOpts),
+    api('/api/acs/provisions', fetchOpts),
+    api('/api/acs/virtual_parameters', fetchOpts),
+    api('/api/acs/files', fetchOpts),
+    api(`/api/tasks?page=${state.acsTaskPage}&limit=${state.acsTaskLimit}`, fetchOpts),
+    api('/api/settings', fetchOpts).catch(() => null),
   ]);
+  if (tasksPage && typeof tasksPage === 'object') tasksPage._loadedAt = loadedAt;
   if (renderStale(seq)) return;
   const inform = informIntervalOf(settings);
 

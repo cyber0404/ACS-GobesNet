@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.3.24';
+import { t } from './i18n.js?v=0.3.25';
 
 function readLocalStorage(key, fallback) {
   try {
@@ -68,11 +68,13 @@ export const state = {
   paramFilter: '',
   paramPage: 1,
   paramDeviceId: null,
+  // Rincian di bawah INFO tertutup secara bawaan supaya tab INFO
+  // muat satu layar pendek (1366x543); tetap bisa dibuka satu-satu.
   detailSections: {
-    deviceInfo: true,
-    connection: true,
-    optical: true,
-    wifi: true,
+    deviceInfo: false,
+    connection: false,
+    optical: false,
+    wifi: false,
   },
 };
 

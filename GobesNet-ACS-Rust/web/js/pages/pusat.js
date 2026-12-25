@@ -1,8 +1,8 @@
-import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.24';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { esc, rxCompareHtml, searchMatches, snapshotStampText } from '../core/utils.js?v=0.3.24';
-import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.24';
+import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.25';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { esc, rxCompareHtml, searchMatches, snapshotFreshness, snapshotStampText } from '../core/utils.js?v=0.3.25';
+import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.25';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -223,11 +223,16 @@ function normalize(raw, available = true) {
     'rx_trend', 'trend', 'signal', 'sinyal',
   ]);
 
+  const generatedAt = pick(root, ['generated_at', 'snapshot_at', 'updated_at', 'last_updated', 'waktu', 'at']);
   return {
     root,
     available,
+    // Basi berat (>10 menit): angka terakhir tetap tampil berlabel
+    // umur, tetapi daftar kosong tidak boleh jadi kesimpulan
+    // keadaan sekarang.
+    heavyStale: available && snapshotFreshness(generatedAt).heavyStale,
     summary,
-    generatedAt: pick(root, ['generated_at', 'updated_at', 'last_updated', 'waktu', 'at']),
+    generatedAt,
     odp,
     mapping,
     priorities,
@@ -283,8 +288,8 @@ const SECURITY_LABELS = {
   admin_password_changed: 'Kata sandi admin',
   default_password: 'Kata sandi bawaan',
   default_password_changed: 'Kata sandi bawaan',
-  cwmp_auth: 'Login jalur modem (CWMP)',
-  nbi_auth: 'Login jalur aplikasi (NBI)',
+  cwmp_auth: 'Login jalur modem melapor',
+  nbi_auth: 'Login jalur aplikasi lain',
   https: 'Panel HTTPS',
   backup_recent: 'Cadangan data',
   weak_wifi_password: 'Kata sandi WiFi lemah',
@@ -402,6 +407,22 @@ function historyLabel(kind) {
 
 function emptyNote(text) {
   return `<p class="pusat-empty">${escClean(text)}</p>`;
+}
+
+// Daftar kosong hanya boleh jadi kesimpulan ("belum ada prioritas",
+// "tidak ada isolir", "belum ada MikroTik") bila snapshot memang
+// ada dan tidak basi berat. Snapshot belum ada = belum diketahui;
+// basi berat = keadaan pada data terakhir saja, sekarang belum
+// diketahui. Ini akar audit Pusat/TV menampilkan kesimpulan kosong
+// padahal data belum tersedia.
+function emptyConclusion(d, freshText) {
+  if (!d.available) {
+    return emptyNote(t('Belum diketahui — data belum tersedia dari server, jadi bagian ini belum bisa disimpulkan (bukan kosong).'));
+  }
+  if (d.heavyStale) {
+    return emptyNote(t('Pada data terakhir: {text} Keadaan sekarang belum diketahui karena data sudah basi berat; muat ulang untuk memastikan.', { text: freshText }));
+  }
+  return emptyNote(freshText);
 }
 
 function panel(title, hint, body, extraClass = '', headExtra = '') {
@@ -574,25 +595,14 @@ function queueNote(q) {
   });
 }
 
-// Antrean bisa berubah padahal jam data snapshot tetap (sumbernya
-// beda di server). Bila itu terjadi, antrean diberi label jamnya
-// sendiri (jam perangkat ini saat perubahan pertama terlihat),
-// bukan diam-diam seolah seumuran snapshot di atasnya.
-let queueSeen = null;
+// Satu jam snapshot untuk semua angka di halaman: antrean diberi
+// label jam snapshot yang sama dengan chip kesegaran di atasnya,
+// bukan jam perangkat ini (audit: populasi/badge beda jam).
 function queueNoteForSnapshot(d, q) {
-  const sig = [q.pending, q.running, q.failed, q.queue].join('/');
-  const generatedKey = String(d.generatedAt ?? '');
-  const now = Date.now();
-  if (!queueSeen || queueSeen.generatedKey !== generatedKey) {
-    queueSeen = { sig, generatedKey, changedAt: null };
-  } else if (queueSeen.sig !== sig) {
-    queueSeen = { sig, generatedKey, changedAt: now };
-  }
   const base = queueNote(q);
-  if (!queueSeen.changedAt) return base;
-  return `${base} · ${t('antrean berubah {time} (jam perangkat ini), beda dari jam data di atas', {
-    time: formatDateTime(new Date(queueSeen.changedAt).toISOString()),
-  })}`;
+  const ms = generatedAtMs(d.generatedAt);
+  if (ms === null) return `${base} · ${t('jam snapshot antrean belum diketahui')}`;
+  return `${base} · ${t('data {time}', { time: formatDateTime(new Date(ms).toISOString()) })}`;
 }
 
 // Nama isolir terdeteksi MikroTik per router. Backend saat ini
@@ -737,16 +747,19 @@ function summaryCounts(d) {
   const mapping = d.available ? d.mapping.length
     : countOf(s, ['mapping_suggestions_total', 'mapping_suggestions']);
   const queue = queueCounts(d);
-  return { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue };
+  const notYetReported = countOf(s, ['belum_melapor_sejak_restart', 'not_reported_since_restart', 'belum_melapor']);
+  return { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue, notYetReported };
 }
 
 function summaryCards(d) {
-  const { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue } = summaryCounts(d);
+  const { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue, notYetReported } = summaryCounts(d);
   const critical = countOf(d.summary, ['rx_critical']);
   const unmatched = countOf(d.summary, ['onu_unmatched']);
   const cards = [
     [t('Modem online'), online, total !== null ? t('dari {total} modem', { total: fmtNum(total) }) : t('sedang terhubung')],
-    [t('Modem offline'), offline, t('tidak melapor ke ACS')],
+    [t('Modem offline'), offline, notYetReported !== null
+      ? t('tidak melapor ke ACS · {n} belum melapor sejak ACS restart (belum tentu offline)', { n: fmtNum(notYetReported) })
+      : t('tidak melapor ke ACS')],
     [t('Sinyal lemah (laporan modem)'), weak,
     // Total terkonfirmasi sudah termasuk kritis: "4 terkonfirmasi
     // (3 lemah + 1 kritis)". Angka kritis terpisah di catatan ambang
@@ -781,13 +794,13 @@ function summaryCards(d) {
   ];
   return `<section class="pusat-summary" aria-label="${esc(t('Ringkasan'))}">
     ${cards.map(([label, value, note]) => `<div class="pusat-stat">
-      <span>${escClean(label)}</span><strong class="${typeof value === 'string' ? 'pusat-stat-text' : ''}">${value === null ? '-' : escClean(typeof value === 'string' ? value : fmtNum(value))}</strong><small>${escClean(note)}</small>
+      <span>${escClean(label)}</span><strong class="${value === null || typeof value === 'string' ? 'pusat-stat-text' : ''}">${value === null ? esc(t('Belum diketahui')) : escClean(typeof value === 'string' ? value : fmtNum(value))}</strong><small>${escClean(note)}</small>
     </div>`).join('')}
   </section>`;
 }
 
 function prioritiesHtml(d, limit = 10, { actions = true, expandable = false, hideNote = false } = {}) {
-  if (!d.priorities.length) return emptyNote(t('Belum ada prioritas. Kalau ada modem bermasalah, daftarnya muncul di sini.'));
+  if (!d.priorities.length) return emptyConclusion(d, t('Belum ada prioritas. Kalau ada modem bermasalah, daftarnya muncul di sini.'));
   const shown = Math.min(limit, d.priorities.length);
   const rows = expandable ? d.priorities : d.priorities.slice(0, limit);
   return `<ol class="pusat-list" ${expandable ? 'data-expandable="priorities"' : ''}>${rows.map((row, idx) => {
@@ -800,6 +813,9 @@ function prioritiesHtml(d, limit = 10, { actions = true, expandable = false, hid
     const rxCompare = isObj(row.rx_compare) ? row.rx_compare : null;
     const meta = [
       pickText(row, ['pppoe_username', 'pppoe', 'username']),
+      row.belum_melapor_sejak_restart === true
+        || /belum_melapor|not_reported/.test(String(row.online_state || ''))
+        ? t('belum melapor sejak ACS restart (belum tentu offline)') : null,
       pickText(row, ['odp_name', 'odp']),
       pon ? `PON ${pon}` : null,
       !rxCompare && rx !== undefined && num(rx) !== null ? `RX ${fmtRx(rx)}` : null,
@@ -840,7 +856,7 @@ function odpStatus(st) {
 
 function odpMapHtml(d) {
   if (!d.odp.length) {
-    return emptyNote(t('Data ODP belum ada. Isi nama ODP di detail modem, nanti petanya muncul di sini.'));
+    return emptyConclusion(d, t('Data ODP belum ada. Isi nama ODP di detail modem, nanti petanya muncul di sini.'));
   }
   const rows = d.odp.slice(0, 60);
   const W = 640; const H = 360; const pad = 46;
@@ -930,7 +946,8 @@ function signalValue(row) {
   return num(pick(row, ['avg_rx', 'rx_avg', 'rx', 'rx_power', 'rata_rata_rx', 'average_rx']));
 }
 
-function signalChartHtml(points, days) {
+function signalChartHtml(points, days, d = null) {
+  if (d && !d.available) return emptyConclusion(d, '');
   const rows = (points || []).filter(isObj);
   const dateOf = (row) => {
     const m = String(pick(row, ['date', 'tanggal', 'day', 'at']) || '').match(/\d{4}-\d{2}-\d{2}/);
@@ -1054,7 +1071,7 @@ function signalChartHtml(points, days) {
 }
 
 function ponHtml(d, limit = Infinity) {
-  if (!d.pon.length) return emptyNote(t('Kapasitas PON belum ada datanya. Cek OLT dulu di menu SmartOLT.'));
+  if (!d.pon.length) return emptyConclusion(d, t('Kapasitas PON belum ada datanya. Cek OLT dulu di menu SmartOLT.'));
   const rows = d.pon.slice(0, limit);
   return `<div class="pusat-bars">${rows.map((row) => {
     const port = pickText(row, ['port', 'pon_port', 'pon', 'name', 'nama']);
@@ -1105,7 +1122,7 @@ function ponHtml(d, limit = Infinity) {
 }
 
 function mappingHtml(d) {
-  if (!d.mapping.length) return emptyNote(t('Belum ada saran. ONU yang belum cocok dengan modem ACS akan disarankan di sini.'));
+  if (!d.mapping.length) return emptyConclusion(d, t('Belum ada saran. ONU yang belum cocok dengan modem ACS akan disarankan di sini.'));
   return `<ol class="pusat-list" data-expandable="mapping">${d.mapping.map((row, idx) => {
     const hiddenAttr = idx >= 12 && !expandedLists.mapping ? ' hidden' : '';
     if (!isObj(row)) return `<li${hiddenAttr}><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
@@ -1150,7 +1167,7 @@ function firmwareHtml(d) {
   const unknown = countOf(cov, ['unknown', 'belum_terbaca']);
   const coverageNote = readable !== null && covTotal !== null
     ? `<p class="pusat-note">${esc(t('Cakupan data firmware: versi terbaca {readable} dari {total} modem{unknown}.', { readable: fmtNum(readable), total: fmtNum(covTotal), unknown: unknown ? t('; {n} modem versinya belum terbaca dan tidak dihitung lama/baru', { n: fmtNum(unknown) }) : '' }))}</p>` : '';
-  if (!d.firmware.length) return emptyNote(t('Belum ada modem yang versinya lebih lama dari versi terbaru model yang sama.')) + coverageNote;
+  if (!d.firmware.length) return emptyConclusion(d, t('Belum ada modem yang versinya lebih lama dari versi terbaru model yang sama.')) + coverageNote;
   return `<ol class="pusat-list">${d.firmware.slice(0, 12).map((row) => {
     if (!isObj(row)) return `<li><div class="pusat-row-main"><strong>${esc(text(row))}</strong></div></li>`;
     const name = pickText(row, ['name', 'nama', 'model', 'model_name', 'pppoe_username', 'device_name', 'firmware', 'version', 'versi']) || t('Modem');
@@ -1174,7 +1191,7 @@ function firmwareHtml(d) {
 }
 
 function securityHtml(d) {
-  if (!d.security.length) return emptyNote(t('Hasil cek keamanan belum ada datanya.'));
+  if (!d.security.length) return emptyConclusion(d, t('Hasil cek keamanan belum ada datanya.'));
   const icon = { ok: '✓', warn: '!', danger: '×', info: 'i' };
   return `<ol class="pusat-list pusat-checks">${d.security.map((row) => `<li>
     <span class="pusat-check-icon is-${esc(row.status)}" aria-hidden="true">${icon[row.status] || 'i'}</span>
@@ -1186,6 +1203,7 @@ function securityHtml(d) {
 }
 
 function isolatedHtml(d) {
+  if (!d.available) return emptyConclusion(d, '');
   const entries = isolirEntries(d);
   const { mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial } = summaryCounts(d);
   const statusTag = (status) => status === 'aktif'
@@ -1219,7 +1237,7 @@ function isolatedHtml(d) {
     if (d.isolatedStatus?.known === false) {
       return emptyNote(t('Belum diketahui — status isolir Billing belum terhubung dan deteksi MikroTik belum diketahui. Daftar kosong bukan berarti tidak ada pelanggan terisolir.'));
     }
-    return emptyNote(t('Tidak ada pelanggan terisolir pada data terakhir.'));
+    return emptyConclusion(d, t('Tidak ada pelanggan terisolir pada data terakhir.'));
   }
   return mtHtml + `<p class="pusat-note">${esc(t('Ditandai manual lewat tag modem di ACS (bukan data Billing):'))}</p>`
     + `<ol class="pusat-list">${d.isolated.slice(0, 15).map((row) => {
@@ -1240,6 +1258,7 @@ function isolatedHtml(d) {
 }
 
 function backupHtml(d) {
+  if (!d.available) return emptyConclusion(d, '');
   const b = d.backup;
   if (!b) {
     return `${emptyNote(t('Status cadangan data belum ada. Restore terakhir: belum pernah / belum ada catatan. Unduh cadangan berkala dari Pengaturan agar data aman.'))}
@@ -1440,7 +1459,7 @@ function historyEmptyText(filter) {
 
 function historyHtml(d) {
   if (!d.history.length) {
-    return emptyNote(t('Riwayat modem belum ada. Kejadian offline, reboot, dan ganti WiFi akan tampil di sini.'));
+    return emptyConclusion(d, t('Riwayat modem belum ada. Kejadian offline, reboot, dan ganti WiFi akan tampil di sini.'));
   }
   const countKind = (key) => d.history.filter((row) => historyRowVisible(isObj(row) ? historyKind(row) : 'lainnya', key)).length;
   const filters = [
@@ -1471,7 +1490,7 @@ function historyHtml(d) {
 let auditSearch = '';
 
 function auditHtml(d) {
-  if (!d.audit.length) return emptyNote(t('Catatan audit belum ada. Perubahan penting di panel akan tercatat di sini.'));
+  if (!d.audit.length) return emptyConclusion(d, t('Catatan audit belum ada. Perubahan penting di panel akan tercatat di sini.'));
   const q = auditSearch.trim();
   const auditHaystack = (row) => (isObj(row)
     ? [row.title, row.action, row.name, row.actor, row.role, row.role_label, row.target, row.detail]
@@ -1531,7 +1550,7 @@ function reconciliationHtml(d) {
     ?? (pppTotal !== null && pppActive !== null ? Math.max(0, pppTotal - pppActive) : null);
   const hasOnu = onuTotal !== null && onuTotal > 0;
   if (!hasOnu && acsTotal === null && pppActive === null && pppTotal === null) {
-    return emptyNote(t('Data OLT, ACS, dan PPPoE belum ada, jadi belum bisa dibandingkan.'));
+    return emptyConclusion(d, t('Data OLT, ACS, dan PPPoE belum ada, jadi belum bisa dibandingkan.'));
   }
   const matched = hasOnu && unmatched !== null
     ? Math.max(0, onuTotal - unmatched) : null;
@@ -1574,7 +1593,10 @@ function mikrotikHtml(d, { tv = false } = {}) {
   const routers = d.mikrotik?.routers || [];
   const totals = isObj(d.mikrotik?.totals) ? d.mikrotik.totals : {};
   if (!routers.length) {
-    return emptyNote(t('Belum ada MikroTik. Tambahkan di menu MikroTik untuk melihat trafik live, PPPoE, dan voucher di sini.'));
+    if (d.mikrotik?.known === false || d.mikrotik?.available === false) {
+      return emptyNote(t('Belum diketahui — data MikroTik belum tersedia dari server, jadi belum bisa disimpulkan tidak ada MikroTik.'));
+    }
+    return emptyConclusion(d, t('Belum ada MikroTik. Tambahkan di menu MikroTik untuk melihat trafik live, PPPoE, dan voucher di sini.'));
   }
   const { mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial } = summaryCounts(d);
   const pair = (active, total) => active == null
@@ -1893,7 +1915,11 @@ function snapshotMsOf(generatedAt, fallbackAt) {
 }
 function staleBannerText(snapshotMs, retrying) {
   const next = retrying
-    ? t('Server belum menjawab; mencoba lagi otomatis.')
+    ? (state.page === 'tv'
+      ? t('Server belum menjawab; Mode TV mencoba lagi otomatis tiap 30 detik (tidak ikut Mode Manual).')
+      : state.autoPollOn === false
+        ? t('Server belum menjawab. Mode manual: halaman ini tidak mencoba lagi otomatis; tekan Muat ulang untuk mencoba lagi.')
+        : t('Server belum menjawab; mencoba lagi otomatis.'))
     : t('Memuat data segar…');
   if (snapshotMs === null || snapshotMs === undefined) {
     return t('Menampilkan data terakhir; waktu datanya belum diketahui. {next}', { next });
@@ -1910,6 +1936,7 @@ function staleBannerText(snapshotMs, retrying) {
 }
 
 function schedulePusatRetry(view, generation, attempt) {
+  if (state.autoPollOn === false) return; // Manual = tidak otomatis
   if (pusatRetryTimer) clearTimeout(pusatRetryTimer);
   pusatRetryTimer = setTimeout(() => {
     pusatRetryTimer = null;
@@ -1927,6 +1954,7 @@ export async function renderPusat(view, { attempt = 0, force = false } = {}) {
   // yang sedang dibaca, jangan lukis ulang cache lalu data segar.
   const alreadyPainted = Boolean(view.querySelector('.pusat-page[data-pusat-ready]'));
   if (cached && !alreadyPainted) {
+    noteInsightsSnapshot(cached.data);
     paintPusat(view, cached.data, { staleAt: cached.at, generation });
   }
   const raw = await api(force ? '/api/insights?force=1' : '/api/insights',
@@ -1942,7 +1970,7 @@ export async function renderPusat(view, { attempt = 0, force = false } = {}) {
           banner.hidden = false;
           // Jam yang sama dengan chip di layar (snapshot tampil),
           // bukan jam simpan cache yang bisa lebih baru/beda.
-          banner.textContent = staleBannerText(pusatPaintedSnapshotMs, true);
+          banner.innerHTML = `${esc(staleBannerText(pusatPaintedSnapshotMs, true))} <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${esc(t('Coba muat ulang lagi'))}</button>`;
         }
         // Timer kesegaran sempat dimatikan di awal renderPusat;
         // hidupkan lagi supaya chip tetap berjalan Segar->Basi
@@ -1986,10 +2014,12 @@ function paintPusat(view, raw, meta = {}) {
     </header>
     <p class="page-help">${esc(t('Cara pakai: mulai dari Prioritas hari ini, lalu cek peta ODP dan grafik sinyal. Tiket pelanggan tetap di Billing, bukan di sini.'))}</p>
     ${unavailable
-      ? `<p class="pusat-banner" role="alert" data-pusat-banner>${esc(t('Data Pusat Kendali belum tersedia dari server, jadi angka belum diketahui (bukan kosong). Halaman ini mencoba lagi otomatis; menu lain tetap bisa dipakai.'))}</p>`
+      ? `<p class="pusat-banner" role="alert" data-pusat-banner>${esc(state.autoPollOn === false
+        ? t('Data Pusat Kendali belum tersedia dari server, jadi angka belum diketahui (bukan kosong). Mode manual: halaman ini tidak mencoba lagi otomatis; tekan Coba muat ulang. Menu lain tetap bisa dipakai.')
+        : t('Data Pusat Kendali belum tersedia dari server, jadi angka belum diketahui (bukan kosong). Halaman ini mencoba lagi otomatis; menu lain tetap bisa dipakai.'))} <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${esc(t('Coba muat ulang'))}</button></p>`
       : `<p class="pusat-banner" role="status" data-pusat-banner${meta.staleAt || meta.forceFailed ? '' : ' hidden'}>${meta.forceFailed
         ? `${esc(t('Muat ulang belum menghasilkan data segar dari server; angka di bawah masih snapshot terakhir.'))} <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${esc(t('Coba muat ulang lagi'))}</button>`
-        : meta.staleAt ? esc(staleBannerText(pusatPaintedSnapshotMs, meta.retrying)) : ''}</p>`}
+        : meta.staleAt ? `${esc(staleBannerText(pusatPaintedSnapshotMs, meta.retrying))}${meta.retrying ? ` <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${esc(t('Coba muat ulang lagi'))}</button>` : ''}` : ''}</p>`}
     <p class="pusat-updated">${freshnessHtml(d.generatedAt)} <span class="pusat-reload-mode">${esc(state.autoPollOn === false
       ? t('Mode manual: halaman ini tidak muat ulang otomatis, label di atas menunjukkan umur datanya. Mode TV tetap muat ulang otomatis tiap 30 detik.')
       : t('Muat ulang otomatis aktif di halaman ini.'))}</span></p>
@@ -2003,7 +2033,7 @@ function paintPusat(view, raw, meta = {}) {
       ${panel(t('Grafik sinyal'), t('Rata-rata sinyal modem dan jumlah sinyal lemah per hari.'),
         `<div class="pusat-filter" role="group" aria-label="${esc(t('Rentang grafik sinyal'))}">
            ${[7, 30].map((days) => `<button type="button" class="btn btn-ghost btn-sm ${range === days ? 'is-active' : ''}" data-signal-range="${days}" aria-pressed="${range === days}">${days} ${esc(t('hari'))}</button>`).join('')}
-         </div><div data-signal-chart>${signalChartHtml(d.signal[range], range)}</div>`, 'pusat-span-2')}
+         </div><div data-signal-chart>${signalChartHtml(d.signal[range], range, d)}</div>`, 'pusat-span-2')}
       ${panel(t('Kapasitas PON'), t('PON adalah jalur/port di OLT; angkanya jumlah ONU. Bar penuh berarti jalur habis.'), ponHtml(d))}
       ${panel(t('Saran cocokkan ONU'), t('ONU dari OLT yang belum cocok dengan modem di ACS.'), mappingHtml(d))}
       ${panel(t('Firmware lama'), t('Modem yang versi perangkat lunaknya sudah lama.'), firmwareHtml(d))}
@@ -2204,12 +2234,12 @@ function paintTv(view, d, unavailable, meta = {}) {
         : meta.staleAt ? esc(staleBannerText(snapshotMsOf(d.generatedAt, meta.staleAt), meta.retrying)) : ''}</p>`}
     <section class="tv-stats" aria-label="${esc(t('Ringkasan jaringan'))}">
       ${[
-        [t('Online'), online, 'ok', ''],
-        [t('Offline'), offline, offline ? 'danger' : 'ok', ''],
-        [t('Sinyal lemah (laporan modem)'), weak, weak ? 'warn' : 'ok',
+        [t('Online'), online, online === null ? 'info' : 'ok', ''],
+        [t('Offline'), offline, offline === null ? 'info' : offline ? 'danger' : 'ok', ''],
+        [t('Sinyal lemah (laporan modem)'), weak, weak === null ? 'info' : weak ? 'warn' : 'ok',
 [thresholdNote(d), weakConfirmedSummaryText(d.summary, critical)].filter(Boolean).join(' • ')],
-        [t('Prioritas'), prioritiesCount, prioritiesCount ? 'warn' : 'ok', ''],
-        [t('Antrean tugas'), queue.queue, queue.queue || queue.failed ? 'warn' : 'ok', queueNoteForSnapshot(d, queue)],
+        [t('Prioritas'), prioritiesCount, prioritiesCount === null ? 'info' : prioritiesCount ? 'warn' : 'ok', ''],
+        [t('Antrean tugas'), queue.queue, queue.queue === null ? 'info' : queue.queue || queue.failed ? 'warn' : 'ok', queueNoteForSnapshot(d, queue)],
         [t('Terisolir'),
           isolatedCount !== null ? isolatedCount
             : mtIsolir !== null ? t('{n} terdeteksi', { n: fmtNum(mtIsolir) })
@@ -2260,20 +2290,20 @@ function paintTv(view, d, unavailable, meta = {}) {
               <small>${st.online}/${st.total} online${st.offline ? ` · ${st.offline} offline` : ''}${st.weak ? ` · ${st.weak} ${esc(t('sinyal lemah'))}` : ''}</small></div>
               <span class="tag ${st.offline ? 'tag-off' : 'tag-warn'}">${st.offline ? esc(t('Offline')) : esc(t('Lemah'))}</span>
             </li>`).join('')}</ol>`
-          : emptyNote(d.odp.length
+          : emptyConclusion(d, d.odp.length
               ? t('Semua ODP aman pada data terakhir.')
               : t('Data ODP belum ada. Isi nama ODP di detail modem, nanti ODP bermasalah tampil di sini.'))}</div>
       </section>
       <section class="panel tv-panel">
         <div class="panel-head"><div><h2>${esc(t('Sinyal 7 hari'))}</h2></div></div>
-        <div class="panel-body">${signalChartHtml(d.signal[7], 7)}</div>
+        <div class="panel-body">${signalChartHtml(d.signal[7], 7, d)}</div>
       </section>
       <section class="panel tv-panel tv-span-2">
         <div class="panel-head"><div><h2>${esc(t('Riwayat modem terakhir'))}</h2>
         <p>${esc(t('Offline, reboot, dan ganti WiFi.'))}</p></div></div>
         <div class="panel-body">${d.history.length
           ? (() => { const tvGroups = groupBulkRows(d.history, historyGroupKey); return `<ol class="pusat-list">${tvGroups.slice(0, 6).map(({ row, rows }) => eventRowHtml(row, { showKind: true, actions: false, group: rows })).join('')}</ol>${tvGroups.length > 6 ? `<p class="pusat-note tv-truncated">${esc(t('Menampilkan 6 pertama dari {total}.', { total: tvGroups.length }))}</p>` : ''}`; })()
-          : emptyNote(t('Belum ada riwayat modem.'))}</div>
+          : emptyConclusion(d, t('Belum ada riwayat modem.'))}</div>
       </section>
     </div>
   </div>`;
@@ -2313,6 +2343,7 @@ export async function renderTv(view, { force = false } = {}) {
   const alreadyReady = Boolean(view.querySelector('[data-tv-ready]'));
   if (!alreadyReady) {
     if (cached) {
+      noteInsightsSnapshot(cached.data);
       paintTv(view, normalize(cached.data, true), false, { staleAt: cached.at });
     } else {
       view.innerHTML = tvSkeletonHtml();

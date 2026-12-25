@@ -1,8 +1,8 @@
-import { $, api, confirmDialog, setPageLoading, toast } from '../core/api.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { updateAutoPollUi } from '../core/status.js?v=0.3.24';
-import { refresh } from '../core/actions.js?v=0.3.24';
-import { t } from '../core/i18n.js?v=0.3.24';
+import { $, api, confirmDialog, setPageLoading, toast } from '../core/api.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { updateAutoPollUi } from '../core/status.js?v=0.3.25';
+import { refresh } from '../core/actions.js?v=0.3.25';
+import { t } from '../core/i18n.js?v=0.3.25';
 
 let searchTimer;
 
@@ -72,10 +72,10 @@ export const deviceActions = {
     state.deviceId = el.dataset.id;
     state.tab = 'summary';
     state.detailSections = {
-      deviceInfo: true,
-      connection: true,
-      optical: true,
-      wifi: true,
+      deviceInfo: false,
+      connection: false,
+      optical: false,
+      wifi: false,
     };
     await refresh({ skeleton: true });
   },

@@ -54,7 +54,7 @@ const MAX_TEXT_CHARS: usize = 200;
 /// sedang disiapkan, bukan membiarkan pengguna menunggu puluhan
 /// detik (audit live 0.3.22: ringkasan/spam/laporan masuk
 /// "Menunggu" sampai batas 25 detik sebelum menjawab snapshot).
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq)]
 enum SnapshotPlan {
@@ -940,8 +940,10 @@ fn answer_text(topic: &str, data: &Value) -> String {
             rx_compare_text(data, true)
         ),
         "laporan" => format!(
-            "Laporan berkala/Briefing Harian dari snapshot panel terakhir: modem online {} dari {}, sinyal RX modem {}, antrean {} menunggu/{} berjalan/{} gagal, PPPoE aktif {}, voucher aktif {}, ONU online {} dari {}.\n{}\nPengiriman WhatsApp briefing mengikuti setelan menu Briefing Harian (saya tidak mengubah jadwal/penerima dan tidak mengirim pesan).",
-            num(&s["online"]), num(&s["total"]), weak_total_text(s),
+            "Laporan berkala/Briefing Harian dari snapshot panel terakhir: modem online {} dari {} ({} belum melapor sejak ACS restart, {} offline terbukti), sinyal RX modem {}, antrean {} menunggu/{} berjalan/{} gagal, PPPoE aktif {}, voucher aktif {}, ONU online {} dari {}.\n{}\nPengiriman WhatsApp briefing mengikuti setelan menu Briefing Harian (saya tidak mengubah jadwal/penerima dan tidak mengirim pesan).",
+            num(&s["online"]), num(&s["total"]),
+            num(&s["belum_melapor_sejak_restart"]), num(&s["offline"]),
+            weak_total_text(s),
             num(&s["pending_tasks"]), num(&s["running_tasks"]), num(&s["failed_tasks"]),
             num(&totals["ppp_active"]), num(&totals["hotspot_active"]),
             num(&s["onu_online"]), num(&s["onu_total"]),
@@ -971,8 +973,9 @@ fn answer_text(topic: &str, data: &Value) -> String {
             num(&s["firmware_old_devices"])
         ),
         _ => format!(
-            "Modem online {} dari {} ({} offline). Sinyal RX modem {}, perlu tindakan {}.\n{}\nAntrean tugas per snapshot panel ini: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
+            "Modem online {} dari {} ({} offline terbukti, {} belum melapor sejak ACS restart). Sinyal RX modem {}, perlu tindakan {}.\n{}\nAntrean tugas per snapshot panel ini: {} menunggu, {} berjalan, {} gagal.\nPPPoE aktif {}, voucher aktif {}, terisolir terdeteksi {} (belum terverifikasi Billing). ONU online {} dari {}.",
             num(&s["online"]), num(&s["total"]), num(&s["offline"]),
+            num(&s["belum_melapor_sejak_restart"]),
             weak_total_text(s), num(&s["priorities"]),
             rx_compare_text(data, false),
             num(&s["pending_tasks"]), num(&s["running_tasks"]),
@@ -994,6 +997,9 @@ fn answer_text(topic: &str, data: &Value) -> String {
 /// Negatif (jam server mundur) atau tidak terbaca = None, tidak
 /// dikarang; label tetap menyebut jam snapshot-nya.
 fn snapshot_age_secs(data: &Value, now_unix: i64) -> Option<i64> {
+    if let Some(age) = data["snapshot_age_secs"].as_i64() {
+        if age >= 0 { return Some(age); }
+    }
     use time::{format_description::well_known::Rfc3339, OffsetDateTime};
     let raw = data["generated_at"].as_str()?;
     let dt = OffsetDateTime::parse(raw, &Rfc3339).ok()?;
@@ -1170,7 +1176,8 @@ pub async fn cindy_command(
                 Err(_) => (StatusCode::OK, Json(reply_json(
                     "answer",
                     &format!(
-                        "Maaf, snapshot data panel belum ada dan hitungan pertamanya belum selesai dalam {} detik, jadi saya tidak mengarang angka. Hitungan tetap berjalan di latar; tanya lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
+                        "Maaf, snapshot data panel belum ada sejak ACS mulai {} dan hitungan pertamanya belum selesai dalam {} detik, jadi saya tidak mengarang angka. Hitungan tetap berjalan di latar; tanya lagi sebentar lagi, atau lihat Dasbor/Pusat Kendali.",
+                        st.db.process_started_at(),
                         timeout_secs(ANSWER_TIMEOUT, started.elapsed())
                     ),
                 ))).into_response(),

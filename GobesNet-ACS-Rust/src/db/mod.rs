@@ -132,7 +132,7 @@ struct RxCompareCtx {
     olt_history: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>>,
 }
 
-fn rfc3339_unix(ts: &str) -> Option<i64> {
+pub fn rfc3339_unix(ts: &str) -> Option<i64> {
     OffsetDateTime::parse(ts.trim(), &Rfc3339)
         .ok()
         .map(|dt| dt.unix_timestamp())
@@ -345,18 +345,30 @@ pub fn resolve_onu_device_pairs(
             !out.by_onu.contains_key(&key) && !blocked_onus.contains(&key)
         })
         .collect();
-    // Tepi (kekuatan, indeks modem, indeks ONU).
+    // Tepi (kekuatan, indeks modem, indeks ONU). Kunci ternormalisasi
+    // dihitung SEKALI per modem/ONU; bentuk lama menormalisasi ulang
+    // semua field modem untuk tiap ONU (110 x 227 alokasi string tiap
+    // snapshot/daftar/pencarian).
+    let dev_keys: Vec<(String, String, String, String, String)> = free_devices
+        .iter()
+        .map(|d| (
+            match_norm(&d.wan_mac), match_norm(&d.serial),
+            match_norm(&d.pppoe), match_norm_acct(&d.pppoe),
+            match_norm(&d.id),
+        ))
+        .collect();
     let mut edges: Vec<(u8, usize, usize)> = Vec::new();
     for (oi, onu) in free_onus.iter().enumerate() {
         let (om, on, on_acct) = (match_norm(&onu.mac), match_norm(&onu.name), match_norm_acct(&onu.name));
-        for (di, dev) in free_devices.iter().enumerate() {
-            let (m, sn) = (match_norm(&dev.wan_mac), match_norm(&dev.serial));
-            let (pp, pp_acct, idn) = (match_norm(&dev.pppoe), match_norm_acct(&dev.pppoe), match_norm(&dev.id));
-            let strength = if (!om.is_empty() && (om == m || om == sn || idn.ends_with(&om)))
-                || (!on.is_empty() && (on == sn || on == m))
+        for (di, _dev) in free_devices.iter().enumerate() {
+            let (m, sn, pp, pp_acct, idn) = &dev_keys[di];
+            let (m, sn, pp, pp_acct, idn) =
+                (m.as_str(), sn.as_str(), pp.as_str(), pp_acct.as_str(), idn.as_str());
+            let strength = if (!om.is_empty() && (om.as_str() == m || om.as_str() == sn || idn.ends_with(om.as_str())))
+                || (!on.is_empty() && (on.as_str() == sn || on.as_str() == m))
             {
                 2
-            } else if !on_acct.is_empty() && (on_acct == pp_acct || on == pp) {
+            } else if !on_acct.is_empty() && (on_acct.as_str() == pp_acct || on.as_str() == pp) {
                 1
             } else {
                 0
@@ -573,6 +585,291 @@ pub fn is_recent_rfc3339(ts: &str, max_age_seconds: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// Ambang tugas "running" dianggap macet (detik). Sesi CWMP yang
+/// sehat selesai jauh di bawah ini; lewat ambang ini tugas dibersihkan
+/// aman tanpa mengirim perintah baru ke modem.
+pub const TASK_RUNNING_STALE_SECS: i64 = 300;
+/// Jendela inform modem dianggap melapor (detik), sama seperti definisi
+/// lama di semua permukaan.
+pub const ONLINE_INFORM_WINDOW_SECS: i64 = 600;
+/// Masa tenggang sesudah ACS restart sebelum modem tanpa bukti
+/// PPPoE/ONU boleh dinyatakan offline terbukti (detik).
+pub const RESTART_GRACE_SECS: i64 = 1800;
+
+pub const ONLINE_STATE_ONLINE: &str = "online";
+pub const ONLINE_STATE_BELUM: &str = "belum_melapor_sejak_restart";
+pub const ONLINE_STATE_OFFLINE: &str = "offline";
+
+/// Keadaan online satu modem beserta alasan bahasa biasa dan bukti
+/// pendukungnya. Satu definisi untuk stats/insights/daftar/detail/
+/// briefing/Cindy/badge: online + belum_melapor + offline = total.
+#[derive(Debug, Clone, Serialize)]
+pub struct OnlineInfo {
+    pub state: String,
+    pub label: String,
+    pub reason: String,
+    pub evidence: Vec<String>,
+}
+
+impl OnlineInfo {
+    pub fn is_online(&self) -> bool { self.state == ONLINE_STATE_ONLINE }
+    pub fn is_belum(&self) -> bool { self.state == ONLINE_STATE_BELUM }
+    pub fn is_offline(&self) -> bool { self.state == ONLINE_STATE_OFFLINE }
+}
+
+/// Klasifikasi murni keadaan online.
+///
+/// - Inform dalam jendela 10 menit = online (melapor ke ACS).
+/// - Inform basi tetapi ada bukti segar PPPoE aktif / ONU online:
+///   modem terbukti hidup. Bila inform terakhir sebelum ACS restart,
+///   keadaannya "belum melapor sejak restart" (bukan offline, bukan
+///   online melapor); bila inform sesudah restart tetapi basi, online
+///   berdasarkan bukti itu dengan alasan jujur.
+/// - Tanpa bukti: offline terbukti hanya bila inform sudah lewat
+///   jendela DAN (inform sesudah restart, atau sudah lewat masa
+///   tenggang restart, atau modem sudah lama tidak melapor sebelum
+///   restart). Di dalam masa tenggang, modem yang sebelum restart
+///   masih melapor dinyatakan belum melapor sejak restart, bukan
+///   offline massal sesaat sesudah update/restart.
+pub fn classify_online(
+    last_inform: &str,
+    now_unix: i64,
+    process_started_unix: i64,
+    pppoe_active: bool,
+    onu_online: bool,
+) -> OnlineInfo {
+    let mut evidence: Vec<String> = Vec::new();
+    if pppoe_active { evidence.push("PPPoE aktif di MikroTik".to_string()); }
+    if onu_online { evidence.push("ONU online di SmartOLT".to_string()); }
+    let inform_unix = rfc3339_unix(last_inform);
+    let inform_age = inform_unix.map(|t| now_unix - t);
+    let inform_recent = inform_age
+        .map(|age| (-60..=ONLINE_INFORM_WINDOW_SECS).contains(&age))
+        .unwrap_or(false);
+    if inform_recent {
+        let before_restart = inform_unix
+            .map(|t| t < process_started_unix).unwrap_or(false);
+        return OnlineInfo {
+            state: ONLINE_STATE_ONLINE.to_string(),
+            label: "Online".to_string(),
+            reason: if before_restart {
+                "Inform terakhir sebelum ACS restart masih dalam jendela 10 menit".to_string()
+            } else {
+                "Melapor ke ACS dalam 10 menit terakhir".to_string()
+            },
+            evidence,
+        };
+    }
+    let inform_before_restart = match inform_unix {
+        Some(t) => t < process_started_unix,
+        None => true,
+    };
+    if !evidence.is_empty() {
+        if inform_before_restart {
+            return OnlineInfo {
+                state: ONLINE_STATE_BELUM.to_string(),
+                label: "Belum melapor sejak ACS restart".to_string(),
+                reason: format!(
+                    "Belum ada inform sejak ACS restart, tetapi {} menunjukkan modem hidup; bukan offline terbukti",
+                    evidence.join(" dan ")),
+                evidence,
+            };
+        }
+        return OnlineInfo {
+            state: ONLINE_STATE_ONLINE.to_string(),
+            label: "Online".to_string(),
+            reason: format!(
+                "Inform ACS sudah lewat 10 menit, tetapi {} menunjukkan modem hidup",
+                evidence.join(" dan ")),
+            evidence,
+        };
+    }
+    let process_age = now_unix - process_started_unix;
+    let was_reporting_before_restart = inform_unix
+        .map(|t| t >= process_started_unix - RESTART_GRACE_SECS)
+        .unwrap_or(false);
+    if inform_before_restart
+        && was_reporting_before_restart
+        && process_age < RESTART_GRACE_SECS
+    {
+        return OnlineInfo {
+            state: ONLINE_STATE_BELUM.to_string(),
+            label: "Belum melapor sejak ACS restart".to_string(),
+            reason: "ACS baru restart dan inform berikutnya belum masuk; bukti PPPoE/ONU belum terbaca, jadi belum terbukti offline".to_string(),
+            evidence,
+        };
+    }
+    OnlineInfo {
+        state: ONLINE_STATE_OFFLINE.to_string(),
+        label: "Offline".to_string(),
+        reason: if inform_unix.is_none() {
+            "Belum pernah melapor ke ACS dan tidak ada bukti PPPoE/ONU online".to_string()
+        } else {
+            "Tidak melapor ke ACS lebih dari 10 menit dan tidak ada bukti PPPoE/ONU online".to_string()
+        },
+        evidence,
+    }
+}
+
+/// Bukti hidup per modem dari sumber segar: sesi PPPoE aktif MikroTik
+/// (daftar pengguna aktif poll terakhir, dicek <= 3 menit lalu) dan
+/// ONU pasangan resolver yang online pada data OLT segar. Pasangan
+/// ambigu tidak ditebak jadi bukti modem tertentu.
+pub fn online_evidence_conn(
+    conn: &Connection,
+    now_unix: i64,
+) -> HashMap<String, (bool, bool)> {
+    let mut out: HashMap<String, (bool, bool)> = HashMap::new();
+    // --- PPPoE aktif ---
+    let mut pppoe_active_keys: HashSet<String> = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT top_users_json, ppp_checked_at FROM mikrotiks WHERE enabled <> 0",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for (raw, checked_at) in rows.flatten() {
+                // Poll MikroTik tiap 5 detik; data sesi ditahan maks
+                // 2 menit saat poll gagal sesaat. Lewat 3 menit daftar
+                // ini bukan bukti sekarang.
+                if checked_at <= 0 || now_unix - checked_at > 180
+                    || checked_at - now_unix > 60 {
+                    continue;
+                }
+                if let Ok(users) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+                    for u in users {
+                        let kind = u["kind"].as_str().unwrap_or("");
+                        if kind != "pppoe" && kind != "campuran" { continue; }
+                        if let Some(name) = u["username"].as_str() {
+                            let key = match_norm_acct(name);
+                            if !key.is_empty() { pppoe_active_keys.insert(key); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if pppoe_active_keys.is_empty() {
+        // Cadangan: catatan pemakaian per pengguna yang baru terlihat
+        // pada poll MikroTik terakhir (last_seen_at segar).
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT username FROM mikrotik_user_usage              WHERE kind IN ('pppoe','campuran') AND last_seen_at >= ?1                AND last_seen_at <= ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(
+                params![now_unix - 180, now_unix + 60],
+                |r| r.get::<_, String>(0),
+            ) {
+                for name in rows.flatten() {
+                    let key = match_norm_acct(&name);
+                    if !key.is_empty() { pppoe_active_keys.insert(key); }
+                }
+            }
+        }
+    }
+    // --- Perangkat + ONU pasangan ---
+    let devices: Vec<MatchDevice> = {
+        let mut v = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, wan_mac, serial_number, pppoe_username FROM devices",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| Ok(MatchDevice {
+                id: r.get(0)?, wan_mac: r.get(1)?,
+                serial: r.get(2)?, pppoe: r.get(3)?,
+            })) {
+                v.extend(rows.flatten());
+            }
+        }
+        v
+    };
+    for d in &devices {
+        let key = match_norm_acct(&d.pppoe);
+        if !key.is_empty() && pppoe_active_keys.contains(&key) {
+            out.entry(d.id.clone()).or_default().0 = true;
+        }
+    }
+    // ONU online segar per kunci (olt_id, idx).
+    let mut onu_online_keys: HashSet<(i64, String)> = HashSet::new();
+    let mut match_onus: Vec<MatchOnu> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT o.olt_id, o.idx, o.name, o.mac, o.pon_port, o.status,                 COALESCE(t.last_success_at,''), COALESCE(t.poll_secs,300)          FROM olt_onus o LEFT JOIN olts t ON t.id = o.olt_id",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((
+            r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?, r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?, r.get::<_, i64>(7)?,
+        ))) {
+            for (olt_id, idx, name, mac, pon_port, status, last_success, poll_secs)
+                in rows.flatten()
+            {
+                if status == "online"
+                    && !olt_data_stale(rfc3339_age_secs(&last_success), poll_secs)
+                {
+                    onu_online_keys.insert((olt_id, idx.clone()));
+                }
+                match_onus.push(MatchOnu { olt_id, idx, name, mac, pon_port });
+            }
+        }
+    }
+    if !match_onus.is_empty() && !devices.is_empty() {
+        let manual: HashMap<(i64, String), String> = {
+            let mut map = HashMap::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT olt_id, idx, device_id FROM onu_device_map",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| Ok((
+                    r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))) {
+                    for (olt_id, idx, device_id) in rows.flatten() {
+                        map.insert((olt_id, idx), device_id);
+                    }
+                }
+            }
+            map
+        };
+        let resolution = resolve_onu_device_pairs(&devices, &match_onus, &manual);
+        for (key, pair) in &resolution.by_onu {
+            if onu_online_keys.contains(key)
+                && !resolution.device_ambiguous(&pair.device_id)
+            {
+                out.entry(pair.device_id.clone()).or_default().1 = true;
+            }
+        }
+    }
+    out
+}
+
+/// Keadaan online semua modem + hitungannya, dari satu bacaan bukti.
+/// Mengembalikan (per modem, online, belum_melapor, offline).
+pub fn online_states_conn(
+    conn: &Connection,
+    now_unix: i64,
+    process_started_unix: i64,
+) -> (HashMap<String, OnlineInfo>, i64, i64, i64) {
+    let evidence = online_evidence_conn(conn, now_unix);
+    let mut map: HashMap<String, OnlineInfo> = HashMap::new();
+    let (mut online, mut belum, mut offline) = (0i64, 0i64, 0i64);
+    if let Ok(mut stmt) = conn.prepare("SELECT id, last_inform FROM devices") {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (id, last_inform) in rows.flatten() {
+                let (pppoe, onu) = evidence.get(&id).copied().unwrap_or_default();
+                let info = classify_online(
+                    &last_inform, now_unix, process_started_unix, pppoe, onu);
+                match info.state.as_str() {
+                    ONLINE_STATE_ONLINE => online += 1,
+                    ONLINE_STATE_BELUM => belum += 1,
+                    _ => offline += 1,
+                }
+                map.insert(id, info);
+            }
+        }
+    }
+    (map, online, belum, offline)
+}
+
 struct PoolInner {
     path: String,
     idle: Mutex<Vec<Connection>>,
@@ -615,6 +912,12 @@ impl Drop for PooledConn {
 #[derive(Clone)]
 pub struct Db {
     inner: Arc<PoolInner>,
+    /// Waktu proses ACS ini mulai (unix). Patokan keadaan
+    /// "belum melapor sejak restart": modem yang inform terakhirnya
+    /// sebelum waktu ini belum terbukti offline hanya karena ACS
+    /// baru naik (audit live 0.3.24: online jatuh 218 -> 140 dalam
+    /// 5 menit sesudah update padahal PPPoE/ONU tetap online).
+    started_unix: i64,
 }
 
 fn open_connection(path: &str) -> Result<Connection> {
@@ -663,6 +966,19 @@ pub struct DeviceRecord {
     pub vlan_id: String,
     pub active_devices: i64,
     pub uptime_seconds: i64,
+    /// Keadaan online tiga nilai dari backend (satu definisi untuk
+    /// stats/insights/daftar/detail): "online" |
+    /// "belum_melapor_sejak_restart" | "offline".
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub online_state: String,
+    #[serde(default)]
+    pub online_label: String,
+    #[serde(default)]
+    pub online_reason: String,
+    #[serde(default)]
+    pub online_evidence: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -688,6 +1004,15 @@ pub struct TaskRecord {
     #[serde(default)]
     pub result_label: String,
     pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    /// Tugas "running" yang sudah melewati ambang macet: ditandai
+    /// jujur dan dibersihkan aman (lihat reset_stale_running_tasks),
+    /// bukan tampil berjalan selamanya.
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub running_age_secs: Option<i64>,
 }
 
 impl TaskRecord {
@@ -697,6 +1022,18 @@ impl TaskRecord {
         self.task_type_label = task_type_label(&self.task_type);
         self.status_label = task_status_label(&self.status);
         self.result_label = task_result_label(&self.result);
+        if self.status == "running" {
+            self.running_age_secs = rfc3339_age_secs(&self.updated_at);
+            self.stale = self.running_age_secs
+                .map(|age| age > TASK_RUNNING_STALE_SECS).unwrap_or(false);
+            if self.stale {
+                self.status_label =
+                    "Berjalan terlalu lama (macet, sedang dibersihkan)".to_string();
+            }
+        } else {
+            self.running_age_secs = None;
+            self.stale = false;
+        }
     }
 }
 
@@ -771,6 +1108,10 @@ pub struct DashboardStats {
     pub total_devices: i64,
     pub online_devices: i64,
     pub offline_devices: i64,
+    #[serde(default)]
+    pub belum_melapor_devices: i64,
+    #[serde(default)]
+    pub process_started_at: String,
     pub high_rx_devices: i64,
     pub total_faults: i64,
     pub pending_tasks: i64,
@@ -800,6 +1141,10 @@ pub struct SystemHealth {
     pub total_devices: i64,
     pub online_devices: i64,
     pub offline_devices: i64,
+    #[serde(default)]
+    pub belum_melapor_devices: i64,
+    #[serde(default)]
+    pub process_started_at: String,
     pub critical_devices: i64,
     pub pending_tasks: i64,
     pub running_tasks: i64,
@@ -909,7 +1254,7 @@ fn map_device_row(r: &rusqlite::Row) -> rusqlite::Result<DeviceRecord> {
         tags,
         rx_power: r.get(17)?,
         tx_power: r.get(18)?,
-        temperature: r.get(19)?,
+        temperature: r.get::<_, Option<f64>>(19)?.and_then(crate::vendor::sane_temperature_c),
         pon_mode: r.get(20)?,
         wlan_ssid: r.get(21)?,
         wlan_ssids: Vec::new(),
@@ -920,6 +1265,11 @@ fn map_device_row(r: &rusqlite::Row) -> rusqlite::Result<DeviceRecord> {
         vlan_id: r.get(26)?,
         active_devices: r.get(27)?,
         uptime_seconds: r.get(28)?,
+        online: false,
+        online_state: String::new(),
+        online_label: String::new(),
+        online_reason: String::new(),
+        online_evidence: Vec::new(),
     })
 }
 
@@ -1163,131 +1513,250 @@ fn like_pattern(q:&str)->String{let e=q.replace('\\',"\\\\").replace('%',"\\%").
 /// sendiri yang menormalisasi, frontend tidak perlu memperlebar
 /// jadi beberapa permintaan berat per potongan kata.
 pub fn search_norm_key(v: &str) -> String {
-    v.chars().filter(|c| c.is_ascii_alphanumeric())
+    v.chars().filter(|c| c.is_alphanumeric())
         .collect::<String>().to_lowercase()
 }
 
-/// Ekspresi SQL kunci ternormalisasi satu kolom (pemisah umum
-/// dibuang). Kolom devices hanya 226 baris; yang mahal dulu adalah
-/// EXISTS parameter per modem diulang di tiap hitungan chip.
-fn sql_norm(col: &str) -> String {
-    let mut expr = format!("lower({col})");
-    for sep in ["-", "_", " ", ".", ":", "@", "/", "\\"] {
-        expr = format!("replace({expr},'{sep}','')");
-    }
-    expr
-}
 
-fn device_search_clause(search: &str) -> Option<(String, Vec<SqlValue>)> {
+/// Token pencarian ternormalisasi: "TMP5-ROFIQ" -> ["tmp5","rofiq"],
+/// "ROFIQ TMP5" sama, "TMP5ROFIQ" satu token, "nama@domain" memakai
+/// bagian lokalnya. Semua token wajib ketemu (di bidang mana pun).
+pub fn search_tokens(search: &str) -> Vec<String> {
     let raw = search.trim().to_lowercase();
-    if raw.is_empty() { return None; }
-    // Akun PPPoE sering diketik lengkap "nama@domain" padahal
-    // tersimpan "nama" saja (atau sebaliknya).
+    if raw.is_empty() { return Vec::new(); }
     let local = match raw.split_once('@') {
         Some((local, _domain)) if !local.is_empty() => local.to_string(),
         _ => raw,
     };
-    // Potongan kata: "ROFIQ TMP5" (terbalik) juga ketemu — semua
-    // potongan wajib ada di salah satu bidang identitas modem.
     let mut tokens: Vec<String> = local
-        .split(|c: char| !c.is_ascii_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric())
         .map(search_norm_key)
         .filter(|t| t.len() >= 2)
         .collect();
     if tokens.is_empty() {
         let key = search_norm_key(&local);
-        if key.is_empty() { return None; }
-        tokens.push(key);
+        if !key.is_empty() { tokens.push(key); }
     }
     tokens.truncate(4);
-    let columns = ["devices.id","devices.serial_number","devices.model_name",
-        "devices.manufacturer","devices.pppoe_username","devices.wlan_ssid",
-        "devices.pppoe_ip","devices.ip_address","devices.vendor_profile",
-        "devices.wan_mac","devices.tags"];
-    let mut values = Vec::new();
-    let mut token_clauses = Vec::new();
-    for token in &tokens {
-        let pat = format!("%{token}%");
-        let mut parts = Vec::with_capacity(columns.len() + 3);
-        for col in columns {
-            values.push(SqlValue::Text(pat.clone()));
-            parts.push(format!("{} LIKE ?", sql_norm(col)));
-        }
-        // SSID semua slot (indeks parsial idx_device_params_ssid).
-        values.push(SqlValue::Text(pat.clone()));
-        parts.push(format!(
-            "EXISTS (SELECT 1 FROM device_parameters dp \
-             WHERE dp.device_id = devices.id \
-               AND dp.path LIKE '%.WLANConfiguration.%.SSID' \
-               AND {} LIKE ?)",
-            sql_norm("dp.value")));
-        // Nama tampil ONU SmartOLT (bisa beda dari PPPoE/SSID):
-        // modem pasangannya ikut ketemu lewat MAC/serial/mapping
-        // manual, bukan kosong.
-        values.push(SqlValue::Text(pat.clone()));
-        parts.push(format!(
-            "EXISTS (SELECT 1 FROM olt_onus o \
-             WHERE {} LIKE ? AND ( \
-               ({} != '' AND {} = {}) OR \
-               ({} != '' AND {} = {}) OR \
-               EXISTS (SELECT 1 FROM onu_device_map m \
-                       WHERE m.olt_id = o.olt_id AND m.idx = o.idx \
-                         AND m.device_id = devices.id)))",
-            sql_norm("o.name"),
-            sql_norm("o.mac"), sql_norm("o.mac"), sql_norm("devices.wan_mac"),
-            sql_norm("o.mac"), sql_norm("o.mac"), sql_norm("devices.serial_number")));
-        // Nama ODP.
-        values.push(SqlValue::Text(pat));
-        parts.push(format!(
-            "EXISTS (SELECT 1 FROM device_odp odp \
-             WHERE odp.device_id = devices.id AND {} LIKE ?)",
-            sql_norm("odp.odp_name")));
-        token_clauses.push(format!("({})", parts.join(" OR ")));
-    }
-    Some((format!("({})", token_clauses.join(" AND ")), values))
+    tokens
 }
 
-fn device_filter_counts(conn: &Connection, thresholds: RxThresholds, search: &str) -> Result<HashMap<String, i64>> {
-    // Semua chip dalam SATU pindaian devices (dulu: 2 + 7 kategori
-    // vendor = 9 query, masing-masing mengulang EXISTS SSID atas
-    // device_parameters — akar pencarian 15-20 detik di STB).
-    let (search_where, search_values) = match device_search_clause(search) {
-        Some((clause, values)) => (format!(" WHERE {clause}"), values),
-        None => (String::new(), Vec::new()),
-    };
-    let mut vendor_sums = String::new();
-    for (key, _label) in VENDOR_CATEGORIES {
-        vendor_sums.push_str(&format!(
-            ", COALESCE(SUM(CASE WHEN ({VENDOR_KEY_SQL}) = '{key}' THEN 1 ELSE 0 END), 0)"));
-    }
-    let mut values = vec![SqlValue::Real(thresholds.alarm)];
-    values.extend(search_values);
-    let sql = format!(
-        "SELECT COUNT(*), \
-                COALESCE(SUM(CASE WHEN {ONLINE_WINDOW_SQL} THEN 1 ELSE 0 END), 0), \
-                COALESCE(SUM(CASE WHEN last_inform = '' OR julianday(last_inform) IS NULL \
-                    OR julianday(last_inform) < julianday('now','-10 minutes') OR julianday(last_inform) > julianday('now','+1 minute') THEN 1 ELSE 0 END), 0), \
-                COALESCE(SUM(CASE WHEN rx_power IS NOT NULL AND rx_power <= ? THEN 1 ELSE 0 END), 0), \
-                COALESCE(SUM(CASE WHEN rx_power IS NULL OR pppoe_username = '' OR wlan_ssid = '' THEN 1 ELSE 0 END), 0)\
-                {vendor_sums} \
-         FROM devices{search_where}"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let row = stmt.query_row(params_from_iter(values), |r| {
-        let mut out = Vec::with_capacity(5 + VENDOR_CATEGORIES.len());
-        for i in 0..(5 + VENDOR_CATEGORIES.len()) {
-            out.push(r.get::<_, i64>(i)?);
+/// Apakah semua token ada di salah satu bidang ternormalisasi.
+/// Bidang sudah dinormalisasi pemanggil (huruf/angka saja), jadi
+/// "TMP5 ROFIQ", "TMP5_ROFIQ", "TMP5ROFIQ", "TMP5-ROFIQ@domain"
+/// semuanya ketemu dari kata kunci varian tanda apa pun.
+pub fn search_fields_match(fields_norm: &[String], tokens: &[String]) -> bool {
+    !tokens.is_empty() && tokens.iter().all(|token| {
+        fields_norm.iter().any(|f| f.contains(token.as_str()))
+    })
+}
+
+/// ID modem yang cocok dengan kata kunci, dihitung di Rust dari
+/// baris identitas saja (227 modem + baris SSID semua slot + nama
+/// ONU/ODP). Bentuk lama: klausa SQL per token dengan 11 LIKE
+/// ternormalisasi + 3 EXISTS berkorelasi (SSID parameter, ONU yang
+/// memindai 229 baris + mapping per modem, ODP) diulang di query
+/// total, query item, dan query chip — pencarian ROFIQ/TMP5-ROFIQ
+/// timeout di data asli. Bentuk ini membaca tiap tabel sekali.
+pub fn device_search_ids_conn(
+    conn: &Connection,
+    search: &str,
+) -> Result<Option<HashSet<String>>> {
+    let tokens = search_tokens(search);
+    if tokens.is_empty() { return Ok(None); }
+    // Bidang identitas per modem (ternormalisasi).
+    let mut fields: HashMap<String, Vec<String>> = HashMap::new();
+    let mut match_devices: Vec<MatchDevice> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, serial_number, model_name, manufacturer, \
+                    pppoe_username, wlan_ssid, pppoe_ip, ip_address, \
+                    vendor_profile, wan_mac, tags \
+             FROM devices")?;
+        let rows = stmt.query_map([], |r| {
+            let mut vals = Vec::with_capacity(11);
+            for i in 0..11 { vals.push(r.get::<_, String>(i)?); }
+            Ok(vals)
+        })?;
+        for row in rows {
+            let vals = row?;
+            match_devices.push(MatchDevice {
+                id: vals[0].clone(), wan_mac: vals[9].clone(),
+                serial: vals[1].clone(), pppoe: vals[4].clone(),
+            });
+            fields.insert(
+                vals[0].clone(),
+                vals.iter().map(|v| search_norm_key(v)).collect(),
+            );
         }
-        Ok(out)
-    })?;
-    let mut counts = HashMap::new();
-    counts.insert("all".to_string(), row[0]);
-    counts.insert("online".to_string(), row[1]);
-    counts.insert("offline".to_string(), row[2]);
-    counts.insert("crit".to_string(), row[3]);
-    counts.insert("incomplete".to_string(), row[4]);
-    for (i, (key, _label)) in VENDOR_CATEGORIES.iter().enumerate() {
-        counts.insert((*key).to_string(), row[5 + i]);
+    }
+    // SSID semua slot: hanya baris SSID (indeks parsial), sekali baca.
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT device_id, value FROM device_parameters \
+         WHERE path LIKE '%.WLANConfiguration.%.SSID'",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (device_id, value) in rows.flatten() {
+                if let Some(list) = fields.get_mut(&device_id) {
+                    list.push(search_norm_key(&value));
+                }
+            }
+        }
+    }
+    // Nama ODP.
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT device_id, odp_name FROM device_odp",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (device_id, name) in rows.flatten() {
+                if let Some(list) = fields.get_mut(&device_id) {
+                    list.push(search_norm_key(&name));
+                }
+            }
+        }
+    }
+    // Nama tampil ONU SmartOLT ditempelkan ke modem pasangannya
+    // (resolver yang sama; ambigu tidak ditebak).
+    {
+        let mut match_onus: Vec<MatchOnu> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT olt_id, idx, name, mac, pon_port FROM olt_onus",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| Ok(MatchOnu {
+                olt_id: r.get(0)?, idx: r.get(1)?, name: r.get(2)?,
+                mac: r.get(3)?, pon_port: r.get(4)?,
+            })) {
+                match_onus.extend(rows.flatten());
+            }
+        }
+        if !match_onus.is_empty() {
+            let manual: HashMap<(i64, String), String> = {
+                let mut map = HashMap::new();
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT olt_id, idx, device_id FROM onu_device_map",
+                ) {
+                    if let Ok(rows) = stmt.query_map([], |r| Ok((
+                        r.get::<_, i64>(0)?, r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))) {
+                        for (olt_id, idx, device_id) in rows.flatten() {
+                            map.insert((olt_id, idx), device_id);
+                        }
+                    }
+                }
+                map
+            };
+            let resolution =
+                resolve_onu_device_pairs(&match_devices, &match_onus, &manual);
+            let onu_name: HashMap<(i64, String), String> = match_onus
+                .iter()
+                .map(|o| ((o.olt_id, o.idx.clone()), o.name.clone()))
+                .collect();
+            for (key, pair) in &resolution.by_onu {
+                if let (Some(name), Some(list)) = (
+                    onu_name.get(key),
+                    fields.get_mut(&pair.device_id),
+                ) {
+                    list.push(search_norm_key(name));
+                }
+            }
+        }
+    }
+    let matched: HashSet<String> = fields
+        .into_iter()
+        .filter(|(_, list)| search_fields_match(list, &tokens))
+        .map(|(id, _)| id)
+        .collect();
+    Ok(Some(matched))
+}
+
+/// Klausa `devices.id IN (...)` untuk himpunan ID hasil pencarian/
+/// saringan keadaan. Himpunan kosong = tidak ada yang cocok (0=1),
+/// bukan tanpa saringan.
+fn id_in_clause(ids: &HashSet<String>) -> (String, Vec<SqlValue>) {
+    if ids.is_empty() {
+        return ("(0 = 1)".to_string(), Vec::new());
+    }
+    let mut sorted: Vec<&String> = ids.iter().collect();
+    sorted.sort();
+    let placeholders = vec!["?"; sorted.len()].join(",");
+    (
+        format!("(devices.id IN ({placeholders}))"),
+        sorted.into_iter().map(|id| SqlValue::Text(id.clone())).collect(),
+    )
+}
+
+fn vendor_key_of(manufacturer: &str, id: &str, vendor_profile: &str) -> &'static str {
+    // Cerminan VENDOR_KEY_SQL untuk hitungan chip di Rust.
+    let m = manufacturer.to_lowercase();
+    let idl = id.to_lowercase();
+    let vp = vendor_profile.to_lowercase();
+    if m.contains("zicg") || idl.contains("zicg") { return "zicg"; }
+    if m.contains("huawei") { return "huawei"; }
+    if m.contains("zte") { return "zte"; }
+    if m.contains("nokia") { return "nokia"; }
+    if m.contains("fiberhome") || m.contains("fiber home") { return "fiberhome"; }
+    if m.contains("ciot") { return "ciot"; }
+    if vp.contains("huawei") { return "huawei"; }
+    if vp.contains("zte") { return "zte"; }
+    if vp.contains("nokia") { return "nokia"; }
+    if vp.contains("fiberhome") { return "fiberhome"; }
+    if vp.contains("zicg") { return "zicg"; }
+    if vp.contains("ciot") { return "ciot"; }
+    "other"
+}
+
+/// Chip saringan daftar perangkat dari satu bacaan baris ringan +
+/// keadaan online backend yang sama dengan stats/insights. Angka
+/// online/offline/belum_melapor di chip = angka snapshot, bukan
+/// hitungan SQL terpisah yang bisa beda definisi.
+fn device_filter_counts(
+    conn: &Connection,
+    thresholds: RxThresholds,
+    matched: Option<&HashSet<String>>,
+    states: &HashMap<String, OnlineInfo>,
+) -> Result<HashMap<String, i64>> {
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    for key in ["all", "online", "offline", "belum_melapor_sejak_restart",
+                "crit", "incomplete"] {
+        counts.insert(key.to_string(), 0);
+    }
+    for (key, _) in VENDOR_CATEGORIES {
+        counts.insert((*key).to_string(), 0);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, rx_power, pppoe_username, wlan_ssid, manufacturer, \
+                vendor_profile FROM devices")?;
+    let rows = stmt.query_map([], |r| Ok((
+        r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?,
+        r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+        r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+    )))?;
+    for row in rows {
+        let (id, rx, pppoe, ssid, manufacturer, profile) = row?;
+        if let Some(ids) = matched {
+            if !ids.contains(&id) { continue; }
+        }
+        *counts.get_mut("all").unwrap() += 1;
+        match states.get(&id).map(|i| i.state.as_str()) {
+            Some(ONLINE_STATE_ONLINE) => *counts.get_mut("online").unwrap() += 1,
+            Some(ONLINE_STATE_BELUM) => {
+                *counts.get_mut("belum_melapor_sejak_restart").unwrap() += 1
+            }
+            _ => *counts.get_mut("offline").unwrap() += 1,
+        }
+        if rx.map(|v| v <= thresholds.alarm).unwrap_or(false) {
+            *counts.get_mut("crit").unwrap() += 1;
+        }
+        if rx.is_none() || pppoe.is_empty() || ssid.is_empty() {
+            *counts.get_mut("incomplete").unwrap() += 1;
+        }
+        let vendor = vendor_key_of(&manufacturer, &id, &profile);
+        *counts.get_mut(vendor).unwrap() += 1;
     }
     Ok(counts)
 }
@@ -1332,14 +1801,24 @@ fn fill_wlan_ssids(conn: &Connection, devices: &mut [DeviceRecord]) -> Result<()
         // WLAN3 dan WLAN5) supaya daftar backend sama dengan tab WLAN:
         // semua slot 1..=tertinggi tampil, yang hilang = Belum terbaca.
         let max_idx = slots.keys().max().copied().unwrap_or(0);
-        device.wlan_ssids = (1..=max_idx).map(|idx| {
+        let mut seen_ssid: HashSet<(String, String)> = HashSet::new();
+        device.wlan_ssids = (1..=max_idx).filter_map(|idx| {
             match slots.get(&idx) {
                 Some((ssid, enable)) => {
                     let status = if enable == "1" || enable.eq_ignore_ascii_case("true") { "Aktif" } else if enable.is_empty() { "Belum terbaca" } else { "Nonaktif" };
                     let name = if ssid.trim().is_empty() { "(kosong)" } else { ssid.trim() };
-                    format!("WLAN{idx}: {name} ({status})")
+                    // Dedup nama+status sama persis (slot pertama yang
+                    // dipertahankan): nama sama berulang tampil seperti
+                    // SSID dobel. Nama sama status beda tetap tampil,
+                    // slot kosong/belum terbaca tetap tampil per slot.
+                    if name != "(kosong)"
+                        && !seen_ssid.insert((name.to_string(), status.to_string()))
+                    {
+                        return None;
+                    }
+                    Some(format!("WLAN{idx}: {name} ({status})"))
                 }
-                None => format!("WLAN{idx}: (kosong) (Belum terbaca)"),
+                None => Some(format!("WLAN{idx}: (kosong) (Belum terbaca)")),
             }
         }).collect();
     }
@@ -1396,6 +1875,10 @@ pub struct BriefingOnuSummary { pub total: i64, pub online: i64, pub offline: i6
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BriefingSnapshot {
     pub total_devices: i64, pub online_devices: i64,
+    #[serde(default)]
+    pub belum_melapor_devices: i64,
+    #[serde(default)]
+    pub belum_melapor_names: Vec<String>,
     pub offline_names: Vec<String>,
     pub rx_weak_count: i64, pub rx_critical_count: i64,
     pub rx_list: Vec<(String, f64)>,
@@ -1624,6 +2107,31 @@ pub fn data_counts_from_file(path: &std::path::Path) -> Option<serde_json::Value
     Some(data_counts_conn(&conn))
 }
 
+
+fn clean_running_tasks_conn(
+    conn: &Connection,
+    cutoff: Option<&str>,
+    fail_reason: &str,
+) -> Result<usize> {
+    let now = now_rfc3339();
+    let cutoff_sql = " AND (?2 = '' OR updated_at < ?2)";
+    let requeue = conn.execute(
+        &format!(
+            "UPDATE tasks SET status = 'pending', updated_at = ?1 \
+             WHERE status = 'running' AND task_type IN \
+               ('get_params','refresh','get_parameter_values'){cutoff_sql}"),
+        params![now, cutoff.unwrap_or("")],
+    )?;
+    let failed = conn.execute(
+        &format!(
+            "UPDATE tasks SET status = 'failed', result = ?3, updated_at = ?1 \
+             WHERE status = 'running' AND task_type NOT IN \
+               ('get_params','refresh','get_parameter_values'){cutoff_sql}"),
+        params![now, cutoff.unwrap_or(""), fail_reason],
+    )?;
+    Ok(requeue + failed)
+}
+
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
         let conn = open_connection(path)?;
@@ -1633,6 +2141,30 @@ impl Db {
         // sampel RX terakhir per modem/ONU diambil lewat indeks
         // (device_id/olt_id+idx, id DESC) bukan window scan histori
         // 2 hari. Indeks parsial SSID hanya memuat baris SSID.
+        // Indeks snapshot/pencarian (0.3.25): riwayat status diurutkan
+        // dari yang terbaru tanpa memindai+mengurutkan seluruh tabel,
+        // riwayat reboot/WiFi hanya membaca tugas set_params/reboot
+        // terbaru (bukan LIKE payload seluruh tasks), hitungan
+        // fault/task memakai indeks status+waktu, grafik sinyal 30
+        // hari memakai indeks penutup rx_history, dan audit per aksi
+        // tidak memindai audit_log.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_status_history_started \
+                ON device_status_history(started_at DESC, id DESC); \
+             CREATE INDEX IF NOT EXISTS idx_tasks_type_created \
+                ON tasks(task_type, created_at DESC, id DESC); \
+             CREATE INDEX IF NOT EXISTS idx_tasks_status_updated \
+                ON tasks(status, updated_at); \
+             CREATE INDEX IF NOT EXISTS idx_tasks_status_created \
+                ON tasks(status, created_at); \
+             CREATE INDEX IF NOT EXISTS idx_rx_history_created_cover \
+                ON rx_history(created_at, device_id, rx_power, id); \
+             CREATE INDEX IF NOT EXISTS idx_audit_log_action_id \
+                ON audit_log(action, id DESC);",
+        )?;
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_olt_history_created \
+             ON olt_history(olt_id, idx, created_at DESC, id DESC)", []);
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_device_params_ssid                ON device_parameters(device_id, value)                WHERE path LIKE '%.WLANConfiguration.%.SSID';              CREATE INDEX IF NOT EXISTS idx_rx_history_device_id                ON rx_history(device_id, id DESC);              CREATE INDEX IF NOT EXISTS idx_faults_created_id                ON faults(created_at DESC, id DESC);",
         )?;
@@ -1706,6 +2238,7 @@ impl Db {
             .filter(|n| *n >= 1)
             .unwrap_or(6);
         Ok(Self {
+            started_unix: OffsetDateTime::now_utc().unix_timestamp(),
             inner: Arc::new(PoolInner {
                 path: path.to_string(),
                 idle: Mutex::new(vec![conn]),
@@ -1717,6 +2250,41 @@ impl Db {
     }
 
     pub fn db_path(&self) -> String { self.inner.path.clone() }
+
+    pub fn process_started_unix(&self) -> i64 { self.started_unix }
+
+    pub fn process_started_at(&self) -> String {
+        OffsetDateTime::from_unix_timestamp(self.started_unix)
+            .map(|dt| dt.format(&Rfc3339).unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    /// Keadaan online semua modem sekarang (satu definisi backend).
+    pub fn online_states(&self)
+        -> (HashMap<String, OnlineInfo>, i64, i64, i64)
+    {
+        let conn = self.conn();
+        online_states_conn(
+            &conn,
+            OffsetDateTime::now_utc().unix_timestamp(),
+            self.started_unix,
+        )
+    }
+
+    /// Isi field online* pada baris perangkat dari keadaan backend.
+    pub fn fill_online_info(&self, devices: &mut [DeviceRecord]) {
+        if devices.is_empty() { return; }
+        let (states, _, _, _) = self.online_states();
+        for d in devices.iter_mut() {
+            if let Some(info) = states.get(&d.id) {
+                d.online = info.is_online();
+                d.online_state = info.state.clone();
+                d.online_label = info.label.clone();
+                d.online_reason = info.reason.clone();
+                d.online_evidence = info.evidence.clone();
+            }
+        }
+    }
 
     /// Salinan database konsisten untuk backup sebelum update.
     pub fn backup_db_to(&self, dest: &std::path::Path) -> Result<()> {
@@ -2030,34 +2598,26 @@ impl Db {
 
     pub fn list_devices(&self, search: Option<&str>) -> Result<Vec<DeviceRecord>> {
         let conn = self.conn();
+        let matched = device_search_ids_conn(&conn, search.unwrap_or(""))?;
+        let (where_sql, values) = match &matched {
+            None => (String::new(), Vec::new()),
+            Some(ids) => {
+                let (clause, vals) = id_in_clause(ids);
+                (format!(" WHERE {clause}"), vals)
+            }
+        };
+        let sql = format!(
+            "SELECT {DEVICE_COLUMNS} FROM devices{where_sql} \
+             ORDER BY lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END) ASC, id ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), map_device_row)?;
         let mut out = Vec::new();
-        match device_search_clause(search.unwrap_or("")) {
-            None => {
-                let sql = format!(
-                    "SELECT {DEVICE_COLUMNS} FROM devices \
-                     ORDER BY lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END) ASC, id ASC"
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map([], map_device_row)?;
-                for r in rows {
-                    out.push(r?);
-                }
-            }
-            Some((clause, values)) => {
-                // Pencarian yang sama persis dengan daftar Perangkat
-                // (ternormalisasi: nama/PPPoE/serial/SSID/nama ONU/ODP).
-                let sql = format!(
-                    "SELECT {DEVICE_COLUMNS} FROM devices WHERE {clause} \
-                     ORDER BY lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END) ASC, id ASC"
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params_from_iter(values), map_device_row)?;
-                for r in rows {
-                    out.push(r?);
-                }
-            }
-        }
+        for r in rows { out.push(r?); }
         fill_wlan_ssids(&conn, &mut out)?;
+        drop(stmt);
+        drop(conn);
+        self.fill_online_info(&mut out);
         Ok(out)
     }
 
@@ -2073,16 +2633,36 @@ impl Db {
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<SqlValue> = Vec::new();
 
-        if let Some((clause, search_values)) = device_search_clause(&search) {
+        let matched = device_search_ids_conn(&conn, &search)?;
+        if let Some(ids) = &matched {
+            let (clause, vals) = id_in_clause(ids);
             clauses.push(clause);
-            values.extend(search_values);
+            values.extend(vals);
+        }
+        // Keadaan online backend yang sama dengan stats/insights:
+        // saringan online/offline/belum_melapor tidak lagi memakai
+        // jendela inform saja (offline massal sesudah restart).
+        let (states, _, _, _) = online_states_conn(
+            &conn,
+            OffsetDateTime::now_utc().unix_timestamp(),
+            self.started_unix,
+        );
+        let state_filter = match status.as_str() {
+            "online" => Some(ONLINE_STATE_ONLINE),
+            "offline" => Some(ONLINE_STATE_OFFLINE),
+            "belum_melapor_sejak_restart" | "belum_melapor" => Some(ONLINE_STATE_BELUM),
+            _ => None,
+        };
+        if let Some(want) = state_filter {
+            let ids: HashSet<String> = states.iter()
+                .filter(|(_, info)| info.state == want)
+                .map(|(id, _)| id.clone()).collect();
+            let (clause, vals) = id_in_clause(&ids);
+            clauses.push(clause);
+            values.extend(vals);
         }
 
         match status.as_str() {
-            "online" => clauses.push(format!("({ONLINE_WINDOW_SQL})")),
-            "offline" => clauses.push(format!(
-                "(last_inform = '' OR julianday(last_inform) IS NULL OR julianday(last_inform) < julianday('now','-10 minutes') OR julianday(last_inform) > julianday('now','+1 minute'))"
-            )),
             "crit" | "critical" => {
                 clauses.push("(rx_power IS NOT NULL AND rx_power <= ?)".to_string());
                 values.push(SqlValue::Real(thresholds.alarm));
@@ -2135,9 +2715,19 @@ impl Db {
             "serial_asc" | "serial" => {
                 format!("lower(serial_number) {order_dir}, lower(id) ASC")
             }
-            "online_first" | "online" => format!(
-                "CASE WHEN {ONLINE_WINDOW_SQL} THEN 0 ELSE 1 END ASC, {pppoe_order} ASC, id ASC"
-            ),
+            "online_first" | "online" => {
+                let online_ids: Vec<String> = states.iter()
+                    .filter(|(_, info)| info.is_online())
+                    .map(|(id, _)| format!("'{}'", id.replace('\'', "''")))
+                    .collect();
+                if online_ids.is_empty() {
+                    format!("{pppoe_order} ASC, id ASC")
+                } else {
+                    format!(
+                        "CASE WHEN devices.id IN ({}) THEN 0 ELSE 1 END ASC, {pppoe_order} ASC, id ASC",
+                        online_ids.join(","))
+                }
+            }
             "rx_worst" | "rx" => {
                 "CASE WHEN rx_power IS NULL THEN 1 ELSE 0 END ASC, rx_power ASC, id ASC".to_string()
             }
@@ -2163,7 +2753,16 @@ impl Db {
         }
 
         fill_wlan_ssids(&conn, &mut items)?;
-        let counts = device_filter_counts(&conn, thresholds, &search)?;
+        for item in items.iter_mut() {
+            if let Some(info) = states.get(&item.id) {
+                item.online = info.is_online();
+                item.online_state = info.state.clone();
+                item.online_label = info.label.clone();
+                item.online_reason = info.reason.clone();
+                item.online_evidence = info.evidence.clone();
+            }
+        }
+        let counts = device_filter_counts(&conn, thresholds, matched.as_ref(), &states)?;
         Ok(DeviceListPage {
             page: Paged::new(items, total, page, limit),
             counts,
@@ -2180,9 +2779,13 @@ impl Db {
             Some(row) => Some(row?),
             None => None,
         };
+        drop(rows);
         if let Some(device) = found.as_mut() {
             let mut one = vec![device.clone()];
             fill_wlan_ssids(&conn, &mut one)?;
+            drop(stmt);
+            drop(conn);
+            self.fill_online_info(&mut one);
             *device = one.remove(0);
         }
         Ok(found)
@@ -2214,13 +2817,16 @@ impl Db {
         )?)
     }
 
+    /// Pembersihan tugas "running" yatim saat ACS start. Tugas baca
+    /// (get_params/refresh) aman diantrekan ulang; tugas yang mengubah
+    /// modem (set_params/reboot/factory_reset/download/dll) TIDAK
+    /// diulang otomatis — mungkin sudah diterima modem sebelum ACS
+    /// restart — jadi ditandai gagal/timeout jujur. Tidak ada perintah
+    /// modem yang dikirim pembersihan ini.
     pub fn reset_running_tasks(&self) -> Result<usize> {
         let conn = self.conn();
-        let changed = conn.execute(
-            "UPDATE tasks SET status = 'pending', updated_at = ?1 WHERE status = 'running'",
-            params![now_rfc3339()],
-        )?;
-        Ok(changed)
+        clean_running_tasks_conn(&conn, None,
+            "ACS restart saat perintah berjalan; hasil aslinya tidak diketahui, perintah tidak diulang otomatis")
     }
 
     pub fn enqueue_task(&self, device_id: &str, task_type: &str, payload: &serde_json::Value) -> Result<String> {
@@ -2287,17 +2893,16 @@ impl Db {
         }
     }
 
+    /// Tugas "running" lebih lama dari ambang = macet. Dibersihkan
+    /// aman seperti reset_running_tasks: baca -> antre ulang,
+    /// mengubah modem -> gagal/timeout jujur tanpa pengulangan.
     pub fn reset_stale_running_tasks(&self, max_age_secs: i64) -> Result<usize> {
         let conn = self.conn();
         let cutoff = (OffsetDateTime::now_utc() - time::Duration::seconds(max_age_secs))
             .format(&Rfc3339)
             .unwrap_or_default();
-        let changed = conn.execute(
-            "UPDATE tasks SET status = 'pending', updated_at = ?1 \
-             WHERE status = 'running' AND updated_at < ?2",
-            params![now_rfc3339(), cutoff],
-        )?;
-        Ok(changed)
+        clean_running_tasks_conn(&conn, Some(&cutoff),
+            "Perintah berjalan terlalu lama tanpa hasil (timeout); hasil aslinya tidak diketahui, perintah tidak diulang otomatis")
     }
 
     pub fn finish_task(&self, task_id: &str, status: &str, result: &str) -> Result<()> {
@@ -2323,7 +2928,7 @@ impl Db {
         let mut out = Vec::new();
         if let Some(did) = device_id {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, task_type, payload, status, result, created_at
+                "SELECT id, device_id, task_type, payload, status, result, created_at, updated_at
                  FROM tasks WHERE device_id = ?1 ORDER BY created_at DESC LIMIT 100",
             )?;
             let rows = stmt.query_map(params![did], |r| {
@@ -2335,6 +2940,7 @@ impl Db {
                     status: r.get(4)?,
                     result: r.get(5)?,
                     created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
                 ..Default::default()
                 })
             })?;
@@ -2345,7 +2951,7 @@ impl Db {
             }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, task_type, payload, status, result, created_at
+                "SELECT id, device_id, task_type, payload, status, result, created_at, updated_at
                  FROM tasks ORDER BY created_at DESC LIMIT 200",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -2357,6 +2963,7 @@ impl Db {
                     status: r.get(4)?,
                     result: r.get(5)?,
                     created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
                 ..Default::default()
                 })
             })?;
@@ -2407,13 +3014,14 @@ impl Db {
                 status: r.get(4)?,
                 result: r.get(5)?,
                 created_at: r.get(6)?,
+                updated_at: r.get(7)?,
             ..Default::default()
             })
         };
         let mut items = Vec::new();
         if let Some(did) = device_id {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, task_type, payload, status, result, created_at
+                "SELECT id, device_id, task_type, payload, status, result, created_at, updated_at
                  FROM tasks WHERE device_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
             )?;
             let rows = stmt.query_map(params![did, limit as i64, offset], map_row)?;
@@ -2424,7 +3032,7 @@ impl Db {
             }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT id, device_id, task_type, payload, status, result, created_at
+                "SELECT id, device_id, task_type, payload, status, result, created_at, updated_at
                  FROM tasks ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
             )?;
             let rows = stmt.query_map(params![limit as i64, offset], map_row)?;
@@ -2564,7 +3172,10 @@ impl Db {
         Ok(SystemHealth {
             db_bytes: size(""), wal_bytes: size("-wal"), shm_bytes: size("-shm"),
             total_devices: stats.total_devices, online_devices: stats.online_devices,
-            offline_devices: stats.offline_devices, critical_devices: stats.high_rx_devices,
+            offline_devices: stats.offline_devices,
+            belum_melapor_devices: stats.belum_melapor_devices,
+            process_started_at: stats.process_started_at.clone(),
+            critical_devices: stats.high_rx_devices,
             pending_tasks: queue.pending_tasks, running_tasks: queue.running_tasks, failed_tasks: queue.failed_tasks,
             total_faults: stats.total_faults, last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h, firmware_inventory,
         })
@@ -2574,6 +3185,7 @@ impl Db {
         // Kumpulkan baris dulu dan lepaskan koneksi sebelum menilai
         // rx_compare (yang memakai koneksi pool sendiri), agar tidak
         // deadlock bila DB_POOL_SIZE=1.
+        let (states, _, _, _) = self.online_states();
         let (thresholds, device_rows, olt_onus) = {
             let conn = self.conn();
             let thresholds = rx_thresholds_from_conn(&conn)?;
@@ -2646,8 +3258,12 @@ impl Db {
         let weak_compare = self.rx_compare_bulk_onus(&weak_onus)?;
 
         let mut out = Vec::new();
-        for (device_id, serial_number, model_name, pppoe_username, rx_power, last_inform, offline) in device_rows {
-            if offline != 0 {
+        for (device_id, serial_number, model_name, pppoe_username, rx_power, last_inform, _offline_inform) in device_rows {
+            // Alarm offline hanya untuk offline TERBUKTI: modem belum
+            // melapor sejak restart (PPPoE/ONU online) tidak dialarmkan.
+            let proven_offline = states.get(&device_id)
+                .map(|i| i.is_offline()).unwrap_or(_offline_inform != 0);
+            if proven_offline {
                 out.push(AlarmCandidate { device_id: device_id.clone(), kind: "offline".into(), serial_number: serial_number.clone(), model_name: model_name.clone(), pppoe_username: pppoe_username.clone(), rx_power, last_inform: last_inform.clone(), olt_id: 0, olt_name: String::new() });
             }
             if rx_power.map(|rx| rx <= thresholds.alarm).unwrap_or(false)
@@ -3041,7 +3657,9 @@ impl Db {
             "SELECT rx_power, tx_power, temperature, created_at FROM rx_history WHERE device_id = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![device_id, limit as i64], |r| Ok(RxHistoryRecord {
-            rx_power: r.get(0)?, tx_power: r.get(1)?, temperature: r.get(2)?, created_at: r.get(3)?,
+            rx_power: r.get(0)?, tx_power: r.get(1)?,
+            temperature: r.get::<_, Option<f64>>(2)?.and_then(crate::vendor::sane_temperature_c),
+            created_at: r.get(3)?,
         }))?;
         let mut items = Vec::new();
         for row in rows { items.push(row?); }
@@ -3143,12 +3761,19 @@ impl Db {
         let conn=self.conn(); Ok(conn.execute("DELETE FROM panel_users WHERE lower(username)=lower(?1)",params![username])?)
     }
     pub fn record_status_snapshot(&self)->Result<usize>{
+        let (states, _, _, _) = self.online_states();
         let mut conn=self.conn(); let tx=conn.transaction()?; let now=now_rfc3339();
         let devices:Vec<(String,String,i64)>={let mut stmt=tx.prepare("SELECT id,last_inform,uptime_seconds FROM devices")?;
             let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?; let mut v=Vec::new(); for r in rows{v.push(r?);} v};
         let mut changed=0usize;
         for (id,last,uptime) in devices {
-            let status=if is_recent_rfc3339(&last,600){"online"}else{"offline"};
+            // Belum melapor sejak restart bukan transisi offline:
+            // periode berjalan dibiarkan, tidak dicatat offline massal
+            // sesudah ACS restart/update.
+            let state = states.get(&id).map(|i| i.state.as_str())
+                .unwrap_or(if is_recent_rfc3339(&last,600){"online"}else{"offline"});
+            if state == ONLINE_STATE_BELUM { continue; }
+            let status=if state==ONLINE_STATE_ONLINE{"online"}else{"offline"};
             let current:Option<(i64,String,String,i64)>=tx.query_row("SELECT id,status,started_at,uptime_seconds FROM device_status_history WHERE device_id=?1 AND ended_at='' ORDER BY id DESC LIMIT 1",params![id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).ok();
             // Waktu boot modem diperkirakan dari inform terakhir dikurangi
             // lama menyala (uptime). Periode "online sejak" tidak boleh
@@ -3475,7 +4100,7 @@ impl Db {
     /// histori RX (terbaru dulu, maks 50 sampel per sumber, 2 hari
     /// terakhir; jendela bukti 24 jam ditegakkan logika murni) untuk
     /// perangkat dan OLT yang disebut saja.
-    fn rx_compare_ctx(&self, device_ids: &[String], olt_ids: &[i64]) -> Result<RxCompareCtx> {
+    fn rx_compare_ctx(&self, device_ids: &[String], onu_keys: &[(i64, String)]) -> Result<RxCompareCtx> {
         let conn = self.conn();
         let thresholds = rx_thresholds_from_conn(&conn)?;
         let mut olts: HashMap<i64, (String, i64)> = HashMap::new();
@@ -3504,7 +4129,7 @@ impl Db {
             let mut stmt = conn.prepare(
                 "SELECT rx_power, created_at FROM rx_history \
                  WHERE device_id = ?1 AND created_at >= ?2 \
-                 ORDER BY id DESC LIMIT 50")?;
+                 ORDER BY id DESC LIMIT 10")?;
             let mut seen: Vec<&String> = Vec::new();
             for id in device_ids {
                 if id.is_empty() || seen.contains(&id) { continue; }
@@ -3526,28 +4151,30 @@ impl Db {
         }
         let mut olt_history: HashMap<(i64, String), Vec<crate::rx_compare::HistorySample>> = HashMap::new();
         {
-            // Semua idx pada OLT yang disebut, dikelompokkan di Rust;
-            // indeks (olt_id, idx, id DESC) membuat urutan ini murah.
-            let mut seen_olts: Vec<i64> = Vec::new();
+            // Hanya ONU yang disebut pemanggil (pasangan modem yang
+            // ditampilkan / ONU lemah), per kunci terindeks maks 10
+            // sampel. Bentuk lama membaca histori 2 hari SEMUA idx
+            // pada OLT itu (229 ONU) tiap daftar/pencarian/detail.
             let mut stmt = conn.prepare(
-                "SELECT idx, rx_power, created_at FROM olt_history \
-                 WHERE olt_id = ?1 AND created_at >= ?2 \
-                 ORDER BY idx ASC, id DESC")?;
-            for olt_id in olt_ids {
-                if *olt_id <= 0 || seen_olts.contains(olt_id) { continue; }
-                seen_olts.push(*olt_id);
-                let rows = stmt.query_map(params![olt_id, cutoff], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?,
-                        r.get::<_, String>(2)?))
+                "SELECT rx_power, created_at FROM olt_history \
+                 WHERE olt_id = ?1 AND idx = ?2 AND created_at >= ?3 \
+                 ORDER BY id DESC LIMIT 10")?;
+            let mut seen: Vec<&(i64, String)> = Vec::new();
+            for key in onu_keys {
+                if key.0 <= 0 || seen.contains(&key) { continue; }
+                seen.push(key);
+                let rows = stmt.query_map(params![key.0, key.1, cutoff], |r| {
+                    Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, String>(1)?))
                 })?;
+                let mut samples = Vec::new();
                 for row in rows {
-                    let (idx, rx, created_at) = row?;
-                    let entry = olt_history.entry((*olt_id, idx)).or_default();
-                    if entry.len() < 50 {
-                        entry.push(crate::rx_compare::HistorySample {
-                            rx, at_unix: rfc3339_unix(&created_at),
-                        });
-                    }
+                    let (rx, created_at) = row?;
+                    samples.push(crate::rx_compare::HistorySample {
+                        rx, at_unix: rfc3339_unix(&created_at),
+                    });
+                }
+                if !samples.is_empty() {
+                    olt_history.insert(key.clone(), samples);
                 }
             }
         }
@@ -3636,8 +4263,16 @@ impl Db {
                 .find(|o| o.olt_id == pair.olt_id && o.idx == pair.idx),
             None => None,
         };
-        let olt_ids: Vec<i64> = onu.as_ref().map(|o| vec![o.olt_id]).unwrap_or_default();
-        let ctx = self.rx_compare_ctx(std::slice::from_ref(&dev.id), &olt_ids)?;
+        let onu_keys: Vec<(i64, String)> = onu.as_ref()
+            .filter(|o| o.rx_power.map(|rx| rx <= -24.0).unwrap_or(false)
+                || dev.rx_power.map(|rx| rx <= -24.0).unwrap_or(false))
+            .map(|o| vec![(o.olt_id, o.idx.clone())]).unwrap_or_default();
+        let weak_ids: Vec<String> = if dev.rx_power
+            .map(|rx| rx <= -24.0).unwrap_or(false)
+            || onu.as_ref().and_then(|o| o.rx_power)
+                .map(|rx| rx <= -24.0).unwrap_or(false)
+        { vec![dev.id.clone()] } else { Vec::new() };
+        let ctx = self.rx_compare_ctx(&weak_ids, &onu_keys)?;
         Ok(self.rx_compare_eval(
             &ctx,
             Some((dev.id.as_str(), dev.rx_power, dev.last_inform.as_str())),
@@ -3656,8 +4291,16 @@ impl Db {
             Some(pair) => self.get_device(&pair.device_id)?,
             None => None,
         };
-        let device_ids: Vec<String> = dev.as_ref().map(|d| vec![d.id.clone()]).unwrap_or_default();
-        let ctx = self.rx_compare_ctx(&device_ids, &[onu.olt_id])?;
+        let weak = onu.rx_power.map(|rx| rx <= -24.0).unwrap_or(false)
+            || dev.as_ref().and_then(|d| d.rx_power)
+                .map(|rx| rx <= -24.0).unwrap_or(false);
+        let device_ids: Vec<String> = if weak {
+            dev.as_ref().map(|d| vec![d.id.clone()]).unwrap_or_default()
+        } else { Vec::new() };
+        let onu_keys: Vec<(i64, String)> = if weak {
+            vec![(onu.olt_id, onu.idx.clone())]
+        } else { Vec::new() };
+        let ctx = self.rx_compare_ctx(&device_ids, &onu_keys)?;
         Ok(self.rx_compare_eval(
             &ctx,
             dev.as_ref().map(|d| (d.id.as_str(), d.rx_power, d.last_inform.as_str())),
@@ -3679,9 +4322,22 @@ impl Db {
         let onus = self.list_olt_onus(None)?;
         let onu_by_key: HashMap<(i64, String), &OltOnuRecord> = onus.iter()
             .map(|o| ((o.olt_id, o.idx.clone()), o)).collect();
-        let device_ids: Vec<String> = devs.iter().map(|d| d.id.clone()).collect();
-        let olt_ids: Vec<i64> = resolution.by_device.values().map(|p| p.olt_id).collect();
-        let ctx = self.rx_compare_ctx(&device_ids, &olt_ids)?;
+        // Histori hanya untuk sumber lemah yang butuh konfirmasi
+        // dua bacaan berturut-turut; modem/ONU sehat tidak dibaca.
+        let mut device_ids: Vec<String> = Vec::new();
+        let mut onu_keys: Vec<(i64, String)> = Vec::new();
+        for dev in devs {
+            let onu = resolution.by_device.get(&dev.id)
+                .and_then(|p| onu_by_key.get(&(p.olt_id, p.idx.clone())).copied());
+            let weak = dev.rx_power.map(|rx| rx <= -24.0).unwrap_or(false)
+                || onu.and_then(|o| o.rx_power)
+                    .map(|rx| rx <= -24.0).unwrap_or(false);
+            if weak {
+                device_ids.push(dev.id.clone());
+                if let Some(o) = onu { onu_keys.push((o.olt_id, o.idx.clone())); }
+            }
+        }
+        let ctx = self.rx_compare_ctx(&device_ids, &onu_keys)?;
         let mut out = HashMap::with_capacity(devs.len());
         for dev in devs {
             let pair = resolution.by_device.get(&dev.id);
@@ -3719,10 +4375,20 @@ impl Db {
                 modems.insert(id, (rx, last_inform));
             }
         }
-        let device_ids: Vec<String> = resolution.by_onu.values()
-            .map(|p| p.device_id.clone()).collect();
-        let olt_ids: Vec<i64> = onus.iter().map(|o| o.olt_id).collect();
-        let ctx = self.rx_compare_ctx(&device_ids, &olt_ids)?;
+        let mut device_ids: Vec<String> = Vec::new();
+        let mut onu_keys: Vec<(i64, String)> = Vec::new();
+        for onu in onus {
+            let pair = resolution.by_onu.get(&(onu.olt_id, onu.idx.clone()));
+            let modem_rx = pair.and_then(|p| modems.get(&p.device_id))
+                .and_then(|(rx, _)| *rx);
+            let weak = onu.rx_power.map(|rx| rx <= -24.0).unwrap_or(false)
+                || modem_rx.map(|rx| rx <= -24.0).unwrap_or(false);
+            if weak {
+                onu_keys.push((onu.olt_id, onu.idx.clone()));
+                if let Some(p) = pair { device_ids.push(p.device_id.clone()); }
+            }
+        }
+        let ctx = self.rx_compare_ctx(&device_ids, &onu_keys)?;
         let mut out = HashMap::with_capacity(onus.len());
         for onu in onus {
             let pair = resolution.by_onu.get(&(onu.olt_id, onu.idx.clone()));
@@ -3862,23 +4528,39 @@ impl Db {
     pub fn briefing_snapshot(&self) -> Result<BriefingSnapshot> {
         let conn = self.conn();
         let thresholds = rx_thresholds_from_conn(&conn)?;
-        let (total_devices, online_devices): (i64, i64) = conn.query_row(
-            &format!(
-                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN {ONLINE_WINDOW_SQL} THEN 1 ELSE 0 END), 0) FROM devices"
-            ),
-            [], |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        // Label modem: nama PPPoE bila ada, selain itu serial, selain itu id.
-        let label_sql = "CASE WHEN trim(pppoe_username) != '' THEN pppoe_username \
-                         WHEN trim(serial_number) != '' THEN serial_number ELSE id END";
+        // Definisi online yang sama dengan stats/insights/daftar:
+        // belum melapor sejak restart tidak dihitung offline.
+        let (states, online_devices, belum_melapor_devices, _offline) =
+            online_states_conn(
+                &conn,
+                OffsetDateTime::now_utc().unix_timestamp(),
+                self.started_unix,
+            );
+        let total_devices = states.len() as i64;
         let mut offline_names = Vec::new();
+        let mut belum_melapor_names = Vec::new();
         {
-            let sql = format!(
-                "SELECT {label_sql} FROM devices WHERE NOT ({ONLINE_WINDOW_SQL}) \
-                 ORDER BY last_inform ASC, id ASC LIMIT 10");
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            for row in rows { offline_names.push(row?); }
+            let mut stmt = conn.prepare(
+                "SELECT id, CASE WHEN trim(pppoe_username) != '' THEN pppoe_username \
+                         WHEN trim(serial_number) != '' THEN serial_number ELSE id END \
+                 FROM devices ORDER BY last_inform ASC, id ASC")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, label) = row?;
+                match states.get(&id).map(|i| i.state.as_str()) {
+                    Some(ONLINE_STATE_OFFLINE) if offline_names.len() < 10 => {
+                        offline_names.push(label)
+                    }
+                    Some(ONLINE_STATE_BELUM)
+                        if belum_melapor_names.len() < 10 =>
+                    {
+                        belum_melapor_names.push(label)
+                    }
+                    _ => {}
+                }
+            }
         }
         let (rx_weak_count, rx_critical_count): (i64, i64) = conn.query_row(
             "SELECT COALESCE(SUM(CASE WHEN rx_power <= ?1 AND rx_power > ?2 THEN 1 ELSE 0 END), 0), \
@@ -3888,6 +4570,8 @@ impl Db {
         )?;
         let mut rx_list = Vec::new();
         {
+            let label_sql = "CASE WHEN trim(pppoe_username) != '' THEN pppoe_username \
+                             WHEN trim(serial_number) != '' THEN serial_number ELSE id END";
             let sql = format!(
                 "SELECT {label_sql}, rx_power FROM devices \
                  WHERE rx_power IS NOT NULL AND rx_power <= ?1 \
@@ -3916,7 +4600,8 @@ impl Db {
         let total_faults: i64 = conn.query_row("SELECT COUNT(*) FROM faults", [], |r| r.get(0))?;
         let queue = task_queue_counts_conn(&conn)?;
         Ok(BriefingSnapshot {
-            total_devices, online_devices, offline_names,
+            total_devices, online_devices, belum_melapor_devices,
+            belum_melapor_names, offline_names,
             rx_weak_count, rx_critical_count, rx_list, onu,
             total_faults, pending_tasks: queue.pending_tasks,
             running_tasks: queue.running_tasks, failed_tasks: queue.failed_tasks,
@@ -4100,24 +4785,29 @@ impl Db {
 
     pub fn stats(&self) -> Result<DashboardStats> {
         let conn = self.conn();
-        Self::stats_conn(&conn)
+        Self::stats_conn(&conn, self.started_unix)
     }
 
     /// Statistik Dasbor dari koneksi yang sudah dipegang pemanggil
     /// (snapshot insights memakai koneksi yang sama, jadi angka
     /// Dasbor/Pusat/TV berasal dari satu bacaan yang sama).
-    pub fn stats_conn(conn: &Connection) -> Result<DashboardStats> {
+    pub fn stats_conn(conn: &Connection, process_started_unix: i64)
+        -> Result<DashboardStats>
+    {
         let thresholds = rx_thresholds_from_conn(conn)?;
-        let (total_devices, online_devices, high_rx_devices): (i64, i64, i64) = conn.query_row(
-            &format!(
-                "SELECT COUNT(*),
-                        COALESCE(SUM(CASE WHEN {ONLINE_WINDOW_SQL} THEN 1 ELSE 0 END), 0),
-                        COALESCE(SUM(CASE WHEN rx_power IS NOT NULL AND rx_power <= ?1 THEN 1 ELSE 0 END), 0)
-                 FROM devices"
-            ),
-            params![thresholds.alarm],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        // Satu definisi online backend (inform + bukti PPPoE/ONU +
+        // masa tenggang restart); online+belum+offline = total.
+        let (states, online_devices, belum_melapor_devices, offline_devices) =
+            online_states_conn(
+                conn,
+                OffsetDateTime::now_utc().unix_timestamp(),
+                process_started_unix,
+            );
+        let total_devices = states.len() as i64;
+        let high_rx_devices: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM devices \
+             WHERE rx_power IS NOT NULL AND rx_power <= ?1",
+            params![thresholds.alarm], |r| r.get(0))?;
 
         let (rx_unknown, rx_excellent, rx_good, rx_warning, rx_critical): (i64, i64, i64, i64, i64) =
             conn.query_row(
@@ -4152,10 +4842,24 @@ impl Db {
         let total_faults: i64 = conn.query_row("SELECT COUNT(*) FROM faults", [], |r| r.get(0))?;
         let queue = task_queue_counts_conn(&conn)?;
 
+        // Baris perhatian membawa keadaan online yang sama.
+        for d in critical_devices.iter_mut() {
+            if let Some(info) = states.get(&d.id) {
+                d.online = info.is_online();
+                d.online_state = info.state.clone();
+                d.online_label = info.label.clone();
+                d.online_reason = info.reason.clone();
+                d.online_evidence = info.evidence.clone();
+            }
+        }
         Ok(DashboardStats {
             total_devices,
             online_devices,
-            offline_devices: (total_devices - online_devices).max(0),
+            offline_devices,
+            belum_melapor_devices,
+            process_started_at: OffsetDateTime::from_unix_timestamp(process_started_unix)
+                .map(|dt| dt.format(&Rfc3339).unwrap_or_default())
+                .unwrap_or_default(),
             high_rx_devices,
             total_faults,
             pending_tasks: queue.pending_tasks,
@@ -4387,6 +5091,11 @@ mod tests {
             vlan_id: String::new(),
             active_devices: 0,
             uptime_seconds: 0,
+            online: false,
+            online_state: String::new(),
+            online_label: String::new(),
+            online_reason: String::new(),
+            online_evidence: Vec::new(),
         }
     }
 
@@ -4559,6 +5268,35 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
     #[test]
+    fn wlan_ssids_dedup_nama_status_sama_persis() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-wlan-dedup-{}-{}.db", std::process::id(),
+            now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let dev = sample_device("dev-ssid-dedup");
+        let mut params = HashMap::new();
+        for (i, ssid, enable) in [
+            (1, "Rumah", "1"), (2, "Rumah", "1"),
+            (3, "Rumah", "0"), (4, "Lain", "1"),
+        ] {
+            params.insert(format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.SSID"),
+                (ssid.into(), "xsd:string".into()));
+            params.insert(format!(
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.Enable"),
+                (enable.into(), "xsd:boolean".into()));
+        }
+        db.upsert_device_inform(&dev, &params).unwrap();
+        let found = db.get_device("dev-ssid-dedup").unwrap().unwrap();
+        assert_eq!(found.wlan_ssids, vec![
+            "WLAN1: Rumah (Aktif)",
+            "WLAN3: Rumah (Nonaktif)",
+            "WLAN4: Lain (Aktif)",
+        ]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn resolver_dobel_satu_terpasang_tetap_ambigu_kedua_sisi() {
         // PNG-KUSNADI/PNG-FAUZIAH: nama ONU dobel, satu terpasang
         // satu belum cocok — yang belum cocok tidak boleh tampil
@@ -4637,6 +5375,65 @@ mod tests {
         }).unwrap();
         assert_eq!(page.page.total, 1);
         assert_eq!(page.page.items[0].id, "dev-lain");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn online_sesudah_restart_belum_melapor_bukan_offline_massal() {
+        let now = 1_800_000_000i64;
+        let started = now - 900;
+        let fmt = |unix: i64| OffsetDateTime::from_unix_timestamp(unix)
+            .unwrap().format(&Rfc3339).unwrap();
+        // Inform sebelum restart + PPPoE aktif: belum melapor.
+        let info = classify_online(&fmt(started - 120), now, started, true, false);
+        assert_eq!(info.state, ONLINE_STATE_BELUM);
+        // Inform sebelum restart + ONU online: belum melapor.
+        let info = classify_online(&fmt(started - 120), now, started, false, true);
+        assert_eq!(info.state, ONLINE_STATE_BELUM);
+        // Inform basi sesudah restart + bukti: online berdasarkan bukti.
+        let info = classify_online(&fmt(now - 3600), now, started - 7200, true, false);
+        assert_eq!(info.state, ONLINE_STATE_ONLINE);
+        // Tanpa bukti, lewat tenggang: offline terbukti.
+        let info = classify_online(&fmt(started - 120), now, started - 3600, false, false);
+        assert_eq!(info.state, ONLINE_STATE_OFFLINE);
+        // Sudah lama offline sebelum restart: tetap offline.
+        let info = classify_online(&fmt(started - 86400), now, started, false, false);
+        assert_eq!(info.state, ONLINE_STATE_OFFLINE);
+        // Di dalam tenggang tanpa bukti: belum melapor.
+        let info = classify_online(&fmt(now - 1000), now, now - 300, false, false);
+        assert_eq!(info.state, ONLINE_STATE_BELUM);
+    }
+
+    #[test]
+    fn tugas_running_macet_dibersihkan_aman() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-stale-task-{}-{}.db", std::process::id(),
+            now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.upsert_device_inform(&sample_device("dev-task"), &HashMap::new()).unwrap();
+        let reboot = db.enqueue_task("dev-task", "reboot",
+            &serde_json::json!({})).unwrap();
+        let read = db.enqueue_task("dev-task", "get_params",
+            &serde_json::json!({"names": ["x"]})).unwrap();
+        {
+            let conn = db.conn();
+            let old = OffsetDateTime::from_unix_timestamp(
+                OffsetDateTime::now_utc().unix_timestamp() - 3600)
+                .unwrap().format(&Rfc3339).unwrap();
+            conn.execute(
+                "UPDATE tasks SET status='running', updated_at=?1",
+                params![old]).unwrap();
+        }
+        let tasks = db.list_tasks(Some("dev-task")).unwrap();
+        assert!(tasks.iter().all(|t| t.stale
+            && t.running_age_secs.unwrap_or(0) > TASK_RUNNING_STALE_SECS));
+        assert_eq!(db.reset_stale_running_tasks(300).unwrap(), 2);
+        let tasks = db.list_tasks(Some("dev-task")).unwrap();
+        let reboot_task = tasks.iter().find(|t| t.id == reboot).unwrap();
+        assert_eq!(reboot_task.status, "failed");
+        assert!(reboot_task.result.contains("tidak diulang otomatis"));
+        let read_task = tasks.iter().find(|t| t.id == read).unwrap();
+        assert_eq!(read_task.status, "pending");
         let _ = std::fs::remove_file(path);
     }
 

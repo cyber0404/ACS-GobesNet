@@ -683,3 +683,40 @@
   .wlan-client-wrap{overflow-x:auto;overscroll-behavior-x:contain}
   .wlan-client-table{min-width:760px}
 }
+
+/* Tab INFO satu layar pada layar pendek (audit 1366x543): kepala,
+   aksi, cap, tab, dan panel INFO dipadatkan; bantuan halaman dan
+   metrik duplikat disembunyikan khusus summary layar pendek.
+   Rincian di bawah INFO tertutup secara bawaan (state.js). */
+@media (max-height:620px) and (min-width:761px){
+  .detail-shell-summary .page-help{display:none}
+  .detail-shell-summary .detail-metrics{display:none}
+  .detail-shell-summary .detail-hero{padding:8px 14px}
+  .detail-shell-summary .detail-hero-title{font-size:17px}
+  .detail-shell-summary .detail-breadcrumb{display:none}
+  .detail-shell-summary .detail-actions{gap:6px;margin:6px 0}
+  .detail-shell-summary .detail-action-btn{min-height:32px;padding:5px 10px;font-size:12px}
+  .detail-shell-summary .snapshot-stamp-line{margin:4px 0;font-size:11.5px}
+  .detail-shell-summary .detail-tabs{padding:4px 8px}
+  .detail-shell-summary .detail-tab{min-height:32px;padding:5px 10px}
+  .detail-shell-summary .detail-tab-content{padding:8px 12px}
+  .detail-shell-summary .info-panel .detail-section-body{padding:8px 12px}
+  .detail-shell-summary .info-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px 12px}
+  .detail-shell-summary .info-item span{font-size:10.5px}
+  .detail-shell-summary .info-item strong{font-size:12.5px;line-height:1.3}
+  .detail-shell-summary .info-item small{font-size:10.5px;line-height:1.3}
+  .detail-shell-summary .info-form-grid{grid-template-columns:1fr 180px 1.4fr;gap:8px;margin-top:8px}
+  .detail-shell-summary .info-form-grid textarea{min-height:36px}
+  .detail-shell-summary .info-form-grid input,
+  .detail-shell-summary .info-form-grid textarea{padding:6px 9px}
+  .detail-shell-summary .detail-section-toggle{min-height:34px;padding:6px 12px}
+}
+@media (max-width:760px){
+  .info-form-grid{grid-template-columns:1fr}
+}
+
+.info-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px 16px}
+.info-item{display:flex;flex-direction:column;gap:2px;min-width:0}
+.info-item strong{overflow-wrap:anywhere}
+.info-form-grid{display:grid;grid-template-columns:1fr 200px 1.4fr;gap:12px;margin-top:12px}
+@media (max-width:900px){.info-form-grid{grid-template-columns:1fr}}

@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.24';
-import { icon } from '../core/icons.js?v=0.3.24';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { esc, primarySsidInfo, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml } from '../core/utils.js?v=0.3.24';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.24';
+import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.25';
+import { icon } from '../core/icons.js?v=0.3.25';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { esc, primarySsidInfo, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml, temperatureText } from '../core/utils.js?v=0.3.25';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.25';
 
 // Akar bug audit 0.3.21 (angka 0 + "ambang belum terbaca" >35 detik):
 // timeout /api/stats mengembalikan { ok:false } lalu tetap dirender
@@ -25,6 +25,9 @@ function statsUsable(stats) {
 }
 
 function scheduleDashRetry(view, generation, attempt) {
+  // Mode Manual wajib benar-benar manual: tidak ada coba-lagi
+  // otomatis diam-diam; banner menyatakan itu + tombol muat ulang.
+  if (state.autoPollOn === false) return;
   if (dashRetryTimer) clearTimeout(dashRetryTimer);
   dashRetryTimer = setTimeout(() => {
     dashRetryTimer = null;
@@ -67,7 +70,7 @@ export async function renderDashboard(view, { attempt = 0, force = false } = {})
       const banner = view.querySelector('[data-dash-banner]');
       if (banner) {
         banner.hidden = false;
-        banner.textContent = dashStaleText(cachedStats.data, cachedStats.at, true);
+        banner.innerHTML = `${esc(dashStaleText(cachedStats.data, cachedStats.at, true))} <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${t('Coba muat ulang lagi')}</button>`;
       }
     } else if (cachedStats && statsUsable(cachedStats.data)) {
       paintDashboard(view, cachedStats.data,
@@ -93,7 +96,9 @@ function dashStaleText(stats, fallbackAt, retrying) {
   const generatedMs = stats?.generated_at ? Date.parse(stats.generated_at) : NaN;
   const snapshotMs = Number.isFinite(generatedMs) ? generatedMs : fallbackAt;
   const next = retrying
-    ? t('Server belum menjawab; mencoba lagi otomatis.')
+    ? (state.autoPollOn === false
+      ? t('Server belum menjawab. Mode manual: halaman ini tidak mencoba lagi otomatis; tekan Muat ulang untuk mencoba lagi.')
+      : t('Server belum menjawab; mencoba lagi otomatis.'))
     : t('Memuat data segar…');
   if (!Number.isFinite(snapshotMs)) {
     return t('Menampilkan data terakhir; waktu datanya belum diketahui. {next}', { next });
@@ -121,13 +126,10 @@ function paintDashboardUnavailable(view) {
         </div>
       </header>
       <p class="snapshot-stamp-line">${snapshotStampHtml(null, { manual: state.autoPollOn === false })}</p>
-      <p class="stale-data-banner" role="alert">${t('Data dasbor belum tersedia dari server, jadi angka belum diketahui (bukan nol). Halaman ini mencoba lagi otomatis; menu lain tetap bisa dipakai.')}</p>
-      <div class="page-loading-skeleton" role="status" aria-live="polite">
-        <div class="page-loading">${t('Memuat…')}</div>
-        <div class="skeleton-row" aria-hidden="true"></div>
-        <div class="skeleton-row" aria-hidden="true"></div>
-        <div class="skeleton-row short" aria-hidden="true"></div>
-      </div>
+      <p class="stale-data-banner" role="alert">${state.autoPollOn === false
+        ? t('Data dasbor belum tersedia dari server, jadi angka belum diketahui (bukan nol). Mode manual: halaman ini tidak mencoba lagi otomatis; tekan Coba muat ulang. Menu lain tetap bisa dipakai.')
+        : t('Data dasbor belum tersedia dari server, jadi angka belum diketahui (bukan nol). Halaman ini mencoba lagi otomatis; menu lain tetap bisa dipakai.')}
+        <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${t('Coba muat ulang')}</button></p>
     </div>`;
 }
 
@@ -181,10 +183,12 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
           time: formatDateTime(new Date(meta.healthStaleAt).toISOString()),
         })
       : '';
-  const staleBanner = `<p class="stale-data-banner" role="status" data-dash-banner${staleBannerText ? '' : ' hidden'}>${esc(staleBannerText)}${meta.forceFailed ? ` <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${t('Coba muat ulang lagi')}</button>` : ''}</p>`;
+  const staleBanner = `<p class="stale-data-banner" role="status" data-dash-banner${staleBannerText ? '' : ' hidden'}>${esc(staleBannerText)}${meta.forceFailed || meta.retrying ? ` <button type="button" class="btn btn-ghost btn-sm" data-action="reload-page">${t('Coba muat ulang lagi')}</button>` : ''}</p>`;
   // Cap snapshot yang sama dengan Pusat/TV/Cindy: satu jam data
   // server untuk semua kartu di halaman ini + label mode manual.
   const snapshotStamp = `<p class="snapshot-stamp-line">${snapshotStampHtml(stats.generated_at, { manual: state.autoPollOn === false })}</p>`;
+  const heavyStale = snapshotFreshness(stats.generated_at).heavyStale
+    || (meta.staleAt ? snapshotFreshness(meta.staleAt).heavyStale : false);
 
   view.innerHTML = `
     <div class="page dashboard-page" data-dashboard-ready="true">
@@ -223,7 +227,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
         <div class="overview-cell">
           <span class="overview-label">${t('Sedang online')}</span>
           <strong class="overview-value text-accent">${esc(stats.online_devices || 0)}</strong>
-          <span class="overview-note">${t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices || 0) })}</span>
+          <span class="overview-note">${t('{count} offline lebih dari 10 menit', { count: esc(stats.offline_devices || 0) })}${(() => { const n = stats.belum_melapor_sejak_restart ?? stats.not_reported_since_restart; return n != null && Number.isFinite(Number(n)) ? ` · ${t('{count} belum melapor sejak ACS restart (belum tentu offline)', { count: esc(n) })}` : ''; })()}</span>
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Sinyal lemah (laporan modem)')}</span>
@@ -299,7 +303,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
           </div>
           <div class="panel-body">
             ${vendors.length === 0
-              ? `<p class="empty-inline">${t('Belum ada perangkat terdaftar.')}</p>`
+              ? `<p class="empty-inline">${heavyStale ? t('Pada data terakhir belum ada merek terbaca; keadaan sekarang belum diketahui karena data sudah basi berat.') : t('Belum ada perangkat terdaftar.')}</p>`
               : `<div class="vendor-list">
                   ${vendors.map((vendor, vendorIndex) => `
                     <div class="vendor-row">
@@ -338,7 +342,9 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
             ${dashMoveHtml('perhatian')}
           </div>
           ${criticalDevices.length === 0
-            ? `<div class="panel-body"><p class="empty-state good">${t('Bagus, tidak ada modem yang sinyalnya lemah (RX &le; {good} dBm).', { good: esc(thr(thresholds.good)) })}</p></div>`
+            ? `<div class="panel-body"><p class="empty-state${heavyStale ? '' : ' good'}">${heavyStale
+              ? t('Pada data terakhir tidak ada modem sinyal lemah, tetapi keadaan sekarang belum diketahui karena data sudah basi berat. Muat ulang untuk memastikan.')
+              : t('Bagus, tidak ada modem yang sinyalnya lemah (RX &le; {good} dBm).', { good: esc(thr(thresholds.good)) })}</p></div>`
             : `<div class="table-wrap">
                 <table class="fit-table attention-table">
                   <thead>
@@ -366,7 +372,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
                         <td>${device.rx_compare
                           ? rxCompareHtml(device.rx_compare, { fallbackModemRx: device.rx_power })
                           : `${rxMeter(device.rx_power, thresholdsKnown ? thresholds : null, device.id)}<span class="rx-source-note">${t('Sumber: laporan modem')}</span>`}</td>
-                        <td class="mono">${device.temperature != null ? esc(device.temperature) + '°C' : '-'}</td>
+                        <td class="mono">${esc(temperatureText(device.temperature))}</td>
                         <td>${(() => { const info = primarySsidInfo(device); return info.primary ? `${esc(info.primary)}${info.others ? ` <span class="wifi-ssid-more">${t('+{count} SSID lain', { count: info.others })}</span>` : ''}` : '-'; })()}</td>
                       </tr>`).join('')}
                   </tbody>

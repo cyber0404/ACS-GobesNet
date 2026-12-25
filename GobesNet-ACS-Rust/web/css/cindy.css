@@ -138,24 +138,44 @@ body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open){padding-bottom:520
 .cindy-stop-speak:hover{background:var(--danger);color:var(--surface)}
 .cindy-stop-speak:focus-visible{outline:none;box-shadow:var(--ring)}
 
-/* Cindy tidak menimpa isi: desktop isi menyusut dari kanan, HP
-   panel lebih pendek dan isi bisa digulir keluar dari belakangnya.
-   Panel yang diminimalkan tidak menyisakan ruang kosong. */
+/* Cindy tidak menimpa isi/chip/tombol (audit: chip "0 penerima"
+   Briefing + isi Pusat tertutup, termasuk layar pendek/HP):
+   - desktop: isi menyusut dari kanan, baik tombol Cindy tertutup
+     (ruang tombol) maupun panel terbuka (ruang panel);
+   - panel diminimalkan hanya menyisakan ruang bilah judulnya;
+   - HP/layar pendek: ruang gulir bawah selalu cukup supaya isi
+     bisa digulir keluar dari belakang tombol/panel;
+   - Mode TV/login tidak menyisakan ruang sama sekali. */
 @media (min-width:761px){
-  body:has(.cindy-root.is-open:not(.is-minimized)) .app-main,
-  body:has(.cindy-root.is-open:not(.is-minimized)) .footer{
+  body:not(.tv-mode):not(.auth-locked):not(.auth-pending):has(.cindy-root:not(.is-open)) .app-main{
+    margin-right:132px;
+  }
+  body:has(.cindy-root.is-open:not(.is-minimized)) .app-main{
     margin-right:372px;
   }
-  .app-main,.footer{transition:margin-right .22s ease}
+  body:has(.cindy-root.is-open.is-minimized) .app-main{
+    margin-right:372px;
+  }
+  .app-main{transition:margin-right .22s ease}
   body:has(.cindy-root.is-open) { padding-bottom: 24px; }
+  body:not(.tv-mode):not(.auth-locked):has(.cindy-root.is-open.is-minimized){padding-bottom:96px}
 }
 @media (max-width:760px){
   .cindy-root.is-open{max-height:52dvh}
   .cindy-panel{max-height:52dvh}
+  body:not(.tv-mode):not(.auth-locked):not(.auth-pending):has(.cindy-root){
+    padding-bottom:150px;
+  }
   body:has(.cindy-root.is-open:not(.is-minimized)){
-    padding-bottom:calc(52dvh + 96px);
+    padding-bottom:calc(52dvh + 150px);
+  }
+  body:has(.cindy-root.is-open.is-minimized){
+    padding-bottom:220px;
   }
 }
+@media (max-height:600px) and (min-width:761px){
+  .cindy-panel{height:min(430px,calc(100dvh - 84px))}
+}
 @media (prefers-reduced-motion:reduce){
-  .app-main,.footer{transition:none}
+  .app-main{transition:none}
 }

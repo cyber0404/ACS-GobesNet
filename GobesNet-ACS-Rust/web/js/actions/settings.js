@@ -1,14 +1,14 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.24';
-import { checkAuth } from '../core/auth.js?v=0.3.24';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.24';
-import { refresh } from '../core/actions.js?v=0.3.24';
-import { t } from '../core/i18n.js?v=0.3.24';
-import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.24';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.25';
+import { checkAuth } from '../core/auth.js?v=0.3.25';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.25';
+import { refresh } from '../core/actions.js?v=0.3.25';
+import { t } from '../core/i18n.js?v=0.3.25';
+import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.25';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.24';
+} from '../core/vendor-ui.js?v=0.3.25';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -100,12 +100,12 @@ export async function saveSettings() {
   const cwmpAuthUser = fieldValue('#s_cwmp_auth_user', 'acs').trim();
   const cwmpAuthPass = fieldValue('#s_cwmp_auth_pass', '').trim();
   if (nbiAuthEnabled === 'true' && !nbiAuthUser) {
-    toast(t('Autentikasi NBI aktif: username dan password wajib diisi'), 'error');
-    return { ok: false, error: t('Kredensial NBI wajib diisi') };
+    toast(t('Kata sandi jalur aplikasi lain aktif: username dan password wajib diisi'), 'error');
+    return { ok: false, error: t('Kredensial jalur aplikasi lain wajib diisi') };
   }
   if (cwmpAuthEnabled === 'true' && !cwmpAuthUser) {
-    toast(t('Autentikasi CWMP aktif: username dan password wajib diisi'), 'error');
-    return { ok: false, error: t('Kredensial CWMP wajib diisi') };
+    toast(t('Kata sandi jalur modem melapor aktif: username dan password wajib diisi'), 'error');
+    return { ok: false, error: t('Kredensial jalur modem melapor wajib diisi') };
   }
 
   const body = {
@@ -329,13 +329,13 @@ export const settingsActions = {
     const btn = $('#applyUpdateBtn');
     if (box) box.textContent = t('Mengecek GitHub…');
     if (btn) btn.disabled = true;
-    const st = await api('/api/update/status').catch(() => null);
+    const st = await api('/api/update/status', { timeoutMs: 8000 }).catch(() => null);
     // Laporan verifikasi update terakhir selalu tampil, juga saat
     // ada versi baru (dulu hilang tepat pada keadaan itu).
     const verifyBox = $('#updateVerify');
     if (verifyBox) verifyBox.innerHTML = updateVerificationHtml(st);
     const logHtml = '';
-    const r = await api('/api/update/check').catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    const r = await api('/api/update/check', { timeoutMs: 20000 }).catch((e) => ({ ok: false, error: e?.message || String(e) }));
     if (!r.ok) {
       if (box) box.innerHTML = esc(r.error || t('Cek versi gagal')) + logHtml;
       return;
@@ -463,7 +463,7 @@ export const settingsActions = {
     const id = el.dataset.id || '';
     const name = el.dataset.name || id;
     if (!id) return;
-    if (!await confirmDialog({ title: t('Hapus profil vendor ini?'), message: t('Profil vendor "{name}" ({id}) akan dihapus.\n\nPerangkat yang memakai profil ini akan kembali memakai pencocokan otomatis / profil generic.', { name, id }), confirmLabel: t('Yakin hapus') })) {
+    if (!await confirmDialog({ title: t('Hapus profil vendor ini?'), message: t('Profil vendor "{name}" ({id}) akan dihapus.\n\nPerangkat yang memakai profil ini akan kembali memakai pencocokan otomatis / profil modem umum.', { name, id }), confirmLabel: t('Yakin hapus') })) {
       return;
     }
 

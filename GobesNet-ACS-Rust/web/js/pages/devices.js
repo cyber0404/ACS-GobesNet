@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.24';
-import { icon } from '../core/icons.js?v=0.3.24';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.24';
-import { renderPagination } from '../core/pagination.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { backendSearchTerms, deviceSearchFields, esc, onlineTag, primarySsidInfo, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.24';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.25';
+import { icon } from '../core/icons.js?v=0.3.25';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.25';
+import { renderPagination } from '../core/pagination.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { backendSearchTerms, deviceSearchFields, esc, onlineTagForDevice, primarySsidInfo, rxCompareHtml, searchMatches, temperatureText, vendorProfileLabel } from '../core/utils.js?v=0.3.25';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -71,13 +71,13 @@ function renderCards(devices, thresholds) {
                 <span class="device-card-model">${esc(device.model_name || device.product_class || '-')}</span>
                 <span class="device-card-serial">${esc(device.manufacturer || '-')} · ${esc(device.serial_number || '-')}</span>
               </div>
-              ${onlineTag(device.last_inform)}
+              ${onlineTagForDevice(device)}
             </div>
 
             <div class="device-card-signal">
               ${rxCompareHtml(device.rx_compare, { fallbackModemRx: device.rx_power })}
               <div class="device-card-facts">
-                <span>${icon('therm', 'icon-sm')} ${device.temperature != null ? esc(formatNumber(device.temperature)) + '°C' : '-'}</span>
+                <span>${icon('therm', 'icon-sm')} ${esc(temperatureText(device.temperature))}</span>
                 <span>${icon('users', 'icon-sm')} ${t('{count} perangkat terhubung', { count: esc(device.active_devices || 0) })}</span>
               </div>
             </div>
@@ -96,8 +96,8 @@ function renderCards(devices, thresholds) {
                 <strong class="mono">${esc(device.pppoe_ip || device.ip_address || '-')}</strong>
               </div>
               <div class="device-detail-row">
-                <span>${t('Profil')}</span>
-                <strong class="profile-badge">${esc(device.vendor_profile || '-')}</strong>
+                <span>${t('Profil modem')}</span>
+                <strong class="profile-badge">${esc(vendorProfileLabel(device.vendor_profile))}</strong>
               </div>
               ${(device.tags || []).length ? `
                 <div class="device-detail-row">
@@ -171,12 +171,12 @@ function renderTable(devices, thresholds) {
                   <strong>${esc(device.model_name || device.product_class || '-')}</strong>
                   <span class="device-cell-sub mono">${esc(device.manufacturer || '-')} · ${esc(device.serial_number || '-')}</span>
                   <div class="device-cell-badges">
-                    <span class="profile-badge">${esc(device.vendor_profile || '-')}</span>
+                    <span class="profile-badge">${esc(vendorProfileLabel(device.vendor_profile))}</span>
                     ${tagsHtml(device)}
                   </div>
                 </div>
               </td>
-              <td data-label="${t('Status')}">${onlineTag(device.last_inform)}</td>
+              <td data-label="${t('Status')}">${onlineTagForDevice(device)}</td>
               <td data-label="${t('PPPoE')}">
                 <div class="device-cell">
                   <strong>${esc(device.pppoe_username || '-')}</strong>
@@ -190,7 +190,7 @@ function renderTable(devices, thresholds) {
                   <span class="device-cell-sub">${t('{count} perangkat terhubung', { count: esc(device.active_devices || 0) })}</span>
                 </div>
               </td>
-              <td data-label="${t('Suhu')}" class="mono nowrap">${device.temperature != null ? esc(formatNumber(device.temperature)) + ' °C' : '-'}</td>
+              <td data-label="${t('Suhu')}" class="mono nowrap">${esc(temperatureText(device.temperature))}</td>
               <td data-label="${t('Aksi')}" class="cell-actions">
                 <div class="row row-actions">
                   <button type="button" class="btn btn-ghost btn-sm" title="${t('Detail')}" aria-label="${t('Detail {label}', { label: esc(device.pppoe_username || device.serial_number || device.id) })}" data-action="open-device" data-id="${esc(device.id)}">
@@ -227,8 +227,36 @@ function renderTable(devices, thresholds) {
     </div>`;
 }
 
-export async function renderDevices(view) {
+export async function renderDevices(view, { force = false } = {}) {
   const seq = currentRenderSeq();
+  try {
+    await renderDevicesInner(view, seq, force);
+  } catch (error) {
+    if (renderStale(seq)) return;
+    const q = state.devSearch.trim();
+    view.innerHTML = `
+      <div class="page devices-page">
+        <header class="page-header">
+          <div class="page-header-copy">
+            <h1>${t('Daftar modem pelanggan')}</h1>
+            <p>${t('Semua modem pelanggan yang terdaftar. Cari atau saring, lalu klik Detail untuk membuka satu modem.')}</p>
+          </div>
+        </header>
+        <section class="panel"><div class="panel-body">
+          <p class="empty-state" role="alert">${esc(error?.message || t('Daftar modem gagal dimuat dari server.'))}</p>
+          <p class="field-hint">${q
+            ? t('Hasil pencarian "{q}" belum diketahui (bukan 0 hasil). Server belum menjawab; coba lagi.', { q: esc(q) })
+            : t('Daftar modem belum diketahui (bukan kosong). Server belum menjawab; coba lagi.')}</p>
+          <div class="row-wrap">
+            <button type="button" class="btn" data-action="reload-page">${t('Coba muat ulang')}</button>
+          </div>
+        </div></section>
+      </div>`;
+  }
+}
+
+async function renderDevicesInner(view, seq, force = false) {
+  const fetchOpts = { timeoutMs: 15000, ...(force ? { cache: 'no-store' } : {}) };
   const query = state.devSearch.trim();
   const terms = backendSearchTerms(query);
   // Pencarian bertanda hubung/spasi/garis bawah/@ (mis. TMP5-ROFIQ):
@@ -247,7 +275,7 @@ export async function renderDevices(view) {
     const responses = await Promise.all(terms.map((term) => {
       const params = new URLSearchParams(base);
       params.set('q', term);
-      return api('/api/devices?' + params.toString(), { timeoutMs: 15000 });
+      return api('/api/devices?' + params.toString(), fetchOpts);
     }));
     if (renderStale(seq)) return;
     response = responses.find((r) => r && r.ok !== false) || responses[0];
@@ -265,7 +293,7 @@ export async function renderDevices(view) {
     devices = matched.slice(start, start + state.devLimit);
     response = { ...response, total, total_pages: totalPages, page: state.devPage };
   } else {
-    response = await api('/api/devices?' + buildQuery(), { timeoutMs: 15000 });
+    response = await api('/api/devices?' + buildQuery(), fetchOpts);
     if (renderStale(seq)) return;
     // Error server jangan dirender seolah daftar modem kosong.
     if (!response || response.ok === false) throw new Error(response?.error || t('Daftar modem gagal dimuat dari server.'));
@@ -411,7 +439,7 @@ export async function renderDevices(view) {
               data-action="filter-devices"
               data-filter="${key}">
               ${label}
-              <span class="filter-count">${counts[key] ?? 0}</span>
+              <span class="filter-count" title="${counts[key] == null ? esc(t('Angka chip ini belum dikirim server')) : ''}">${counts[key] ?? '-'}</span>
             </button>`;
           }).join('')}
         </div>

@@ -446,18 +446,26 @@ fn fmt_wib_full(ts: Option<&str>) -> String {
 /// tes; jalur produksi memakai compose_hourly_report.
 #[allow(dead_code)]
 pub fn compose_message(data: &BriefingSnapshot, now: &WibNow, rx: Option<&RxCompareBriefing>) -> String {
-    let offline_total = (data.total_devices - data.online_devices).max(0);
+    let offline_total = (data.total_devices - data.online_devices
+        - data.belum_melapor_devices).max(0);
     let mut msg = format!(
-        "*Briefing Gobes Net*\n{} • {} WIB\n\n*Modem*\nTotal {} • Online {} • Offline {}",
+        "*Briefing Gobes Net*\n{} • {} WIB\n\n*Modem*\nTotal {} • Online {} • Belum melapor sejak ACS restart {} • Offline {}",
         now.label,
         now.hhmm.replace(':', "."),
         data.total_devices,
         data.online_devices,
+        data.belum_melapor_devices,
         offline_total,
     );
-    if offline_total == 0 {
+    if data.belum_melapor_devices > 0 {
+        msg.push_str("\nBelum melapor sejak ACS restart (PPPoE/ONU menunjukkan hidup atau masa tenggang restart, bukan offline terbukti):");
+        for name in &data.belum_melapor_names {
+            msg.push_str(&format!("\n- {name}"));
+        }
+    }
+    if offline_total == 0 && data.belum_melapor_devices == 0 {
         msg.push_str("\nSemua modem online.");
-    } else {
+    } else if offline_total > 0 {
         msg.push_str("\nModem offline:");
         for name in &data.offline_names {
             msg.push_str(&format!("\n- {name}"));
@@ -665,7 +673,9 @@ pub fn report_metrics(data: &BriefingReportData, rx: Option<&RxCompareBriefing>)
     serde_json::json!({
         "modem_total": b.total_devices,
         "modem_online": b.online_devices,
-        "modem_offline": (b.total_devices - b.online_devices).max(0),
+        "modem_belum_melapor_sejak_restart": b.belum_melapor_devices,
+        "modem_offline": (b.total_devices - b.online_devices
+            - b.belum_melapor_devices).max(0),
         "rx_weak": b.rx_weak_count,
         "rx_critical": b.rx_critical_count,
         "rx_weak_confirmed": rx.map(|r| r.confirmed),
@@ -716,7 +726,8 @@ pub fn compose_hourly_report(
     rx: Option<&RxCompareBriefing>,
 ) -> String {
     let b = &data.base;
-    let offline_total = (b.total_devices - b.online_devices).max(0);
+    let offline_total = (b.total_devices - b.online_devices
+        - b.belum_melapor_devices).max(0);
     let mt = mt_totals(data);
     let mut msg = format!(
         "*Laporan Berkala Gobes Net*\n{} • {} WIB",
@@ -724,12 +735,20 @@ pub fn compose_hourly_report(
 
     // ---- Modem ----
     msg.push_str(&format!(
-        "\n\n*Modem (ACS)*\nTotal {} • Online {} • Offline {}",
+        "\n\n*Modem (ACS)*\nTotal {} • Online {} • Belum melapor sejak ACS restart {} • Offline {}",
         fmt_int_id(b.total_devices), fmt_int_id(b.online_devices),
-        fmt_int_id(offline_total)));
-    if offline_total == 0 {
+        fmt_int_id(b.belum_melapor_devices), fmt_int_id(offline_total)));
+    if b.belum_melapor_devices > 0 {
+        msg.push_str("\nBelum melapor sejak ACS restart (bukan offline terbukti):");
+        for name in &b.belum_melapor_names {
+            msg.push_str(&format!("\n- {name}"));
+        }
+        let sisa = b.belum_melapor_devices - b.belum_melapor_names.len() as i64;
+        if sisa > 0 { msg.push_str(&format!("\n...dan {} modem lainnya", fmt_int_id(sisa))); }
+    }
+    if offline_total == 0 && b.belum_melapor_devices == 0 {
         msg.push_str("\nSemua modem online.");
-    } else {
+    } else if offline_total > 0 {
         msg.push_str("\nModem offline (terlama dulu):");
         for name in &b.offline_names {
             msg.push_str(&format!("\n- {name}"));
@@ -1712,6 +1731,8 @@ mod tests {
         BriefingSnapshot {
             total_devices: 228,
             online_devices: 220,
+            belum_melapor_devices: 0,
+            belum_melapor_names: vec![],
             offline_names: vec!["budi@pppoe".into(), "ZTE123".into()],
             rx_weak_count: 3,
             rx_critical_count: 1,
@@ -1752,7 +1773,7 @@ mod tests {
         let now = wib_from_unix(1_797_638_400);
         let msg = compose_message(&sample_snapshot(), &now, Some(&sample_rx_compare()));
         assert!(msg.contains("Sabtu, 19 Desember 2026 • 07.00 WIB"), "{msg}");
-        assert!(msg.contains("Total 228 • Online 220 • Offline 8"), "{msg}");
+        assert!(msg.contains("Total 228 • Online 220 • Belum melapor sejak ACS restart 0 • Offline 8"), "{msg}");
         assert!(msg.contains("- budi@pppoe"), "{msg}");
         assert!(msg.contains("...dan 6 modem lainnya"), "{msg}");
         // Total satu definisi: 4 = 3 lemah non-kritis + 1 kritis.
@@ -1776,6 +1797,8 @@ mod tests {
         let sehat = BriefingSnapshot {
             total_devices: 10,
             online_devices: 10,
+            belum_melapor_devices: 0,
+            belum_melapor_names: vec![],
             offline_names: vec![],
             rx_weak_count: 0,
             rx_critical_count: 0,
@@ -1905,7 +1928,7 @@ mod tests {
         let msg = compose_hourly_report(&data, &now, Some(&previous), Some(&rx));
         for needle in [
             "*Laporan Berkala Gobes Net*",
-            "Total 228 • Online 220 • Offline 8",
+            "Total 228 • Online 220 • Belum melapor sejak ACS restart 0 • Offline 8",
             "PON 1: 64 ONU", "PON penuh (patokan 1:64)",
             "basi, terakhir terbaca 2 jam lalu",
             "cache terakhir, bukan kondisi sekarang",
@@ -1993,7 +2016,7 @@ mod tests {
         // Tanpa OLT/MikroTik sama sekali: belum diketahui, bukan 0.
         let kosong = BriefingReportData {
             base: BriefingSnapshot {
-                total_devices: 0, online_devices: 0, offline_names: vec![],
+                total_devices: 0, online_devices: 0, belum_melapor_devices: 0, belum_melapor_names: vec![], offline_names: vec![],
                 rx_weak_count: 0, rx_critical_count: 0, rx_list: vec![],
                 onu: None, total_faults: 0, pending_tasks: 0,
                 running_tasks: 0, failed_tasks: 0,

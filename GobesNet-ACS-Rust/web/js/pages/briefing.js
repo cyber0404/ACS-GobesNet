@@ -1,8 +1,8 @@
-import { api, toast, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.24';
-import { icon } from '../core/icons.js?v=0.3.24';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { esc } from '../core/utils.js?v=0.3.24';
+import { api, toast, currentRenderSeq, readLastGood, renderStale, storeLastGood } from '../core/api.js?v=0.3.25';
+import { icon } from '../core/icons.js?v=0.3.25';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { esc, snapshotAgeText, snapshotMsOf } from '../core/utils.js?v=0.3.25';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -295,13 +295,61 @@ export function briefingPreviewStatusText(data) {
   return '';
 }
 
-export async function renderBriefing(view) {
+// Pratinjau terakhir disimpan (per pengguna+peran, tanpa nomor WA /
+// kata sandi — hanya teks pratinjau + jamnya) supaya timeout server
+// tidak menampilkan pratinjau kosong berulang: yang tampil data
+// terakhir berlabel umur, dan pengaturan/penerima dinyatakan belum
+// diketahui, bukan 0 penerima.
+function briefingScope() {
+  return `${state.user || ''}|${state.role || ''}`;
+}
+
+function previewAtMs(data, fallbackAt) {
+  const raw = data?.preview_generated_at ?? data?.preview_at
+    ?? data?.generated_at ?? data?.snapshot_at ?? null;
+  const ms = snapshotMsOf(raw);
+  if (ms !== null) return ms;
+  const age = Number(data?.preview_age_secs);
+  if (Number.isFinite(age) && age >= 0) return Date.now() - age * 1000;
+  return fallbackAt || null;
+}
+
+function rememberPreview(data) {
+  if (!data?.preview) return null;
+  const at = previewAtMs(data, Date.now());
+  storeLastGood('briefing-preview', briefingScope(), {
+    preview: String(data.preview),
+    preview_at_ms: at,
+  });
+  return { preview: String(data.preview), at };
+}
+
+function lastPreview() {
+  const cached = readLastGood('briefing-preview', briefingScope());
+  if (!cached?.data?.preview) return null;
+  return {
+    preview: String(cached.data.preview),
+    at: Number(cached.data.preview_at_ms) || cached.at,
+  };
+}
+
+function previewAgeLabel(at) {
+  if (!at) return t('Pratinjau terakhir; jam buatnya belum diketahui.');
+  const ageSecs = Math.max(0, Math.floor((Date.now() - at) / 1000));
+  return t('Pratinjau terakhir dibuat {time} ({age}). Isi bisa sudah berubah sejak itu; muat ulang untuk pratinjau terbaru.',
+    { time: formatDateTime(new Date(at).toISOString()), age: snapshotAgeText(ageSecs) });
+}
+
+export async function renderBriefing(view, { force = false } = {}) {
   const seq = currentRenderSeq();
   stopBriefingPolling();
-  const data = await api('/api/briefing', { timeoutMs: 12000 }).catch((e) => ({ ok: false, error: e?.message }));
+  const data = await api('/api/briefing',
+    { timeoutMs: 12000, ...(force ? { cache: 'no-store' } : {}) })
+    .catch((e) => ({ ok: false, error: e?.message }));
   if (renderStale(seq)) return;
 
   if (!data || data.ok === false) {
+    const cached = lastPreview();
     view.innerHTML = `
       <div class="page briefing-page">
         <header class="page-header">
@@ -312,13 +360,20 @@ export async function renderBriefing(view) {
         </header>
         <section class="panel"><div class="panel-body">
           <p class="empty-state">${esc(data?.error || t('Gagal memuat data briefing.'))}</p>
+          <p class="field-hint">${t('Pengaturan, penerima, dan status WhatsApp belum diketahui dari server (bukan 0 penerima). WhatsApp tidak diubah dari halaman ini saat data gagal dimuat.')}</p>
           <div class="row-wrap briefing-actions">
             <button type="button" class="btn" data-action="reload-page">${t('Coba lagi')}</button>
           </div>
+          ${cached ? `<p class="field-hint">${esc(previewAgeLabel(cached.at))}</p>
+          <pre class="briefing-preview">${esc(cached.preview)}</pre>` : ''}
         </div></section>
       </div>`;
     return;
   }
+  const freshPreview = rememberPreview(data);
+  const cachedPreview = freshPreview ? null : lastPreview();
+  const shownPreview = data.preview || cachedPreview?.preview || '';
+  const shownPreviewAt = freshPreview?.at || cachedPreview?.at || null;
 
   const technicians = Array.isArray(data.technicians) ? data.technicians : [];
   const activeTechnicians = technicians.filter((tech) => tech.enabled !== false && tech.phone);
@@ -428,14 +483,15 @@ export async function renderBriefing(view) {
         </div></div>
         <div class="panel-body">
           ${briefingPreviewStatusText(data) ? `<p class="field-hint" id="briefingPreviewStatus">${esc(briefingPreviewStatusText(data))}</p>` : ''}
-          ${data.preview
-            ? `<pre class="briefing-preview">${esc(data.preview)}</pre>`
-            : `<p class="empty-state">${data.preview_pending === true ? t('Pratinjau sedang dibuat di server. Muat ulang halaman sebentar lagi.') : t('Pratinjau belum tersedia.')}</p>`}
-          ${data.preview_pending === true ? `<div class="row-wrap briefing-actions"><button type="button" class="btn btn-ghost" data-action="reload-page">${t('Muat ulang untuk pratinjau terbaru')}</button></div>` : ''}
+          ${!data.preview && cachedPreview ? `<p class="field-hint">${esc(previewAgeLabel(shownPreviewAt))}</p>` : ''}
+          ${shownPreview
+            ? `<pre class="briefing-preview">${esc(shownPreview)}</pre>`
+            : `<p class="empty-state">${data.preview_pending === true ? t('Pratinjau sedang dibuat di server dan belum ada pratinjau terakhir tersimpan. Tekan Coba muat ulang sebentar lagi.') : t('Pratinjau belum tersedia.')}</p>`}
+          ${data.preview_pending === true || !data.preview ? `<div class="row-wrap briefing-actions"><button type="button" class="btn btn-ghost" data-action="reload-page">${t('Coba muat ulang pratinjau')}</button></div>` : ''}
           <p class="field-hint">${esc(briefingSnapshotStatusText(data))}</p>
           <p class="field-hint" id="briefingWaSendStatus">${esc(briefingWaSendStatusText(data.wa_status, activeTechnicians.length))}</p>
           <div class="row-wrap briefing-actions">
-            <button type="button" class="btn btn-ghost" data-action="briefing-download-preview" ${data.preview ? '' : 'disabled'}>${icon('download', 'icon-sm')} ${t('Unduh laporan (.txt)')}</button>
+            <button type="button" class="btn btn-ghost" data-action="briefing-download-preview" ${shownPreview ? '' : 'disabled'}>${icon('download', 'icon-sm')} ${t('Unduh laporan (.txt)')}</button>
           </div>
           <p class="field-hint">${t('Berkas .txt berisi persis pratinjau di atas, tanpa nomor WhatsApp dan tanpa kata sandi. Unduh bisa dipakai walau WhatsApp belum terhubung, dan unduhan bukan pengiriman ke siapa pun.')}</p>
         </div>

@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.24';
-import { icon } from '../core/icons.js?v=0.3.24';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.24';
-import { renderPagination } from '../core/pagination.js?v=0.3.24';
-import { state } from '../core/state.js?v=0.3.24';
-import { esc } from '../core/utils.js?v=0.3.24';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.25';
+import { icon } from '../core/icons.js?v=0.3.25';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.25';
+import { renderPagination } from '../core/pagination.js?v=0.3.25';
+import { state } from '../core/state.js?v=0.3.25';
+import { esc, snapshotStampHtml } from '../core/utils.js?v=0.3.25';
 
 function decodeXmlEntities(value) {
   return String(value || '')
@@ -65,9 +65,11 @@ function renderFaultDetail(detail, hasParams) {
   return `<details class="fault-detail"><summary>${summary}</summary><pre>${esc(pretty)}</pre></details>`;
 }
 
-export async function renderFaults(view) {
+export async function renderFaults(view, { force = false } = {}) {
   const seq = currentRenderSeq();
-  const pageData = await api(`/api/faults?page=${state.faultPage}&limit=${state.faultLimit}${state.faultSearch.trim() ? '&q='+encodeURIComponent(state.faultSearch.trim()) : ''}`);
+  const loadedAt = Date.now();
+  const pageData = await api(`/api/faults?page=${state.faultPage}&limit=${state.faultLimit}${state.faultSearch.trim() ? '&q='+encodeURIComponent(state.faultSearch.trim()) : ''}`,
+    { timeoutMs: 15000, ...(force ? { cache: 'no-store' } : {}) });
   if (renderStale(seq)) return;
   // Error server jangan dirender seolah tidak ada gangguan.
   if (!pageData || pageData.ok === false) throw new Error(pageData?.error || t('Data gangguan gagal dimuat dari server.'));
@@ -119,6 +121,7 @@ export async function renderFaults(view) {
         </div>
       </header>
       <p class="page-help">${t('Isi halaman ini: catatan perintah yang gagal diterima modem. Klik Lihat detail untuk tahu penyebabnya. Ini hanya catatan lama — menghapus catatan tidak memperbaiki modem.')}</p>
+      <p class="snapshot-stamp-line">${snapshotStampHtml(pageData.generated_at ?? pageData.snapshot_at ?? loadedAt, { manual: state.autoPollOn === false })}${pageData.generated_at == null && pageData.snapshot_at == null ? ` <span class="muted">${t('(jam halaman dimuat; server belum mengirim jam snapshot gangguan)')}</span>` : ''}</p>
 
       <section class="panel panel-flush">
         ${total === 0

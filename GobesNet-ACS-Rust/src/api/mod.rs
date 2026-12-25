@@ -40,6 +40,11 @@ pub struct ApiState {
     /// timeout). Nilai basi tetap dilabeli lewat generated_at.
     pub insights_cache: Arc<Mutex<HashMap<String, (Instant, serde_json::Value)>>>,
     pub insights_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Status hitungan snapshot kanonis: sequence, yang sedang
+    /// berjalan, antrean force, error/sukses terakhir. Force wajib
+    /// memulai hitungan yang dimulai sesudah klik, bukan menunggu
+    /// hitungan lama lalu menyebutnya baru.
+    pub snapshot_state: Arc<Mutex<SnapshotState>>,
     /// Cache pratinjau laporan briefing (isi sama, maks 45 detik).
     pub briefing_preview_cache: Arc<Mutex<Option<(Instant, String)>>>,
 }
@@ -52,7 +57,75 @@ pub struct ApiState {
 /// macet (temuan audit live 0.3.22: ringkasan basi 8–11 menit dan
 /// retry ±75 detik ikut gagal karena semua request menunggu satu
 /// kunci global selama hitung berat berjalan).
-const SNAPSHOT_COMPUTE_TIMEOUT: Duration = Duration::from_secs(120);
+#[derive(Default)]
+pub struct SnapshotState {
+    pub next_seq: u64,
+    pub running_seq: Option<u64>,
+    pub running_since: Option<Instant>,
+    pub queued_seq: Option<u64>,
+    pub last_success_seq: u64,
+    pub last_error: Option<String>,
+    pub last_error_seq: u64,
+    pub last_error_at: Option<String>,
+    pub last_compute_ms: Option<i64>,
+}
+
+impl SnapshotState {
+    fn claim(&mut self) -> (u64, bool) {
+        self.next_seq += 1;
+        let seq = self.next_seq;
+        if self.running_seq.is_none() {
+            self.running_seq = Some(seq);
+            self.running_since = Some(Instant::now());
+            (seq, true)
+        } else if self.queued_seq.is_none() {
+            self.queued_seq = Some(seq);
+            (seq, false)
+        } else {
+            (self.queued_seq.unwrap(), false)
+        }
+    }
+    fn claim_force(&mut self) -> (u64, bool) {
+        // Force selalu sequence baru sesudah permintaan: bila ada
+        // hitungan berjalan, force mengantre tepat satu hitungan
+        // berikutnya (force berikutnya bergabung ke antrean itu).
+        if let Some(q) = self.queued_seq { return (q, false); }
+        self.claim()
+    }
+    fn claim_if_idle(&mut self) -> Option<(u64, bool)> {
+        if self.refreshing() { None } else { Some(self.claim()) }
+    }
+    fn finish(&mut self, seq: u64, ok: bool, error: Option<String>, ms: i64) {
+        if self.running_seq == Some(seq) {
+            self.running_seq = self.queued_seq.take();
+            self.running_since = self.running_seq.map(|_| Instant::now());
+        } else if self.queued_seq == Some(seq) {
+            self.queued_seq = None;
+        }
+        self.last_compute_ms = Some(ms);
+        if ok {
+            self.last_success_seq = seq;
+            if self.last_error_seq < seq {
+                self.last_error = None;
+                self.last_error_at = None;
+            }
+        } else {
+            self.last_error = error;
+            self.last_error_seq = seq;
+            self.last_error_at = Some(crate::db::now_rfc3339());
+        }
+    }
+    fn refreshing(&self) -> bool {
+        self.running_seq.is_some() || self.queued_seq.is_some()
+    }
+}
+
+/// Batas hitung snapshot latar. Hitungan TIDAK ditinggal dengan
+/// timeout yang melepas kunci sementara thread blocking tetap
+/// jalan (akar penumpukan hitungan berat + pool DB habis pada
+/// audit live 0.3.24): satu hitungan single-flight sampai
+/// selesai/gagal, hasilnya disimpan atau errornya dicatat, dan
+/// force berikutnya mengantre tepat satu hitungan sesudahnya.
 /// Batas tunggu bila snapshot belum pernah ada sama sekali (mis.
 /// baru restart). Refresh latar tetap berjalan sesudah batas ini;
 /// pemanggil menerima error jujur dan retry berikutnya membaca
@@ -65,6 +138,14 @@ struct SwrOutcome<T> {
     /// Refresh latar sedang berjalan (baru dimulai pemanggil ini
     /// atau sudah jalan dari pemanggil lain).
     refreshing: bool,
+    error: Option<String>,
+    timed_out: bool,
+}
+
+impl<T> SwrOutcome<T> {
+    fn new(value: T, age: Duration, refreshing: bool) -> Self {
+        Self { value, age, refreshing, error: None, timed_out: false }
+    }
 }
 
 /// Cache stale-while-revalidate single-flight:
@@ -107,16 +188,13 @@ where
     {
         tokio::spawn(async move {
             let _guard = guard;
-            match tokio::time::timeout(SNAPSHOT_COMPUTE_TIMEOUT, compute()).await {
-                Ok(Ok(value)) => store(value),
-                Ok(Err(e)) => {
+            // Tanpa timeout yang melepas kunci: thread blocking
+            // hitungan tetap jalan walau future ditinggal, jadi
+            // meninggalkannya hanya menumpuk hitungan berat.
+            match compute().await {
+                Ok(value) => store(value),
+                Err(e) => {
                     tracing::warn!("Refresh snapshot {label} gagal, cache basi dipertahankan: {e}");
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        "Refresh snapshot {label} melewati {} detik, ditinggal; cache basi tetap dilayani",
-                        SNAPSHOT_COMPUTE_TIMEOUT.as_secs()
-                    );
                 }
             }
         });
@@ -124,13 +202,13 @@ where
 
     if let Some((age, value)) = peek() {
         if age <= max_age {
-            return Ok(SwrOutcome { value, age, refreshing: false });
+            return Ok(SwrOutcome::new(value, age, false));
         }
         // Basi: layani sekarang, segarkan di latar.
         if let Ok(guard) = lock.clone().try_lock_owned() {
             spawn_refresh(guard, label, store, compute);
         }
-        return Ok(SwrOutcome { value, age, refreshing: true });
+        return Ok(SwrOutcome::new(value, age, true));
     }
 
     // Belum pernah ada snapshot: mulai satu refresh, tunggu terbatas.
@@ -139,7 +217,7 @@ where
     let mut store = Some(store);
     loop {
         if let Some((age, value)) = peek() {
-            return Ok(SwrOutcome { value, age, refreshing: false });
+            return Ok(SwrOutcome::new(value, age, false));
         }
         if compute.is_some() {
             if let Ok(guard) = lock.clone().try_lock_owned() {
@@ -194,35 +272,34 @@ where
                 Some((_, old)) => &value != old,
             };
             if is_new {
-                return Ok(SwrOutcome { value, age, refreshing: false });
+                return Ok(SwrOutcome::new(value, age, false));
             }
         }
         if compute.is_some() {
-            if let Ok(guard) = lock.clone().try_lock_owned() {
-                // spawn_refresh yang sama dengan jalur SWR biasa.
-                let store = store.take().expect("store sepasang compute");
-                let compute = compute.take().expect("compute belum dipakai");
-                tokio::spawn(async move {
-                    let _guard = guard;
-                    match tokio::time::timeout(SNAPSHOT_COMPUTE_TIMEOUT, compute()).await {
-                        Ok(Ok(value)) => store(value),
-                        Ok(Err(e)) => {
-                            tracing::warn!("Force refresh snapshot {label} gagal, cache basi dipertahankan: {e}");
-                        }
-                        Err(_) => {
-                            tracing::warn!(
-                                "Force refresh snapshot {label} melewati {} detik, ditinggal; cache basi tetap dilayani",
-                                SNAPSHOT_COMPUTE_TIMEOUT.as_secs());
-                        }
+            // Force mengantre di belakang hitungan yang sedang
+            // berjalan lalu menghitung BARU sesudah klik force;
+            // tidak cukup menunggu hitungan lama yang dimulai
+            // sebelum klik.
+            let store = store.take().expect("store sepasang compute");
+            let compute = compute.take().expect("compute belum dipakai");
+            let lock2 = lock.clone();
+            tokio::spawn(async move {
+                let _guard = lock2.lock_owned().await;
+                match compute().await {
+                    Ok(value) => store(value),
+                    Err(e) => {
+                        tracing::warn!("Force refresh snapshot {label} gagal, cache basi dipertahankan: {e}");
                     }
-                });
-            }
+                }
+            });
         }
         if Instant::now() >= deadline {
             return match initial {
-                Some((age, value)) => Ok(SwrOutcome {
-                    value, age, refreshing: true,
-                }),
+                Some((age, value)) => {
+                    let mut out = SwrOutcome::new(value, age, true);
+                    out.timed_out = true;
+                    Ok(out)
+                }
                 None => Err(format!(
                     "Snapshot {label} belum tersedia dan hitungan segar belum selesai dalam {} detik; coba lagi sebentar lagi",
                     wait.as_secs())),
@@ -242,12 +319,42 @@ where
 /// bagian sensitif disaring per role saat disajikan.
 const SNAPSHOT_KEY: &str = "canonical";
 
+fn snapshot_age_of(value: &serde_json::Value, stored: Instant) -> Duration {
+    // Umur dari generated_at (awal bacaan data), bukan dari saat
+    // hasil disimpan: hitungan lama tidak tampil lebih segar dari
+    // data yang dibacanya. Semua permukaan memakai umur ini.
+    value["generated_at"].as_str()
+        .and_then(crate::db::rfc3339_age_secs)
+        .filter(|age| *age >= 0)
+        .map(|age| Duration::from_secs(age as u64))
+        .unwrap_or_else(|| stored.elapsed())
+}
+
 fn snapshot_peek(
     st: &ApiState,
 ) -> Option<(Duration, serde_json::Value)> {
     st.insights_cache.lock().ok().and_then(|cache| {
         cache.get(SNAPSHOT_KEY)
-            .map(|(at, v)| (at.elapsed(), v.clone()))
+            .map(|(at, v)| (snapshot_age_of(v, *at), v.clone()))
+    })
+}
+
+pub fn snapshot_status(st: &ApiState) -> serde_json::Value {
+    let (refreshing, last_error, last_error_at, compute_ms, running_secs) =
+        st.snapshot_state.lock().map(|state| (
+            state.refreshing(),
+            state.last_error.clone(),
+            state.last_error_at.clone(),
+            state.last_compute_ms,
+            state.running_since.map(|t| t.elapsed().as_secs()),
+        )).unwrap_or((false, None, None, None, None));
+    serde_json::json!({
+        "refreshing": refreshing,
+        "last_error": last_error,
+        "last_error_at": last_error_at,
+        "compute_ms": compute_ms,
+        "running_secs": running_secs,
+        "process_started_at": st.db.process_started_at(),
     })
 }
 
@@ -313,17 +420,42 @@ pub fn insights_for_role(
 }
 
 fn decorate_snapshot(
+    st: &ApiState,
     mut value: serde_json::Value,
     age: Duration,
     refreshing: bool,
 ) -> serde_json::Value {
+    let status = snapshot_status(st);
+    let refreshing = refreshing
+        || status["refreshing"].as_bool().unwrap_or(false);
     if let Some(obj) = value.as_object_mut() {
+        let generated_at = obj.get("generated_at").cloned()
+            .unwrap_or(serde_json::Value::Null);
+        obj.insert("snapshot_generated_at".into(), generated_at);
         obj.insert("snapshot_age_secs".into(),
             serde_json::json!(age.as_secs()));
         obj.insert("snapshot_refreshing".into(),
             serde_json::json!(refreshing));
         obj.insert("snapshot_stale".into(),
             serde_json::json!(age > Duration::from_secs(90)));
+        obj.insert("snapshot_freshness".into(), serde_json::json!(
+            if age <= Duration::from_secs(90) { "segar" } else { "basi" }));
+        obj.insert("snapshot_freshness_label".into(), serde_json::json!(
+            if age <= Duration::from_secs(90) {
+                format!("Data {} detik lalu", age.as_secs())
+            } else {
+                format!("Data terakhir {} detik lalu{}", age.as_secs(),
+                    if refreshing { ", sedang disegarkan" } else { "" })
+            }));
+        obj.insert("snapshot_last_error".into(),
+            status["last_error"].clone());
+        obj.insert("snapshot_last_error_at".into(),
+            status["last_error_at"].clone());
+        obj.insert("snapshot_compute_ms".into(),
+            obj.get("compute_ms").cloned()
+                .unwrap_or_else(|| status["compute_ms"].clone()));
+        obj.insert("process_started_at".into(),
+            status["process_started_at"].clone());
     }
     value
 }
@@ -356,7 +488,41 @@ pub fn ensure_insights_refresher(st: &ApiState) {
                     ).await;
                 }
             }
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+}
+
+fn spawn_snapshot_compute(st: &ApiState, mut seq: u64) {
+    let st = st.clone();
+    tokio::spawn(async move {
+        loop {
+            let started = Instant::now();
+            let db = st.db.clone();
+            let result = run_blocking(move || db.insights("admin", None)).await;
+            let ms = started.elapsed().as_millis() as i64;
+            let (next, ok) = match result {
+                Ok(value) => {
+                    if let Ok(mut cache) = st.insights_cache.lock() {
+                        cache.insert(SNAPSHOT_KEY.to_string(),
+                            (Instant::now(), value));
+                    }
+                    (true, None)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Hitung snapshot gagal, data terakhir dipertahankan: {e}");
+                    (false, Some(e))
+                }
+            };
+            let next_seq = st.snapshot_state.lock().ok().and_then(|mut state| {
+                state.finish(seq, next, ok, ms);
+                state.running_seq.filter(|n| *n != seq)
+            });
+            match next_seq {
+                Some(n) => seq = n,
+                None => break,
+            }
         }
     });
 }
@@ -368,32 +534,85 @@ async fn snapshot_outcome(
     force: bool,
 ) -> Result<SwrOutcome<serde_json::Value>, String> {
     ensure_insights_refresher(st);
-    let cache_peek = st.insights_cache.clone();
-    let cache_store = st.insights_cache.clone();
-    let db = st.db.clone();
-    let peek = move || {
-        cache_peek.lock().ok().and_then(|cache| {
-            cache.get(SNAPSHOT_KEY)
-                .map(|(at, v)| (at.elapsed(), v.clone()))
-        })
-    };
-    let store = move |value| {
-        if let Ok(mut cache) = cache_store.lock() {
-            cache.insert(SNAPSHOT_KEY.to_string(), (Instant::now(), value));
+    let peeked = snapshot_peek(st);
+    if !force {
+        if let Some((age, value)) = peeked {
+            if age <= max_age {
+                let refreshing = st.snapshot_state.lock()
+                    .map(|state| state.refreshing()).unwrap_or(false);
+                return Ok(SwrOutcome::new(value, age, refreshing));
+            }
+            // Basi: layani data terakhir segera, segarkan di latar
+            // bila belum ada hitungan berjalan/antre. Tanpa batas
+            // umur basi: snapshot 7 menit pun tetap disegarkan.
+            let claim = st.snapshot_state.lock().ok()
+                .and_then(|mut state| state.claim_if_idle());
+            if let Some((seq, spawn)) = claim {
+                if spawn { spawn_snapshot_compute(st, seq); }
+            }
+            return Ok(SwrOutcome::new(value, age, true));
         }
-    };
-    let compute = move || async move {
-        run_blocking(move || db.insights("admin", None)).await
-    };
-    if force {
-        swr_force_refresh(
-            st.insights_lock.clone(), "insights", wait, peek, store, compute,
-        ).await
-    } else {
-        swr_cached(
-            st.insights_lock.clone(), "insights", max_age, wait,
-            peek, store, compute,
-        ).await
+    }
+    // Force, atau belum pernah ada snapshot: klaim sequence.
+    // Force selalu sequence sesudah klik (mengantre di belakang
+    // hitungan lama bila ada); tanpa snapshot bergabung ke
+    // hitungan yang sudah berjalan.
+    let (seq, spawn) = st.snapshot_state.lock()
+        .map(|mut state| {
+            if force {
+                state.claim_force()
+            } else if state.refreshing() {
+                (state.queued_seq.or(state.running_seq).unwrap_or(0), false)
+            } else {
+                state.claim()
+            }
+        })
+        .map_err(|_| "Status snapshot tidak terbaca".to_string())?;
+    if spawn { spawn_snapshot_compute(st, seq); }
+    let deadline = Instant::now() + wait;
+    loop {
+        let (success, error) = st.snapshot_state.lock()
+            .map(|state| (
+                state.last_success_seq >= seq && seq > 0,
+                if state.last_error_seq >= seq && seq > 0 {
+                    state.last_error.clone()
+                } else { None },
+            ))
+            .unwrap_or((false, None));
+        if success {
+            if let Some((age, value)) = snapshot_peek(st) {
+                let refreshing = st.snapshot_state.lock()
+                    .map(|state| state.refreshing()).unwrap_or(false);
+                return Ok(SwrOutcome::new(value, age, refreshing));
+            }
+        }
+        if let Some(error) = error {
+            // Gagal: data terakhir + error jelas; belum ada data =
+            // error jujur yang membedakan gagal dari belum selesai.
+            return match snapshot_peek(st) {
+                Some((age, value)) => {
+                    let mut out = SwrOutcome::new(value, age, false);
+                    out.error = Some(error);
+                    Ok(out)
+                }
+                None => Err(format!(
+                    "Hitung snapshot gagal: {error}. ACS mulai {}; coba lagi sebentar lagi",
+                    st.db.process_started_at())),
+            };
+        }
+        if Instant::now() >= deadline {
+            return match snapshot_peek(st) {
+                Some((age, value)) => {
+                    let mut out = SwrOutcome::new(value, age, true);
+                    out.timed_out = true;
+                    Ok(out)
+                }
+                None => Err(format!(
+                    "Snapshot belum tersedia dan hitungan belum selesai dalam {} detik; ACS mulai {}, hitungan tetap berjalan di latar",
+                    wait.as_secs(), st.db.process_started_at())),
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -409,10 +628,21 @@ pub async fn insights_cached_wait(
     wait: Duration,
 ) -> Result<serde_json::Value, String> {
     let outcome = snapshot_outcome(st, max_age, wait, false).await?;
-    Ok(decorate_snapshot(
-        insights_for_role(&outcome.value, role, https),
+    let mut value = decorate_snapshot(
+        st, insights_for_role(&outcome.value, role, https),
         outcome.age, outcome.refreshing,
-    ))
+    );
+    if let Some(obj) = value.as_object_mut() {
+        if let Some(error) = &outcome.error {
+            obj.insert("snapshot_last_error".into(),
+                serde_json::json!(error));
+            obj.insert("snapshot_refresh_error".into(),
+                serde_json::json!(error));
+        }
+        obj.insert("snapshot_timed_out".into(),
+            serde_json::json!(outcome.timed_out));
+    }
+    Ok(value)
 }
 
 pub async fn insights_cached(
@@ -436,12 +666,20 @@ pub async fn insights_force_refresh(
 ) -> Result<serde_json::Value, String> {
     let outcome = snapshot_outcome(st, Duration::ZERO, wait, true).await?;
     let mut value = decorate_snapshot(
-        insights_for_role(&outcome.value, role, https),
+        st, insights_for_role(&outcome.value, role, https),
         outcome.age, outcome.refreshing,
     );
     if let Some(obj) = value.as_object_mut() {
         obj.insert("snapshot_force_timed_out".into(),
-            serde_json::json!(outcome.refreshing));
+            serde_json::json!(outcome.timed_out));
+        obj.insert("snapshot_timed_out".into(),
+            serde_json::json!(outcome.timed_out));
+        if let Some(error) = &outcome.error {
+            obj.insert("snapshot_last_error".into(),
+                serde_json::json!(error));
+            obj.insert("snapshot_refresh_error".into(),
+                serde_json::json!(error));
+        }
     }
     Ok(value)
 }
@@ -455,7 +693,7 @@ pub fn insights_stale_peek(
 ) -> Option<serde_json::Value> {
     ensure_insights_refresher(st);
     snapshot_peek(st).map(|(age, value)| {
-        decorate_snapshot(insights_for_role(&value, role, https), age, false)
+        decorate_snapshot(st, insights_for_role(&value, role, https), age, false)
     })
 }
 
@@ -831,20 +1069,21 @@ async fn test_alarm_webhook(State(st): State<ApiState>) -> impl IntoResponse {
 /// single-flight; belum pernah ada ditunggu maks 6 detik, sesudah
 /// itu placeholder jujur (tanpa angka karangan) dan refresh tetap
 /// jalan di latar. Mengembalikan (teks, umur_detik, sedang_disiapkan).
-async fn briefing_preview_swr(st: &ApiState) -> (String, Option<u64>, bool) {
-    // Pratinjau disusun dari snapshot panel yang sama dengan
-    // Dasbor/Pusat/TV/Cindy (briefing_data tertanam di snapshot),
-    // bukan hitungan briefing terpisah beda jam. Umur pratinjau =
-    // umur snapshot itu; refresh latar snapshot berjalan berkala.
-    let (preview, age, pending) = briefing_preview_swr_inner(st).await;
-    (preview, age, pending)
-}
-
-async fn briefing_preview_swr_inner(st: &ApiState) -> (String, Option<u64>, bool) {
+async fn briefing_preview_swr(
+    st: &ApiState,
+) -> (String, Option<u64>, bool, Option<String>) {
+    // Pratinjau hanya dari snapshot terakhir yang sama dengan
+    // Dasbor/Pusat/TV/Cindy; tidak pernah hitung berat sinkron.
+    // Umur/pending dari snapshot itu + status refresh aktual, dan
+    // jam snapshot yang dilaporkan berasal dari bacaan yang sama
+    // dengan teks pratinjau.
     if let Some(snapshot) = insights_stale_peek_any_https(st, "admin", None) {
         let age = snapshot["snapshot_age_secs"].as_u64();
-        let pending = age.map(|a| a > 90).unwrap_or(true);
-        // Picu refresh latar bila basi, tanpa menunggu.
+        let pending = snapshot["snapshot_refreshing"].as_bool()
+            .unwrap_or(false)
+            || age.map(|a| a > 90).unwrap_or(true);
+        let snapshot_at = snapshot["generated_at"].as_str()
+            .map(|v| v.to_string());
         if pending {
             let st2 = st.clone();
             tokio::spawn(async move {
@@ -854,42 +1093,47 @@ async fn briefing_preview_swr_inner(st: &ApiState) -> (String, Option<u64>, bool
             });
         }
         let db = st.db.clone();
+        let snap = snapshot.clone();
         let text = run_blocking(move || {
             let now = crate::briefing::wib_now();
-            crate::briefing::compose_from_snapshot(&db, &snapshot, &now)
+            crate::briefing::compose_from_snapshot(&db, &snap, &now)
                 .map_err(anyhow::Error::msg)
         }).await;
-        if let Ok(text) = text {
-            return (text, age, pending);
-        }
+        return match text {
+            Ok(text) => (text, age, pending, snapshot_at),
+            Err(_) => (format!(
+                "Pratinjau laporan belum bisa disusun dari snapshot terakhir{}; data terakhir tetap dipakai halaman lain dan penyegaran berjalan di latar. Angka tidak dikarang.",
+                age.map(|a| format!(" (umur {a} detik)")).unwrap_or_default()),
+                age, true, snapshot_at),
+        };
     }
-    // Belum pernah ada snapshot: tunggu hitungan pertama maks
-    // 6 detik, sesudah itu placeholder jujur.
+    // Belum pernah ada snapshot sejak ACS start: tunggu sangat
+    // terbatas, sesudah itu placeholder jujur berlabel jam start.
     match insights_cached_wait(
-        st, "admin", None, Duration::from_secs(40), Duration::from_secs(6),
+        st, "admin", None, Duration::from_secs(40), Duration::from_secs(3),
     ).await {
         Ok(snapshot) => {
             let age = snapshot["snapshot_age_secs"].as_u64();
+            let snapshot_at = snapshot["generated_at"].as_str()
+                .map(|v| v.to_string());
             let db = st.db.clone();
+            let snap = snapshot.clone();
             match run_blocking(move || {
                 let now = crate::briefing::wib_now();
-                crate::briefing::compose_from_snapshot(&db, &snapshot, &now)
+                crate::briefing::compose_from_snapshot(&db, &snap, &now)
                     .map_err(anyhow::Error::msg)
             }).await {
-                Ok(text) => (text, age, false),
+                Ok(text) => (text, age, false, snapshot_at),
                 Err(_) => (
-                    "Pratinjau laporan sedang disiapkan dari data panel terakhir. \
-                     Muat ulang halaman ini sebentar lagi; angka tidak dikarang selama data belum siap."
-                        .to_string(),
-                    None, true,
+                    "Pratinjau laporan sedang disiapkan dari data panel terakhir. Muat ulang halaman ini sebentar lagi; angka tidak dikarang selama data belum siap.".to_string(),
+                    age, true, snapshot_at,
                 ),
             }
         }
-        Err(_) => (
-            "Pratinjau laporan sedang disiapkan dari data panel terakhir. \
-             Muat ulang halaman ini sebentar lagi; angka tidak dikarang selama data belum siap."
-                .to_string(),
-            None, true,
+        Err(_) => (format!(
+            "Pratinjau laporan belum tersedia: snapshot pertama sejak ACS mulai {} belum selesai dihitung. Penyegaran berjalan di latar; muat ulang sebentar lagi. Angka tidak dikarang.",
+            st.db.process_started_at()),
+            None, true, None,
         ),
     }
 }
@@ -899,6 +1143,7 @@ fn briefing_json(
     preview: String,
     preview_age_secs: Option<u64>,
     preview_pending: bool,
+    preview_snapshot_at: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (enabled, times) = crate::briefing::briefing_settings(&st.db);
     let technicians = st.db.briefing_technicians().map_err(|e| e.to_string())?;
@@ -926,17 +1171,17 @@ fn briefing_json(
         // teksnya placeholder jujur) dan tanda refresh latar jalan.
         "preview_age_secs": preview_age_secs,
         "preview_pending": preview_pending,
-        "preview_snapshot_at": insights_stale_peek_any_https(st, "admin", None)
-            .and_then(|v| v["generated_at"].as_str().map(|s| s.to_string())),
+        "preview_snapshot_at": preview_snapshot_at,
+        "process_started_at": st.db.process_started_at(),
         "history": history,
     }))
 }
 
 async fn get_briefing(State(st): State<ApiState>) -> impl IntoResponse {
-    let (preview, preview_age_secs, preview_pending) = briefing_preview_swr(&st).await;
+    let (preview, preview_age_secs, preview_pending, preview_snapshot_at) = briefing_preview_swr(&st).await;
     let st2 = st.clone();
     match run_blocking(move || {
-        briefing_json(&st2, preview, preview_age_secs, preview_pending)
+        briefing_json(&st2, preview, preview_age_secs, preview_pending, preview_snapshot_at)
             .map_err(anyhow::Error::msg)
     })
     .await
@@ -983,10 +1228,10 @@ async fn save_briefing_settings(
             }
         });
     }
-    let (preview, preview_age_secs, preview_pending) = briefing_preview_swr(&st).await;
+    let (preview, preview_age_secs, preview_pending, preview_snapshot_at) = briefing_preview_swr(&st).await;
     let st2 = st.clone();
     match run_blocking(move || {
-        briefing_json(&st2, preview, preview_age_secs, preview_pending)
+        briefing_json(&st2, preview, preview_age_secs, preview_pending, preview_snapshot_at)
             .map_err(anyhow::Error::msg)
     })
     .await
@@ -1279,7 +1524,7 @@ async fn export_devices_csv(State(st): State<ApiState>, Query(q): Query<DeviceLi
             let page = db.list_devices_page(&query)?;
             let total_pages = page.page.total_pages;
             for d in &page.page.items {
-                let status = if crate::db::is_recent_rfc3339(&d.last_inform, 600) { "online" } else { "offline" };
+                let status = if d.online_state.is_empty() { "offline" } else { d.online_state.as_str() };
                 let row = [
                     d.pppoe_username.clone(), d.serial_number.clone(), d.model_name.clone(), d.manufacturer.clone(),
                     d.vendor_profile.clone(), status.to_string(), d.last_inform.clone(),
@@ -1411,6 +1656,18 @@ async fn get_stats(
                         snapshot["snapshot_refreshing"].clone());
                     obj.insert("snapshot_stale".into(),
                         snapshot["snapshot_stale"].clone());
+                    for key in ["snapshot_generated_at", "computed_at",
+                                "snapshot_freshness",
+                                "snapshot_freshness_label",
+                                "snapshot_last_error",
+                                "snapshot_refresh_error",
+                                "snapshot_compute_ms",
+                                "snapshot_timed_out",
+                                "process_started_at"] {
+                        if !snapshot[key].is_null() {
+                            obj.insert(key.into(), snapshot[key].clone());
+                        }
+                    }
                     if !snapshot["snapshot_force_timed_out"].is_null() {
                         obj.insert("snapshot_force_timed_out".into(),
                             snapshot["snapshot_force_timed_out"].clone());
@@ -1638,10 +1895,9 @@ async fn get_device_detail(
         // frontend): last inform, online, serial, PPPoE, IP WAN,
         // RX dua sumber, uptime, suhu, voltase, client, SSID
         // utama/5 GHz, pelanggan/ODP/catatan.
-        let online = crate::db::is_recent_rfc3339(&dev.last_inform, 600);
-        let info = serde_json::json!({
+        let mut info = serde_json::json!({
             "last_inform": dev.last_inform,
-            "online": online,
+            "online": dev.online,
             "serial_number": dev.serial_number,
             "model_name": dev.model_name,
             "manufacturer": dev.manufacturer,
@@ -1696,6 +1952,12 @@ async fn get_device_detail(
             "odp_distance_m": odp.odp_distance_m,
             "note": note,
         });
+        if let Some(obj) = info.as_object_mut() {
+            obj.insert("online_state".into(), serde_json::json!(dev.online_state));
+            obj.insert("online_label".into(), serde_json::json!(dev.online_label));
+            obj.insert("online_reason".into(), serde_json::json!(dev.online_reason));
+            obj.insert("online_evidence".into(), serde_json::json!(dev.online_evidence));
+        }
         Ok(Some(serde_json::json!({
             "device": sanitize_device(dev),
             "info": info,
@@ -1875,7 +2137,7 @@ fn delete_user_inner(st: &ApiState, raw_username: &str) -> (StatusCode, Json<ser
 // hanya menyertakan community_set. Audit CRUD/poll juga tanpa community.
 
 #[derive(Deserialize, Default)]
-struct OltListQuery { olt_id: Option<String> }
+struct OltListQuery { olt_id: Option<String>, q: Option<String> }
 
 fn parse_olt_id(raw: &Option<String>) -> Result<Option<i64>, String> {
     match raw.as_deref().map(str::trim) {
@@ -2145,6 +2407,7 @@ async fn poll_olt_now(State(st): State<ApiState>) -> impl IntoResponse {
 
 /// Gabungan semua OLT; ?olt_id= membatasi ringkasan + daftar ONU ke satu OLT.
 async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> impl IntoResponse {
+    let q_search = q.q.clone().unwrap_or_default();
     let filter = match parse_olt_id(&q.olt_id) {
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
@@ -2160,7 +2423,31 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             }
             None => all_olts,
         };
-        let onus = db.list_olt_onus(filter)?;
+        let all_onus = db.list_olt_onus(filter)?;
+        let search = q_search.clone();
+        let tokens = crate::db::search_tokens(&search);
+        let onus: Vec<OltOnuRecord> = if tokens.is_empty() {
+            all_onus.clone()
+        } else {
+            let match_infos_all = db.olt_match_info_bulk(&all_onus)?;
+            all_onus.iter().filter(|o| {
+                let matched = match_infos_all.get(&(o.olt_id, o.idx.clone()));
+                let mut fields = vec![
+                    crate::db::search_norm_key(&o.name),
+                    crate::db::search_norm_key(&o.mac),
+                    crate::db::search_norm_key(&o.idx),
+                    crate::db::search_norm_key(&o.olt_name),
+                ];
+                if let Some(m) = matched {
+                    for key in ["pppoe_username", "odp_name", "id"] {
+                        if let Some(v) = m.get(key).and_then(|v| v.as_str()) {
+                            fields.push(crate::db::search_norm_key(v));
+                        }
+                    }
+                }
+                crate::db::search_fields_match(&fields, &tokens)
+            }).cloned().collect()
+        };
         let threshold_of = |olt_id: i64| olts.iter().find(|o| o.id == olt_id)
             .map(|o| o.rx_weak_threshold).unwrap_or(-24.0);
         let is_weak = |o: &OltOnuRecord| o.rx_power.map(|rx| rx <= threshold_of(o.olt_id)).unwrap_or(false);
@@ -2230,6 +2517,9 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-24.0),
             "acs_total": acs_total, "matched_onu": matched_onu,
             "unmatched_onu": onus.len().saturating_sub(matched_onu),
+            "search": search,
+            "total_all": all_onus.len(),
+            "online_all": all_onus.iter().filter(|o| o.status == "online").count(),
             "total": onus.len(), "online": onus.iter().filter(|o| o.status == "online").count(),
             "offline": onus.iter().filter(|o| o.status != "online").count(),
             "weak": onus.iter().filter(|o| is_weak(o)).count(),
@@ -2649,7 +2939,7 @@ async fn bulk_set_superuser(
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
-        let is_online = crate::db::is_recent_rfc3339(&d.last_inform, 600);
+        let is_online = d.online;
 
         let matched = match target.as_str() {
             "all" => true,
@@ -2799,7 +3089,7 @@ async fn bulk_set_regular_user(
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
-        let is_online = crate::db::is_recent_rfc3339(&d.last_inform, 600);
+        let is_online = d.online;
 
         let matched = match target.as_str() {
             "all" => true,
@@ -2949,7 +3239,7 @@ async fn bulk_set_wan_user(
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
-        let is_online = crate::db::is_recent_rfc3339(&d.last_inform, 600);
+        let is_online = d.online;
 
         let matched = match target.as_str() {
             "all" => true,
@@ -3049,7 +3339,7 @@ async fn bulk_set_inform_interval(
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
-        let is_online = crate::db::is_recent_rfc3339(&d.last_inform, 600);
+        let is_online = d.online;
         if target == "online" && !is_online {
             continue;
         }
@@ -3195,7 +3485,7 @@ async fn bulk_set_acs_url(
     let mut to_summon: Vec<(String, String, String)> = Vec::new();
 
     for d in &all_devs {
-        let is_online = crate::db::is_recent_rfc3339(&d.last_inform, 600);
+        let is_online = d.online;
         let matched = match target.as_str() {
             "all" => true,
             "online" => is_online,
@@ -3740,8 +4030,29 @@ async fn list_tasks(
     Query(q): Query<PaginationQuery>,
 ) -> impl IntoResponse {
     let db = st.db.clone();
-    match run_blocking(move || db.list_tasks_page(q.device_id.as_deref(), q.page, q.limit)).await {
-        Ok(mut page) => { for t in &mut page.items { t.payload = redact_task_payload(&t.payload); } (StatusCode::OK, Json(serde_json::to_value(page).unwrap())) }
+    match run_blocking(move || {
+        // Tugas berjalan macet dibersihkan aman sebelum dibaca
+        // (baca -> antre ulang, mengubah modem -> gagal/timeout
+        // jujur), tanpa mengirim perintah ke modem.
+        let cleaned = db.reset_stale_running_tasks(
+            crate::db::TASK_RUNNING_STALE_SECS).unwrap_or(0);
+        let generated_at = crate::db::now_rfc3339();
+        let page = db.list_tasks_page(q.device_id.as_deref(), q.page, q.limit)?;
+        Ok::<_, anyhow::Error>((page, generated_at, cleaned))
+    }).await {
+        Ok((mut page, generated_at, cleaned)) => {
+            for t in &mut page.items { t.payload = redact_task_payload(&t.payload); }
+            let mut value = serde_json::to_value(page).unwrap();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("generated_at".into(),
+                    serde_json::json!(generated_at));
+                obj.insert("queue_generated_at".into(),
+                    serde_json::json!(generated_at));
+                obj.insert("stale_cleaned".into(),
+                    serde_json::json!(cleaned));
+            }
+            (StatusCode::OK, Json(value))
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -5346,8 +5657,8 @@ mod role_tests {
         ).await.unwrap();
         assert_eq!(outcome.value, "basi");
         assert!(outcome.refreshing);
-        // Force berikutnya menunggu hitungan yang sama (single-
-        // flight) sampai nilai baru masuk.
+        // Force berikutnya mengantre hitungan BARU sesudah klik
+        // itu (bukan cukup menunggu hitungan force pertama).
         let outcome2 = swr_force_refresh(
             lock, "tes", Duration::from_secs(3),
             swr_test_peek(&cache), swr_test_store(&cache),
@@ -5355,6 +5666,24 @@ mod role_tests {
         ).await.unwrap();
         assert_eq!(outcome2.value, "segar");
         assert!(!outcome2.refreshing);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn snapshot_state_force_antre_dan_error_tercatat() {
+        let mut state = SnapshotState::default();
+        let (seq1, spawn1) = state.claim();
+        assert!(spawn1);
+        // Force saat hitungan lama berjalan: sequence baru antre.
+        let (seq2, spawn2) = state.claim_force();
+        assert!(seq2 > seq1 && !spawn2);
+        // Force lain bergabung ke antrean yang sama.
+        assert_eq!(state.claim_force().0, seq2);
+        state.finish(seq1, true, None, 120);
+        assert_eq!(state.running_seq, Some(seq2));
+        state.finish(seq2, false, Some("gagal tes".into()), 50);
+        assert!(!state.refreshing());
+        assert_eq!(state.last_error.as_deref(), Some("gagal tes"));
+        assert_eq!(state.last_success_seq, seq1);
     }
 }
