@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.28';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.29';
 
 export function esc(value) {
   return String(value ?? '')
@@ -480,7 +480,7 @@ function rxSourceLine(name, rx, at, stale, ageSecs, weak, critical) {
   const ageBit = stale === true
     ? (age && atMs !== null
       ? `<span data-live-at="${atMs}" data-live-kind="age-basi">${esc(t('basi • umur {age}', { age }))}</span>`
-      : esc(age ? t('basi • umur {age}', { age }) : t('basi')))
+      : esc(age ? t('basi • umur {age}', { age }) : t('jam sampel belum tercatat')))
     : (age && atMs !== null
       ? `<span data-live-at="${atMs}" data-live-kind="age-umur">${esc(t('umur {age}', { age }))}</span>`
       : '');
@@ -510,6 +510,9 @@ function rxBasisText(basis) {
     name: t('cocok dari nama'),
     pppoe: t('cocok dari akun internet (PPPoE)'),
     pppoe_username: t('cocok dari akun internet (PPPoE)'),
+    core_name: t('cocok dari nama inti'),
+    core_prefix: t('cocok dari nama OLT terpotong yang unik'),
+    mac_adjacent: t('cocok dari MAC beda satu angka'),
   };
   // Kode tak dikenal tidak tampil mentah (snake_case jadi kata biasa).
   return known[raw.toLowerCase()]
@@ -1003,7 +1006,7 @@ export function updateVerificationHtml(status) {
   const countLabels = {
     devices: t('Modem'), olt_onus: t('ONU di OLT'), olts: 'OLT',
     settings: t('Pengaturan'), panel_users: t('Pengguna panel'),
-    onu_device_map: t('Cocokan ONU-modem'), mikrotiks: 'MikroTik',
+    onu_device_map: t('Mapping manual ONU-modem'), mikrotiks: 'MikroTik',
   };
   const countKeys = [...new Set([
     ...Object.keys(report.before || {}), ...Object.keys(report.after || {}),

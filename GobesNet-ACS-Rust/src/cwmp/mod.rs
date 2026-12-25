@@ -1460,7 +1460,7 @@ pub async fn cwmp_handler(
                         if let Some(tid) = sess.active_task_id {
                             let _ = state.db.finish_task(
                                 &tid,
-                                "failed",
+                                "skipped",
                                 "Dilewati: bagian data opsional tidak didukung model modem ini",
                             );
                         }

@@ -2403,3 +2403,8 @@ html,body{overflow-x:clip}
 .current-user { overflow-wrap: anywhere; }
 .footer { flex-wrap: wrap; overflow-wrap: anywhere; }
 .endpoint-row span, .endpoint-row strong { overflow-wrap: anywhere; }
+
+/* 0.3.29: teks penting membungkus, tidak terpotong ellipsis */
+.sidebar .nav-label,.sidebar .brand-sub,.olt-name,.onu-name,.firmware-name,.anomaly-label{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+select{max-width:100%}
+td,th{overflow-wrap:anywhere}

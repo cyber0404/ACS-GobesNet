@@ -1,14 +1,14 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.28';
-import { checkAuth } from '../core/auth.js?v=0.3.28';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.28';
-import { refresh } from '../core/actions.js?v=0.3.28';
-import { t } from '../core/i18n.js?v=0.3.28';
-import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.28';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.29';
+import { checkAuth } from '../core/auth.js?v=0.3.29';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.29';
+import { refresh } from '../core/actions.js?v=0.3.29';
+import { t } from '../core/i18n.js?v=0.3.29';
+import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.29';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.28';
+} from '../core/vendor-ui.js?v=0.3.29';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -381,7 +381,10 @@ export const settingsActions = {
     const pollPromise = pollStatus();
     const r = await api('/api/update/apply', { method: 'POST' })
       .catch((e) => ({ ok: false, error: e?.message || String(e) }));
-    if (!r.ok) {
+    if (!r.ok && /524|timeout|timed out|network|fetch/i.test(String(r.error || ''))) {
+      // Proxy timeout bukan bukti update gagal: lanjut pantau.
+      if (box) box.textContent = t('Koneksi panel terputus sesaat (server mungkin sedang restart); memantau tahap update…');
+    } else if (!r.ok) {
       polling = false;
       await pollPromise.catch(() => {});
       if (box) box.textContent = r.error || t('Update gagal; versi lama tetap jalan.');

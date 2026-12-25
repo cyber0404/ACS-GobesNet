@@ -342,6 +342,37 @@ pub fn core_name_key(v: &str) -> String {
     match_norm(acct)
 }
 
+/// Token nama inti sesudah awalan wilayah dibuang.
+fn core_tokens(v: &str) -> Vec<String> {
+    let acct = v.trim().trim_start_matches('@').split('@').next().unwrap_or(v);
+    let tokens: Vec<String> = acct.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty()).map(|t| t.to_uppercase()).collect();
+    if tokens.len() >= 2 {
+        let first=&tokens[0]; let letters=first.chars().take_while(|c|c.is_ascii_alphabetic()).count();
+        let rest_digits=first[letters..].chars().all(|c|c.is_ascii_digit());
+        if (2..=5).contains(&letters) && rest_digits && tokens[1..].concat().len()>=3 {
+            return tokens[1..].to_vec();
+        }
+    }
+    tokens
+}
+/// Nama OLT terpotong batas kolom, mis. NUS-IIS-SUSAN-5G vs
+/// @NUS-IIS-SUSANTI-5G: tiap token sama atau satu token adalah
+/// awalan token lain (>=4 huruf), minimal satu terpotong, token
+/// lain persis sama. Hanya dipakai unik satu lawan satu.
+pub fn core_truncated_match(a:&str,b:&str)->bool{
+    let (ta,tb)=(core_tokens(a),core_tokens(b));
+    if ta.len()<2||ta.len()!=tb.len(){return false;}
+    let mut truncated=false;
+    for (x,y) in ta.iter().zip(&tb){
+        if x==y{continue;}
+        let (short,long)=if x.len()<y.len(){(x,y)}else{(y,x)};
+        if short.len()>=4 && long.starts_with(short.as_str()){truncated=true;}
+        else{return false;}
+    }
+    truncated
+}
+
 pub fn resolve_onu_device_pairs(
     devices: &[MatchDevice],
     onus: &[MatchOnu],
@@ -457,6 +488,15 @@ pub fn resolve_onu_device_pairs_excluding(
                 (3, "pppoe")
             } else if on_core.len() >= 3 && on_core == pp_core {
                 (2, "core_name")
+            } else if core_truncated_match(&onu.name, &dev.pppoe) {
+                // Nama terpotong hanya bila identitas kuat tidak
+                // bertentangan: MAC/serial dua sisi yang sama-sama
+                // ada tetapi beda = bukan pasangan ini.
+                let om_is_mac = om.len()==12 && om.chars().all(|c|c.is_ascii_hexdigit());
+                let identity_conflict = (om_is_mac && !m.is_empty()
+                        && om!=m && !mac_adjacent(&om,m))
+                    || (!om_is_mac && om.len()>=6 && !sn.is_empty() && om!=sn);
+                if identity_conflict { (0, "") } else { (1, "core_prefix") }
             } else {
                 (0, "")
             };
@@ -470,7 +510,7 @@ pub fn resolve_onu_device_pairs_excluding(
     }
     let mut taken_devices: HashSet<usize> = HashSet::new();
     let mut taken_onus: HashSet<usize> = HashSet::new();
-    for strength in [6u8, 5, 4, 3, 2] {
+    for strength in [6u8, 5, 4, 3, 2, 1] {
         let level: Vec<&(u8, &'static str, usize, usize, bool)> = edges
             .iter()
             .filter(|e| e.0 == strength && !e.4
@@ -598,6 +638,7 @@ pub fn resolve_onu_device_pairs_excluding(
         "mac_adjacent" => "MAC PON/WAN beda satu angka terakhir",
         "pppoe" => "nama OLT sama persis dengan akun PPPoE",
         "core_name" => "nama inti sama sesudah awalan wilayah/angka dan tanda baca disamakan",
+        "core_prefix" => "nama OLT terpotong tetapi token intinya unik sama (mis. SUSAN = SUSANTI)",
         _ => "identitas sama",
     };
     let mut push_candidate = |out: &mut PairResolution, cand: PairCandidate| {
@@ -1584,6 +1625,7 @@ pub fn task_status_label(status: &str) -> String {
         "running" => "Sedang dijalankan",
         "done" => "Selesai",
         "failed" => "Gagal",
+        "skipped" => "Dilewati (tidak didukung)",
         "cancelled" => "Dibatalkan",
         _ => return humanize_code(status),
     };
@@ -1704,7 +1746,9 @@ pub fn search_tokens(search: &str) -> Vec<String> {
 /// semuanya ketemu dari kata kunci varian tanda apa pun.
 pub fn search_fields_match(fields_norm: &[String], tokens: &[String]) -> bool {
     !tokens.is_empty() && tokens.iter().all(|token| {
-        fields_norm.iter().any(|f| f.contains(token.as_str()))
+        fields_norm.iter().any(|f| f.contains(token.as_str())
+            // Nama tersimpan terpotong: cari SUSANTI ketemu SUSAN.
+            || (token.len()>=6 && f.contains(&token[..token.len()-2])))
     })
 }
 
@@ -2259,7 +2303,9 @@ pub fn data_counts_conn(conn: &Connection) -> serde_json::Value {
         "olts": count("SELECT COUNT(*) FROM olts"),
         "settings": count(
             "SELECT COUNT(*) FROM settings WHERE key != 'update_verification'"),
-        "panel_users": count("SELECT COUNT(*) FROM panel_users"),
+        // Admin utama tersimpan di settings, bukan panel_users:
+        // hitung juga agar laporan update tidak "pengguna 0".
+        "panel_users": count("SELECT COUNT(*) FROM panel_users").map(|n| n + 1),
         "onu_device_map": count("SELECT COUNT(*) FROM onu_device_map"),
         "mikrotiks": count("SELECT COUNT(*) FROM mikrotiks"),
     })
@@ -2306,7 +2352,7 @@ impl Db {
     pub fn open(path: &str) -> Result<Self> {
         let conn = open_connection(path)?;
         conn.execute_batch(INIT_SQL)?;
-        // Jam sampel RX asli (0.3.28): last_inform bisa jauh lebih
+        // Jam sampel RX asli (0.3.29): last_inform bisa jauh lebih
         // baru daripada bacaan redaman terakhir, jadi umur RX
         // tidak boleh memakai jam inform.
         for (col, ddl) in [
@@ -2318,6 +2364,24 @@ impl Db {
                 params![col], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
             if !has { conn.execute(ddl, [])?; }
         }
+        // Backfill jam sampel RX modem lama (0.3.29): kolom baru
+        // 0.3.29 kosong untuk modem lama dan inform biasa tidak
+        // membawa parameter RX, jadi label selalu "basi" tanpa jam.
+        // Jam parameter RX terakhir yang tersimpan adalah jam
+        // sampel aslinya.
+        let _ = conn.execute(
+            "UPDATE devices SET rx_updated_at = COALESCE((\
+               SELECT MAX(p.updated_at) FROM device_parameters p \
+               WHERE p.device_id = devices.id AND (\
+                 lower(p.path) LIKE '%.rxpower' OR lower(p.path) LIKE '%.opticalpower' \
+                 OR lower(p.path) LIKE '%.opticalsignallevel' \
+                 OR p.path IN ('VirtualParameters.RXPower','VirtualParameters.redaman'))), '') \
+             WHERE rx_power IS NOT NULL AND trim(rx_updated_at) = ''", []);
+        // Tugas opsional lama yang ditandai gagal (0.3.29): data
+        // opsional tidak didukung bukan kegagalan perintah.
+        let _ = conn.execute(
+            "UPDATE tasks SET status='skipped' WHERE status='failed' \
+             AND result LIKE 'Dilewati: bagian data opsional%'", []);
         // Indeks pencarian/histori (0.3.24): SSID semua slot dicari
         // tanpa memindai seluruh device_parameters per modem, dan
         // sampel RX terakhir per modem/ONU diambil lewat indeks
@@ -2585,10 +2649,27 @@ impl Db {
                 || low.ends_with(".opticalpower") || low.ends_with(".opticalsignallevel")
                 || k == "VirtualParameters.RXPower" || k == "VirtualParameters.redaman"
         });
-        let rx_updated_at = if dev.rx_power.is_some() && rx_in_payload {
+        let existing_rx: Option<f64> = tx.query_row(
+            "SELECT rx_power FROM devices WHERE id=?1", params![dev.id],
+            |r| r.get(0)).ok().flatten();
+        let rx_changed = match (dev.rx_power, existing_rx) {
+            (Some(a), Some(b)) => (a-b).abs() > 0.001,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let rx_fresh_sample = rx_in_payload || rx_changed;
+        let rx_updated_at = if dev.rx_power.is_some() && rx_fresh_sample {
             now_rfc3339()
         } else if dev.rx_power.is_some() && !dev.rx_updated_at.trim().is_empty() {
             dev.rx_updated_at.clone()
+        } else if dev.rx_power.is_some() {
+            // Modem lama: jam parameter RX tersimpan = jam sampel.
+            tx.query_row(
+                "SELECT COALESCE(MAX(updated_at),'') FROM device_parameters \
+                 WHERE device_id=?1 AND (lower(path) LIKE '%.rxpower' \
+                   OR lower(path) LIKE '%.opticalpower' \
+                   OR lower(path) LIKE '%.opticalsignallevel')",
+                params![dev.id], |r| r.get::<_, String>(0)).unwrap_or_default()
         } else {
             String::new()
         };
@@ -2667,7 +2748,7 @@ impl Db {
                 stmt.execute(params![dev.id, path, val, ptype, upd])?;
             }
         }
-        if let Some(rx) = dev.rx_power.filter(|v| v.is_finite()) {
+        if let Some(rx) = dev.rx_power.filter(|v| v.is_finite()).filter(|_| rx_fresh_sample) {
             let last: Option<(f64, String)> = tx.query_row(
                 "SELECT rx_power, created_at FROM rx_history WHERE device_id = ?1 ORDER BY id DESC LIMIT 1",
                 params![dev.id],
@@ -3276,7 +3357,7 @@ impl Db {
     pub fn list_faults(&self) -> Result<Vec<FaultRecord>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, device_id, channel, code, message, detail, created_at FROM faults ORDER BY created_at DESC LIMIT 200",
+            "SELECT id, device_id, channel, code, message, substr(detail,1,4000), created_at FROM faults ORDER BY created_at DESC LIMIT 200",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(FaultRecord {
@@ -3317,7 +3398,7 @@ impl Db {
         };
         let offset = ((page - 1) as i64) * limit as i64;
         let mut stmt = conn.prepare(
-            "SELECT id, device_id, channel, code, message, detail, created_at
+            "SELECT id, device_id, channel, code, message, substr(detail,1,4000), created_at
              FROM faults WHERE ?3 = '' OR lower(device_id) LIKE ?4 ESCAPE '\\' OR lower(code) LIKE ?4 ESCAPE '\\' OR lower(message) LIKE ?4 ESCAPE '\\' OR lower(channel) LIKE ?4 ESCAPE '\\'
              ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
         )?;
@@ -4370,6 +4451,12 @@ impl Db {
             "ok": true,
             "generated_at": now_rfc3339(),
             "source": "GobesNet-ACS-Rust canonical OLT-ACS resolver",
+            "billing_api": {
+                "status": "belum_terhubung",
+                "label": "Billing belum terhubung ke API ACS; status isolir resmi belum diketahui dari ACS",
+                "reconciliation_endpoint": "/gobesnet/reconciliation",
+                "devices_endpoint": "/gobesnet/devices",
+            },
             "reconciliation": {
                 "acs_total": devices.len(),
                 "onu_total": onus.len(),
@@ -5354,6 +5441,28 @@ mod tests {
         // SUSANTI saja tidak cukup bukti untuk NUS-IIS-SUSANTI.
         assert!(!r.by_device.contains_key("susanti"));
         assert!(r.candidates_by_onu.get(&(1, "4".into())).map(|v| v.is_empty()).unwrap_or(true));
+    }
+
+    #[test]
+    fn resolver_nama_terpotong_susan_susanti_unik_saja() {
+        assert!(core_truncated_match("NUS-IIS-SUSAN-5G", "@NUS-IIS-SUSANTI-5G"));
+        assert!(!core_truncated_match("SUSAN", "NUS-IIS-SUSANTI-5G"));
+        let devices = vec![match_dev("susanti", "", "SN-SUS", "@NUS-IIS-SUSANTI-5G")];
+        let onus = vec![match_onu("1", "NUS-IIS-SUSAN-5G", "11:11:11:11:11:09")];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert_eq!(r.by_device["susanti"].basis, "core_prefix");
+        // Ambigu: dua modem nama sama terpotong -> manual.
+        let devices = vec![
+            match_dev("a", "", "SN-A", "@NUS-IIS-SUSANTI-5G"),
+            match_dev("b", "", "SN-B", "@NUS-IIS-SUSANTINA-5G"),
+        ];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert!(r.by_onu.is_empty());
+        assert!(r.onu_ambiguous(1, "1"));
+        // Pencarian nama lengkap ketemu nama terpotong.
+        assert!(search_fields_match(
+            &["nusiissusan5g".to_string()],
+            &search_tokens("IIS SUSANTI")));
     }
 
     #[test]

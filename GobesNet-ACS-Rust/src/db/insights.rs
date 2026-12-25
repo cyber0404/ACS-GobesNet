@@ -1655,6 +1655,8 @@ impl Db {
             "note": weak_note,
         });
         population_notes.push(weak_note);
+        population_notes.push(format!(
+            "Online/offline beda sumber: ACS {online} online, {offline} offline, {belum_melapor} belum melapor sejak restart (dari laporan modem TR-069 terakhir); OLT {onu_online} dari {onu_total} ONU online (dari bacaan OLT). Modem bisa online di OLT tetapi belum melapor ke ACS, jadi angka offline ACS bukan berarti ONU mati di OLT. Alarm lemah utama memakai OLT sebagai pembanding; lemah laporan modem yang belum terkonfirmasi OLT dibedakan dan bukan alarm utama."));
         let population = json!({
             "acs": {
                 "devices": total, "online": online,

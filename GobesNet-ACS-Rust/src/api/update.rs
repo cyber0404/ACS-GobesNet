@@ -102,7 +102,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.28.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.29.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -158,19 +158,21 @@ pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> imp
         return (StatusCode::CONFLICT, Json(serde_json::json!({
             "ok": false, "error": "Update sedang berjalan. Tunggu sampai selesai, jangan klik lagi."}))).into_response();
     }
-    let _guard = UpdateGuard;
-    match apply_inner(&st).await {
-        Ok(msg) => {
-            // Audit sukses sudah ditulis apply_inner SEBELUM restart;
-            // menulisnya di sini bisa hilang karena proses keburu
-            // direstart penjaga rollback (temuan audit 0.3.20).
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "message": msg }))).into_response()
+    // Jalan di latar: unduh binary bisa melewati batas waktu
+    // proxy (error 524 palsu padahal update jalan). Frontend
+    // memantau tahap lewat /api/update/status + health.
+    let st2 = st.clone();
+    tokio::spawn(async move {
+        let _guard = UpdateGuard;
+        if let Err(e) = apply_inner(&st2).await {
+            audit(&st2, "update_acs_gagal", RELEASE_REPO, &e);
+            tracing::warn!("Update ACS gagal: {e}");
         }
-        Err(e) => {
-            audit(&st, "update_acs_gagal", RELEASE_REPO, &e);
-            (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "ok": false, "error": e }))).into_response()
-        }
-    }
+    });
+    (StatusCode::ACCEPTED, Json(serde_json::json!({
+        "ok": true, "started": true,
+        "message": "Update dimulai di server; tahapnya tampil di laporan verifikasi di bawah."
+    }))).into_response()
 }
 
 async fn apply_inner(st: &ApiState) -> Result<String, String> {
@@ -542,6 +544,15 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
                 }),
             ),
         }
+    };
+    // Jam selesai tidak boleh mendahului backup/sehat: pakai yang
+    // paling akhir antara catatan mulai dan cap folder backup.
+    let at = match (at.as_deref().and_then(crate::db::rfc3339_unix), backup_stamp) {
+        (Some(rec), Some(bak)) if bak > rec => Some(
+            time::OffsetDateTime::from_unix_timestamp(bak)
+                .map(|dt| dt.format(&time::format_description::well_known::Rfc3339).unwrap_or_default())
+                .unwrap_or_default()),
+        _ => at,
     };
     let at_human = at.as_deref().and_then(human_wib_rfc3339);
     let last_backup_at = backup_stamp.map(|secs| {
