@@ -47,6 +47,7 @@ async fn main() -> anyhow::Result<()> {
     let db_path = std::env::var("DB_PATH").unwrap_or_else(|_| "rust-acs.db".to_string());
     let profiles_dir = std::env::var("PROFILES_DIR").ok();
 
+    api::update::prune_acs_disk_on_startup(&db_path);
     let database = db::Db::open(&db_path)?;
     match database.reset_running_tasks() {
         Ok(n) if n > 0 => info!("Reset {} orphan running task(s) to pending at startup", n),

@@ -1,7 +1,7 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.29';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.29';
-import { state } from '../core/state.js?v=0.3.29';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.29';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.30';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.30';
+import { state } from '../core/state.js?v=0.3.30';
+import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.30';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -40,7 +40,7 @@ function oltStale(olt, now = Date.now()) {
   // max(15 menit, 2x jeda cek). Jadwal polling jatuh tempo lebih
   // dulu bukan berarti data sudah basi.
   const age = oltAgeSecs(olt, now);
-  return age === null || age > Math.max(900, 2 * oltPollSecs(olt));
+  return age === null || age > Math.max(900, 2 * oltPollSecs(olt)) || Boolean(olt.last_error && olt.last_poll_at && olt.last_poll_at > (olt.last_success_at || ''));
 }
 
 function cacheAge(olt, now = Date.now()) {
@@ -48,7 +48,7 @@ function cacheAge(olt, now = Date.now()) {
   if (olt.last_success_at && new Date(olt.last_success_at).getTime() > now + 5000) return `${t('kesegaran data')}: ${t('waktu data di masa depan, cek jam')} · ${t('BASI, cek lagi')}`;
   if (olt.polling_enabled === false) return `${t('kesegaran data')}: ${age===null?t('data OLT belum pernah terbaca'):relativeAge(age)} · ${t('cek berkala mati')}`;
   if (age === null) return `${t('kesegaran data')}: ${t('data OLT belum pernah terbaca')} · ${t('BASI, cek lagi')}`;
-  return `${t('kesegaran data')}: ${relativeAge(age)} · ${t('cek tiap {n} detik', { n: oltPollSecs(olt) })} · ${oltStale(olt, now) ? t('BASI, cek lagi') : t('segar')}`;
+  return `${t('kesegaran data')}: ${relativeAge(age)} · ${t('cek tiap {n} detik', { n: oltPollSecs(olt) })} · ${olt.last_error && olt.last_poll_at > (olt.last_success_at || '') ? t('BASI — cek terakhir gagal, periksa ruang disk server') : oltStale(olt, now) ? t('BASI, cek lagi') : t('segar')}`;
 }
 
 // Skor kondisi PON, rumus sama persis dengan server (pon_health_score):

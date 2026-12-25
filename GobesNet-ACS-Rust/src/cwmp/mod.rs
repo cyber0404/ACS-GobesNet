@@ -948,7 +948,7 @@ pub async fn cwmp_handler(
                     let paths = state.vendor.rx_refresh_paths(&oui, &inf.manufacturer, &model_name);
                     if !paths.is_empty() {
                         let _ = state.db.enqueue_task(&device_id, "get_params",
-                            &serde_json::json!({ "paths": paths }));
+                            &serde_json::json!({ "paths": paths, "auto": true }));
                     }
                 }
             }
@@ -1053,7 +1053,7 @@ pub async fn cwmp_handler(
                     let _ = state.db.enqueue_task(
                         &device_id,
                         "get_params",
-                        &serde_json::json!({ "paths": effective_paths }),
+                        &serde_json::json!({ "paths": effective_paths, "auto": true }),
                     );
                 }
             }

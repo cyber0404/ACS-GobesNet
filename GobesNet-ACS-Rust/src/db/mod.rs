@@ -1527,6 +1527,7 @@ pub fn audit_action_label(action: &str) -> String {
         "mikrotik_delete" => "Hapus MikroTik",
         "mikrotik_backup" => "Buat cadangan konfigurasi MikroTik",
         "mikrotik_backup_download" => "Unduh cadangan konfigurasi MikroTik",
+        "update_acs_dimulai" => "Pembaruan ACS dimulai",
         "update_acs" => "Pembaruan ACS terpasang",
         "update_acs_gagal" => "Pembaruan ACS gagal",
         "clear_faults" => "Bersihkan daftar gangguan",
@@ -2305,7 +2306,7 @@ pub fn data_counts_conn(conn: &Connection) -> serde_json::Value {
             "SELECT COUNT(*) FROM settings WHERE key != 'update_verification'"),
         // Admin utama tersimpan di settings, bukan panel_users:
         // hitung juga agar laporan update tidak "pengguna 0".
-        "panel_users": count("SELECT COUNT(*) FROM panel_users").map(|n| n + 1),
+        "panel_users": Some(count("SELECT COUNT(*) FROM panel_users").map(|n| n + 1).unwrap_or(1)),
         "onu_device_map": count("SELECT COUNT(*) FROM onu_device_map"),
         "mikrotiks": count("SELECT COUNT(*) FROM mikrotiks"),
     })
@@ -2331,6 +2332,15 @@ fn clean_running_tasks_conn(
 ) -> Result<usize> {
     let now = now_rfc3339();
     let cutoff_sql = " AND (?2 = '' OR updated_at < ?2)";
+    let skipped = conn.execute(
+        &format!(
+            "UPDATE tasks SET status = 'skipped', \
+             result = 'Dilewati sementara: modem tidak menjawab bacaan data otomatis (timeout); dicoba lagi sesudah jeda mundur, bukan diulang terus', \
+             updated_at = ?1 \
+             WHERE status = 'running' AND task_type = 'get_params' \
+               AND payload LIKE '%\"auto\":true%'{cutoff_sql}"),
+        params![now, cutoff.unwrap_or("")],
+    )?;
     let requeue = conn.execute(
         &format!(
             "UPDATE tasks SET status = 'pending', updated_at = ?1 \
@@ -2345,7 +2355,7 @@ fn clean_running_tasks_conn(
                ('get_params','refresh','get_parameter_values'){cutoff_sql}"),
         params![now, cutoff.unwrap_or(""), fail_reason],
     )?;
-    Ok(requeue + failed)
+    Ok(skipped + requeue + failed)
 }
 
 impl Db {
@@ -3115,6 +3125,51 @@ impl Db {
         let conn = self.conn();
         let exists: i64 = conn.query_row("SELECT COUNT(*) FROM devices WHERE id=?1", params![device_id], |r| r.get(0))?;
         if exists == 0 { anyhow::bail!("Perangkat tidak ditemukan"); }
+        // Backoff bacaan otomatis: timeout/gagal berulang pada modem
+        // atau model yang sama tidak boleh spam antrean. Manual
+        // (tanpa auto:true) tetap jalan atas perintah operator.
+        if task_type == "get_params" && payload["auto"].as_bool() == Some(true) {
+            let payload_text = payload.to_string();
+            let failures: Vec<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT updated_at FROM tasks WHERE device_id=?1 AND task_type='get_params' \
+                     AND payload=?2 AND status IN ('failed','skipped') \
+                     AND updated_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day') \
+                     ORDER BY updated_at DESC LIMIT 10")?;
+                let rows = stmt.query_map(params![device_id, payload_text], |r| r.get::<_, String>(0))?;
+                rows.flatten().collect()
+            };
+            if let Some(last) = failures.first() {
+                let delay = (300i64 << failures.len().saturating_sub(1).min(4)).min(3600);
+                if is_recent_rfc3339(last, delay) {
+                    if let Ok(id) = conn.query_row(
+                        "SELECT id FROM tasks WHERE device_id=?1 AND task_type='get_params' AND payload=?2 ORDER BY updated_at DESC LIMIT 1",
+                        params![device_id, payload_text], |r| r.get::<_, String>(0)) {
+                        return Ok(id);
+                    }
+                }
+            }
+            // Model yang sama gagal di banyak modem: jeda model 1 jam.
+            let model: String = conn.query_row(
+                "SELECT model_name FROM devices WHERE id=?1", params![device_id],
+                |r| r.get(0)).unwrap_or_default();
+            if !model.trim().is_empty() {
+                let model_failures: i64 = conn.query_row(
+                    "SELECT COUNT(DISTINCT t.device_id) FROM tasks t JOIN devices d ON d.id=t.device_id \
+                     WHERE d.model_name=?1 AND t.task_type='get_params' \
+                       AND t.payload LIKE '%\"auto\":true%' \
+                       AND t.status IN ('failed','skipped') \
+                       AND t.updated_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 hour')",
+                    params![model], |r| r.get(0)).unwrap_or(0);
+                if model_failures >= 5 {
+                    if let Ok(id) = conn.query_row(
+                        "SELECT id FROM tasks WHERE device_id=?1 AND task_type='get_params' ORDER BY updated_at DESC LIMIT 1",
+                        params![device_id], |r| r.get::<_, String>(0)) {
+                        return Ok(id);
+                    }
+                }
+            }
+        }
         // Dedupe identical read tasks already queued/running for this device.
         // Auto-refresh on every Inform previously created paired duplicates.
         if matches!(task_type, "get_params" | "set_params" | "reboot") {
@@ -3200,7 +3255,7 @@ impl Db {
             let _ = conn.execute(&format!(
                 "DELETE FROM tasks WHERE status IN ('done','failed') AND {class} AND id NOT IN (
                     SELECT id FROM tasks WHERE status IN ('done','failed') AND {class}
-                    ORDER BY updated_at DESC LIMIT 500)"), []);
+                    ORDER BY updated_at DESC LIMIT 200)"), []);
         }
         Ok(())
     }

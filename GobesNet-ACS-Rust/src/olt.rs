@@ -635,6 +635,27 @@ mod tests {
     }
 
     #[test]
+    fn rx_patokan_ukun_pakade_payung_dari_mentah_olt_sendiri() {
+        // Mentah SNMP -2619 dibagi 100 = -26,19 dBm per ONU dari
+        // kunci idx masing-masing, bukan salinan satu ONU ke lain.
+        let (mut status, mut names, mut macs, mut dist, mut rx, mut tx) =
+            (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        for (i, name) in ["MDM6-UKUN-AP", "PNG-PAKADE", "TMP5-PAYUNG"].iter().enumerate() {
+            let idx = format!("{}", 16777472 + i);
+            status.insert(idx.clone(), "1".into());
+            names.insert(idx.clone(), name.to_string());
+            macs.insert(idx.clone(), format!("AA:BB:CC:DD:EE:{i:02X}"));
+            dist.insert(idx.clone(), "800".into());
+            rx.insert(format!("{idx}.0.0"), "-2619".into());
+            tx.insert(format!("{idx}.0.0"), "212".into());
+        }
+        let onus = merge_onus(&status, &names, &macs, &dist, &rx, &tx);
+        assert_eq!(onus.len(), 3);
+        assert!(onus.iter().all(|o| (o.rx_power.unwrap() + 26.19).abs() < 0.001));
+        assert_eq!(onus.iter().map(|o| o.mac.clone()).collect::<std::collections::HashSet<_>>().len(), 3);
+    }
+
+    #[test]
     fn poll_sukses_dua_olt_isolasi_cache() {
         use crate::db::OltInput;
         let path = std::env::temp_dir().join(format!("rust-acs-poll-{}-{}.db",

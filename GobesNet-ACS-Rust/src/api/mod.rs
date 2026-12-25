@@ -1,6 +1,6 @@
 mod cindy;
 mod mikrotik;
-mod update;
+pub mod update;
 
 use crate::cwmp;
 use crate::db::{Db, DeviceListQuery, OltInput, OltOnuRecord, OltRecord};
@@ -436,15 +436,20 @@ fn decorate_snapshot(
             serde_json::json!(age.as_secs()));
         obj.insert("snapshot_refreshing".into(),
             serde_json::json!(refreshing));
-        obj.insert("snapshot_stale".into(),
-            serde_json::json!(age > Duration::from_secs(90)));
+        let has_error = status["last_error"].as_str()
+            .map(|e| !e.trim().is_empty()).unwrap_or(false);
+        let stale = age > Duration::from_secs(90) || has_error;
+        obj.insert("snapshot_stale".into(), serde_json::json!(stale));
         obj.insert("snapshot_freshness".into(), serde_json::json!(
-            if age <= Duration::from_secs(90) { "segar" } else { "basi" }));
+            if stale { "basi" } else { "segar" }));
         obj.insert("snapshot_freshness_label".into(), serde_json::json!(
-            if age <= Duration::from_secs(90) {
+            if has_error {
+                format!("Data terakhir {} detik lalu — penyegaran gagal: {}",
+                    age.as_secs(), status["last_error"].as_str().unwrap_or("error"))
+            } else if age <= Duration::from_secs(90) {
                 format!("Data {} detik lalu", age.as_secs())
             } else {
-                format!("Data terakhir {} detik lalu{}", age.as_secs(),
+                format!("Data terakhir {} detik lalu{} (basi)", age.as_secs(),
                     if refreshing { ", sedang disegarkan" } else { "" })
             }));
         obj.insert("snapshot_last_error".into(),
@@ -2505,6 +2510,8 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         let cache_age_secs = crate::db::rfc3339_age_secs(&oldest_success);
         let cache_stale = olts.is_empty() || olts.iter().any(|o| {
             crate::db::olt_data_stale(crate::db::rfc3339_age_secs(&o.last_success_at), o.poll_secs)
+                || (!o.last_error.trim().is_empty()
+                    && o.last_poll_at > o.last_success_at)
         });
         Ok(Some(serde_json::json!({
             "ok": true,

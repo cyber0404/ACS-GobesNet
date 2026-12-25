@@ -102,7 +102,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.29.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.30.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -149,6 +149,160 @@ fn is_main_admin(st: &ApiState, headers: &HeaderMap) -> bool {
     info.username.eq_ignore_ascii_case(&main)
 }
 
+
+pub fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    let out = std::process::Command::new("df").args(["-Pk"]).arg(path).output().ok()?;
+    if !out.status.success() { return None; }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    cols.get(3)?.parse::<u64>().ok().map(|kb| kb.saturating_mul(1024))
+}
+pub fn dir_size(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() { total = total.saturating_add(dir_size(&p)); }
+            else if let Ok(m) = e.metadata() { total = total.saturating_add(m.len()); }
+        }
+    }
+    total
+}
+/// Rotasi hanya folder backup update milik ACS (backup-<epoch>):
+/// simpan `keep` terbaru, hapus yang lebih lama. DB aktif, data,
+/// mapping, sesi, dan folder lain tidak disentuh.
+pub fn prune_update_backups(base: &std::path::Path, keep: usize) -> (usize, u64) {
+    let mut dirs: Vec<(i64, std::path::PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(base) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                if let Some(stamp) = backup_dir_stamp(&path) { dirs.push((stamp, path)); }
+            }
+        }
+    }
+    dirs.sort_by_key(|(stamp, _)| *stamp);
+    let remove_count = dirs.len().saturating_sub(keep);
+    let mut freed = 0u64; let mut removed = 0usize;
+    for (_, path) in dirs.into_iter().take(remove_count) {
+        freed = freed.saturating_add(dir_size(&path));
+        if std::fs::remove_dir_all(&path).is_ok() { removed += 1; }
+    }
+    (removed, freed)
+}
+fn prune_known_acs_files(exe_dir: &std::path::Path, db_dir: &std::path::Path) -> (usize, u64) {
+    let mut removed = 0usize; let mut freed = 0u64;
+    // Binary sementara update yang tertinggal.
+    if let Ok(entries) = std::fs::read_dir(exe_dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(".rust-acs.new-") {
+                freed = freed.saturating_add(e.metadata().map(|m| m.len()).unwrap_or(0));
+                if std::fs::remove_file(e.path()).is_ok() { removed += 1; }
+            }
+        }
+    }
+    // Cadangan terjadwal ACS: simpan 3 terbaru saja.
+    let backups = db_dir.join("backups");
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf, u64)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&backups) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with("gobesnet-acs-") && name.ends_with(".db") {
+                if let Ok(m) = e.metadata() {
+                    files.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), e.path(), m.len()));
+                }
+            }
+        }
+    }
+    files.sort_by_key(|(t, _, _)| *t);
+    let remove_files = files.len().saturating_sub(3);
+    for (_, path, size) in files.into_iter().take(remove_files) {
+        if std::fs::remove_file(&path).is_ok() { removed += 1; freed = freed.saturating_add(size); }
+    }
+    // Laporan CSV ACS lebih dari 30 hari.
+    let reports = db_dir.join("reports");
+    if let Ok(entries) = std::fs::read_dir(&reports) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.ends_with(".csv") {
+                if let Ok(m) = e.metadata() {
+                    let old = m.modified().ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|d| d.as_secs() > 30 * 86400).unwrap_or(false);
+                    if old && std::fs::remove_file(e.path()).is_ok() {
+                        removed += 1; freed = freed.saturating_add(m.len());
+                    }
+                }
+            }
+        }
+    }
+    (removed, freed)
+}
+pub fn prune_acs_disk(exe_dir: &std::path::Path, db_dir: &std::path::Path) -> (usize, u64) {
+    let (a, b) = prune_update_backups(&exe_dir.join("update-backups"), 2);
+    let (c, d) = prune_known_acs_files(exe_dir, db_dir);
+    (a + c, b.saturating_add(d))
+}
+pub fn prune_acs_disk_on_startup(db_path: &str) {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let db = std::path::Path::new(db_path);
+            let db_dir = db.parent().filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            let (removed, freed) = prune_acs_disk(exe_dir, db_dir);
+            if removed > 0 {
+                tracing::info!("Rotasi disk ACS: {removed} berkas/folder lama milik ACS dibersihkan, {freed} byte bebas");
+            }
+        }
+    }
+}
+fn mb(bytes: u64) -> String { format!("{:.1} MB", bytes as f64 / 1_000_000.0) }
+fn counts_with_matched(st: &ApiState) -> serde_json::Value {
+    let mut counts = st.db.data_counts().unwrap_or(serde_json::Value::Null);
+    if let Ok(canonical) = st.db.canonical_identity_snapshot() {
+        if let Some(obj) = counts.as_object_mut() {
+            obj.insert("matched_pairs".into(),
+                canonical["reconciliation"]["matched_pairs"].clone());
+            obj.insert("ambiguous_onu".into(),
+                canonical["reconciliation"]["ambiguous_onu"].clone());
+            obj.insert("unmatched_onu".into(),
+                canonical["reconciliation"]["unmatched_onu"].clone());
+        }
+    }
+    counts
+}
+fn record_attempt(st: &ApiState, actor: &str, status: &str, stage: &str,
+    from_version: &str, to_version: &str, before: &serde_json::Value,
+    error: Option<&str>) {
+    let rec = serde_json::json!({
+        "status": status, "result": status, "stage": stage,
+        "before": before, "from_version": from_version,
+        "to_version": to_version, "at": crate::db::now_rfc3339(),
+        "finished_at": if status == "running" { serde_json::Value::Null }
+            else { serde_json::json!(crate::db::now_rfc3339()) },
+        "error": error, "actor": actor,
+    });
+    let mut record = std::collections::HashMap::new();
+    record.insert("update_verification".to_string(), rec.to_string());
+    let _ = st.db.save_settings(&record);
+    // Salinan kecil di samping binary: tetap terbaca walau DB
+    // gagal ditulis karena disk penuh.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let _ = std::fs::write(dir.join("update-last.json"), rec.to_string());
+            log_line(dir, &format!("Update {from_version} -> {to_version}: {status} ({stage}){}",
+                error.map(|e| format!(" - {e}")).unwrap_or_default()));
+        }
+    }
+}
+fn read_attempt_file() -> Option<serde_json::Value> {
+    let exe = std::env::current_exe().ok()?;
+    let raw = std::fs::read_to_string(exe.parent()?.join("update-last.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
     if !is_main_admin(&st, &headers) {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({
@@ -161,11 +315,15 @@ pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> imp
     // Jalan di latar: unduh binary bisa melewati batas waktu
     // proxy (error 524 palsu padahal update jalan). Frontend
     // memantau tahap lewat /api/update/status + health.
+    let actor = session_info(&st, &headers)
+        .map(|i| i.username).unwrap_or_else(|| "admin".into());
+    audit_actor(&st, &actor, "update_acs_dimulai", RELEASE_REPO,
+        &format!("Update ACS dimulai dari versi {}", env!("CARGO_PKG_VERSION")));
     let st2 = st.clone();
     tokio::spawn(async move {
         let _guard = UpdateGuard;
-        if let Err(e) = apply_inner(&st2).await {
-            audit(&st2, "update_acs_gagal", RELEASE_REPO, &e);
+        if let Err(e) = apply_inner(&st2, &actor).await {
+            audit_actor(&st2, &actor, "update_acs_gagal", RELEASE_REPO, &e);
             tracing::warn!("Update ACS gagal: {e}");
         }
     });
@@ -175,7 +333,7 @@ pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> imp
     }))).into_response()
 }
 
-async fn apply_inner(st: &ApiState) -> Result<String, String> {
+async fn apply_inner(st: &ApiState, actor: &str) -> Result<String, String> {
     let rel = fetch_latest_release().await?;
     let info = release_info(&rel);
     let version = info["latest_version"].as_str().unwrap_or("").to_string();
@@ -191,6 +349,31 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
     let sha_asset = assets.iter().find(|a| a["name"].as_str() == Some(format!("{asset_name}.sha256").as_str()))
         .ok_or("File .sha256 asset tidak ada di rilis; pembaruan dibatalkan demi keamanan.")?;
     let sha_url = sha_asset["browser_download_url"].as_str().unwrap_or("").to_string();
+    let counts_before = counts_with_matched(st);
+    record_attempt(st, actor, "running", "cek ruang disk",
+        env!("CARGO_PKG_VERSION"), &version, &counts_before, None);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_dir = exe.parent().ok_or("Folder binary tidak diketahui")?.to_path_buf();
+    let db_path_buf = std::path::PathBuf::from(st.db.db_path());
+    let db_dir = db_path_buf.parent().filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+    let (pruned, freed) = prune_acs_disk(&exe_dir, &db_dir);
+    let _ = st.db.checkpoint_wal();
+    let asset_size = asset["size"].as_u64().unwrap_or(32_000_000);
+    let exe_size = std::fs::metadata(&exe).map(|m| m.len()).unwrap_or(asset_size);
+    let db_size = std::fs::metadata(&db_path_buf).map(|m| m.len()).unwrap_or(0);
+    // Unduhan di memori + binary sementara + backup binary + backup DB + margin.
+    let needed = asset_size.saturating_add(exe_size).saturating_add(db_size)
+        .saturating_add(64_000_000);
+    if let Some(free) = free_bytes(&exe_dir) {
+        if free < needed {
+            let err = format!("Ruang disk tidak cukup untuk update: bebas {}, perlu sekitar {} (backup binary+database dan binary baru). Update berhenti sebelum binary diubah; versi {} tetap jalan. Bebaskan ruang di server, folder aman milik ACS: update-backups lama, backups cadangan lama, reports lama. Rotasi otomatis sudah membersihkan {pruned} item ({}) dan menyisakan 2 backup update terbaru.",
+                mb(free), mb(needed), env!("CARGO_PKG_VERSION"), mb(freed));
+            record_attempt(st, actor, "failed", "cek ruang disk",
+                env!("CARGO_PKG_VERSION"), &version, &counts_before, Some(&err));
+            return Err(err);
+        }
+    }
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(180))
@@ -211,32 +394,29 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
         return Err("SHA256 binary tidak cocok; pembaruan dibatalkan, versi lama tetap jalan.".into());
     }
 
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe_dir = exe.parent().ok_or("Folder binary tidak diketahui")?.to_path_buf();
     let db_path = st.db.db_path();
     let stamp = chrono_stamp();
     let backup_dir = exe_dir.join("update-backups").join(format!("backup-{stamp}"));
     std::fs::create_dir_all(&backup_dir).map_err(|e| format!("Buat folder backup gagal: {e}"))?;
-    let counts_before = st.db.data_counts()
-        .unwrap_or(serde_json::Value::Null);
     log_line(&backup_dir, &format!("Mulai update {} -> {} (asset {}). Data sebelum update: {}.",
         env!("CARGO_PKG_VERSION"), version, asset_name, counts_label(&counts_before)));
-    // Catatan verifikasi sesudah restart (kunci ini dikecualikan
-    // dari hitungan pengaturan agar sebelum/sesudah sebanding).
-    let mut record = std::collections::HashMap::new();
-    record.insert("update_verification".to_string(), serde_json::json!({
-        "before": counts_before,
-        "from_version": env!("CARGO_PKG_VERSION"),
-        "to_version": version,
-        "at": crate::db::now_rfc3339(),
-    }).to_string());
-    let _ = st.db.save_settings(&record);
+    record_attempt(st, actor, "running", "backup binary dan database",
+        env!("CARGO_PKG_VERSION"), &version, &counts_before, None);
     log_line(&backup_dir, "SHA256 binary cocok");
     // Backup binary lama + DB (VACUUM INTO = salinan konsisten).
-    std::fs::copy(&exe, backup_dir.join("rust-acs.bak"))
-        .map_err(|e| format!("Backup binary lama gagal: {e}"))?;
-    st.db.backup_db_to(&backup_dir.join("rust-acs.db.bak"))
-        .map_err(|e| format!("Backup database gagal: {e}"))?;
+    if let Err(e) = std::fs::copy(&exe, backup_dir.join("rust-acs.bak")) {
+        let err = format!("Backup binary lama gagal: {e}. Update berhenti, binary tidak diubah, versi {} tetap jalan.", env!("CARGO_PKG_VERSION"));
+        record_attempt(st, actor, "failed", "backup binary",
+            env!("CARGO_PKG_VERSION"), &version, &counts_before, Some(&err));
+        return Err(err);
+    }
+    if let Err(e) = st.db.backup_db_to(&backup_dir.join("rust-acs.db.bak")) {
+        let err = format!("Backup database gagal: {e}. Update berhenti sebelum binary diubah; versi {} tetap jalan. Periksa ruang disk server.", env!("CARGO_PKG_VERSION"));
+        record_attempt(st, actor, "failed", "backup database",
+            env!("CARGO_PKG_VERSION"), &version, &counts_before, Some(&err));
+        log_line(&backup_dir, &err);
+        return Err(err);
+    }
 
     // Tulis binary baru di samping, uji --version, baru tukar.
     let tmp = exe_dir.join(format!(".rust-acs.new-{stamp}"));
@@ -258,7 +438,9 @@ async fn apply_inner(st: &ApiState) -> Result<String, String> {
     log_line(&backup_dir, "Binary baru terpasang, restart + penjaga rollback dimulai");
     // Audit permukaan biasa tanpa path folder server; path hanya
     // di log teknis update.log di folder cadangan itu sendiri.
-    audit(st, "update_acs", RELEASE_REPO, &format!(
+    record_attempt(st, actor, "installed_pending_restart", "binary terpasang, menunggu restart sehat",
+        env!("CARGO_PKG_VERSION"), &version, &counts_before, None);
+    audit_actor(st, actor, "update_acs", RELEASE_REPO, &format!(
         "Update {} -> {version} terpasang (SHA256 cocok), cadangan binary+DB tersimpan di server. Data sebelum update: {}.",
         env!("CARGO_PKG_VERSION"), counts_label(&counts_before)));
 
@@ -359,6 +541,25 @@ mod tests {
     }
 
     #[test]
+    fn rotasi_backup_update_hanya_folder_acs_lama() {
+        let base = std::env::temp_dir().join(format!("acs-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for stamp in [1700000001i64, 1700000002, 1700000003, 1700000004] {
+            let d = base.join(format!("backup-{stamp}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("rust-acs.db.bak"), b"x".repeat(100)).unwrap();
+        }
+        std::fs::create_dir_all(base.join("folder-lain")).unwrap();
+        std::fs::write(base.join("folder-lain/data.txt"), b"jangan hapus").unwrap();
+        let (removed, freed) = prune_update_backups(&base, 2);
+        assert_eq!(removed, 2); assert!(freed >= 200);
+        assert!(base.join("backup-1700000003").exists());
+        assert!(base.join("backup-1700000004").exists());
+        assert!(base.join("folder-lain/data.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn update_version_compare() {
         assert!(is_newer("v0.3.6", "0.3.5"));
         assert!(is_newer("0.4.0", "0.3.9"));
@@ -389,7 +590,7 @@ pub fn verification_compare(
     let labels = [
         ("devices", "modem"), ("olt_onus", "ONU"), ("olts", "OLT"),
         ("settings", "pengaturan"), ("panel_users", "pengguna panel"),
-        ("onu_device_map", "mapping manual"), ("mikrotiks", "MikroTik"),
+        ("onu_device_map", "mapping manual"), ("matched_pairs", "cocok OLT-ACS"), ("mikrotiks", "MikroTik"),
     ];
     let mut decreased = Vec::new();
     let mut any_compared = false;
@@ -407,9 +608,9 @@ pub fn verification_compare(
 fn counts_label(counts: &serde_json::Value) -> String {
     let get = |k: &str| counts[k].as_i64()
         .map(|n| n.to_string()).unwrap_or_else(|| "?".into());
-    format!("modem {}, ONU {}, OLT {}, pengaturan {}, pengguna panel {}, mapping manual {}, MikroTik {}",
+    format!("modem {}, ONU {}, OLT {}, pengaturan {}, pengguna panel {}, mapping manual {}, cocok OLT-ACS {}, MikroTik {}",
         get("devices"), get("olt_onus"), get("olts"), get("settings"),
-        get("panel_users"), get("onu_device_map"), get("mikrotiks"))
+        get("panel_users"), get("onu_device_map"), get("matched_pairs"), get("mikrotiks"))
 }
 
 fn backup_dir_stamp(path: &std::path::Path) -> Option<i64> {
@@ -485,10 +686,25 @@ fn update_health_status(
 /// cadangan terakhir (dibaca read-only). "Sesudah" dari database
 /// aktif sekarang. Membuktikan data tidak hilang, bukan klaim.
 fn update_verification(st: &ApiState) -> serde_json::Value {
-    let after = st.db.data_counts().unwrap_or(serde_json::Value::Null);
-    let recorded = st.db.get_all_settings().ok()
+    let after = counts_with_matched(st);
+    let recorded_db = st.db.get_all_settings().ok()
         .and_then(|m| m.get("update_verification").cloned())
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let recorded_file = read_attempt_file();
+    let recorded = match (recorded_db, recorded_file) {
+        (Some(a), Some(b)) => {
+            let ta = a["at"].as_str().and_then(crate::db::rfc3339_unix).unwrap_or(0);
+            let tb = b["at"].as_str().and_then(crate::db::rfc3339_unix).unwrap_or(0);
+            Some(if tb >= ta { b } else { a })
+        }
+        (a, b) => a.or(b),
+    };
+    let attempt_status = recorded.as_ref()
+        .and_then(|r| r["status"].as_str().map(|v| v.to_string()));
+    let attempt_error = recorded.as_ref()
+        .and_then(|r| r["error"].as_str().map(|v| v.to_string()));
+    let attempt_stage = recorded.as_ref()
+        .and_then(|r| r["stage"].as_str().map(|v| v.to_string()));
     let backup_dir = latest_backup_dir();
     let backup_stamp = backup_dir.as_deref().and_then(backup_dir_stamp);
     let backup_before = backup_dir.as_ref()
@@ -504,7 +720,7 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
         .and_then(crate::db::rfc3339_unix);
     // Sumber "sebelum" yang paling baru menang: catatan lama tidak
     // boleh menutupi backup/update yang lebih baru, dan sebaliknya.
-    let use_backup = match (recorded_unix, backup_stamp) {
+    let use_backup = attempt_status.as_deref() != Some("failed") && match (recorded_unix, backup_stamp) {
         (Some(rec), Some(bak)) => bak > rec + 60,
         (None, Some(_)) => backup_before.is_some(),
         _ => false,
@@ -586,11 +802,35 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
         });
     }
     let (intact, decreased) = verification_compare(&before, &after);
+    let current = env!("CARGO_PKG_VERSION");
+    let target_reached = to_version.as_deref() == Some(current);
+    let failed = attempt_status.as_deref() == Some("failed")
+        || (to_version.is_some() && !target_reached
+            && attempt_status.as_deref() != Some("running"));
+    let success = target_reached && !failed
+        && attempt_status.as_deref() != Some("running");
+    let result_status = if UPDATING.load(std::sync::atomic::Ordering::SeqCst)
+        || attempt_status.as_deref() == Some("running") { "running" }
+        else if failed { "failed" }
+        else if success { "healthy" } else { "unknown" };
     serde_json::json!({
         "available": true,
-        "data_intact": intact,
-        "decreased": decreased,
-        "detail": if intact {
+        "status": result_status,
+        "result": result_status,
+        "stage": attempt_stage,
+        "error": attempt_error,
+        "success": success,
+        "data_intact": if success { serde_json::json!(intact) } else { serde_json::Value::Null },
+        "decreased": if success { decreased.clone() } else { Vec::<String>::new() },
+        "detail": if failed {
+            format!("Update ke {} GAGAL{}; versi {} tetap berjalan, data tidak diklaim utuh sesudah update. {}",
+                to_version.clone().unwrap_or_else(|| "versi baru".into()),
+                attempt_error.as_ref().map(|e| format!(": {e}")).unwrap_or_default(),
+                current, status_kini)
+        } else if !success {
+            format!("Update belum terbukti berhasil: target {}, versi berjalan {}. {}",
+                to_version.clone().unwrap_or_else(|| "belum terbaca".into()), current, status_kini)
+        } else if intact {
             format!("Data utuh sesudah update: sebelum ({}) -> sesudah ({}). {}",
                 counts_label(&before), counts_label(&after), status_kini)
         } else {
@@ -620,8 +860,21 @@ pub async fn update_status(State(st): State<ApiState>) -> impl IntoResponse {
     let log = latest.as_deref().map(read_update_log).unwrap_or_default();
     let tail: Vec<&str> = log.lines().rev().take(20).collect();
     let verification = update_verification(&st);
+    let disk = std::env::current_exe().ok().and_then(|exe| {
+        let dir = exe.parent()?.to_path_buf();
+        Some(serde_json::json!({
+            "free_bytes": free_bytes(&dir),
+            "free_label": free_bytes(&dir).map(mb),
+            "update_backups_bytes": dir_size(&dir.join("update-backups")),
+            "update_backups_label": mb(dir_size(&dir.join("update-backups"))),
+            "safe_cleanup_folders": ["update-backups (simpan 2 terbaru)",
+                "backups (cadangan ACS lama, simpan 3 terbaru)",
+                "reports (laporan CSV lama)"],
+        }))
+    }).unwrap_or(serde_json::Value::Null);
     Json(serde_json::json!({
         "ok": true,
+        "disk": disk,
         "current_version": env!("CARGO_PKG_VERSION"),
         "updating": UPDATING.load(std::sync::atomic::Ordering::SeqCst),
         "last_backup": verification["last_backup_label"].clone(),

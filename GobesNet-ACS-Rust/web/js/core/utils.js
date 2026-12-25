@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.29';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.30';
 
 export function esc(value) {
   return String(value ?? '')
@@ -982,11 +982,14 @@ export function updateVerificationHtml(status) {
     updating: t('Update sedang berjalan…'),
     healthy: t('Sehat sesudah update'),
     rollback: t('Kembali ke versi lama (rollback)'),
-    failed: t('Update terakhir bermasalah'),
+    failed: t('Update terakhir GAGAL — versi lama tetap berjalan'),
     unknown: t('Hasil akhir belum terbaca jelas dari log'),
   }[report.state];
   const rows = [
-    report.versionFrom && report.versionTo
+    report.state === 'failed' && report.versionFrom && report.versionTo
+      ? t('Update v{from} → v{to} gagal; versi yang tetap berjalan v{from}',
+        { from: report.versionFrom, to: report.versionTo })
+      : report.versionFrom && report.versionTo
       ? t('Versi sebelum update v{from} → sesudah update v{to}',
         { from: report.versionFrom, to: report.versionTo })
       : report.versionTo
@@ -1006,7 +1009,7 @@ export function updateVerificationHtml(status) {
   const countLabels = {
     devices: t('Modem'), olt_onus: t('ONU di OLT'), olts: 'OLT',
     settings: t('Pengaturan'), panel_users: t('Pengguna panel'),
-    onu_device_map: t('Mapping manual ONU-modem'), mikrotiks: 'MikroTik',
+    onu_device_map: t('Mapping manual ONU-modem'), matched_pairs: t('Cocok OLT-ACS'), ambiguous_onu: t('ONU ambigu'), unmatched_onu: t('ONU belum cocok'), mikrotiks: 'MikroTik',
   };
   const countKeys = [...new Set([
     ...Object.keys(report.before || {}), ...Object.keys(report.after || {}),
