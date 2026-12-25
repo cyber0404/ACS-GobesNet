@@ -1,14 +1,14 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.30';
-import { checkAuth } from '../core/auth.js?v=0.3.30';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.30';
-import { refresh } from '../core/actions.js?v=0.3.30';
-import { t } from '../core/i18n.js?v=0.3.30';
-import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.30';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.31';
+import { checkAuth } from '../core/auth.js?v=0.3.31';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.31';
+import { refresh } from '../core/actions.js?v=0.3.31';
+import { t } from '../core/i18n.js?v=0.3.31';
+import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.31';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.30';
+} from '../core/vendor-ui.js?v=0.3.31';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -158,8 +158,12 @@ export async function saveSettings() {
     alarm_webhook_url: fieldValue('#s_alarm_url', '').trim(),
     alarm_webhook_secret: fieldValue('#s_alarm_secret', ''),
     alarm_webhook_cooldown_secs: fieldValue('#s_alarm_cooldown', '3600'),
-    backup_auto_enabled: fieldValue('#s_backup_auto', 'false'),
-    backup_retention_days: fieldValue('#s_backup_retention', '14'),
+    backup_auto_enabled: fieldValue('#s_tg_backup_enabled', 'true'),
+    backup_retention_days: '2',
+    telegram_backup_enabled: fieldValue('#s_tg_backup_enabled', 'true'),
+    telegram_backup_time: fieldValue('#s_tg_backup_time', '00:00'),
+    telegram_backup_token: fieldValue('#s_tg_backup_token', '').trim(),
+    telegram_backup_chat_id: fieldValue('#s_tg_backup_chat', '').trim(),
     refresh_jitter_secs: fieldValue('#s_refresh_jitter', '120'),
     report_auto_enabled: fieldValue('#s_report_auto', 'false'),
     report_retention_days: fieldValue('#s_report_retention', '30'),
@@ -413,6 +417,19 @@ export const settingsActions = {
     const r = await api('/api/alarm-webhook/test', { method: 'POST' });
     if (box) box.textContent = r.ok ? t('Tes webhook berhasil terkirim.') : (r.error || t('Tes webhook gagal'));
     toast(r.ok ? t('Tes webhook berhasil') : (r.error || t('Tes webhook gagal')), r.ok ? 'info' : 'error');
+  },
+
+  'test-telegram-backup': async () => {
+    const box = $('#telegramBackupRes');
+    if (box) box.textContent = t('Menyimpan pengaturan lalu membuat dan mengirim backup ke Telegram…');
+    const saved = await saveSettings();
+    if (!saved?.ok) { if (box) box.textContent = saved?.error || t('Pengaturan belum tersimpan'); return; }
+    const r = await api('/api/telegram-backup/test', { method: 'POST', timeoutMs: 600000 });
+    if (box) box.textContent = r.ok
+      ? t('Backup terkirim ke Telegram: {file} ({parts} bagian).', { file: r.file || '-', parts: r.parts || 1 })
+      : (r.error || t('Tes backup Telegram gagal'));
+    toast(r.ok ? t('Backup Telegram terkirim') : (r.error || t('Tes backup Telegram gagal')), r.ok ? 'info' : 'error');
+    if (r.ok) await refresh();
   },
 
   'bulk-preview': async () => {

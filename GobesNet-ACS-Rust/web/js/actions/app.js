@@ -1,15 +1,15 @@
-import { $, api, clearApiCache, toast } from '../core/api.js?v=0.3.30';
-import { logout } from '../core/auth.js?v=0.3.30';
-import { state } from '../core/state.js?v=0.3.30';
+import { $, api, clearApiCache, toast } from '../core/api.js?v=0.3.31';
+import { logout } from '../core/auth.js?v=0.3.31';
+import { state } from '../core/state.js?v=0.3.31';
 import {
   formatPollInterval,
   setAutoPollEnabled,
   setAutoPollInterval,
-} from '../core/status.js?v=0.3.30';
-import { refresh } from '../core/actions.js?v=0.3.30';
-import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.30';
-import { backendSearchTerms, deviceSearchFields, esc, parseWlanSsids, searchMatches } from '../core/utils.js?v=0.3.30';
-import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.30';
+} from '../core/status.js?v=0.3.31';
+import { refresh } from '../core/actions.js?v=0.3.31';
+import { setLanguage, t, toggleLanguage } from '../core/i18n.js?v=0.3.31';
+import { backendSearchTerms, deviceSearchFields, esc, parseWlanSsids, searchMatches } from '../core/utils.js?v=0.3.31';
+import { disableThemeClockForManual } from '../core/ui-prefs.js?v=0.3.31';
 
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-open', open);

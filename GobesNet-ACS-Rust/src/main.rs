@@ -7,6 +7,7 @@ mod mikrotik;
 mod nbi;
 mod olt;
 mod rx_compare;
+mod telegram_backup;
 mod vendor;
 
 use axum::{routing::any, Router};
@@ -162,7 +163,10 @@ async fn main() -> anyhow::Result<()> {
                 let db = alarm_db.clone();
                 let _ = tokio::task::spawn_blocking(move || db.scheduled_report_csv(retention)).await;
             }
-            if settings.get("backup_auto_enabled").map(|v| v == "true").unwrap_or(false) {
+            // Backup lokal lama hanya bila Telegram dimatikan Imam;
+            // bawaan sekarang backup ke Telegram jam 00.00 WIB.
+            if settings.get("telegram_backup_enabled").map(|v| v == "false").unwrap_or(false)
+                && settings.get("backup_auto_enabled").map(|v| v == "true").unwrap_or(false) {
                 let retention = settings.get("backup_retention_days").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(14);
                 let db = alarm_db.clone();
                 let _ = tokio::task::spawn_blocking(move || db.scheduled_backup(retention)).await;
@@ -234,6 +238,10 @@ async fn main() -> anyhow::Result<()> {
     // Penjadwal Briefing Harian WhatsApp teknisi: bot hanya dimulai bila
     // briefing diaktifkan (atau admin menekan hubungkan di panel).
     tokio::spawn(briefing::run_scheduler(database.clone(), briefing_wa.clone()));
+    // Backup database ke Telegram admin tiap hari 00.00 WIB
+    // (jam bisa diubah di Pengaturan), rotasi lokal ketat
+    // sesudah terkirim terverifikasi.
+    tokio::spawn(telegram_backup::run_scheduler(database.clone()));
 
     info!("⚡ Gobes Net ACS (Pure Rust) v{} started!", env!("CARGO_PKG_VERSION"));
     info!("   ├─ CWMP / TR-069 Server : http://0.0.0.0:{}", cwmp_port);

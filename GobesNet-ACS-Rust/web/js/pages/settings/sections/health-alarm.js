@@ -1,6 +1,6 @@
-import { esc, liveAgeHtml, queueLabelText } from '../../../core/utils.js?v=0.3.30';
-import { icon } from '../../../core/icons.js?v=0.3.30';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.30';
+import { esc, liveAgeHtml, queueLabelText } from '../../../core/utils.js?v=0.3.31';
+import { icon } from '../../../core/icons.js?v=0.3.31';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.31';
 
 export function renderHealthAlarmSection(settings, healthResp) {
   const h = healthResp?.health || {};
@@ -28,20 +28,24 @@ export function renderHealthAlarmSection(settings, healthResp) {
           <div class="field"><label for="s_alarm_url">${t('Alamat penerima alarm (URL)')}</label><input id="s_alarm_url" class="mono" placeholder="https://…" value="${esc(settings.alarm_webhook_url || '')}"></div>
           <div class="field"><label for="s_alarm_secret">${t('Kata sandi alarm (dikirim sebagai tanda pengenal)')}</label><input id="s_alarm_secret" class="mono" type="password" autocomplete="new-password" placeholder="••••••••" value=""></div>
           <div class="field"><label for="s_alarm_cooldown">${t('Jeda anti-spam alarm per modem (detik)')}</label><input id="s_alarm_cooldown" class="mono" type="number" min="300" max="86400" value="${esc(settings.alarm_webhook_cooldown_secs || '3600')}"></div>
-          <div class="field"><label for="s_backup_auto">${t('Cadangan data otomatis harian')}</label>
-            <select id="s_backup_auto"><option value="false" ${settings.backup_auto_enabled !== 'true' ? 'selected' : ''}>${t('Nonaktif')}</option><option value="true" ${settings.backup_auto_enabled === 'true' ? 'selected' : ''}>${t('Aktif')}</option></select></div>
-          <div class="field"><label for="s_backup_retention">${t('Retensi backup (hari)')}</label><input id="s_backup_retention" class="mono" type="number" min="1" max="90" value="${esc(settings.backup_retention_days || '14')}"></div>
+          <div class="field"><label for="s_tg_backup_enabled">${t('Backup database ke Telegram (harian)')}</label>
+            <select id="s_tg_backup_enabled"><option value="true" ${settings.telegram_backup_enabled !== 'false' ? 'selected' : ''}>${t('Aktif')}</option><option value="false" ${settings.telegram_backup_enabled === 'false' ? 'selected' : ''}>${t('Nonaktif')}</option></select></div>
+          <div class="field"><label for="s_tg_backup_time">${t('Jam backup Telegram (WIB)')}</label><input id="s_tg_backup_time" class="mono" type="time" value="${esc(settings.telegram_backup_time || '00:00')}"></div>
+          <div class="field"><label for="s_tg_backup_token">${t('Token bot Telegram')}</label><input id="s_tg_backup_token" class="mono" type="password" autocomplete="new-password" placeholder="${settings.telegram_backup_token_set === 'true' ? t('Sudah tersimpan — kosongkan bila tidak diganti') : t('Isi token dari BotFather')}" value=""></div>
+          <div class="field"><label for="s_tg_backup_chat">${t('Chat ID Telegram admin')}</label><input id="s_tg_backup_chat" class="mono" type="password" autocomplete="new-password" placeholder="${settings.telegram_backup_chat_id_set === 'true' ? t('Sudah tersimpan — kosongkan bila tidak diganti') : t('Contoh: -1001234567890')}" value=""></div>
           <div class="field"><label for="s_report_auto">${t('Ekspor laporan CSV terjadwal harian')}</label>
             <select id="s_report_auto"><option value="false" ${settings.report_auto_enabled !== 'true' ? 'selected' : ''}>${t('Nonaktif')}</option><option value="true" ${settings.report_auto_enabled === 'true' ? 'selected' : ''}>${t('Aktif')}</option></select></div>
           <div class="field"><label for="s_report_retention">${t('Retensi laporan (hari)')}</label><input id="s_report_retention" class="mono" type="number" min="1" max="365" value="${esc(settings.report_retention_days || '30')}"></div>
         </div>
-        <p class="field-hint">${t('Cadangan otomatis dan laporan terjadwal disimpan di server di samping data panel. Kata sandi alarm kosong berarti yang lama dipertahankan dan tidak pernah ditampilkan.')}</p>
+        <p class="field-hint">${t('Backup dikompres lalu dikirim ke Telegram tiap hari jam {time} WIB; berkas besar dipecah otomatis. Sesudah Telegram terverifikasi, backup lokal lama dirotasi ketat agar disk tidak penuh. Token/chat kosong berarti yang lama dipertahankan dan tidak pernah ditampilkan.', { time: settings.telegram_backup_time || '00:00' })}</p>
+        <p class="field-hint"><strong>${t('Status backup Telegram:')}</strong> ${esc(settings.telegram_backup_status_label || '-')} · ${esc(settings.telegram_backup_disk_free_label || '')}${settings.telegram_backup_last_file ? ` · ${t('berkas terakhir')} ${esc(settings.telegram_backup_last_file)}` : ''}</p>
         <div class="settings-actions"><div class="row-wrap">
           <button type="button" class="btn btn-sm" data-action="save-settings">${icon('save', 'icon-sm')} ${t('Simpan alarm & backup')}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="test-alarm-webhook">${t('Tes kirim alarm')}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="test-telegram-backup">${t('Tes kirim backup Telegram')}</button>
           <a class="btn btn-ghost btn-sm" href="/api/report.csv" download>${t('Laporan harian CSV')}</a>
         </div></div>
-        <div id="alarmTestRes" class="result-text"></div>
+        <div id="alarmTestRes" class="result-text"></div><div id="telegramBackupRes" class="result-text"></div>
       </div>
     </section>`;
 }

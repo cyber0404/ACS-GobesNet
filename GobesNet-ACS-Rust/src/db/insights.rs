@@ -1730,7 +1730,11 @@ impl Db {
         if let Ok(entries) = std::fs::read_dir(&backup_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if !name.starts_with("gobesnet-acs-") || !name.ends_with(".db") {
+                let is_part = name.rsplit(".part").next()
+                    .map(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()))
+                    .unwrap_or(false);
+                if !name.starts_with("gobesnet-acs-")
+                    || !(name.ends_with(".db") || name.ends_with(".db.gz") || is_part) {
                     continue;
                 }
                 if let Ok(meta) = entry.metadata() {
@@ -1745,7 +1749,8 @@ impl Db {
             }
         }
         backup_files.sort_by(|a, b| b.2.cmp(&a.2));
-        let backup_auto = setting("backup_auto_enabled") == "true";
+        // Bawaan backup Telegram aktif 00.00 WIB (Imam 2026-12-25).
+        let backup_auto = setting("telegram_backup_enabled") != "false";
         let backup_retention: i64 =
             setting("backup_retention_days").trim().parse().unwrap_or(14);
         let last_download: String = conn
@@ -1793,10 +1798,10 @@ impl Db {
                 "size_bytes": last_size,
                 "filename": last_name,
                 "status": if backup_files.is_empty() {
-                    if backup_auto { "Otomatis harian aktif, cadangan pertama belum dibuat" }
+                    if backup_auto { "Backup Telegram harian aktif, menunggu token/chat atau jadwal pertama" }
                     else { "Belum ada cadangan otomatis di server; unduh manual berkala" }
                 } else if backup_auto {
-                    "Otomatis harian aktif"
+                    "Backup Telegram harian aktif; lokal dirotasi ketat sesudah terkirim"
                 } else {
                     "Otomatis nonaktif; cadangan terakhir dari unduhan/buatan manual"
                 },

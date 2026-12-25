@@ -901,6 +901,8 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/devices/{id}/rx-history", get(get_rx_history))
         .route("/api/audit-log", get(list_audit_log))
         .route("/api/backup.db", get(download_backup))
+        .route("/api/telegram-backup/status", get(telegram_backup_status))
+        .route("/api/telegram-backup/test", post(telegram_backup_test))
         .route("/api/devices/bulk-delete", post(bulk_delete_devices))
         .route("/api/devices/deleted", get(list_deleted_devices))
         .route("/api/devices/deleted/{id}/restore", post(restore_deleted_device))
@@ -987,6 +989,7 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
         || path == "/api/faults" || path == "/api/tasks" || path.starts_with("/api/update/")
         || path == "/api/devices/deleted"
         || path == "/api/briefing" || path.starts_with("/api/briefing/")
+        || path.starts_with("/api/telegram-backup/")
         || (path.starts_with("/api/mikrotiks/") && path.contains("/backups/"));
     if *method == axum::http::Method::GET { return !admin_only_get; }
     // Cindy: semua role login boleh bertanya/navigasi; aksi berisiko di
@@ -4166,9 +4169,24 @@ async fn clear_faults(State(st): State<ApiState>) -> impl IntoResponse {
     }
 }
 
+async fn telegram_backup_status(State(st): State<ApiState>) -> impl IntoResponse {
+    Json(crate::telegram_backup::status_json(&st.db))
+}
+
+async fn telegram_backup_test(State(st): State<ApiState>) -> impl IntoResponse {
+    match crate::telegram_backup::run_backup(&st.db, "tes").await {
+        Ok(v) => {
+            audit(&st, "telegram_backup_test", "", "Tes backup Telegram terkirim");
+            (StatusCode::OK, Json(v))
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
 const SECRET_SETTING_KEYS: &[&str] = &[
     "admin_pass", "cr_password", "nbi_auth_pass", "cwmp_auth_pass",
     "bulk_superuser_pass", "bulk_user_pass", "bulk_wan_user_pass", "bulk_acs_pass", "alarm_webhook_secret", "olt_community",
+    "telegram_backup_token", "telegram_backup_chat_id",
 ];
 
 async fn get_settings(State(st): State<ApiState>) -> impl IntoResponse {
@@ -4181,6 +4199,11 @@ async fn get_settings(State(st): State<ApiState>) -> impl IntoResponse {
         settings.insert(format!("{key}_set"), if is_set { "true".into() } else { "false".into() });
         settings.insert((*key).to_string(), String::new());
     }
+    let tg = crate::telegram_backup::status_json(&st.db);
+    settings.insert("telegram_backup_disk_free_label".into(),
+        tg["disk_free_label"].as_str().unwrap_or_default().to_string());
+    settings.insert("telegram_backup_status_label".into(),
+        tg["status"].as_str().unwrap_or_default().to_string());
     Json(settings).into_response()
 }
 
@@ -4213,6 +4236,7 @@ async fn save_settings(
         "bulk_wan_user_enabled","bulk_wan_user_auto","bulk_wan_user_target","bulk_wan_user_user","bulk_wan_user_pass",
         "bulk_acs_url_enabled","bulk_acs_url_auto","bulk_acs_url_target","bulk_acs_url","bulk_acs_user","bulk_acs_pass",
         "alarm_webhook_enabled","alarm_webhook_url","alarm_webhook_secret","alarm_webhook_cooldown_secs","backup_auto_enabled","backup_retention_days",
+        "telegram_backup_enabled","telegram_backup_time","telegram_backup_token","telegram_backup_chat_id",
         "refresh_jitter_secs","report_auto_enabled","report_retention_days",
     ];
     if let Some(bad) = items.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
@@ -4220,7 +4244,7 @@ async fn save_settings(
     }
     for key in ["auth_enabled","cwmp_auth_enabled","nbi_auth_enabled","auto_refresh_enabled","auto_cr_sync_enabled","auto_ntp_enabled",
                 "bulk_superuser_enabled","bulk_superuser_auto","bulk_user_enabled","bulk_user_auto","bulk_wan_user_enabled","bulk_wan_user_auto",
-                "bulk_acs_url_enabled","bulk_acs_url_auto","alarm_webhook_enabled","backup_auto_enabled","report_auto_enabled"] {
+                "bulk_acs_url_enabled","bulk_acs_url_auto","alarm_webhook_enabled","backup_auto_enabled","report_auto_enabled","telegram_backup_enabled"] {
         if let Some(v) = items.get(key) {
             if v != "true" && v != "false" {
                 return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": format!("{key} harus true/false") })));
@@ -4300,6 +4324,26 @@ async fn save_settings(
     }
     if merged(&items, &existing, "alarm_webhook_enabled") == "true" && !valid_webhook_url(&merged(&items, &existing, "alarm_webhook_url")) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Alarm webhook aktif: URL http/https wajib valid." })));
+    }
+    if let Some(v) = items.get("telegram_backup_time") {
+        match crate::telegram_backup::parse_time(v) {
+            Some(t) => { items.insert("telegram_backup_time".into(), t); }
+            None => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Jam backup Telegram harus format HH:MM, mis. 00:00" }))),
+        }
+    }
+    if let Some(v) = items.get("telegram_backup_token") {
+        let v = v.trim();
+        if !v.is_empty() && !crate::telegram_backup::valid_token(v) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Token bot Telegram tidak valid (bentuknya angka:huruf panjang dari BotFather)" })));
+        }
+        items.insert("telegram_backup_token".into(), v.to_string());
+    }
+    if let Some(v) = items.get("telegram_backup_chat_id") {
+        let v = v.trim();
+        if !v.is_empty() && !crate::telegram_backup::valid_chat_id(v) {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": "Chat ID Telegram harus angka (boleh negatif untuk grup) atau @nama" })));
+        }
+        items.insert("telegram_backup_chat_id".into(), v.to_string());
     }
     let previous = existing.clone();
     match st.db.save_settings(&items) {

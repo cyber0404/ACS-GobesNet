@@ -1,14 +1,14 @@
-import { icon } from '../../core/icons.js?v=0.3.30';
-import { esc } from '../../core/utils.js?v=0.3.30';
-import { t } from '../../core/i18n.js?v=0.3.30';
-import { state } from '../../core/state.js?v=0.3.30';
+import { icon } from '../../core/icons.js?v=0.3.31';
+import { esc } from '../../core/utils.js?v=0.3.31';
+import { t } from '../../core/i18n.js?v=0.3.31';
+import { state } from '../../core/state.js?v=0.3.31';
 import {
   collectPortMappings,
   collectWanSlots,
   getOpticalInfo,
   getPrimaryVlan,
   getWifiSummary,
-} from './derive.js?v=0.3.30';
+} from './derive.js?v=0.3.31';
 
 // Nilai sensitif (password WLAN/PPPoE/akun, preshared key, secret) tidak
 // pernah masuk DOM sebagai plaintext: tampilan ••••••, data-value kosong,

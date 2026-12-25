@@ -1,7 +1,7 @@
-import { $, api, confirmDialog, plainServerText, setPageLoading, toast } from '../core/api.js?v=0.3.30';
-import { state } from '../core/state.js?v=0.3.30';
-import { refresh } from '../core/actions.js?v=0.3.30';
-import { t } from '../core/i18n.js?v=0.3.30';
+import { $, api, confirmDialog, plainServerText, setPageLoading, toast } from '../core/api.js?v=0.3.31';
+import { state } from '../core/state.js?v=0.3.31';
+import { refresh } from '../core/actions.js?v=0.3.31';
+import { t } from '../core/i18n.js?v=0.3.31';
 
 let searchTimer;
 

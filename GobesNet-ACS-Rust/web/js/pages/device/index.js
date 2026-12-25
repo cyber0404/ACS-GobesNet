@@ -1,18 +1,18 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.30';
-import { icon } from '../../core/icons.js?v=0.3.30';
-import { state } from '../../core/state.js?v=0.3.30';
-import { deviceOnlineInfo, esc, formatUptime, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.30';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.30';
-import { createDeviceContext } from './context.js?v=0.3.30';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.30';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.30';
-import { renderWanTab } from './tabs/wan.js?v=0.3.30';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.30';
-import { renderLanTab } from './tabs/lan.js?v=0.3.30';
-import { renderUserTab } from './tabs/user.js?v=0.3.30';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.30';
-import { renderParamsTab } from './tabs/params.js?v=0.3.30';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.30';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.31';
+import { icon } from '../../core/icons.js?v=0.3.31';
+import { state } from '../../core/state.js?v=0.3.31';
+import { deviceOnlineInfo, esc, formatUptime, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.31';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.31';
+import { createDeviceContext } from './context.js?v=0.3.31';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.31';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.31';
+import { renderWanTab } from './tabs/wan.js?v=0.3.31';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.31';
+import { renderLanTab } from './tabs/lan.js?v=0.3.31';
+import { renderUserTab } from './tabs/user.js?v=0.3.31';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.31';
+import { renderParamsTab } from './tabs/params.js?v=0.3.31';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.31';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
