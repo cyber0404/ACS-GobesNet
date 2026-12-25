@@ -17,6 +17,9 @@ rx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CU_WANEPONInterfaceConfig.OpticalTransceiver.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.RXPower",
 ]
 tx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower",
@@ -132,6 +135,9 @@ rx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_HW_OpticalInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_HW_PON.1.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_HW_PON.2.RXPower",
 ]
 tx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",
@@ -294,6 +300,9 @@ rx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_ALU-COM_GponInterfaceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_NOKIA_GponInterfaceConfig.RXPower",
     "Device.Optical.Interface.1.X_ALU-COM_RxPower",
+    "Device.Optical.Interface.1.RXPower",
+    "Device.Optical.Interface.1.OpticalSignalLevel",
+    "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.X_ALU-COM_RxPower",
 ]
 tx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.TXPower",
@@ -360,6 +369,11 @@ rx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CU_WANEPONInterfaceConfig.OpticalTransceiver.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_BDCOM_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_BDCOM_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_RAISECOM_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.RXPower",
 ]
 tx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower",
@@ -430,6 +444,13 @@ rx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_ALU_COM_GponInterfaceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower",
     "InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_CU_WANEPONInterfaceConfig.OpticalTransceiver.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_BDCOM_EponInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.X_HW_OpticalInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.RXPower",
+    "InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.OpticalPower",
+    "Device.Optical.Interface.1.RXPower",
+    "Device.Optical.Interface.1.OpticalSignalLevel",
 ]
 tx_power_paths = [
     "InternetGatewayDevice.WANDevice.1.X_GponInterfaceConfig.TXPower",

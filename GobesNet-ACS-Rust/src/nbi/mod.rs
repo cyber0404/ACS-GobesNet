@@ -237,6 +237,8 @@ fn device_to_genie_json_canonical(
             ("RXPowerModem", num("rx_modem_dbm")),
             ("RXPowerOLT", num("rx_olt_dbm")),
             ("RXDiff", num("rx_diff_db")),
+            ("RXPrimary", num("rx_primary_dbm")),
+            ("RXPrimarySource", text("rx_primary_source")),
             ("RXModemAt", text("rx_modem_at")),
             ("RXOLTAt", text("rx_olt_at")),
             ("MappingStatus", text("mapping_status")),

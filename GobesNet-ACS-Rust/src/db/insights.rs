@@ -50,6 +50,7 @@ struct DevRow {
     hardware: String,
     software: String,
     rx: Option<f64>,
+    rx_updated_at: String,
     last_inform: String,
     online: bool,
     online_state: String,
@@ -421,7 +422,7 @@ impl Db {
             let sql = format!(
                 "SELECT d.id, d.pppoe_username, d.serial_number, d.model_name, d.manufacturer, \
                         d.product_class, d.hardware_version, d.software_version, d.rx_power, \
-                        d.last_inform, CASE WHEN {ONLINE_WINDOW_SQL} THEN 1 ELSE 0 END, \
+                        d.rx_updated_at, d.last_inform, CASE WHEN {ONLINE_WINDOW_SQL} THEN 1 ELSE 0 END, \
                         d.wan_mac, d.wlan_password, d.tags, \
                         COALESCE(o.odp_name,''), o.odp_distance_m \
                  FROM devices d LEFT JOIN device_odp o ON o.device_id = d.id \
@@ -431,7 +432,7 @@ impl Db {
             // di query ini hanya devices yang punya kolom itu.
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], |r| {
-                let tags_str: String = r.get(13)?;
+                let tags_str: String = r.get(14)?;
                 Ok(DevRow {
                     id: r.get(0)?,
                     pppoe: r.get(1)?,
@@ -442,16 +443,17 @@ impl Db {
                     hardware: r.get(6)?,
                     software: r.get(7)?,
                     rx: r.get(8)?,
-                    last_inform: r.get(9)?,
-                    online: r.get::<_, i64>(10)? != 0,
+                    rx_updated_at: r.get(9)?,
+                    last_inform: r.get(10)?,
+                    online: r.get::<_, i64>(11)? != 0,
                     online_state: String::new(),
                     online_label: String::new(),
                     online_reason: String::new(),
-                    wan_mac: r.get(11)?,
-                    wlan_password: r.get(12)?,
+                    wan_mac: r.get(12)?,
+                    wlan_password: r.get(13)?,
                     tags: serde_json::from_str(&tags_str).unwrap_or_default(),
-                    odp_name: r.get(14)?,
-                    odp_distance_m: r.get(15)?,
+                    odp_name: r.get(15)?,
+                    odp_distance_m: r.get(16)?,
                 })
             })?;
             let mut out = Vec::new();
@@ -1426,10 +1428,10 @@ impl Db {
                 modem: dev.map(|d| crate::rx_compare::SourceReading {
                     rx: d.rx,
                     at: d.rx.and_then(|_| {
-                        let at = d.last_inform.trim();
+                        let at = d.rx_updated_at.trim();
                         (!at.is_empty()).then(|| at.to_string())
                     }),
-                    at_unix: d.rx.and_then(|_| rfc3339_unix(&d.last_inform)),
+                    at_unix: d.rx.and_then(|_| rfc3339_unix(&d.rx_updated_at)),
                     history: modem_samples.get(&d.id).cloned().unwrap_or_default(),
                 }),
                 olt: onu.map(|o| crate::rx_compare::OltReading {
@@ -3007,6 +3009,8 @@ mod tests {
             inform_events: String::new(),
             tags: vec![],
             rx_power: Some(-21.0),
+            rx_updated_at: now_rfc3339(),
+            rx_source_path: String::new(),
             tx_power: Some(2.0),
             temperature: None,
             pon_mode: String::new(),

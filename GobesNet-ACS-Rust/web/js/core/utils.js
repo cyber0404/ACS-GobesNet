@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.27';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.28';
 
 export function esc(value) {
   return String(value ?? '')
@@ -554,7 +554,7 @@ export function rxCompareHtml(compare, opts = {}) {
         compare.modem_stale, compare.modem_age_secs,
         compare.modem_weak, compare.modem_critical);
   const oltLine = matched === false && unmatched !== 'modem'
-    ? rxMissingLine('OLT', unmatchedText)
+    ? rxMissingLine('OLT', t('belum ada pembanding OLT'))
     : matched === undefined && rxNum(compare.olt_rx) === null && unmatched !== 'modem'
       ? rxMissingLine('OLT', t('belum ada data perbandingan'))
       : rxSourceLine('OLT', compare.olt_rx, compare.olt_at,
@@ -619,7 +619,7 @@ export function rxCompareHtml(compare, opts = {}) {
     : visibleNotes;
   const noteLine = noteParts.length
     ? `<span class="rx-line rx-note">${esc([...new Set(noteParts)].join(' • '))}</span>` : '';
-  return `<span class="rx-compare${full ? ' is-full' : ''}" title="${esc(title)}">${modemLine}${oltLine}${diffLine}${noteLine}${showPill ? rxComparePillHtml(compare) : ''}</span>`;
+  return `<span class="rx-compare${full ? ' is-full' : ''}" title="${esc(title)}">${oltLine}${modemLine}${diffLine}${noteLine}${showPill ? rxComparePillHtml(compare) : ''}</span>`;
 }
 
 // ---------- Kesegaran snapshot satu definisi ----------

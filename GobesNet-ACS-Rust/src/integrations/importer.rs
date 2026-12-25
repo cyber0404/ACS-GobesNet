@@ -292,6 +292,8 @@ pub async fn import_from_genieacs_nbi(
             inform_events: "IMPORTED".to_string(),
             tags,
             rx_power: tel.rx_power,
+            rx_updated_at: String::new(),
+            rx_source_path: tel.rx_source_path.clone(),
             tx_power: tel.tx_power,
             temperature: tel.temperature,
             pon_mode: tel.pon_mode,

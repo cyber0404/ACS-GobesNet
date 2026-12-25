@@ -18,7 +18,8 @@ const DEVICE_COLUMNS: &str = "id, oui, manufacturer, product_class, model_name, 
     connection_request_url, connection_request_user, connection_request_pass, \
     ip_address, last_inform, inform_events, tags, \
     rx_power, tx_power, temperature, pon_mode, wlan_ssid, wlan_password, \
-    pppoe_username, pppoe_ip, wan_mac, vlan_id, active_devices, uptime_seconds";
+    pppoe_username, pppoe_ip, wan_mac, vlan_id, active_devices, uptime_seconds, \
+    rx_updated_at, rx_source_path";
 const ONLINE_WINDOW_SQL: &str = "last_inform != '' AND julianday(last_inform) >= julianday('now','-10 minutes') AND julianday(last_inform) <= julianday('now','+1 minute')";
 // Kategori vendor eksklusif: manufacturer menang atas vendor_profile, satu
 // perangkat tepat satu chip, jumlah semua chip vendor = total perangkat.
@@ -1102,6 +1103,10 @@ pub struct DeviceRecord {
     pub inform_events: String,
     pub tags: Vec<String>,
     pub rx_power: Option<f64>,
+    #[serde(default)]
+    pub rx_updated_at: String,
+    #[serde(default)]
+    pub rx_source_path: String,
     pub tx_power: Option<f64>,
     pub temperature: Option<f64>,
     pub pon_mode: String,
@@ -1414,6 +1419,8 @@ fn map_device_row(r: &rusqlite::Row) -> rusqlite::Result<DeviceRecord> {
         vlan_id: r.get(26)?,
         active_devices: r.get(27)?,
         uptime_seconds: r.get(28)?,
+        rx_updated_at: r.get(29)?,
+        rx_source_path: r.get(30)?,
         online: false,
         online_state: String::new(),
         online_label: String::new(),
@@ -2299,6 +2306,18 @@ impl Db {
     pub fn open(path: &str) -> Result<Self> {
         let conn = open_connection(path)?;
         conn.execute_batch(INIT_SQL)?;
+        // Jam sampel RX asli (0.3.28): last_inform bisa jauh lebih
+        // baru daripada bacaan redaman terakhir, jadi umur RX
+        // tidak boleh memakai jam inform.
+        for (col, ddl) in [
+            ("rx_updated_at", "ALTER TABLE devices ADD COLUMN rx_updated_at TEXT NOT NULL DEFAULT ''"),
+            ("rx_source_path", "ALTER TABLE devices ADD COLUMN rx_source_path TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let has: bool = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1",
+                params![col], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
+            if !has { conn.execute(ddl, [])?; }
+        }
         // Indeks pencarian/histori (0.3.24): SSID semua slot dicari
         // tanpa memindai seluruh device_parameters per modem, dan
         // sampel RX terakhir per modem/ONU diambil lewat indeks
@@ -2558,6 +2577,21 @@ impl Db {
             dev.last_inform.clone()
         };
         let tags_json = serde_json::to_string(&dev.tags).unwrap_or_else(|_| "[]".to_string());
+        // Sampel RX hanya dianggap baru bila parameter RX benar
+        // ikut dalam kiriman ini, bukan hasil gabungan cache lama.
+        let rx_in_payload = param_map.keys().any(|k| {
+            let low = k.to_lowercase();
+            low.ends_with(".rxpower") || low.ends_with(".rx_power")
+                || low.ends_with(".opticalpower") || low.ends_with(".opticalsignallevel")
+                || k == "VirtualParameters.RXPower" || k == "VirtualParameters.redaman"
+        });
+        let rx_updated_at = if dev.rx_power.is_some() && rx_in_payload {
+            now_rfc3339()
+        } else if dev.rx_power.is_some() && !dev.rx_updated_at.trim().is_empty() {
+            dev.rx_updated_at.clone()
+        } else {
+            String::new()
+        };
 
         tx.execute(
             r#"INSERT INTO devices (
@@ -2566,14 +2600,15 @@ impl Db {
                 connection_request_url, connection_request_user, connection_request_pass,
                 ip_address, last_inform, inform_events, tags,
                 rx_power, tx_power, temperature, pon_mode, wlan_ssid, wlan_password,
-                pppoe_username, pppoe_ip, wan_mac, vlan_id, active_devices, uptime_seconds, updated_at
+                pppoe_username, pppoe_ip, wan_mac, vlan_id, active_devices, uptime_seconds, updated_at,
+                rx_updated_at, rx_source_path
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13,
                 ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20, ?21, ?22, ?23,
-                ?24, ?25, ?26, ?27, ?28, ?29, ?30
+                ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32
             )
             ON CONFLICT(id) DO UPDATE SET
                 oui = COALESCE(NULLIF(excluded.oui, ''), devices.oui),
@@ -2591,6 +2626,8 @@ impl Db {
                 last_inform = excluded.last_inform,
                 inform_events = excluded.inform_events,
                 rx_power = COALESCE(excluded.rx_power, devices.rx_power),
+                rx_updated_at = CASE WHEN excluded.rx_updated_at != '' THEN excluded.rx_updated_at ELSE devices.rx_updated_at END,
+                rx_source_path = CASE WHEN excluded.rx_source_path != '' THEN excluded.rx_source_path ELSE devices.rx_source_path END,
                 tx_power = COALESCE(excluded.tx_power, devices.tx_power),
                 temperature = COALESCE(excluded.temperature, devices.temperature),
                 pon_mode = COALESCE(NULLIF(excluded.pon_mode, ''), devices.pon_mode),
@@ -2609,7 +2646,8 @@ impl Db {
                 dev.connection_request_url, dev.connection_request_user, dev.connection_request_pass,
                 dev.ip_address, now, dev.inform_events, tags_json,
                 dev.rx_power, dev.tx_power, dev.temperature, dev.pon_mode, dev.wlan_ssid, dev.wlan_password,
-                dev.pppoe_username, dev.pppoe_ip, dev.wan_mac, dev.vlan_id, dev.active_devices, dev.uptime_seconds, now_rfc3339()
+                dev.pppoe_username, dev.pppoe_ip, dev.wan_mac, dev.vlan_id, dev.active_devices, dev.uptime_seconds, now_rfc3339(),
+                rx_updated_at, dev.rx_source_path
             ],
         )?;
 
@@ -4274,11 +4312,21 @@ impl Db {
                 "onu_mac": onu.map(|o| o.mac.clone()),
                 "pppoe_username": dev.pppoe_username,
                 "rx_modem_dbm": dev.rx_power.map(round2),
-                "rx_modem_at": if dev.rx_power.is_some() && !dev.last_inform.is_empty() { Some(dev.last_inform.clone()) } else { None },
+                "rx_modem_at": if dev.rx_power.is_some() && !dev.rx_updated_at.is_empty() { Some(dev.rx_updated_at.clone()) } else { None },
+                "rx_source_path": if dev.rx_source_path.is_empty() { None } else { Some(dev.rx_source_path.clone()) },
                 "rx_olt_dbm": onu.and_then(|o| o.rx_power).map(round2),
                 "rx_olt_at": onu.and_then(|o| o.rx_power.map(|_| o.last_seen.clone())),
                 "rx_diff_db": match (dev.rx_power, onu.and_then(|o| o.rx_power)) {
                     (Some(a), Some(b)) => Some(round2((a - b).abs())), _ => None },
+                // OLT pembanding utama; belum berpasangan = belum
+                // ada pembanding, angka modem tidak disamarkan.
+                "rx_primary_dbm": onu.and_then(|o| o.rx_power).map(round2)
+                    .or_else(|| dev.rx_power.map(round2)),
+                "rx_primary_source": if onu.and_then(|o| o.rx_power).is_some() { "OLT" }
+                    else if dev.rx_power.is_some() { "Modem (belum ada pembanding OLT)" }
+                    else { "belum terbaca" },
+                "rx_needs_check": match (dev.rx_power, onu.and_then(|o| o.rx_power)) {
+                    (Some(a), Some(b)) => (a - b).abs() > 1.0, _ => ambiguous },
                 "mapping_status": status,
                 "match_basis": pair.map(|p| p.basis),
                 "ambiguous": ambiguous,
@@ -4543,8 +4591,8 @@ impl Db {
 
     /// Nilai satu pasangan (atau satu sisi tanpa pasangan) dengan
     /// konteks yang sudah dimuat. `modem` = (device_id, rx, last_inform).
-    /// Jam data modem = last_inform (inform terakhir yang membawa RX
-    /// tersimpan), jam data OLT = last_seen ONU (polling terakhir).
+    /// Jam data modem = rx_updated_at (sampel parameter RX
+    /// terakhir benar-benar diterima), bukan last_inform.
     fn rx_compare_eval(
         &self,
         ctx: &RxCompareCtx,
@@ -4629,7 +4677,7 @@ impl Db {
         let ctx = self.rx_compare_ctx(&weak_ids, &onu_keys)?;
         Ok(self.rx_compare_eval(
             &ctx,
-            Some((dev.id.as_str(), dev.rx_power, dev.last_inform.as_str())),
+            Some((dev.id.as_str(), dev.rx_power, dev.rx_updated_at.as_str())),
             onu.as_ref(),
             onu.is_some(),
             pair.map(|p| p.basis.to_string()),
@@ -4657,7 +4705,7 @@ impl Db {
         let ctx = self.rx_compare_ctx(&device_ids, &onu_keys)?;
         Ok(self.rx_compare_eval(
             &ctx,
-            dev.as_ref().map(|d| (d.id.as_str(), d.rx_power, d.last_inform.as_str())),
+            dev.as_ref().map(|d| (d.id.as_str(), d.rx_power, d.rx_updated_at.as_str())),
             Some(onu),
             dev.is_some(),
             if dev.is_some() { pair.map(|p| p.basis.to_string()) } else { None },
@@ -4700,7 +4748,7 @@ impl Db {
                 dev.id.clone(),
                 self.rx_compare_eval(
                     &ctx,
-                    Some((dev.id.as_str(), dev.rx_power, dev.last_inform.as_str())),
+                    Some((dev.id.as_str(), dev.rx_power, dev.rx_updated_at.as_str())),
                     onu,
                     onu.is_some(),
                     pair.map(|p| p.basis.to_string()),
@@ -4720,7 +4768,7 @@ impl Db {
         let mut modems: HashMap<String, (Option<f64>, String)> = HashMap::new();
         {
             let conn = self.conn();
-            let mut stmt = conn.prepare("SELECT id, rx_power, last_inform FROM devices")?;
+            let mut stmt = conn.prepare("SELECT id, rx_power, rx_updated_at FROM devices")?;
             let rows = stmt.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, String>(2)?))
             })?;
@@ -5514,6 +5562,8 @@ mod tests {
             inform_events: String::new(),
             tags: vec![],
             rx_power: None,
+            rx_updated_at: now_rfc3339(),
+            rx_source_path: String::new(),
             tx_power: None,
             temperature: None,
             pon_mode: String::new(),

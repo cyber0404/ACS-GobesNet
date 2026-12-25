@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS devices (
     tags TEXT NOT NULL DEFAULT '[]',          -- JSON array of string tags
     -- Cached normalized telemetry (computed via Vendor Profile Engine)
     rx_power REAL,
+    rx_updated_at TEXT NOT NULL DEFAULT '',
+    rx_source_path TEXT NOT NULL DEFAULT '',
     tx_power REAL,
     temperature REAL,
     pon_mode TEXT NOT NULL DEFAULT '',
@@ -252,6 +254,8 @@ CREATE TABLE IF NOT EXISTS olt_onus (
     pon_port INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'offline',
     rx_power REAL,
+    rx_updated_at TEXT NOT NULL DEFAULT '',
+    rx_source_path TEXT NOT NULL DEFAULT '',
     tx_power REAL,
     distance_m INTEGER,
     last_seen TEXT NOT NULL DEFAULT '',
@@ -266,6 +270,8 @@ CREATE TABLE IF NOT EXISTS olt_history (
     idx TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'offline',
     rx_power REAL,
+    rx_updated_at TEXT NOT NULL DEFAULT '',
+    rx_source_path TEXT NOT NULL DEFAULT '',
     tx_power REAL,
     distance_m INTEGER,
     created_at TEXT NOT NULL DEFAULT '',

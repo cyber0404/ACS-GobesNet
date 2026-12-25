@@ -79,6 +79,8 @@ pub struct VendorProfile {
 pub struct NormalizedTelemetry {
     pub vendor_profile: String,
     pub rx_power: Option<f64>,
+    pub rx_source_path: String,
+    pub rx_raw_value: String,
     pub tx_power: Option<f64>,
     pub temperature: Option<f64>,
     pub pon_mode: String,
@@ -136,10 +138,38 @@ impl VendorEngine {
                 }
             }
         }
-        if profiles.is_empty() {
-            let parsed: ProfileFile =
+        // Profil tersimpan dari UI tidak boleh membekukan jalur
+        // parameter versi lama: jalur bawaan baru (mis. RX F477V2
+        // X_CU_WANEPON) digabung ke profil tersimpan, urutan bawaan
+        // menang, jalur kustom Imam dipertahankan sesudahnya.
+        {
+            let embedded: ProfileFile =
                 toml::from_str(EMBEDDED_PROFILES).expect("Embedded indonesian_onts.toml invalid");
-            profiles = parsed.profiles;
+            if profiles.is_empty() {
+                profiles = embedded.profiles;
+            } else {
+                for emb in embedded.profiles {
+                    if let Some(stored) = profiles.iter_mut().find(|p| p.id == emb.id) {
+                        macro_rules! merge_paths {
+                            ($field:ident) => {{
+                                let mut merged = emb.$field.clone();
+                                for path in stored.$field.iter() {
+                                    if !merged.contains(path) { merged.push(path.clone()); }
+                                }
+                                stored.$field = merged;
+                            }};
+                        }
+                        merge_paths!(rx_power_paths);
+                        merge_paths!(tx_power_paths);
+                        merge_paths!(temperature_paths);
+                        merge_paths!(pon_mode_paths);
+                        merge_paths!(pppoe_user_paths);
+                        merge_paths!(pppoe_ip_paths);
+                    } else {
+                        profiles.push(emb);
+                    }
+                }
+            }
         }
         Self {
             profiles: Arc::new(RwLock::new(profiles)),
@@ -172,6 +202,25 @@ impl VendorEngine {
             return None;
         }
         detect_profile_in(&profiles, oui, manufacturer, model).cloned()
+    }
+
+    /// Jalur RX persis profil modem untuk refresh redaman ringan:
+    /// hanya parameter optik, bukan subtree WAN penuh.
+    pub fn rx_refresh_paths(&self, oui: &str, manufacturer: &str, model: &str) -> Vec<String> {
+        let profiles = self.profiles.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(profile) = detect_profile_in(&profiles, oui, manufacturer, model) else {
+            return Vec::new();
+        };
+        let generic = profiles.iter().find(|p| p.id == "generic");
+        let mut out: Vec<String> = Vec::new();
+        for path in profile.rx_power_paths.iter()
+            .chain(generic.iter().flat_map(|g| g.rx_power_paths.iter()))
+            .chain(profile.pon_mode_paths.iter())
+        {
+            if !out.contains(path) { out.push(path.clone()); }
+        }
+        out
     }
 
     fn persist_profiles(&self, profiles: &[VendorProfile]) -> Result<(), String> {
@@ -327,12 +376,12 @@ impl VendorEngine {
         // terbaca) tidak boleh menutupi nilai nyata di path lain,
         // dan tidak boleh tampil sebagai 0 palsu.
         let numeric_candidates = |primary: &[String], fallback: &[String],
-                                  suffixes: &[&str]| -> Vec<String> {
-            let mut out: Vec<String> = Vec::new();
+                                  suffixes: &[&str]| -> Vec<(String, String)> {
+            let mut out: Vec<(String, String)> = Vec::new();
             for path in primary.iter().chain(fallback.iter()) {
                 if let Some(v) = params.get(path) {
-                    if !v.trim().is_empty() && !out.contains(&v.trim().to_string()) {
-                        out.push(v.trim().to_string());
+                    if !v.trim().is_empty() && !out.iter().any(|(p, _)| p == path) {
+                        out.push((path.clone(), v.trim().to_string()));
                     }
                 }
             }
@@ -342,27 +391,47 @@ impl VendorEngine {
                 keys.sort();
                 for k in keys {
                     let v = params[k].trim().to_string();
-                    if !v.is_empty() && !out.contains(&v) { out.push(v); }
+                    if !v.is_empty() && !out.iter().any(|(p, _)| p == k) {
+                        out.push((k.clone(), v));
+                    }
                 }
             }
             out
         };
-        let rx_power = numeric_candidates(
-                &profile.rx_power_paths, &generic.rx_power_paths,
-                &[".RXPower", ".OpticalPower", ".RxPower"])
-            .iter().find_map(|v| normalize_rx_power(v));
-        let tx_power = numeric_candidates(
-                &profile.tx_power_paths, &generic.tx_power_paths,
-                &[".TXPower", ".TxPower"])
-            .iter().find_map(|v| normalize_tx_power(v));
-        let temperature = numeric_candidates(
-                &profile.temperature_paths, &generic.temperature_paths,
-                &[".TransceiverTemperature", ".Temperature"])
-            .iter().find_map(|v| normalize_temperature(v));
-
         let pon_mode = find_val(&profile.pon_mode_paths, &generic.pon_mode_paths, ".WANAccessType")
             .or_else(|| find_val(&[], &[], ".X_HW_UpPortMode"))
             .unwrap_or_default();
+        // Modem XPON menyimpan nilai sisa antarmuka EPON dan GPON
+        // sekaligus. Jalur yang cocok dengan mode PON aktif harus
+        // menang; nilai antarmuka lain bisa basi dan jauh dari OLT.
+        let pon_upper = pon_mode.to_uppercase();
+        let rank_pon = |path: &str| -> i32 {
+            let p = path.to_uppercase();
+            let is_epon = p.contains("EPON");
+            let is_gpon = p.contains("GPON") || p.contains("GPONINTERAFCE");
+            if pon_upper.contains("EPON") {
+                if is_epon { 0 } else if is_gpon { 2 } else { 1 }
+            } else if pon_upper.contains("GPON") {
+                if is_gpon { 0 } else if is_epon { 2 } else { 1 }
+            } else { 1 }
+        };
+        let mut rx_candidates = numeric_candidates(
+                &profile.rx_power_paths, &generic.rx_power_paths,
+                &[".RXPower", ".OpticalPower", ".RxPower", ".OpticalSignalLevel"]);
+        rx_candidates.sort_by_key(|(path, _)| rank_pon(path));
+        let (rx_power, rx_source_path, rx_raw_value) = rx_candidates.iter()
+            .find_map(|(path, raw)| normalize_rx_power(raw)
+                .map(|v| (Some(v), path.clone(), raw.clone())))
+            .unwrap_or((None, String::new(), String::new()));
+        let tx_power = numeric_candidates(
+                &profile.tx_power_paths, &generic.tx_power_paths,
+                &[".TXPower", ".TxPower"])
+            .iter().find_map(|(_, v)| normalize_tx_power(v));
+        let temperature = numeric_candidates(
+                &profile.temperature_paths, &generic.temperature_paths,
+                &[".TransceiverTemperature", ".Temperature"])
+            .iter().find_map(|(_, v)| normalize_temperature(v));
+
         let wlan_ssid = find_val(&profile.wlan_ssid_paths, &generic.wlan_ssid_paths, ".WLANConfiguration.1.SSID")
             .or_else(|| find_val(&[], &[], ".SSID"))
             .unwrap_or_default();
@@ -547,6 +616,8 @@ impl VendorEngine {
         NormalizedTelemetry {
             vendor_profile: profile.id.clone(),
             rx_power,
+            rx_source_path,
+            rx_raw_value,
             tx_power,
             temperature,
             pon_mode,
@@ -671,7 +742,10 @@ fn normalize_vendor_profile(mut profile: VendorProfile) -> Result<VendorProfile,
 pub fn normalize_rx_power(raw: &str) -> Option<f64> {
     let cleaned = raw.trim().trim_end_matches("dBm").trim();
     let val: f64 = cleaned.parse().ok()?;
-    if val == 0.0 || val.is_nan() {
+    // 0 dan 65535 adalah penanda LOS/tidak ada sinyal pada
+    // antarmuka CTC, bukan daya optik. 65535 bila dikonversi
+    // 0,1 uW menjadi +8,16 dBm palsu.
+    if val == 0.0 || val >= 65535.0 || !val.is_finite() {
         return None;
     }
     let dbm = if val < 0.0 && val > -50.0 {
@@ -1194,5 +1268,19 @@ mod tests {
         assert_eq!(normalize_rx_power("-2602"), Some(-26.02));
         assert_eq!(normalize_rx_power("-26.0206"), Some(-26.02));
         assert_eq!(normalize_rx_power("-26.4"), Some(-26.4));
+    }
+    #[test]
+    fn rx_los_dan_jalur_cu_serta_mode_pon_aktif_menang() {
+        assert_eq!(normalize_rx_power("65535"), None);
+        assert_eq!(normalize_rx_power("19"), Some(-27.21));
+        let engine = VendorEngine::load(None, None);
+        let mut params = HashMap::new();
+        params.insert("InternetGatewayDevice.WANDevice.1.WANCommonInterfaceConfig.WANAccessType".into(), "EPON".into());
+        params.insert("InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower".into(), "-19.0".into());
+        params.insert("InternetGatewayDevice.WANDevice.1.X_CU_WANEPONInterfaceConfig.OpticalTransceiver.RXPower".into(), "59".into());
+        let tel = engine.extract_telemetry("", "ZTE", "F477", &params);
+        assert_eq!(tel.rx_power, Some(-22.29));
+        assert!(tel.rx_source_path.contains("X_CU_WANEPON"), "{}", tel.rx_source_path);
+        assert_eq!(tel.rx_raw_value, "59");
     }
 }

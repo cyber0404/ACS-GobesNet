@@ -630,6 +630,8 @@ pub async fn cwmp_handler(
                 inform_events: inf.events.join(", "),
                 tags: vec![],
                 rx_power: tel.rx_power,
+                rx_updated_at: String::new(),
+                rx_source_path: tel.rx_source_path.clone(),
                 tx_power: tel.tx_power,
                 temperature: tel.temperature,
                 pon_mode: tel.pon_mode,
@@ -916,6 +918,41 @@ pub async fn cwmp_handler(
                 }
             }
 
+            // Refresh redaman ringan: repo rujukan memaksa parameter
+            // RX segar tiap virtual parameter dievaluasi. Di sini
+            // hanya jalur RX persis profil yang diminta ulang bila
+            // sampel terakhir >5 menit, bukan subtree WAN penuh dan
+            // bukan tiap inform. Modem tanpa RX dicoba maks 15 menit
+            // sekali agar tidak spam.
+            {
+                let rx_in_inform = inf.params.keys().any(|k| {
+                    let low = k.to_lowercase();
+                    low.ends_with(".rxpower") || low.ends_with(".opticalsignallevel")
+                });
+                let rx_age = existing_device.as_ref()
+                    .and_then(|d| crate::db::rfc3339_age_secs(&d.rx_updated_at));
+                let rx_stale = !rx_in_inform && match rx_age {
+                    Some(age) => age > 300,
+                    None => true,
+                };
+                let pending_now = state.db.list_tasks(Some(&device_id)).unwrap_or_default();
+                let has_pending_get = pending_now.iter().any(|t|
+                    (t.status == "pending" || t.status == "running") && t.task_type == "get_params");
+                let recent_rx_try = pending_now.iter().any(|t|
+                    t.task_type == "get_params"
+                    && t.payload.to_lowercase().contains("rxpower")
+                    && crate::db::is_recent_rfc3339(&t.created_at, if rx_age.is_some() { 300 } else { 900 }));
+                let auto_on = settings.get("auto_refresh_enabled")
+                    .map(|v| v != "false").unwrap_or(true);
+                if auto_on && rx_stale && !has_pending_get && !recent_rx_try {
+                    let paths = state.vendor.rx_refresh_paths(&oui, &inf.manufacturer, &model_name);
+                    if !paths.is_empty() {
+                        let _ = state.db.enqueue_task(&device_id, "get_params",
+                            &serde_json::json!({ "paths": paths }));
+                    }
+                }
+            }
+
             // Auto-enqueue telemetry refresh based on user-configured modules:
             // - Full subtrees on new device / BOOTSTRAP / BOOT / missing RXPower
             // - Configurable telemetry modules (default: wan,wlan) on every Periodic Inform
@@ -1104,7 +1141,10 @@ pub async fn cwmp_handler(
                             &dev.model_name,
                             &merged,
                         );
-                        dev.rx_power = tel.rx_power.or(dev.rx_power);
+                        if tel.rx_power.is_some() {
+                            dev.rx_power = tel.rx_power;
+                            dev.rx_source_path = tel.rx_source_path.clone();
+                        }
                         dev.tx_power = tel.tx_power.or(dev.tx_power);
                         dev.temperature = tel.temperature.or(dev.temperature);
                         if !tel.pon_mode.is_empty() { dev.pon_mode = tel.pon_mode; }

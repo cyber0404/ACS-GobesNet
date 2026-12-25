@@ -907,6 +907,7 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/devices/{id}", get(get_device_detail).delete(delete_device_api))
         .route("/api/devices/{id}/summon", post(summon_device))
         .route("/api/devices/{id}/refresh", post(refresh_device))
+        .route("/api/devices/{id}/refresh-rx", post(refresh_device_rx))
         .route("/api/devices/{id}/full-scan", post(full_scan_device))
         .route("/api/devices/{id}/ping", post(ping_diag_device))
         .route("/api/devices/{id}/reboot", post(reboot_device))
@@ -997,7 +998,7 @@ fn role_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
         || (path.starts_with("/api/olt/") && path.ends_with("/map"))
         || (path.starts_with("/api/olts/") && (path.ends_with("/poll") || path.ends_with("/test")))
         || (path.starts_with("/api/devices/")
-            && ["/summon", "/refresh", "/full-scan", "/ping", "/reboot", "/wifi", "/note", "/odp"]
+            && ["/summon", "/refresh", "/refresh-rx", "/full-scan", "/ping", "/reboot", "/wifi", "/note", "/odp"]
                 .iter().any(|suffix| path.ends_with(suffix)))
 }
 
@@ -3652,6 +3653,44 @@ async fn refresh_device(
             "summon": summon_res.unwrap_or_else(|e| format!("Queued (summon note: {})", e))
         })),
     )
+}
+
+/// Refresh redaman ringan saat detail dibuka: hanya jalur RX
+/// persis profil + summon, dedupe antrean, tanpa subtree penuh.
+async fn refresh_device_rx(
+    State(st): State<ApiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let dev = match st.db.get_device(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return (StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "Modem tidak ditemukan" }))),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
+    let age = crate::db::rfc3339_age_secs(&dev.rx_updated_at);
+    if age.map(|a| a <= 300).unwrap_or(false) {
+        return (StatusCode::OK, Json(serde_json::json!({
+            "ok": true, "queued": 0, "fresh": true, "rx_age_secs": age })));
+    }
+    let paths = st.vendor.rx_refresh_paths(&dev.oui, &dev.manufacturer, &dev.model_name);
+    if paths.is_empty() {
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({
+            "ok": false, "error": "Jalur redaman modem ini belum dikenal" })));
+    }
+    let tid = match st.db.enqueue_task(&id, "get_params",
+        &serde_json::json!({ "paths": paths })) {
+        Ok(t) => t,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    };
+    let summon = cwmp::summon_device(
+        &dev.connection_request_url, &dev.connection_request_user,
+        &dev.connection_request_pass).await;
+    (StatusCode::OK, Json(serde_json::json!({
+        "ok": true, "queued": 1, "fresh": false, "rx_age_secs": age,
+        "task_id": tid,
+        "summon": summon.unwrap_or_else(|e| format!("Queued (summon note: {})", e)) })))
 }
 
 async fn reboot_device(

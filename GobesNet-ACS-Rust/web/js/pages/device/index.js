@@ -1,18 +1,18 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.27';
-import { icon } from '../../core/icons.js?v=0.3.27';
-import { state } from '../../core/state.js?v=0.3.27';
-import { deviceOnlineInfo, esc, formatUptime, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.27';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.27';
-import { createDeviceContext } from './context.js?v=0.3.27';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.27';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.27';
-import { renderWanTab } from './tabs/wan.js?v=0.3.27';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.27';
-import { renderLanTab } from './tabs/lan.js?v=0.3.27';
-import { renderUserTab } from './tabs/user.js?v=0.3.27';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.27';
-import { renderParamsTab } from './tabs/params.js?v=0.3.27';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.27';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.28';
+import { icon } from '../../core/icons.js?v=0.3.28';
+import { state } from '../../core/state.js?v=0.3.28';
+import { deviceOnlineInfo, esc, formatUptime, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.28';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.28';
+import { createDeviceContext } from './context.js?v=0.3.28';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.28';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.28';
+import { renderWanTab } from './tabs/wan.js?v=0.3.28';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.28';
+import { renderLanTab } from './tabs/lan.js?v=0.3.28';
+import { renderUserTab } from './tabs/user.js?v=0.3.28';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.28';
+import { renderParamsTab } from './tabs/params.js?v=0.3.28';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.28';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -96,6 +96,24 @@ export async function renderDeviceDetail(view, { force = false } = {}) {
     summary: t('INFO'), wan: t('Internet (WAN)'), wlan: t('WiFi (WLAN)'), lan: t('Perangkat di rumah (LAN)'),
     user: t('Akun modem'), diag: t('Tes koneksi'), params: t('Data teknis modem'), tasks: t('Riwayat perintah'),
   };
+  // Detail dibuka: redaman basi (>5 menit) diminta segar ringan
+  // sekali per modem per 5 menit, lalu halaman dimuat ulang sekali.
+  // Viewer gagal diam-diam (hanya lihat), tidak ada spam summon.
+  try {
+    const rxAt = response.info?.rx_modem_at || response.rx_compare?.modem_at || device.rx_updated_at;
+    const rxAge = rxAt ? (Date.now() - Date.parse(rxAt)) / 1000 : Infinity;
+    const key = 'rx-refresh:' + device.id;
+    const last = Number(sessionStorage.getItem(key) || 0);
+    if (rxAge > 300 && Date.now() - last > 300000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      api('/api/devices/' + encodeURIComponent(device.id) + '/refresh-rx', { method: 'POST' })
+        .then((r) => {
+          if (r?.queued && state.deviceId === device.id) {
+            setTimeout(() => { if (state.deviceId === device.id) renderDeviceDetail(view, { force: true }); }, 5000);
+          }
+        }).catch(() => {});
+    }
+  } catch (_) {}
   const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile, rxHistoryResponse.items || [], response.note || '', response);
   const { optical, wifi } = context;
   const onlineInfo = deviceOnlineInfo(device);
