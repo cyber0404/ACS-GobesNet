@@ -2454,6 +2454,11 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
         // Perbandingan RX modem vs OLT per ONU (kontrak rx_compare).
         let compares = db.rx_compare_bulk_onus(&onus)?;
         let match_infos = db.olt_match_info_bulk(&onus)?;
+        let canonical = db.canonical_identity_snapshot()?;
+        let canonical_by_onu: std::collections::HashMap<(i64, String), serde_json::Value> = canonical["items"].as_array()
+            .into_iter().flatten().chain(canonical["onu_only"].as_array().into_iter().flatten())
+            .filter_map(|item| Some(((item["olt_id"].as_i64()?, item["onu_idx"].as_str()?.to_string()), item.clone())))
+            .collect();
         let mut items_json = Vec::new();
         for o in &onus {
             let matched = match_infos.get(&(o.olt_id, o.idx.clone()));
@@ -2483,9 +2488,13 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
                     .and_then(|c| c.needs_check_reason.clone()),
                 "name_mismatch": matched.as_ref().and_then(|m| m.get("name_mismatch").cloned()).unwrap_or(serde_json::json!(false)),
                 "name_warning": matched.as_ref().and_then(|m| m.get("name_warning").cloned()).unwrap_or(serde_json::json!("")),
+                "mapping_status": canonical_by_onu.get(&(o.olt_id, o.idx.clone())).map(|c| c["mapping_status"].clone()).unwrap_or(serde_json::json!("unmatched")),
+                "candidates": canonical_by_onu.get(&(o.olt_id, o.idx.clone())).map(|c| c["candidates"].clone()).unwrap_or(serde_json::json!([])),
+                "candidate_reason": canonical_by_onu.get(&(o.olt_id, o.idx.clone())).map(|c| c["candidate_reason"].clone()).unwrap_or(serde_json::json!("")),
+                "canonical": canonical_by_onu.get(&(o.olt_id, o.idx.clone())).cloned().unwrap_or(serde_json::Value::Null),
             }));
         }
-        let matched_onu = items_json.iter().filter(|i| !i["device_id"].is_null()).count();
+        let _matched_onu_filtered = items_json.iter().filter(|i| !i["device_id"].is_null()).count();
         let acs_total = db.list_devices(None)?.len();
         let first = olts.first();
         let last_success = olts.iter().map(|o| o.last_success_at.clone()).max().unwrap_or_default();
@@ -2515,8 +2524,10 @@ async fn get_olt(State(st): State<ApiState>, Query(q): Query<OltListQuery>) -> i
             "cache_age_secs": cache_age_secs,
             "cache_stale": cache_stale,
             "weak_threshold": first.map(|o| o.rx_weak_threshold).unwrap_or(-24.0),
-            "acs_total": acs_total, "matched_onu": matched_onu,
-            "unmatched_onu": onus.len().saturating_sub(matched_onu),
+            "acs_total": acs_total, "matched_onu": canonical["reconciliation"]["matched_pairs"],
+            "unmatched_onu": canonical["reconciliation"]["unmatched_onu"],
+            "reconciliation": canonical["reconciliation"],
+            "canonical_generated_at": canonical["generated_at"],
             "search": search,
             "total_all": all_onus.len(),
             "online_all": all_onus.iter().filter(|o| o.status == "online").count(),
@@ -2553,7 +2564,18 @@ async fn get_olt_onu(State(st): State<ApiState>, Path(idx): Path<String>, Query(
         let matched = db.olt_device_match(&onu)?;
         let history = db.olt_history(onu.olt_id, &onu.idx, Some(100))?;
         let rx_compare = db.rx_compare_for_onu(&onu)?;
+        let canonical = db.canonical_identity_snapshot()?;
+        let canonical_item = canonical["items"].as_array().into_iter().flatten()
+            .chain(canonical["onu_only"].as_array().into_iter().flatten())
+            .find(|item| item["olt_id"].as_i64() == Some(onu.olt_id)
+                && item["onu_idx"].as_str() == Some(onu.idx.as_str()))
+            .cloned().unwrap_or(serde_json::Value::Null);
         Ok(Ok(serde_json::json!({ "ok": true, "onu": onu,
+            "canonical": canonical_item,
+            "mapping_status": canonical_item["mapping_status"],
+            "candidates": canonical_item["candidates"],
+            "candidate_reason": canonical_item["candidate_reason"],
+            "reconciliation": canonical["reconciliation"],
             "ambiguous": rx_compare.ambiguous,
             "ambiguous_label": rx_compare.ambiguous_label,
             "needs_check": rx_compare.needs_check,

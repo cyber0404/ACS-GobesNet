@@ -38,6 +38,8 @@ pub struct NbiQuery {
 /// GenieACS-Compatible NBI Router (Default Port 7557)
 pub fn nbi_router(state: NbiState) -> Router {
     Router::new()
+        .route("/gobesnet/reconciliation", get(nbi_gobesnet_reconciliation))
+        .route("/gobesnet/devices", get(nbi_gobesnet_devices))
         .route("/devices", get(nbi_list_devices))
         .route("/devices/", get(nbi_list_devices))
         .route("/devices/{id}", delete(nbi_delete_device))
@@ -154,6 +156,14 @@ fn device_to_genie_json(
     d: &DeviceRecord,
     params: &[(String, String, String)],
 ) -> Value {
+    device_to_genie_json_canonical(d, params, None)
+}
+
+fn device_to_genie_json_canonical(
+    d: &DeviceRecord,
+    params: &[(String, String, String)],
+    canonical: Option<&Value>,
+) -> Value {
     let mut obj = Map::new();
     obj.insert("_id".into(), Value::String(d.id.clone()));
     obj.insert("_lastInform".into(), Value::String(d.last_inform.clone()));
@@ -217,6 +227,32 @@ fn device_to_genie_json(
     vp.insert("uptimeDevice".into(), vp_leaf(Value::Number(d.uptime_seconds.into())));
     vp.insert("uptime".into(), vp_leaf(Value::Number(d.uptime_seconds.into())));
     vp.insert("MacAddress".into(), vp_leaf(Value::String(d.wan_mac.clone())));
+    // Identitas kanonis OLT vs ACS untuk Billing: RXPower lama tetap
+    // RX modem, RX OLT/selisih/status mapping field terpisah agar
+    // tidak tertukar sumbernya.
+    if let Some(c) = canonical {
+        let text = |key: &str| c[key].as_str().unwrap_or_default().to_string();
+        let num = |key: &str| c[key].as_f64().map(|v| format!("{v:.2}")).unwrap_or_default();
+        for (key, value) in [
+            ("RXPowerModem", num("rx_modem_dbm")),
+            ("RXPowerOLT", num("rx_olt_dbm")),
+            ("RXDiff", num("rx_diff_db")),
+            ("RXModemAt", text("rx_modem_at")),
+            ("RXOLTAt", text("rx_olt_at")),
+            ("MappingStatus", text("mapping_status")),
+            ("MatchBasis", text("match_basis")),
+            ("ACSName", text("acs_name")),
+            ("ONUName", text("onu_name")),
+            ("OLTName", text("olt_name")),
+            ("ONUStatus", text("onu_status")),
+            ("CandidateReason", text("candidate_reason")),
+        ] {
+            if !value.is_empty() {
+                vp.insert(key.into(), vp_leaf(Value::String(value)));
+            }
+        }
+        obj.insert("_gobesnet".into(), c.clone());
+    }
     obj.insert("VirtualParameters".into(), Value::Object(vp));
 
     for (p, v, t) in params {
@@ -577,6 +613,11 @@ async fn nbi_list_devices(
         })
         .unwrap_or(false);
 
+    let canonical = st.db.canonical_identity_snapshot().unwrap_or_default();
+    let canonical_by_device: HashMap<String, Value> = canonical["items"].as_array()
+        .into_iter().flatten()
+        .filter_map(|item| Some((item["device_id"].as_str()?.to_string(), item.clone())))
+        .collect();
     let mut out: Vec<Value> = Vec::new();
     for d in filtered.into_iter().skip(skip).take(limit) {
         let value = {
@@ -613,7 +654,7 @@ async fn nbi_list_devices(
                     }
                 }
                 if wants_virtual_params {
-                    let full = device_to_genie_json(&d, &[]);
+                    let full = device_to_genie_json_canonical(&d, &[], canonical_by_device.get(&d.id));
                     if let Some(vp) = full.get("VirtualParameters") {
                         obj.insert("VirtualParameters".into(), vp.clone());
                     }
@@ -627,7 +668,7 @@ async fn nbi_list_devices(
                 .into_iter()
                 .map(|p| (p.path, p.value, p.param_type))
                 .collect();
-            device_to_genie_json(&d, &plist)
+            device_to_genie_json_canonical(&d, &plist, canonical_by_device.get(&d.id))
             }
         };
         out.push(value);
@@ -637,6 +678,25 @@ async fn nbi_list_devices(
     headers.insert("Total", total.to_string().parse().unwrap());
     headers.insert("X-Total-Count", total.to_string().parse().unwrap());
     (StatusCode::OK, headers, Json(out)).into_response()
+}
+
+async fn nbi_gobesnet_reconciliation(State(st): State<NbiState>) -> impl IntoResponse {
+    match st.db.canonical_identity_snapshot() {
+        Ok(v) => (StatusCode::OK, Json(serde_json::json!({
+            "ok": true, "generated_at": v["generated_at"],
+            "source": v["source"], "reconciliation": v["reconciliation"],
+        }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+async fn nbi_gobesnet_devices(State(st): State<NbiState>) -> impl IntoResponse {
+    match st.db.canonical_identity_snapshot() {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    }
 }
 
 async fn nbi_delete_device(State(st): State<NbiState>, Path(id): Path<String>) -> impl IntoResponse {

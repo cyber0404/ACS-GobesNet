@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.26';
-import { icon } from '../core/icons.js?v=0.3.26';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.26';
-import { state } from '../core/state.js?v=0.3.26';
-import { esc, liveAgeHtml, primarySsidInfo, queueCountsOf, queueLabelText, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml, temperatureText } from '../core/utils.js?v=0.3.26';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.26';
+import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.27';
+import { icon } from '../core/icons.js?v=0.3.27';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.27';
+import { state } from '../core/state.js?v=0.3.27';
+import { esc, liveAgeHtml, primarySsidInfo, queueCountsOf, queueLabelText, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml, temperatureText } from '../core/utils.js?v=0.3.27';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.27';
 
 // Akar bug audit 0.3.21 (angka 0 + "ambang belum terbaca" >35 detik):
 // timeout /api/stats mengembalikan { ok:false } lalu tetap dirender

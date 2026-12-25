@@ -1,8 +1,8 @@
-import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.26';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.26';
-import { state } from '../core/state.js?v=0.3.26';
-import { esc, liveAgeHtml, queueCountsOf, queueLabelText, rxCompareHtml, searchMatches, snapshotFreshness, snapshotStampText } from '../core/utils.js?v=0.3.26';
-import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.26';
+import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.27';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.27';
+import { state } from '../core/state.js?v=0.3.27';
+import { esc, liveAgeHtml, queueCountsOf, queueLabelText, rxCompareHtml, searchMatches, snapshotFreshness, snapshotStampText } from '../core/utils.js?v=0.3.27';
+import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.27';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi

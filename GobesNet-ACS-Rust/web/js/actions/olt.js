@@ -1,8 +1,8 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.26';
-import { refresh } from '../core/actions.js?v=0.3.26';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.26';
-import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.26';
-import { state } from '../core/state.js?v=0.3.26';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.27';
+import { refresh } from '../core/actions.js?v=0.3.27';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.27';
+import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.27';
+import { state } from '../core/state.js?v=0.3.27';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -197,14 +197,15 @@ async function detail(idx, oltId) {
       <span>ACS <strong>${dev.online ? 'Online' : 'Offline'}</strong></span>
       <span>ODP <strong>${dev.odp_name ? esc(dev.odp_name) : `<a href="/devices/${encodeURIComponent(dev.id)}">${t('belum diisi — isi di detail modem')}</a>`}</strong></span>
       <span>${t('Jarak ODP')} <strong>${dev.odp_distance_m == null ? t('belum diisi') : esc(dev.odp_distance_m) + ' m'}</strong></span>
-    </div>${dev.name_mismatch || dev.name_warning ? `<p class="text-danger"><strong>${esc(t('Peringatan nama beda'))}:</strong> ${esc(dev.name_warning || t('Nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${(r.rx_compare || o.rx_compare)?.ambiguous ? t('Pasangan ambigu — perlu mapping manual, tidak ditebak. Pilih modem yang benar di mapping manual di bawah.') : t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
+    </div>${dev.name_mismatch || dev.name_warning ? `<p class="text-danger"><strong>${esc(t('Nama OLT/PPPoE beda'))}:</strong> ${esc(dev.name_warning || t('Nama OLT {onu} dan PPPoE {pppoe} memang bisa beda karena databasenya terpisah; pasangan dinilai dari serial/MAC/PPPoE/manual.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${(r.rx_compare || o.rx_compare)?.ambiguous ? t('Pasangan ambigu — perlu mapping manual, tidak ditebak. Pilih modem yang benar di mapping manual di bawah.') : t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
+    ${(r.candidates || []).length ? `<div class="mb-12"><span class="section-label">${t('Calon pasangan dan alasannya')}</span><ul>${r.candidates.map((c) => `<li><strong>${esc(c.status)}</strong> · ${esc(c.basis)} · ${esc(c.device_id)} — ${esc(c.reason)}</li>`).join('')}</ul></div>` : `<p class="muted mb-12">${esc(r.candidate_reason || t('Tidak ada calon dari serial, MAC, PPPoE, atau nama inti; perlu mapping manual.'))}</p>`}
     <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
-      <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : ''}
+      <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : dev?.match_basis ? ` <span class="tag tag-info">${esc(dev.match_basis)}</span>` : ''}
         <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial…')}" title="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">
         <datalist id="onuMapOptions">${(r.device_options || []).map((d) => `<option value="${esc(d.pppoe_username || d.id)}" data-id="${esc(d.id)}">${esc(d.model_name || '')} ${esc(d.serial_number || '')}</option>`).join('')}</datalist>
       </label>
       <button type="button" class="btn btn-sm" data-action="olt-map-save" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Simpan mapping')}</button>
-      ${dev?.manual ? `<button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="olt-map-clear" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Lepas mapping')}</button>` : ''}
+      ${dev ? `<button type="button" class="btn btn-ghost btn-sm btn-danger-ghost" data-action="olt-map-clear" data-idx="${esc(o.idx)}" data-olt-id="${esc(o.olt_id)}">${t('Lepas mapping')}</button>` : ''}
       <a class="btn btn-ghost btn-sm" href="/api/olt/${encodeURIComponent(o.idx)}/label-qr.svg?olt_id=${encodeURIComponent(o.olt_id)}" target="_blank" rel="noopener">${t('Label QR ONU')}</a>
     </div>
     <div class="row-wrap">${sparkline(r.history || [], 'rx_power', 'RX OLT')}${sparkline(r.history || [], 'tx_power', 'TX OLT')}</div>
@@ -243,7 +244,7 @@ export const oltActions = {
   },
   'olt-map-clear': async (el) => {
     const r = await api(`/api/olt/${encodeURIComponent(el.dataset.idx)}/map`, { method: 'PUT', body: { olt_id: Number(el.dataset.oltId), device_id: null } });
-    if (r.ok) { toast(t('Mapping manual dilepas')); await refresh(); detail(el.dataset.idx, el.dataset.oltId); }
+    if (r.ok) { toast(t('Mapping dilepas dan pasangan otomatis ini dibatalkan')); await refresh(); detail(el.dataset.idx, el.dataset.oltId); }
     else toast(r.error || t('Lepas mapping gagal'), 'error');
   },
   'olt-detail-close': () => { const p = $('#oltDetail'); if (p) p.hidden = true; },

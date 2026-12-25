@@ -1,7 +1,7 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.26';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.26';
-import { state } from '../core/state.js?v=0.3.26';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.26';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.27';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.27';
+import { state } from '../core/state.js?v=0.3.27';
+import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.27';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -259,6 +259,8 @@ function matchBasisLabel(basis) {
     serial: t('cocok dari nomor seri'),
     name: t('cocok dari nama'),
     pppoe: t('cocok dari akun internet (PPPoE)'),
+    core_name: t('cocok otomatis unik dari nama inti'),
+    mac_adjacent: t('cocok dari MAC PON/WAN beda satu angka terakhir'),
   }[String(basis || '').toLowerCase()] || '';
 }
 
@@ -285,8 +287,8 @@ export async function renderOlt(view) {
       <td data-label="${t('Sinyal masuk RX (Modem | OLT)')}" class="olt-cell-rx">${rxCompareHtml(o.rx_compare, { fallbackOltRx: o.rx_power, unmatched: 'modem' })}</td>
       <td data-label="${t('Sinyal keluar (TX)')}" class="mono olt-cell-nowrap">${o.tx_power == null ? t('belum terbaca') : formatNumber(o.tx_power, 2) + ' dBm'}</td>
       <td data-label="${t('Jarak OLT')}" class="mono olt-cell-nowrap">${o.distance_m == null ? t('belum terbaca') : esc(formatNumber(o.distance_m)) + ' m'}</td>
-      <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>${matchBasisLabel(o.match_basis) ? ` <span class="muted">(${esc(matchBasisLabel(o.match_basis))})</span>` : ''}${o.name_mismatch ? ` <span class="tag tag-warn" title="${esc(o.name_warning || t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: o.pppoe_username || '-' }))}">${t('nama beda')}</span>` : ''}` : o.rx_compare?.ambiguous ? `<span class="tag tag-warn">${t('pasangan ambigu — perlu mapping manual')}</span>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
-      <td data-label="ODP" class="olt-cell-wrap">${o.odp_name ? `${esc(o.odp_name)}${o.odp_distance_m != null ? ` · ${esc(o.odp_distance_m)} m` : ''}` : o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}" title="${t('Isi nama/jarak ODP di detail modem')}">${t('belum diisi')}</a>` : `<span class="muted">${t('belum cocok')}</span>`}</td>
+      <td data-label="${t('Akun modem di ACS')}" class="olt-cell-wrap">${o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}">${esc(o.pppoe_username || o.device_id)}</a>${matchBasisLabel(o.match_basis) ? ` <span class="muted">(${esc(matchBasisLabel(o.match_basis))})</span>` : ''}${o.name_mismatch ? ` <span class="tag tag-warn" title="${esc(o.name_warning || t('Peringatan: nama OLT {onu} tidak sama dengan PPPoE {pppoe}. Cocoknya bukan dari nama yang sama; periksa MAC/serial/mapping manual sebelum menganggap ini pelanggan yang sama.', { onu: o.name || '-', pppoe: o.pppoe_username || '-' }))}">${t('nama OLT/PPPoE beda')}</span>` : ''}` : o.rx_compare?.ambiguous ? `<span class="tag tag-warn">${t('pasangan ambigu — perlu mapping manual')}</span>` : `<span class="muted">${t('belum cocok')}</span>${o.candidate_reason ? `<br><small class="muted">${esc(o.candidate_reason)}</small>` : ''}`}</td>
+      <td data-label="ODP" class="olt-cell-wrap">${o.odp_name ? `${esc(o.odp_name)}${o.odp_distance_m != null ? ` · ${esc(o.odp_distance_m)} m` : ''}` : o.device_id ? `<a href="/devices/${encodeURIComponent(o.device_id)}" title="${t('Isi nama/jarak ODP di detail modem')}">${t('belum diisi')}</a>` : `<span class="muted">${t('belum cocok')}</span>${o.candidate_reason ? `<br><small class="muted">${esc(o.candidate_reason)}</small>` : ''}`}</td>
       <td data-label="" class="olt-cell-action"><button type="button" class="btn btn-ghost btn-sm" data-action="olt-detail" data-idx="${esc(o.idx)}" data-olt-id="${o.olt_id}">${t('Detail')}</button></td>
     </tr>`).join('');
   view.innerHTML = `
@@ -310,7 +312,7 @@ export async function renderOlt(view) {
     <div id="oltRes" class="result-text"></div>
     ${(() => { const seen = {}; const dup = []; for (const o of olts) { const k = `${o.host}:${o.port}`; if (seen[k]) dup.push(k); seen[k] = o; } const noComm = olts.filter((o) => dup.includes(`${o.host}:${o.port}`) && !o.community_set); return dup.length ? `<p class="text-danger">${t('Peringatan duplikat OLT')}: ${esc([...new Set(dup)].join(', '))} ${t('terdaftar lebih dari sekali')}${noComm.length ? `, ${esc(noComm.map((o) => o.name).join(', '))} ${t('tanpa kunci baca')}` : ''}. ${t('Hapus duplikat secara manual bila tidak dipakai.')}</p>` : ''; })()}
     ${items.length && olts.length > 1 ? `<p class="muted mb-12">${t('Ringkasan gabungan semua OLT per jalur (PON):')}</p><div class="pon-grid pon-grid-all mb-12">${[1,2,3,4].map((port) => { const it = items.filter((o) => o.pon_port === port); const rxs = it.filter((o) => o.rx_power != null); const avg = rxs.length ? rxs.reduce((a,o)=>a+Number(o.rx_power),0)/rxs.length : null; const weak = rxs.slice().sort((a,b)=>a.rx_power-b.rx_power)[0]; const far = it.filter((o)=>o.distance_m!=null).sort((a,b)=>b.distance_m-a.distance_m)[0]; return ponCard({ port, health_score: ponHealthScore(it.length, it.filter((o)=>o.status==='online').length, it.filter((o)=>o.status==='online' && o.weak).length, 64 * olts.length), capacity: 64 * olts.length, total: it.length, online: it.filter((o)=>o.status==='online').length, offline: it.filter((o)=>o.status!=='online').length, weak: it.filter((o)=>o.weak).length, avg_rx: avg, weakest_name: weak?.name, weakest_rx: weak?.rx_power, farthest_name: far?.name, farthest_distance_m: far?.distance_m }); }).join('')}</div>` : ''}
-    ${items.length ? `<p class="olt-diff-note">${t('ACS mencatat')} <strong>${d.acs_total ?? '-'}</strong> ${t('modem, SmartOLT membaca')} <strong>${d.total || 0}</strong> ONU (${d.matched_onu ?? 0} ${t('cocok')}, ${d.unmatched_onu ?? 0} ${t('belum cocok')}). ${t('Selisih wajar: ONU yang belum melapor ke ACS, modem yang sudah dihapus dari ACS, atau nama/MAC ONU tidak sama dengan modemnya tidak terhitung sama; sebaliknya ACS juga bisa memuat modem yang tidak lewat OLT ini.')}</p>` : ''}
+    ${items.length ? `<p class="olt-diff-note">${t('Rekonsiliasi OLT–ACS')}: ACS <strong>${d.reconciliation?.acs_total ?? d.acs_total ?? '-'}</strong> ${t('modem')} · OLT <strong>${d.reconciliation?.onu_total ?? d.total ?? 0}</strong> ONU · ${d.reconciliation?.matched_pairs ?? d.matched_onu ?? 0} ${t('cocok')} · ${d.reconciliation?.ambiguous_onu ?? 0} ${t('ambigu')} · ${d.reconciliation?.unmatched_onu ?? d.unmatched_onu ?? 0} ONU ${t('belum cocok')} · ${d.reconciliation?.unmatched_devices ?? 0} ${t('modem belum cocok')} · ${t('selisih ONU−ACS')} ${d.reconciliation?.difference_onu_minus_acs ?? 0}. ${esc(d.reconciliation?.explanation || '')} ${t('Urutan cocok: serial, MAC, MAC beda satu angka terakhir, PPPoE persis, lalu nama inti unik; ambigu wajib mapping manual. Nama OLT dan PPPoE memang bisa beda karena databasenya terpisah.')}</p>` : ''}
     ${isAdmin ? oltForm() : ''}
     ${olts.length ? `<div class="olt-cards mb-12">${olts.map((olt) => oltCard(olt, canPoll, isAdmin)).join('')}</div>`
       : `<section class="panel mb-12"><div class="panel-body"><p class="empty-state">${isAdmin

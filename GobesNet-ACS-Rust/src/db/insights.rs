@@ -616,7 +616,19 @@ impl Db {
         // Kecocokan modem<->ONU: resolver yang sama persis dengan
         // Perangkat/detail/SmartOLT/Dasbor (satu sumber kebenaran).
         // Ambigu simetris = belum cocok di semua permukaan.
-        let resolution = super::resolve_onu_device_pairs(
+        let excluded: HashSet<(i64, String, String)> = {
+            let mut set = HashSet::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT olt_id, idx, device_id FROM onu_device_map_exclusions") {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                }) {
+                    for row in rows.flatten() { set.insert(row); }
+                }
+            }
+            set
+        };
+        let resolution = super::resolve_onu_device_pairs_excluding(
             &devices.iter().map(|d| super::MatchDevice {
                 id: d.id.clone(), wan_mac: d.wan_mac.clone(),
                 serial: d.serial.clone(), pppoe: d.pppoe.clone(),
@@ -626,6 +638,19 @@ impl Db {
                 mac: o.mac.clone(), pon_port: o.pon_port,
             }).collect::<Vec<_>>(),
             &manual_map,
+            &{
+                let mut map = HashMap::new();
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT onu_identity, device_id FROM onu_device_map WHERE onu_identity <> ''") {
+                    if let Ok(rows) = stmt.query_map([], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    }) {
+                        for row in rows.flatten() { map.insert(row.0, row.1); }
+                    }
+                }
+                map
+            },
+            &excluded,
         );
         let matched_device_ids: HashSet<String> =
             resolution.by_device.keys().cloned().collect();
@@ -2836,6 +2861,17 @@ impl Db {
             serde_json::to_value(&report).unwrap_or(Value::Null)
         };
         let isolated_list_count = isolated.len();
+        let acs_onu_reconciliation = json!({
+            "acs_total": total, "onu_total": onu_total,
+            "matched_pairs": resolution.by_onu.len(),
+            "matched_devices": resolution.by_device.len(),
+            "ambiguous_onu": ambiguous_onus,
+            "ambiguous_devices": resolution.ambiguous_devices.len(),
+            "unmatched_onu": unmatched_onus.len(),
+            "unmatched_devices": total - resolution.by_device.len() as i64,
+            "difference_onu_minus_acs": onu_total - total,
+            "explanation": "Selisih total adalah ONU tanpa pasangan modem ACS dikurangi modem ACS tanpa pasangan ONU. Ambigu tidak dipasangkan menebak."
+        });
         let mut out = json!({
             "ok": true,
             "generated_at": generated_at,
@@ -2913,6 +2949,7 @@ impl Db {
         // di luar makro json! besar (batas rekursi makro). Isolir
         // Pusat/TV = terdeteksi MikroTik, belum terverifikasi Billing;
         // null bila belum lengkap/segar/masuk akal.
+        out["summary"]["acs_onu_reconciliation"] = acs_onu_reconciliation;
         for (key, value) in [
             ("isolated_detected", isolated_detected),
             ("isolated_pppoe", ppp_isolir_total),
@@ -3245,7 +3282,7 @@ mod tests {
         assert_eq!(sugg[0]["suggested_pppoe"], "siti.aminah");
         assert!(sugg[0]["confidence"].as_f64().unwrap() >= 80.0);
         assert_eq!(sugg[0]["name_mismatch"], true);
-        assert!(sugg[0]["name_warning"].as_str().unwrap().contains("tidak sama"));
+        assert!(sugg[0]["name_warning"].as_str().unwrap().contains("bisa beda"));
         assert!(sugg[0]["reason"].as_str().unwrap().contains("bukan bukti pelanggan yang sama"));
         assert_eq!(admin["summary"]["mapping_suggestions"], sugg.len() as i64);
         assert_eq!(
