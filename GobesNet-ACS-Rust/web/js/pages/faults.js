@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.33';
-import { icon } from '../core/icons.js?v=0.3.33';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.33';
-import { renderPagination } from '../core/pagination.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
-import { esc, snapshotStampHtml } from '../core/utils.js?v=0.3.33';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.34';
+import { icon } from '../core/icons.js?v=0.3.34';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.34';
+import { renderPagination } from '../core/pagination.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
+import { esc, snapshotStampHtml } from '../core/utils.js?v=0.3.34';
 
 function decodeXmlEntities(value) {
   return String(value || '')
@@ -120,7 +120,9 @@ export async function renderFaults(view, { force = false } = {}) {
             : ''}
         </div>
       </header>
-      <p class="page-help">${t('Isi halaman ini: catatan perintah yang gagal diterima modem. Klik Lihat detail untuk tahu penyebabnya. Ini hanya catatan lama — menghapus catatan tidak memperbaiki modem.')}</p>
+      <p class="page-help">${total === 0 && !state.faultSearch
+        ? t('Isi halaman ini: catatan perintah yang gagal diterima modem. Saat ini tidak ada catatan, jadi tidak ada detail penyebab yang perlu dibuka.')
+        : t('Isi halaman ini: catatan perintah yang gagal diterima modem. Klik Lihat detail pada catatan untuk tahu penyebabnya. Ini hanya catatan lama — menghapus catatan tidak memperbaiki modem.')}</p>
       <p class="snapshot-stamp-line">${snapshotStampHtml(pageData.generated_at ?? pageData.snapshot_at ?? loadedAt, { manual: state.autoPollOn === false })}${pageData.generated_at == null && pageData.snapshot_at == null ? ` <span class="muted">${t('(jam halaman dimuat; server belum mengirim jam snapshot gangguan)')}</span>` : ''}</p>
 
       <section class="panel panel-flush">

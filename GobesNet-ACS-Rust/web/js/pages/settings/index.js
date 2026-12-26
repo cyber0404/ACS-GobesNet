@@ -1,15 +1,16 @@
-import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.33';
-import { icon } from '../../core/icons.js?v=0.3.33';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.33';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.33';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.33';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.33';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.33';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.33';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.33';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.33';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.33';
-import { cleanDisplayText, esc, updateVerificationHtml } from '../../core/utils.js?v=0.3.33';
+import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.34';
+import { icon } from '../../core/icons.js?v=0.3.34';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.34';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.34';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.34';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.34';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.34';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.34';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.34';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.34';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.34';
+import { cleanDisplayText, esc, snapshotStampHtml, updateVerificationHtml } from '../../core/utils.js?v=0.3.34';
+import { state } from '../../core/state.js?v=0.3.34';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -48,6 +49,7 @@ function renderTabPanel(id, activeTab, content) {
 
 export async function renderSettings(view) {
   const seq = currentRenderSeq();
+  const loadedAt = Date.now();
   const [settings, profiles, audit, health, users, deleted, updateStatus] = await Promise.all([
     api('/api/settings', { timeoutMs: 15000 }),
     api('/api/profiles', { timeoutMs: 15000 }),
@@ -81,6 +83,7 @@ export async function renderSettings(view) {
           <span class="tag ${cwmpOn ? 'tag-on' : 'tag-warn'}">${cwmpOn ? t('Jalur modem melapor terkunci kata sandi') : t('Jalur modem melapor terbuka tanpa kata sandi')}</span>
         </div>
       </header>
+      <p class="snapshot-stamp-line">${snapshotStampHtml(health?.generated_at ?? health?.health?.generated_at ?? loadedAt, { manual: state.autoPollOn === false })}${health?.generated_at == null && health?.health?.generated_at == null ? ` <span class="muted">${t('(jam halaman dimuat; server belum mengirim jam snapshot pengaturan)')}</span>` : ''}</p>
       <p class="page-help">${t('Cara pakai: pilih bagian di daftar, ubah yang perlu, lalu klik tombol Simpan di bagian itu. Perubahan belum berlaku sebelum disimpan.')}</p>
 
       <div class="settings-shell">
@@ -119,7 +122,7 @@ export async function renderSettings(view) {
               </div></div>
               <div id="updateRes" class="result-text">${t('Klik Cek versi terbaru untuk memeriksa versi baru di GitHub.')}</div>
               <div id="updateVerify">${updateVerificationHtml(updateStatus)}</div>
-              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.33.')}</p>
+              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.34.')}</p>
               </div></section>
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>

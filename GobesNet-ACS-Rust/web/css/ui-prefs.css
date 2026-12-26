@@ -266,3 +266,22 @@ html[data-theme="light"] .mt-rx{color:#92400e}html[data-theme="light"] .mt-tx{co
   .endpoint-row { padding-top: 1px; padding-bottom: 1px; }
   .content { padding-top: 10px; }
 }
+
+/* Audit live 0.3.34: teks tidak terpotong/terbelah.
+   - Kotak port sidebar layar pendek: baris bertumpuk penuh, label
+     utuh + port tidak menyempit (menu di atasnya yang menggulir).
+   - Overlay Tampilan tidak keluar tepi kanan layar sempit.
+   - Chip contoh ("Bootstrap awal") tidak terbelah di tengah kata. */
+.sidebar-foot{flex:none;min-height:min-content}
+.endpoint-row{min-width:0;flex-wrap:wrap}
+.endpoint-row span{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word;line-height:1.3;min-width:0}
+.endpoint-row strong{flex:none;min-width:max-content;white-space:nowrap}
+@media(max-height:720px){
+  .sidebar-foot{flex-direction:column;flex-wrap:nowrap;gap:3px}
+  .endpoint-row{flex:none;width:100%}
+}
+.ui-panel{box-sizing:border-box;right:max(12px,env(safe-area-inset-right));max-width:calc(100vw - 24px);overflow-wrap:break-word}
+.ui-pref-row>span{min-width:0}
+.template-list{flex-wrap:wrap}
+.template-chip{flex:0 1 auto;min-height:32px;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:none;line-height:1.35}
+.detail-metric-note{overflow-wrap:break-word;line-height:1.45}

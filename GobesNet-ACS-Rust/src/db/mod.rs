@@ -20,6 +20,11 @@ const DEVICE_COLUMNS: &str = "id, oui, manufacturer, product_class, model_name, 
     rx_power, tx_power, temperature, pon_mode, wlan_ssid, wlan_password, \
     pppoe_username, pppoe_ip, wan_mac, vlan_id, active_devices, uptime_seconds, \
     rx_updated_at, rx_source_path";
+/// Riwayat tugas: SATU angka 500 untuk retensi per kelas
+/// (get_params rutin vs perintah manual), listing, dan paging.
+/// Dulu komentar bilang 500 tetapi kode memangkas 200 dan
+/// listing 100/200, sehingga angka antarhalaman beda.
+pub const TASK_HISTORY_LIMIT: i64 = 500;
 const ONLINE_WINDOW_SQL: &str = "last_inform != '' AND julianday(last_inform) >= julianday('now','-10 minutes') AND julianday(last_inform) <= julianday('now','+1 minute')";
 // Kategori vendor eksklusif: manufacturer menang atas vendor_profile, satu
 // perangkat tepat satu chip, jumlah semua chip vendor = total perangkat.
@@ -172,9 +177,23 @@ pub fn onu_name_warning(onu_name: &str, pppoe: &str, mismatch: bool) -> String {
     }
 }
 
+/// Jam manusia WIB dari RFC3339 UTC: "26/12/2026 11.37 WIB".
+/// Backend yang mengonversi agar permukaan tidak menampilkan jam
+/// UTC mentah seolah jam lokal (terbaca mundur 7 jam/terbalik).
+pub fn format_wib_human(ts: &str) -> Option<String> {
+    let dt = OffsetDateTime::parse(ts.trim(), &Rfc3339).ok()?
+        + time::Duration::hours(7);
+    Some(format!("{:02}/{:02}/{} {:02}.{:02} WIB",
+        dt.day(), u8::from(dt.month()), dt.year(), dt.hour(), dt.minute()))
+}
+
 pub fn rfc3339_age_secs(ts: &str) -> Option<i64> {
-    OffsetDateTime::parse(ts, &Rfc3339).ok()
-        .map(|dt| (OffsetDateTime::now_utc() - dt).whole_seconds().max(0))
+    // Sampel jauh di masa depan (>5 menit) bukan umur 0: kembalikan
+    // None agar semua label basi/segar jujur, bukan segar palsu.
+    OffsetDateTime::parse(ts, &Rfc3339).ok().and_then(|dt| {
+        let age = (OffsetDateTime::now_utc() - dt).whole_seconds();
+        if age < -300 { None } else { Some(age.max(0)) }
+    })
 }
 
 /// Satu-satunya clamp jeda cek OLT (60-86400 detik): scheduler, API,
@@ -365,6 +384,18 @@ pub fn core_truncated_match(a:&str,b:&str)->bool{
     core_truncated_tokens_match(&core_tokens(a),&core_tokens(b))
 }
 fn core_truncated_tokens_match(ta:&[String],tb:&[String])->bool{
+    // Kasus IIS asli: modem @NUS-IIS-SUSANTI (atau .../-5G, domain
+    // sesudah @ dibuang) vs OLT NUS-IIS-SUSAN-5G. Selain token
+    // terpotong, sufiks band 5G/2G hanya ada di nama OLT; tanpa
+    // kelonggaran ini jumlah token beda dan pasangan unik tidak
+    // pernah terbentuk (modem+ONU tampil dobel di Briefing).
+    // Sufiks ekstra hanya token band di ujung, bukan nama bebas.
+    let band = |t:&String| matches!(t.as_str(), "2G"|"5G"|"24G"|"58G");
+    let (ta,tb):(&[String],&[String]) = if ta.len()==tb.len()+1 && band(ta.last().unwrap()) {
+        (&ta[..ta.len()-1], tb)
+    } else if tb.len()==ta.len()+1 && band(tb.last().unwrap()) {
+        (ta, &tb[..tb.len()-1])
+    } else { (ta,tb) };
     if ta.len()<2||ta.len()!=tb.len(){return false;}
     let mut truncated=false;
     for (x,y) in ta.iter().zip(tb.iter()){
@@ -498,14 +529,15 @@ pub fn resolve_onu_device_pairs_excluding(
             } else if on_core.len() >= 3 && on_core == pp_core {
                 (2, "core_name")
             } else if core_truncated_tokens_match(&onu_core_tokens, &dev_core_tokens[di]) {
-                // Nama terpotong hanya bila identitas kuat tidak
-                // bertentangan: MAC/serial dua sisi yang sama-sama
-                // ada tetapi beda = bukan pasangan ini.
-                let om_is_mac = om.len()==12 && om.chars().all(|c|c.is_ascii_hexdigit());
-                let identity_conflict = (om_is_mac && !m.is_empty()
-                        && om!=m && !mac_adjacent(&om,m))
-                    || (!om_is_mac && om.len()>=6 && !sn.is_empty() && om!=sn);
-                if identity_conflict { (0, "") } else { (1, "core_prefix") }
+                // MAC PON di OLT memang sering beda dari MAC WAN
+                // modem (bukan bukti beda pelanggan); memblokir
+                // nama terpotong unik karena MAC beda membuat IIS
+                // tidak pernah berpasangan. Identitas kuat tetap
+                // menang lebih dulu: serial/MAC persis modem lain
+                // berpasangan di kekuatan 6/5 dan sisi itu terkunci
+                // sebelum kekuatan 1 dinilai. Sama seperti
+                // core_name yang juga tidak diblokir MAC beda.
+                (1, "core_prefix")
             } else {
                 (0, "")
             };
@@ -1089,6 +1121,10 @@ struct PoolInner {
     /// save_settings membatalkan cache seketika; penulisan langsung
     /// lain (flag migrasi) terbaca maks 2 detik kemudian.
     settings_cache: RwLock<Option<(std::time::Instant, HashMap<String, String>)>>,
+    /// Cache snapshot kanonis TTL pendek khusus NBI/Billing yang
+    /// polling listing: snapshot penuh memuat semua modem+ONU+
+    /// resolver, tidak boleh dihitung ulang tiap request.
+    canonical_cache: RwLock<Option<(std::time::Instant, serde_json::Value)>>,
     locked_retries: AtomicU64,
     locked_failures: AtomicU64,
 }
@@ -1395,6 +1431,11 @@ pub struct SystemHealth {
     pub new_devices_24h: i64,
     pub rx_worsening_24h: i64,
     pub firmware_inventory: Vec<VendorStat>,
+    /// Penjelasan cakupan inventaris firmware di atas: hitungan
+    /// versi SEMUA modem tanpa pengelompokan model, jadi beda
+    /// dari daftar firmware lama Pusat yang per pabrikan+model.
+    #[serde(default)]
+    pub firmware_inventory_note: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2539,6 +2580,7 @@ impl Db {
                 max,
                 write_lock: Mutex::new(()),
                 settings_cache: RwLock::new(None),
+                canonical_cache: RwLock::new(None),
                 locked_retries: AtomicU64::new(0),
                 locked_failures: AtomicU64::new(0),
             }),
@@ -2931,6 +2973,38 @@ impl Db {
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Parameter banyak perangkat dalam SATU query (NBI listing
+    /// Billing): dulu get_device_params_list per perangkat = N+1
+    /// query sinkron di worker async untuk 227 modem.
+    pub fn get_params_for_devices(
+        &self,
+        device_ids: &[String],
+    ) -> Result<HashMap<String, Vec<ParamRecord>>> {
+        let mut out: HashMap<String, Vec<ParamRecord>> = HashMap::new();
+        if device_ids.is_empty() { return Ok(out); }
+        let conn = self.conn();
+        // Chunk agar jumlah placeholder SQLite tidak terlampaui.
+        for chunk in device_ids.chunks(400) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT device_id, path, value, param_type, updated_at \
+                 FROM device_parameters WHERE device_id IN ({marks}) \
+                 ORDER BY device_id ASC, path ASC");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, ParamRecord {
+                    path: r.get(1)?, value: r.get(2)?,
+                    param_type: r.get(3)?, updated_at: r.get(4)?,
+                }))
+            })?;
+            for row in rows {
+                let (id, rec) = row?;
+                out.entry(id).or_default().push(rec);
+            }
         }
         Ok(out)
     }
@@ -3384,7 +3458,7 @@ impl Db {
             let _ = conn.execute(&format!(
                 "DELETE FROM tasks WHERE status IN ('done','failed') AND {class} AND id NOT IN (
                     SELECT id FROM tasks WHERE status IN ('done','failed') AND {class}
-                    ORDER BY updated_at DESC LIMIT 200)"), []);
+                    ORDER BY updated_at DESC, id DESC LIMIT {TASK_HISTORY_LIMIT})"), []);
         }
         Ok(())
     }
@@ -3395,7 +3469,7 @@ impl Db {
         if let Some(did) = device_id {
             let mut stmt = conn.prepare(
                 "SELECT id, device_id, task_type, payload, status, result, created_at, updated_at
-                 FROM tasks WHERE device_id = ?1 ORDER BY created_at DESC LIMIT 100",
+                 FROM tasks WHERE device_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 500",
             )?;
             let rows = stmt.query_map(params![did], |r| {
                 Ok(TaskRecord {
@@ -3418,7 +3492,7 @@ impl Db {
         } else {
             let mut stmt = conn.prepare(
                 "SELECT id, device_id, task_type, payload, status, result, created_at, updated_at
-                 FROM tasks ORDER BY created_at DESC LIMIT 200",
+                 FROM tasks ORDER BY created_at DESC, id DESC LIMIT 500",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok(TaskRecord {
@@ -3449,7 +3523,7 @@ impl Db {
         limit: Option<u32>,
     ) -> Result<Paged<TaskRecord>> {
         let conn = self.conn();
-        let limit = limit.unwrap_or(25).clamp(1, 200);
+        let limit = limit.unwrap_or(25).clamp(1, TASK_HISTORY_LIMIT as u32);
         let requested_page = page.unwrap_or(1).max(1);
         let total: i64 = if let Some(did) = device_id {
             conn.query_row(
@@ -3644,7 +3718,46 @@ impl Db {
             critical_devices: stats.high_rx_devices,
             pending_tasks: queue.pending_tasks, running_tasks: queue.running_tasks, failed_tasks: queue.failed_tasks,
             total_faults: stats.total_faults, last_inform, duplicate_serial_groups, new_devices_24h, rx_worsening_24h, firmware_inventory,
+            firmware_inventory_note: "Inventaris ini menghitung versi firmware semua modem tanpa pengelompokan model (versi sama dari model berbeda digabung). Daftar Firmware lama di Pusat Kendali mengelompokkan per pabrikan+model+perangkat keras, jadi angkanya memang bisa beda.".into(),
         })
+    }
+
+    /// Kandidat refresh RX ringan fleet: modem ONLINE (inform
+    /// <=10 menit) yang RX-nya basi (>30 menit, sama dengan patokan
+    /// segar rx_compare), belum terbaca, atau jam sampelnya masa
+    /// depan/tidak terbaca. Dulu RX bisa basi 17 jam-6 hari walau
+    /// modem online karena hanya detail yang dibuka yang refresh.
+    /// Tertua dulu, dibatasi anggaran per siklus, dan modem yang
+    /// sudah punya tugas RX otomatis menunggu/berjalan dilewati
+    /// (anti spam antrean). Mengembalikan (id, oui, manufacturer,
+    /// model) untuk jalur RX profil vendor.
+    pub fn rx_refresh_candidates(
+        &self,
+        budget: usize,
+    ) -> Result<Vec<(String, String, String, String)>> {
+        let budget = budget.clamp(1, 100) as i64;
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT d.id, d.oui, d.manufacturer, d.model_name FROM devices d \
+             WHERE d.last_inform != '' \
+               AND julianday(d.last_inform) >= julianday('now','-10 minutes') \
+               AND julianday(d.last_inform) <= julianday('now','+1 minute') \
+               AND (d.rx_power IS NULL OR d.rx_updated_at = '' \
+                    OR julianday(d.rx_updated_at) IS NULL \
+                    OR julianday(d.rx_updated_at) < julianday('now','-30 minutes') \
+                    OR julianday(d.rx_updated_at) > julianday('now','+5 minutes')) \
+               AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.device_id = d.id \
+                    AND t.task_type = 'get_params' \
+                    AND t.status IN ('pending','running') \
+                    AND t.payload LIKE '%\"rx_auto\":true%') \
+             ORDER BY CASE WHEN d.rx_updated_at = '' THEN 0 ELSE 1 END, \
+                      d.rx_updated_at ASC, d.id ASC LIMIT ?1")?;
+        let rows = stmt.query_map(params![budget], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?;
+        let mut out = Vec::new();
+        for row in rows { out.push(row?); }
+        Ok(out)
     }
 
     pub fn alarm_candidates(&self) -> Result<Vec<AlarmCandidate>> {
@@ -4710,6 +4823,23 @@ impl Db {
         }))
     }
 
+    /// Snapshot kanonis dari cache TTL pendek (NBI/Billing polling).
+    /// `generated_at` di dalam snapshot adalah jam hitung aslinya,
+    /// jadi umur data tetap jujur. Panel memakai versi segar.
+    pub fn canonical_identity_snapshot_cached(&self) -> Result<serde_json::Value> {
+        const TTL: std::time::Duration = std::time::Duration::from_secs(10);
+        if let Ok(cache) = self.inner.canonical_cache.read() {
+            if let Some((at, value)) = &*cache {
+                if at.elapsed() <= TTL { return Ok(value.clone()); }
+            }
+        }
+        let value = self.canonical_identity_snapshot()?;
+        if let Ok(mut cache) = self.inner.canonical_cache.write() {
+            *cache = Some((std::time::Instant::now(), value.clone()));
+        }
+        Ok(value)
+    }
+
     pub fn olt_device_match(&self, onu:&OltOnuRecord)->Result<Option<serde_json::Value>>{
         let resolution = self.pair_resolution()?;
         let Some(pair) = resolution.by_onu.get(&(onu.olt_id, onu.idx.clone())) else {
@@ -5682,7 +5812,27 @@ mod tests {
     #[test]
     fn resolver_nama_terpotong_susan_susanti_unik_saja() {
         assert!(core_truncated_match("NUS-IIS-SUSAN-5G", "@NUS-IIS-SUSANTI-5G"));
+        // Fixture persis IIS live: modem -26,02 tanpa sufiks band
+        // (juga bentuk /-5G sesudah @) vs OLT -27,44 NUS-IIS-SUSAN-5G.
+        assert!(core_truncated_match("NUS-IIS-SUSAN-5G", "@NUS-IIS-SUSANTI"));
+        assert!(core_truncated_match("NUS-IIS-SUSAN-5G", "@NUS-IIS-SUSANTI/-5G"));
+        assert!(core_truncated_match("NUS-IIS-SUSAN-5G", "NUS-IIS-SUSANTI@gobes"));
+        // Sufiks ekstra bukan band tidak boleh dilonggarkan.
+        assert!(!core_truncated_match("NUS-IIS-SUSAN-BARU", "@NUS-IIS-SUSANTI"));
         assert!(!core_truncated_match("SUSAN", "NUS-IIS-SUSANTI-5G"));
+        // Unik: terpasang; ambigu dua calon: tidak ditebak.
+        let devices = vec![match_dev("iis", "", "SN-IIS", "@NUS-IIS-SUSANTI")];
+        let onus_iis = vec![match_onu("9", "NUS-IIS-SUSAN-5G", "11:11:11:11:11:10")];
+        let r = resolve_onu_device_pairs(&devices, &onus_iis, &HashMap::new());
+        assert_eq!(r.by_device["iis"].basis, "core_prefix");
+        assert_eq!(r.by_onu.len(), 1);
+        let devices = vec![
+            match_dev("iis-a", "", "SN-A", "@NUS-IIS-SUSANTI"),
+            match_dev("iis-b", "", "SN-B", "@NUS-IIS-SUSANTINA"),
+        ];
+        let r = resolve_onu_device_pairs(&devices, &onus_iis, &HashMap::new());
+        assert!(r.by_onu.is_empty() && r.by_device.is_empty());
+        assert!(r.onu_ambiguous(1, "9"));
         let devices = vec![match_dev("susanti", "", "SN-SUS", "@NUS-IIS-SUSANTI-5G")];
         let onus = vec![match_onu("1", "NUS-IIS-SUSAN-5G", "11:11:11:11:11:09")];
         let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
@@ -5978,6 +6128,74 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+
+    #[test]
+    fn kandidat_refresh_rx_fleet_basi_online_saja_beranggaran() {
+        let path = std::env::temp_dir().join(format!("rust-acs-rxfleet-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let ts = |secs: i64| (OffsetDateTime::now_utc()
+            + time::Duration::seconds(secs)).format(&Rfc3339).unwrap();
+        let mk = |id: &str, inform: String, rx_at: String| {
+            let mut dev = sample_device(id);
+            dev.last_inform = inform.clone();
+            dev.rx_power = Some(-25.0);
+            dev.rx_updated_at = rx_at.clone();
+            db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+            // Upsert inform menimpa jam dengan sekarang; fixture
+            // memasang jam historis langsung.
+            db.conn().execute(
+                "UPDATE devices SET last_inform=?2, rx_updated_at=?3 WHERE id=?1",
+                params![id, inform, rx_at]).unwrap();
+        };
+        // Online, RX basi 17 jam dan 6 hari: wajib kandidat.
+        mk("basi-17j", ts(-60), ts(-17 * 3600));
+        mk("basi-6h", ts(-60), ts(-6 * 24 * 3600));
+        // Online, jam sampel masa depan: kandidat + umur tak diketahui.
+        mk("masa-depan", ts(-60), ts(7200));
+        assert_eq!(rfc3339_age_secs(&ts(7200)), None);
+        assert!(rfc3339_age_secs(&ts(-60)).unwrap() >= 55);
+        // Online RX segar: bukan kandidat. Offline RX basi: bukan
+        // (tugas tidak akan jalan, jangan spam antrean).
+        mk("segar", ts(-60), ts(-300));
+        mk("offline", ts(-7200), ts(-6 * 24 * 3600));
+        let ids: Vec<String> = db.rx_refresh_candidates(20).unwrap()
+            .into_iter().map(|c| c.0).collect();
+        assert!(ids.contains(&"basi-17j".to_string()), "{ids:?}");
+        assert!(ids.contains(&"basi-6h".to_string()), "{ids:?}");
+        assert!(ids.contains(&"masa-depan".to_string()), "{ids:?}");
+        assert!(!ids.contains(&"segar".to_string()), "{ids:?}");
+        assert!(!ids.contains(&"offline".to_string()), "{ids:?}");
+        // Anggaran per siklus dihormati, tertua dulu.
+        let one = db.rx_refresh_candidates(1).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].0, "basi-6h");
+        // Sudah ada tugas RX auto menunggu: tidak diantrekan lagi.
+        db.enqueue_task("basi-17j", "get_params", &serde_json::json!({
+            "paths": ["InternetGatewayDevice.WANDevice.1."],
+            "auto": true, "rx_auto": true })).unwrap();
+        let ids: Vec<String> = db.rx_refresh_candidates(20).unwrap()
+            .into_iter().map(|c| c.0).collect();
+        assert!(!ids.contains(&"basi-17j".to_string()), "{ids:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn jam_wib_dan_riwayat_tugas_500_konsisten() {
+        // 04.37 UTC = 11.37 WIB, tidak terbaca mundur/terbalik.
+        assert_eq!(format_wib_human("2026-12-26T04:37:00Z").unwrap(),
+            "26/12/2026 11.37 WIB");
+        assert_eq!(TASK_HISTORY_LIMIT, 500);
+        let path = std::env::temp_dir().join(format!("rust-acs-task500-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.upsert_device_inform(&sample_device("dev-500"), &HashMap::new()).unwrap();
+        db.enqueue_task("dev-500", "reboot", &serde_json::json!({})).unwrap();
+        // Paging meminta 9999 tetap dibatasi 500 yang sama dengan
+        // retensi/listing, bukan 200 seperti dulu.
+        let page = db.list_tasks_page(None, Some(1), Some(9999)).unwrap();
+        assert_eq!(page.limit, 500);
+        assert_eq!(db.list_tasks(None).unwrap().len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn task_cancel_retry_and_fault_search() {

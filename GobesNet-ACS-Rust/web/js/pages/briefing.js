@@ -1,8 +1,8 @@
-import { api, toast, currentRenderSeq, readLastGood, renderStale, storeLastGood } from '../core/api.js?v=0.3.33';
-import { icon } from '../core/icons.js?v=0.3.33';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
-import { esc, liveAgeHtml, snapshotAgeText, snapshotMsOf } from '../core/utils.js?v=0.3.33';
+import { api, toast, currentRenderSeq, readLastGood, renderStale, storeLastGood } from '../core/api.js?v=0.3.34';
+import { icon } from '../core/icons.js?v=0.3.34';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
+import { esc, liveAgeHtml, snapshotAgeText, snapshotMsOf, snapshotStampHtml } from '../core/utils.js?v=0.3.34';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.
@@ -391,6 +391,7 @@ export async function renderBriefing(view, { force = false } = {}) {
         </div>
         <span class="tag ${enabled ? 'tag-on' : 'tag-off'}">${enabled ? t('Aktif') : t('Nonaktif')}</span>
       </header>
+      <p class="snapshot-stamp-line">${snapshotStampHtml(data.generated_at ?? data.snapshot_at ?? shownPreviewAt, { manual: state.autoPollOn === false })}${data.generated_at == null && data.snapshot_at == null ? ` <span class="muted">${t('(jam snapshot pratinjau; server belum mengirim jam snapshot briefing)')}</span>` : ''}</p>
 
       <div class="page-help">
         <strong>${t('Cara pakai, cukup 3 langkah:')}</strong>

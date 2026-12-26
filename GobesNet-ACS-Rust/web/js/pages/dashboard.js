@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.33';
-import { icon } from '../core/icons.js?v=0.3.33';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
-import { esc, liveAgeHtml, primarySsidInfo, queueCountsOf, queueLabelText, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml, temperatureText } from '../core/utils.js?v=0.3.33';
-import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.33';
+import { api, currentRenderSeq, readLastGood, renderStale, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.34';
+import { icon } from '../core/icons.js?v=0.3.34';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
+import { esc, liveAgeHtml, primarySsidInfo, queueCountsOf, queueLabelText, rxCompareHtml, rxMeter, snapshotFreshness, snapshotStampHtml, temperatureText } from '../core/utils.js?v=0.3.34';
+import { dashMoveHtml, dashOrderStyle } from '../core/ui-prefs.js?v=0.3.34';
 
 // Akar bug audit 0.3.21 (angka 0 + "ambang belum terbaca" >35 detik):
 // timeout /api/stats mengembalikan { ok:false } lalu tetap dirender
@@ -181,6 +181,12 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
   // terkonfirmasi sudah termasuk kritis, tampil "4 terkonfirmasi
   // (3 lemah + 1 kritis)", bukan kritis ditambah terkonfirmasi.
   const weakSummary = weakConfirmedSummaryText(stats, stats.rx_critical);
+  // Total lemah dari angka server bila dikirim (weak/rx_weak_total);
+  // jumlah waspada+kritis hanya cadangan, bukan hitungan utama.
+  const weakTotal = [stats.weak, stats.rx_weak_total, stats.weak_total]
+    .find((v) => v != null && Number.isFinite(Number(v)));
+  const weakCount = weakTotal != null ? Number(weakTotal)
+    : (stats.rx_warning || 0) + (stats.rx_critical || 0);
   const healthKnown = Boolean(healthResp) && healthResp.ok !== false;
   const staleBannerText = meta.forceFailed
     ? t('Muat ulang belum menghasilkan data segar dari server; angka di bawah masih snapshot terakhir. Coba muat ulang lagi sebentar lagi.')
@@ -244,7 +250,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
         </div>
         <div class="overview-cell">
           <span class="overview-label">${t('Sinyal lemah (laporan modem)')}</span>
-          <strong class="overview-value ${(stats.rx_warning || 0) + (stats.rx_critical || 0) ? 'text-danger' : ''}">${esc((stats.rx_warning || 0) + (stats.rx_critical || 0))}</strong>
+          <strong class="overview-value ${weakCount ? 'text-danger' : ''}">${esc(weakCount)}</strong>
           <span class="overview-note">${thresholdsKnown
             ? (weakSummary
               ? t('dari laporan modem saja: RX &le; {good} dBm; kritis &le; {alarm} dBm', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)) })
@@ -351,7 +357,7 @@ function paintDashboard(view, stats, healthResp, meta = {}) {
               <h2>${t('Perangkat perlu perhatian')}</h2>
               <p>${t('Sinyal lemah: RX &le; {good} dBm (kritis &le; {alarm} dBm), perlu dicek kabel/ODP-nya', { good: esc(thr(thresholds.good)), alarm: esc(thr(thresholds.alarm)) })}</p>
             </div>
-            <span class="tag tag-off">${t('{count} perangkat', { count: esc((stats.rx_warning || 0) + (stats.rx_critical || 0)) })}</span>
+            <span class="tag tag-off">${t('{count} perangkat', { count: esc(weakCount) })}</span>
             ${dashMoveHtml('perhatian')}
           </div>
           ${criticalDevices.length === 0

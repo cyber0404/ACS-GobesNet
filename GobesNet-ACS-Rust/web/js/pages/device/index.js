@@ -1,18 +1,18 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.33';
-import { icon } from '../../core/icons.js?v=0.3.33';
-import { state } from '../../core/state.js?v=0.3.33';
-import { deviceOnlineInfo, esc, formatUptime, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.33';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.33';
-import { createDeviceContext } from './context.js?v=0.3.33';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.33';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.33';
-import { renderWanTab } from './tabs/wan.js?v=0.3.33';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.33';
-import { renderLanTab } from './tabs/lan.js?v=0.3.33';
-import { renderUserTab } from './tabs/user.js?v=0.3.33';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.33';
-import { renderParamsTab } from './tabs/params.js?v=0.3.33';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.33';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.34';
+import { icon } from '../../core/icons.js?v=0.3.34';
+import { state } from '../../core/state.js?v=0.3.34';
+import { deviceOnlineInfo, esc, formatUptime, liveAgeHtml, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.34';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.34';
+import { createDeviceContext } from './context.js?v=0.3.34';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.34';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.34';
+import { renderWanTab } from './tabs/wan.js?v=0.3.34';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.34';
+import { renderLanTab } from './tabs/lan.js?v=0.3.34';
+import { renderUserTab } from './tabs/user.js?v=0.3.34';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.34';
+import { renderParamsTab } from './tabs/params.js?v=0.3.34';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.34';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
@@ -126,6 +126,14 @@ export async function renderDeviceDetail(view, { force = false } = {}) {
   const rxTone = heroRxLevel === 'critical' ? 'text-danger'
     : heroRxLevel === 'warning' ? 'text-warn'
     : heroRxLevel ? 'text-accent' : '';
+  // Jam sampel RX + label basi wajib terlihat di kartu metrik, bukan
+  // hanya di tab ringkasan: angka lama tidak boleh terlihat segar.
+  const rxCompare = response.rx_compare || {};
+  const rxSampleAt = rxCompare.modem_at || response.info?.rx_modem_at || device.rx_updated_at || null;
+  const rxStale = rxCompare.modem_stale === true;
+  const rxSampleNote = rxSampleAt
+    ? `${rxStale ? t('basi') + ' · ' : ''}${t('sampel modem')} ${liveAgeHtml(rxSampleAt, 'stamp')}`
+    : t('jam sampel RX belum tercatat');
   const ponLabel = ({'1':'EPON','2':'GPON','3':'XG-PON','4':'XPON'}[String(device.pon_mode||'').trim()] || device.pon_mode || device.data_model || '-');
 
   view.innerHTML = `
@@ -199,7 +207,7 @@ export async function renderDeviceDetail(view, { force = false } = {}) {
           <div class="detail-metric-value ${rxTone}">
             ${optical.rx != null ? esc(formatDbm(optical.rx)) : '-'}
           </div>
-          <div class="detail-metric-note">${esc(txPowerLabel)}</div>
+          <div class="detail-metric-note">${esc(txPowerLabel)}<br><span class="${rxStale ? 'text-warn' : 'muted'}">${rxSampleNote}</span></div>
         </article>
         <article class="detail-metric">
           <div class="detail-metric-label">

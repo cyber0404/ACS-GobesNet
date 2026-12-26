@@ -1,7 +1,7 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.33';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
-import { esc, rxCompareHtml } from '../core/utils.js?v=0.3.33';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.34';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
+import { esc, rxBasisText, rxCompareHtml, snapshotStampHtml } from '../core/utils.js?v=0.3.34';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur
@@ -251,21 +251,12 @@ function oltForm() {
   </div></section>`;
 }
 
-function matchBasisLabel(basis) {
-  return {
-    manual: t('cocok dari mapping manual'),
-    mac_serial: t('cocok dari MAC/serial'),
-    mac: t('cocok dari MAC'),
-    serial: t('cocok dari nomor seri'),
-    name: t('cocok dari nama'),
-    pppoe: t('cocok dari akun internet (PPPoE)'),
-    core_name: t('cocok otomatis unik dari nama inti'),
-    mac_adjacent: t('cocok dari MAC PON/WAN beda satu angka terakhir'),
-  }[String(basis || '').toLowerCase()] || '';
-}
+// Satu definisi label cara cocok (core/utils.js) untuk semua permukaan.
+const matchBasisLabel = (basis) => rxBasisText(basis);
 
 export async function renderOlt(view) {
   const seq = currentRenderSeq();
+  const loadedAt = Date.now();
   const d = await api('/api/olt', { timeoutMs: 15000 });
   if (renderStale(seq)) return;
   // Error server jangan dirender seolah belum ada OLT/ONU.
@@ -306,6 +297,7 @@ export async function renderOlt(view) {
       <a id="oltExport" class="btn btn-ghost btn-sm" href="/api/olt/export.csv" download>${t('Unduh daftar modem (CSV)')}</a>` : ''}
     </div>
     </header>
+    <p class="snapshot-stamp-line">${snapshotStampHtml(d.generated_at ?? d.snapshot_at ?? loadedAt, { manual: state.autoPollOn === false })}${d.generated_at == null && d.snapshot_at == null ? ` <span class="muted">${t('(jam halaman dimuat; jam sukses polling OLT ada di keterangan di atas)')}</span>` : ''}</p>
       <p class="page-help">${t('Cara pakai: klik Cek ulang semua OLT untuk data terbaru. ONU adalah modem pelanggan, PON adalah jalur/port di OLT, RX adalah sinyal yang masuk ke modem. Kolom RX menampilkan bacaan modem dan bacaan OLT berdampingan beserta jam datanya (WIB); selisih lebih dari 1 dB ditandai perlu cek mapping/konektor. Klik Detail pada baris modem untuk riwayat sinyal dan jaraknya.')}</p>
       <p class="page-help">${t(PON_SCORE_HELP)}</p>
       <p class="page-help">${t('Jam histori detail ONU bisa tertinggal dari jam terakhir terlihat: histori hanya dicatat bila status berubah, sinyal berubah 0,5 dB atau lebih, atau sampel terakhir sudah lebih dari 5 menit. Detail selalu bacaan polling sukses terakhir.')}</p>

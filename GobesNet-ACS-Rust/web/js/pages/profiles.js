@@ -1,14 +1,16 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.33';
-import { icon } from '../core/icons.js?v=0.3.33';
-import { t } from '../core/i18n.js?v=0.3.33';
-import { esc } from '../core/utils.js?v=0.3.33';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.34';
+import { icon } from '../core/icons.js?v=0.3.34';
+import { t } from '../core/i18n.js?v=0.3.34';
+import { esc, snapshotStampHtml } from '../core/utils.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
 import {
   renderVendorDialog,
   setVendorProfilesCache,
-} from '../core/vendor-ui.js?v=0.3.33';
+} from '../core/vendor-ui.js?v=0.3.34';
 
 export async function renderProfiles(view) {
   const seq = currentRenderSeq();
+  const loadedAt = Date.now();
   const profiles = await api('/api/profiles', { timeoutMs: 15000 });
   if (renderStale(seq)) return;
   setVendorProfilesCache(profiles);
@@ -58,6 +60,7 @@ export async function renderProfiles(view) {
           </button>
         </div>
       </header>
+      <p class="snapshot-stamp-line">${snapshotStampHtml(loadedAt, { manual: state.autoPollOn === false })} <span class="muted">${t('(jam halaman dimuat; server belum mengirim jam snapshot profil)')}</span></p>
 
       <section class="panel panel-flush">
         <div class="table-wrap">

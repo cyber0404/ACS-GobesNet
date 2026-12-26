@@ -1,7 +1,7 @@
-import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.33';
+import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.34';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.33';
+export const APP_VERSION = '0.3.34';
 let versionReloading = false;
 
 // Penjaga race navigasi: tiap renderPage menaikkan nomor render.
@@ -320,6 +320,7 @@ export function plainServerText(value) {
     .replace(/\bDB\b/g, t('data panel'))
     .replace(/\bN\/A\b/g, t('belum terbaca'))
     .replace(/\bgeneratedAt\b/g, t('waktu data server'))
+    .replace(/\bskipped\b/gi, t('Dilewati'))
     .replace(/\bgenerated_at\b/g, t('waktu data server'))
     .replace(/\bsnapshot_at\b/g, t('jam data'))
     .replace(/\bmac_serial\b/gi, t('MAC + nomor seri'))
@@ -425,9 +426,9 @@ export function hideLoginOverlay() {
   document.body.classList.remove('auth-locked');
 }
 
-function loadingSkeletonHtml() {
+function loadingSkeletonHtml(title = '') {
   return `<div id="pageLoading" class="page-loading-skeleton" role="status" aria-live="polite">
-    <div class="page-loading">${t('Memuat…')}</div>
+    <div class="page-loading">${title ? t('Memuat {title}…', { title }) : t('Memuat…')}</div>
     <div class="skeleton-row" aria-hidden="true"></div>
     <div class="skeleton-row" aria-hidden="true"></div>
     <div class="skeleton-row short" aria-hidden="true"></div>
@@ -476,13 +477,13 @@ export function setPageLoading(on, options = {}) {
     if (options.resultsSelector) {
       const results = view.querySelector(options.resultsSelector);
       if (results && !results.querySelector('#pageLoading')) {
-        results.innerHTML = loadingSkeletonHtml();
+        results.innerHTML = loadingSkeletonHtml(options.title);
       }
       return;
     }
     if (options.skeleton) {
       if (!view.querySelector(':scope > #pageLoading.page-loading-skeleton')) {
-        view.innerHTML = loadingSkeletonHtml();
+        view.innerHTML = loadingSkeletonHtml(options.title);
       }
       return;
     }
@@ -492,7 +493,7 @@ export function setPageLoading(on, options = {}) {
       el.className = 'page-loading';
       el.setAttribute('role', 'status');
       el.setAttribute('aria-live', 'polite');
-      el.textContent = t('Memuat…');
+      el.textContent = options.title ? t('Memuat {title}…', { title: options.title }) : t('Memuat…');
       view.prepend(el);
     }
   } else {

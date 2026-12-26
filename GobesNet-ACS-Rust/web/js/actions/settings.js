@@ -1,14 +1,14 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.33';
-import { checkAuth } from '../core/auth.js?v=0.3.33';
-import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.33';
-import { refresh } from '../core/actions.js?v=0.3.33';
-import { t } from '../core/i18n.js?v=0.3.33';
-import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.33';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.34';
+import { checkAuth } from '../core/auth.js?v=0.3.34';
+import { applyLogo, resetLogoVisual, syncBranding } from '../core/branding.js?v=0.3.34';
+import { refresh } from '../core/actions.js?v=0.3.34';
+import { t } from '../core/i18n.js?v=0.3.34';
+import { esc, updateVerificationHtml } from '../core/utils.js?v=0.3.34';
 import {
   findVendorProfile,
   populateVendorDialog,
   readVendorDialog,
-} from '../core/vendor-ui.js?v=0.3.33';
+} from '../core/vendor-ui.js?v=0.3.34';
 
 function fieldValue(selector, fallback = '') {
   const el = $(selector);
@@ -419,8 +419,31 @@ export const settingsActions = {
     toast(r.ok ? t('Tes webhook berhasil') : (r.error || t('Tes webhook gagal')), r.ok ? 'info' : 'error');
   },
 
+  // Token/chat baru diketik (atau sudah tersimpan) langsung menentukan
+  // tombol Tes kirim + label status, tanpa menunggu muat ulang halaman.
+  'telegram-backup-fields': () => {
+    const token = $('#s_tg_backup_token');
+    const chat = $('#s_tg_backup_chat');
+    const enabled = fieldValue('#s_tg_backup_enabled', 'true') !== 'false';
+    const ready = Boolean((token?.dataset.stored === 'true' || token?.value.trim())
+      && (chat?.dataset.stored === 'true' || chat?.value.trim()));
+    const btn = $('#tgBackupTestBtn');
+    if (btn) {
+      btn.disabled = !(enabled && ready);
+      btn.title = enabled && ready ? '' : t('Isi token bot + chat ID dulu, lalu simpan');
+    }
+    const status = $('#tgBackupStatus');
+    if (status && enabled && !ready) status.textContent = t('Menunggu token bot + chat ID');
+    else if (status && enabled && ready) status.textContent = t('Token bot + chat ID terisi — simpan untuk mengaktifkan');
+  },
+
   'test-telegram-backup': async () => {
     const box = $('#telegramBackupRes');
+    if ($('#tgBackupTestBtn')?.disabled) {
+      if (box) box.textContent = t('Menunggu token bot + chat ID');
+      toast(t('Menunggu token bot + chat ID'), 'error');
+      return;
+    }
     if (box) box.textContent = t('Menyimpan pengaturan lalu membuat dan mengirim backup ke Telegram…');
     const saved = await saveSettings();
     if (!saved?.ok) { if (box) box.textContent = saved?.error || t('Pengaturan belum tersimpan'); return; }

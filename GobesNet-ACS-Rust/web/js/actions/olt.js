@@ -1,8 +1,8 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.33';
-import { refresh } from '../core/actions.js?v=0.3.33';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.33';
-import { esc, normalizeSearchKey, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.34';
+import { refresh } from '../core/actions.js?v=0.3.34';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.34';
+import { esc, normalizeSearchKey, rxBasisText, rxCompareHtml, searchMatches } from '../core/utils.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
 
 // Cegah klik Refresh/Tes berulang: satu polling berjalan pada satu waktu,
 // semua tombol polling dinonaktifkan sampai selesai (bisa 30-90 detik).
@@ -200,7 +200,7 @@ async function detail(idx, oltId) {
     </div>${dev.name_mismatch || dev.name_warning ? `<p class="text-danger"><strong>${esc(t('Nama OLT/PPPoE beda'))}:</strong> ${esc(dev.name_warning || t('Nama OLT {onu} dan PPPoE {pppoe} memang bisa beda karena databasenya terpisah; pasangan dinilai dari serial/MAC/PPPoE/manual.', { onu: o.name || '-', pppoe: dev.pppoe_username || '-' }))}</p>` : ''}` : `<p class="muted">${(r.rx_compare || o.rx_compare)?.ambiguous ? t('Pasangan ambigu — perlu mapping manual, tidak ditebak. Pilih modem yang benar di mapping manual di bawah.') : t('Belum cocok dengan modem ACS (MAC/serial tidak ditemukan).')}</p>`}
     ${(r.candidates || []).length ? `<div class="mb-12"><span class="section-label">${t('Calon pasangan dan alasannya')}</span><ul>${r.candidates.map((c) => `<li><strong>${esc(c.status)}</strong> · ${esc(c.basis)} · ${esc(c.device_id)} — ${esc(c.reason)}</li>`).join('')}</ul></div>` : `<p class="muted mb-12">${esc(r.candidate_reason || t('Tidak ada calon dari serial, MAC, PPPoE, atau nama inti; perlu mapping manual.'))}</p>`}
     <div class="row-wrap mb-12" style="align-items:flex-end;gap:10px">
-      <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : dev?.match_basis ? ` <span class="tag tag-info">${esc(dev.match_basis)}</span>` : ''}
+      <label>${t('Mapping manual ke modem ACS')}${dev?.manual ? ` <span class="tag tag-info">${t('manual')}</span>` : dev?.match_basis ? ` <span class="tag tag-info">${esc(rxBasisText(dev.match_basis))}</span>` : ''}
         <input id="onuMapSearch" class="input-search" type="search" list="onuMapOptions" placeholder="${t('Ketik PPPoE / serial…')}" title="${t('Ketik PPPoE / serial / model modem…')}" value="${dev?.manual ? esc(dev.pppoe_username || dev.id) : ''}">
         <datalist id="onuMapOptions">${(r.device_options || []).map((d) => `<option value="${esc(d.pppoe_username || d.id)}" data-id="${esc(d.id)}">${esc(d.model_name || '')} ${esc(d.serial_number || '')}</option>`).join('')}</datalist>
       </label>

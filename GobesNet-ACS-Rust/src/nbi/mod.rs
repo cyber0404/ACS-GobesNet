@@ -42,9 +42,12 @@ pub fn nbi_router(state: NbiState) -> Router {
         .route("/gobesnet/devices", get(nbi_gobesnet_devices))
         .route("/devices", get(nbi_list_devices))
         .route("/devices/", get(nbi_list_devices))
-        .route("/devices/{id}", delete(nbi_delete_device))
+        // GET satu perangkat + PUT tag gaya GenieACS: Billing
+        // memanggil keduanya; dulu hanya DELETE/POST sehingga
+        // log Billing 404 saat listing/detail perangkat.
+        .route("/devices/{id}", get(nbi_get_device).delete(nbi_delete_device))
         .route("/devices/{id}/tasks", post(nbi_create_task))
-        .route("/devices/{id}/tags/{tag}", post(nbi_add_tag).delete(nbi_delete_tag))
+        .route("/devices/{id}/tags/{tag}", post(nbi_add_tag).put(nbi_add_tag).delete(nbi_delete_tag))
         .route("/tasks", get(nbi_list_tasks))
         .route("/tasks/{id}", delete(nbi_delete_task))
         .route("/faults", get(nbi_list_faults))
@@ -446,8 +449,7 @@ fn nonempty_values(value: &str) -> Vec<String> {
 
 fn field_values_for_nbi(
     d: &DeviceRecord,
-    db: &Db,
-    params_cache: &mut Option<HashMap<String, String>>,
+    params: Option<&HashMap<String, String>>,
     path: &str,
 ) -> Vec<String> {
     let num_values = |value: Option<f64>, digits: usize| -> Vec<String> {
@@ -530,43 +532,41 @@ fn field_values_for_nbi(
                 return shortcut;
             }
 
-            let map = params_cache.get_or_insert_with(|| {
-                db.get_device_params_map(&d.id).unwrap_or_default()
-            });
-            map.get(path)
+            // Parameter dimuat bulk sekali untuk semua perangkat
+            // (get_params_for_devices), bukan query per perangkat.
+            params.and_then(|map| map.get(path))
                 .map(|v| nonempty_values(v))
                 .unwrap_or_default()
         }
     }
 }
 
-fn matches_nbi_query(d: &DeviceRecord, db: &Db, q: &Value) -> bool { matches_nbi_query_d(d, db, q, 0) }
-fn matches_nbi_query_d(d: &DeviceRecord, db: &Db, q: &Value, depth: usize) -> bool {
+fn matches_nbi_query(d: &DeviceRecord, params: Option<&HashMap<String, String>>, q: &Value) -> bool { matches_nbi_query_d(d, params, q, 0) }
+fn matches_nbi_query_d(d: &DeviceRecord, params: Option<&HashMap<String, String>>, q: &Value, depth: usize) -> bool {
     if depth > 16 { return false; }
     let Some(map) = q.as_object() else { return true };
     for (key, cond) in map {
         match key.as_str() {
             "$or" => {
                 let Some(items) = cond.as_array() else { return false };
-                if !items.iter().any(|item| matches_nbi_query_d(d, db, item, depth + 1)) {
+                if !items.iter().any(|item| matches_nbi_query_d(d, params, item, depth + 1)) {
                     return false;
                 }
             }
             "$and" => {
                 let Some(items) = cond.as_array() else { return false };
-                if !items.iter().all(|item| matches_nbi_query_d(d, db, item, depth + 1)) {
+                if !items.iter().all(|item| matches_nbi_query_d(d, params, item, depth + 1)) {
                     return false;
                 }
             }
             "$nor" => {
                 let Some(items) = cond.as_array() else { return false };
-                if items.iter().any(|item| matches_nbi_query_d(d, db, item, depth + 1)) {
+                if items.iter().any(|item| matches_nbi_query_d(d, params, item, depth + 1)) {
                     return false;
                 }
             }
             _ => {
-                let mut params_cache = None;
-                let values = field_values_for_nbi(d, db, &mut params_cache, key);
+                let values = field_values_for_nbi(d, params, key);
                 if !matches_nbi_condition(&values, cond) {
                     return false;
                 }
@@ -576,29 +576,44 @@ fn matches_nbi_query_d(d: &DeviceRecord, db: &Db, q: &Value, depth: usize) -> bo
     true
 }
 
-async fn nbi_list_devices(
-    State(st): State<NbiState>,
-    Query(q): Query<NbiQuery>,
-) -> impl IntoResponse {
+/// Batas listing NBI: cukup untuk fleet GobesNet (~227 modem)
+/// dalam satu halaman Billing, tetapi tidak tak terbatas.
+const NBI_MAX_LIMIT: usize = 1000;
+
+fn nbi_list_devices_sync(
+    db: &Db,
+    q: &NbiQuery,
+) -> Result<(usize, Vec<Value>), (StatusCode, String)> {
+    let err500 = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let query_val: Option<Value> = match q.query.as_deref() {
         None => None,
         Some(raw) => match serde_json::from_str::<Value>(raw) {
             Ok(v) if v.is_object() => Some(v),
-            _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Query NBI harus JSON object valid" }))).into_response(),
+            _ => return Err((StatusCode::BAD_REQUEST,
+                "Query NBI harus JSON object valid".into())),
         },
     };
-    let all = match st.db.list_devices(None) {
-        Ok(v) => v,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
-    };
+    let all = db.list_devices(None).map_err(err500)?;
+    // Query berparameter: muat parameter semua perangkat SEKALI
+    // (bulk), bukan satu query per perangkat saat pencocokan.
+    let query_params: HashMap<String, HashMap<String, String>> =
+        if query_val.is_some() {
+            let ids: Vec<String> = all.iter().map(|d| d.id.clone()).collect();
+            db.get_params_for_devices(&ids).map_err(err500)?
+                .into_iter()
+                .map(|(id, list)| (id, list.into_iter()
+                    .map(|p| (p.path, p.value)).collect()))
+                .collect()
+        } else { HashMap::new() };
     let filtered: Vec<DeviceRecord> = all
         .into_iter()
-        .filter(|d| query_val.as_ref().map(|qv| matches_nbi_query(d, &st.db, qv)).unwrap_or(true))
+        .filter(|d| query_val.as_ref()
+            .map(|qv| matches_nbi_query(d, query_params.get(&d.id), qv))
+            .unwrap_or(true))
         .collect();
     let total = filtered.len();
-    let skip = q.skip.unwrap_or(0);
-    // GenieACS compatible: no default cap unless `limit` is explicitly requested.
-    let limit = q.limit.unwrap_or(usize::MAX);
+    let skip = q.skip.unwrap_or(0).min(NBI_MAX_LIMIT * 10);
+    let limit = q.limit.unwrap_or(NBI_MAX_LIMIT).clamp(1, NBI_MAX_LIMIT);
 
     let projections: Option<Vec<String>> = q.projection.as_deref().map(|raw| {
         raw.split(',')
@@ -615,75 +630,129 @@ async fn nbi_list_devices(
         })
         .unwrap_or(false);
 
-    let canonical = st.db.canonical_identity_snapshot().unwrap_or_default();
+    // Snapshot kanonis dari cache 10 detik: polling Billing tidak
+    // menghitung ulang resolver 227x227 tiap request.
+    let canonical = db.canonical_identity_snapshot_cached().unwrap_or_default();
     let canonical_by_device: HashMap<String, Value> = canonical["items"].as_array()
         .into_iter().flatten()
         .filter_map(|item| Some((item["device_id"].as_str()?.to_string(), item.clone())))
         .collect();
+    let page: Vec<DeviceRecord> = filtered.into_iter().skip(skip).take(limit).collect();
+    // Parameter halaman ini dalam satu query bulk (bukan N+1).
+    let bulk_params = if metadata_only {
+        HashMap::new()
+    } else {
+        let ids: Vec<String> = page.iter().map(|d| d.id.clone()).collect();
+        db.get_params_for_devices(&ids).map_err(err500)?
+    };
     let mut out: Vec<Value> = Vec::new();
-    for d in filtered.into_iter().skip(skip).take(limit) {
-        let value = {
-            if metadata_only {
-                let paths = projections.as_ref().unwrap();
-                let mut obj = Map::new();
-                obj.insert("_id".into(), Value::String(d.id.clone()));
-                let mut wants_virtual_params = false;
-                for path in paths {
-                    match path.as_str() {
-                        "_lastInform" => {
-                            obj.insert("_lastInform".into(), Value::String(d.last_inform.clone()));
-                        }
-                        "_tags" => {
-                            obj.insert(
-                                "_tags".into(),
-                                Value::Array(d.tags.iter().cloned().map(Value::String).collect()),
-                            );
-                        }
-                        "_deviceId" => {
-                            obj.insert(
-                                "_deviceId".into(),
-                                serde_json::json!({
-                                    "_Manufacturer": d.manufacturer,
-                                    "_OUI": d.oui,
-                                    "_ProductClass": d.product_class,
-                                    "_SerialNumber": d.serial_number
-                                }),
-                            );
-                        }
-                        "VirtualParameters" => wants_virtual_params = true,
-                        other if other.starts_with("VirtualParameters.") => wants_virtual_params = true,
-                        _ => {}
+    for d in &page {
+        let value = if metadata_only {
+            let paths = projections.as_ref().unwrap();
+            let mut obj = Map::new();
+            obj.insert("_id".into(), Value::String(d.id.clone()));
+            let mut wants_virtual_params = false;
+            for path in paths {
+                match path.as_str() {
+                    "_lastInform" => {
+                        obj.insert("_lastInform".into(), Value::String(d.last_inform.clone()));
                     }
-                }
-                if wants_virtual_params {
-                    let full = device_to_genie_json_canonical(&d, &[], canonical_by_device.get(&d.id));
-                    if let Some(vp) = full.get("VirtualParameters") {
-                        obj.insert("VirtualParameters".into(), vp.clone());
+                    "_tags" => {
+                        obj.insert(
+                            "_tags".into(),
+                            Value::Array(d.tags.iter().cloned().map(Value::String).collect()),
+                        );
                     }
+                    "_deviceId" => {
+                        obj.insert(
+                            "_deviceId".into(),
+                            serde_json::json!({
+                                "_Manufacturer": d.manufacturer,
+                                "_OUI": d.oui,
+                                "_ProductClass": d.product_class,
+                                "_SerialNumber": d.serial_number
+                            }),
+                        );
+                    }
+                    "VirtualParameters" => wants_virtual_params = true,
+                    other if other.starts_with("VirtualParameters.") => wants_virtual_params = true,
+                    _ => {}
                 }
-                Value::Object(obj)
-            } else {
-            let plist: Vec<(String, String, String)> = match st.db.get_device_params_list(&d.id) {
-                Ok(v) => v,
-                Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
             }
-                .into_iter()
-                .map(|p| (p.path, p.value, p.param_type))
-                .collect();
-            device_to_genie_json_canonical(&d, &plist, canonical_by_device.get(&d.id))
+            if wants_virtual_params {
+                let full = device_to_genie_json_canonical(d, &[], canonical_by_device.get(&d.id));
+                if let Some(vp) = full.get("VirtualParameters") {
+                    obj.insert("VirtualParameters".into(), vp.clone());
+                }
             }
+            Value::Object(obj)
+        } else {
+            let plist: Vec<(String, String, String)> = bulk_params.get(&d.id)
+                .map(|list| list.iter()
+                    .map(|p| (p.path.clone(), p.value.clone(), p.param_type.clone()))
+                    .collect())
+                .unwrap_or_default();
+            device_to_genie_json_canonical(d, &plist, canonical_by_device.get(&d.id))
         };
         out.push(value);
     }
+    Ok((total, out))
+}
 
-    let mut headers = HeaderMap::new();
-    headers.insert("Total", total.to_string().parse().unwrap());
-    headers.insert("X-Total-Count", total.to_string().parse().unwrap());
-    (StatusCode::OK, headers, Json(out)).into_response()
+async fn nbi_list_devices(
+    State(st): State<NbiState>,
+    Query(q): Query<NbiQuery>,
+) -> impl IntoResponse {
+    // Kerja DB sinkron di spawn_blocking: worker async panel/CWMP
+    // tidak terparkir menghitung listing+resolver.
+    let db = st.db.clone();
+    match tokio::task::spawn_blocking(move || nbi_list_devices_sync(&db, &q)).await {
+        Ok(Ok((total, out))) => {
+            let mut headers = HeaderMap::new();
+            headers.insert("Total", total.to_string().parse().unwrap());
+            headers.insert("X-Total-Count", total.to_string().parse().unwrap());
+            (StatusCode::OK, headers, Json(out)).into_response()
+        }
+        Ok(Err((code, msg))) => {
+            (code, Json(serde_json::json!({ "error": msg }))).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// GET /devices/{id} gaya GenieACS: satu objek perangkat yang sama
+/// bentuknya dengan item listing (termasuk VirtualParameters
+/// RXPrimary dari OLT + _gobesnet). 404 bila tidak ada.
+async fn nbi_get_device(
+    State(st): State<NbiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let db = st.db.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let dev = db.get_device(&id)?;
+        let Some(dev) = dev else { return Ok::<_, anyhow::Error>(None) };
+        let canonical = db.canonical_identity_snapshot_cached().unwrap_or_default();
+        let item = canonical["items"].as_array().into_iter().flatten()
+            .find(|item| item["device_id"].as_str() == Some(id.as_str()))
+            .cloned();
+        let plist: Vec<(String, String, String)> = db.get_device_params_list(&id)?
+            .into_iter().map(|p| (p.path, p.value, p.param_type)).collect();
+        Ok(Some(device_to_genie_json_canonical(&dev, &plist, item.as_ref())))
+    }).await;
+    match result {
+        Ok(Ok(Some(v))) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Device not found" }))).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 async fn nbi_gobesnet_reconciliation(State(st): State<NbiState>) -> impl IntoResponse {
-    match st.db.canonical_identity_snapshot() {
+    match st.db.canonical_identity_snapshot_cached() {
         Ok(v) => (StatusCode::OK, Json(serde_json::json!({
             "ok": true, "generated_at": v["generated_at"],
             "source": v["source"], "reconciliation": v["reconciliation"],
@@ -694,7 +763,7 @@ async fn nbi_gobesnet_reconciliation(State(st): State<NbiState>) -> impl IntoRes
 }
 
 async fn nbi_gobesnet_devices(State(st): State<NbiState>) -> impl IntoResponse {
-    match st.db.canonical_identity_snapshot() {
+    match st.db.canonical_identity_snapshot_cached() {
         Ok(v) => (StatusCode::OK, Json(v)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
@@ -1158,5 +1227,105 @@ mod file_name_tests {
     fn nama_file_disk_tidak_bertabrakan() {
         assert_ne!(super::acs_file_disk_name("a.b"), super::acs_file_disk_name("a_b"));
         assert_ne!(super::acs_file_disk_name("a/b"), super::acs_file_disk_name("a_b"));
+    }
+
+    /// Fixture gaya Billing lewat HTTP asli: listing, detail satu
+    /// perangkat, PUT tag GenieACS, RXPrimary dari OLT, mapping
+    /// IIS nama terpotong, limit terbatas.
+    #[tokio::test]
+    async fn nbi_gaya_billing_listing_detail_put_tag_rxprimary_iis() {
+        use crate::db::{now_rfc3339, DeviceRecord, OltOnuRecord};
+        use serde_json::Value;
+        use std::collections::HashMap;
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-nbi-{}-{}.db", std::process::id(),
+            now_rfc3339().replace(':', "-")));
+        let db = crate::db::Db::open(path.to_str().unwrap()).unwrap();
+        let dev: DeviceRecord = serde_json::from_value(serde_json::json!({
+            "id": "dev-iis", "oui": "949869", "manufacturer": "ZTE",
+            "product_class": "F670L", "model_name": "F670L",
+            "serial_number": "SN-IIS", "software_version": "V1",
+            "hardware_version": "", "data_model": "TR-098",
+            "vendor_profile": "", "connection_request_url": "",
+            "connection_request_user": "", "connection_request_pass": "",
+            "ip_address": "", "last_inform": now_rfc3339(),
+            "inform_events": "", "tags": [], "rx_power": -26.02,
+            "rx_updated_at": now_rfc3339(), "tx_power": 2.0,
+            "temperature": 40.0, "pon_mode": "EPON",
+            "wlan_ssid": "IIS", "wlan_password": "",
+            "pppoe_username": "@NUS-IIS-SUSANTI", "pppoe_ip": "",
+            "wan_mac": "AA:BB:CC:DD:EE:09", "vlan_id": "100",
+            "active_devices": 1, "uptime_seconds": 3600
+        })).unwrap();
+        db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+        let olt_id = db.list_olts().unwrap()[0].id;
+        db.replace_olt_onus(olt_id, &[OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: "9".into(),
+            name: "NUS-IIS-SUSAN-5G".into(),
+            mac: "11:11:11:11:11:10".into(), pon_port: 1,
+            status: "online".into(), rx_power: Some(-27.44),
+            tx_power: Some(2.0), distance_m: Some(500),
+            last_seen: now_rfc3339(),
+        }]).unwrap();
+
+        let app = super::nbi_router(super::NbiState {
+            db: db.clone(),
+            vendor: crate::vendor::VendorEngine::load(None, Some(db.clone())),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // Listing gaya Billing (projection VirtualParameters).
+        let resp = client.get(format!(
+            "{base}/devices?projection=_id,_lastInform,_tags,VirtualParameters"))
+            .send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["x-total-count"], "1");
+        let list: Value = resp.json().await.unwrap();
+        let item = &list[0];
+        assert_eq!(item["_id"], "dev-iis");
+        // RXPrimary = bacaan OLT (pembanding utama), bukan modem.
+        assert_eq!(item["VirtualParameters"]["RXPrimary"]["_value"], "-27.44");
+        assert_eq!(item["VirtualParameters"]["RXPrimarySource"]["_value"], "OLT");
+        assert_eq!(item["VirtualParameters"]["RXPowerModem"]["_value"], "-26.02");
+        assert_eq!(item["VirtualParameters"]["MappingStatus"]["_value"], "matched");
+        assert_eq!(item["VirtualParameters"]["ONUName"]["_value"], "NUS-IIS-SUSAN-5G");
+
+        // GET satu perangkat (dulu 404).
+        let resp = client.get(format!("{base}/devices/dev-iis")).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let one: Value = resp.json().await.unwrap();
+        assert_eq!(one["_id"], "dev-iis");
+        assert_eq!(one["_gobesnet"]["mapping_status"], "matched");
+        assert_eq!(one["_gobesnet"]["rx_primary_dbm"], -27.44);
+        // Tidak ada = 404 jujur.
+        let resp = client.get(format!("{base}/devices/tidak-ada")).send().await.unwrap();
+        assert_eq!(resp.status(), 404);
+
+        // PUT tag gaya GenieACS (dulu hanya POST).
+        let resp = client.put(format!("{base}/devices/dev-iis/tags/isolir"))
+            .send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(db.get_device("dev-iis").unwrap().unwrap()
+            .tags.contains(&"isolir".to_string()));
+        // PUT ulang idempoten, tidak dobel.
+        let resp = client.put(format!("{base}/devices/dev-iis/tags/isolir"))
+            .send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(db.get_device("dev-iis").unwrap().unwrap().tags.len(), 1);
+
+        // Limit raksasa dibatasi, total tetap jujur di header.
+        let resp = client.get(format!("{base}/devices?limit=999999"))
+            .send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["x-total-count"], "1");
+
+        server.abort();
+        let _ = std::fs::remove_file(&path);
     }
 }

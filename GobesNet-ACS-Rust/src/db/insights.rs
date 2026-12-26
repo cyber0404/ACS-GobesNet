@@ -671,6 +671,10 @@ impl Db {
             .iter()
             .filter(|o| o.rx.map(|rx| rx <= o.weak_threshold).unwrap_or(false))
             .count() as i64;
+        let onu_critical = onus
+            .iter()
+            .filter(|o| o.rx.map(|rx| rx <= thresholds.alarm).unwrap_or(false))
+            .count() as i64;
         let olt_last_success = olts
             .iter()
             .map(|o| o.last_success_at.as_str())
@@ -790,6 +794,13 @@ impl Db {
                     .iter()
                     .filter(|o| o.rx.map(|rx| rx <= o.weak_threshold).unwrap_or(false))
                     .count() as i64;
+                // Kritis PON dihitung eksplisit (ambang alarm yang
+                // sama dengan modem): weak = lemah non-kritis +
+                // kritis, bukan angka lemah saja tanpa rincian.
+                let p_critical = members
+                    .iter()
+                    .filter(|o| o.rx.map(|rx| rx <= thresholds.alarm).unwrap_or(false))
+                    .count() as i64;
                 let olt = olts.iter().find(|o| o.id == *olt_id);
                 let olt_name = olt.map(|o| o.name.clone()).unwrap_or_default();
                 let cache_age_secs = olt.and_then(|o| rfc3339_age_secs(&o.last_success_at));
@@ -803,6 +814,9 @@ impl Db {
                     "online": p_online,
                     "offline": used - p_online,
                     "weak": p_weak,
+                    "critical": p_critical,
+                    "weak_non_critical": (p_weak - p_critical).max(0),
+                    "weak_note": "RX lemah PON = lemah non-kritis + kritis (ambang kritis sama dengan modem)",
                     "capacity": PON_CAPACITY_EPON,
                     "free": (PON_CAPACITY_EPON - used).max(0),
                     // Persen tidak ditutup 100: 70/64 tampil 109% agar
@@ -1917,13 +1931,16 @@ impl Db {
                 "info",
                 format!("Admin utama {main_admin_name} aktif, ditambah {users_enabled} pengguna tambahan aktif dari {users_total} terdaftar ({admins_enabled} di antaranya admin tambahan)"),
             );
-            let (login_failed_24h, login_locked_24h): (i64, i64) = conn.query_row(
+            let (login_failed_24h, login_locked_24h, login_last_at): (i64, i64, String) = conn.query_row(
                 "SELECT COALESCE(SUM(CASE WHEN action='login_failed' THEN 1 ELSE 0 END),0), \
-                        COALESCE(SUM(CASE WHEN action='login_locked' THEN 1 ELSE 0 END),0) \
+                        COALESCE(SUM(CASE WHEN action='login_locked' THEN 1 ELSE 0 END),0), \
+                        COALESCE(MAX(CASE WHEN action IN ('login_failed','login_locked') THEN created_at END),'') \
                  FROM audit_log WHERE created_at >= ?1",
                 params![cutoff_prefix(now, time::Duration::days(1))],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
+            let login_last_wib = super::format_wib_human(&login_last_at)
+                .unwrap_or_else(|| "jam belum diketahui".into());
             push(
                 "failed_logins",
                 "Percobaan login gagal 24 jam terakhir",
@@ -1937,7 +1954,7 @@ impl Db {
                 if login_failed_24h + login_locked_24h == 0 {
                     "Tidak ada login gagal tercatat".into()
                 } else {
-                    format!("{login_failed_24h} gagal, {login_locked_24h} sampai terkunci sementara")
+                    format!("{login_failed_24h} gagal, {login_locked_24h} sampai terkunci sementara; terakhir {login_last_wib}")
                 },
             );
             let common_weak = [
@@ -2325,11 +2342,22 @@ impl Db {
                 }),
             ));
         }
-        priorities.sort_by(|a, b| b.0.cmp(&a.0));
+        // Urutan prioritas SATU definisi untuk Pusat dan TV:
+        // skor turun, lalu kind, lalu judul (deterministik; skor
+        // sama tidak bertukar urutan antar muatan/halaman).
+        // Skor ikut dikirim agar TV tidak menghitung ulang urutan.
+        priorities.sort_by(|a, b| b.0.cmp(&a.0)
+            .then_with(|| a.1["kind"].as_str().unwrap_or("")
+                .cmp(b.1["kind"].as_str().unwrap_or("")))
+            .then_with(|| a.1["title"].as_str().unwrap_or("")
+                .cmp(b.1["title"].as_str().unwrap_or(""))));
         // Semua prioritas dikirim; angka ringkasan = panjang daftar.
         let priorities_total = priorities.len() as i64;
         let priorities_list: Vec<Value> =
-            priorities.into_iter().map(|(_, v)| v).collect();
+            priorities.into_iter().map(|(score, mut v)| {
+                v["score"] = json!(score);
+                v
+            }).collect();
 
         // ---- Riwayat modem: offline/online, reboot, ganti WiFi ----
         let mut history: Vec<(String, Value)> = Vec::new();
@@ -2632,6 +2660,7 @@ impl Db {
                     "detail": detail_clean,
                     "device_id": if dev.is_some() { json!(target) } else { Value::Null },
                     "at": created_at,
+                    "at_wib": super::format_wib_human(&created_at),
                 }));
             }
             out
@@ -2890,6 +2919,9 @@ impl Db {
                 "online": online,
                 "offline": offline,
                 "weak": weak,
+                // Total lemah eksplisit: rx_warning (lemah
+                // non-kritis) + rx_critical. Permukaan lain
+                // memakai angka ini, tidak menjumlah sendiri.
                 "rx_warning": rx_warning,
                 "rx_critical": rx_critical,
                 "rx_unknown": rx_unknown,
@@ -2959,6 +2991,14 @@ impl Db {
         // Pusat/TV = terdeteksi MikroTik, belum terverifikasi Billing;
         // null bila belum lengkap/segar/masuk akal.
         out["summary"]["acs_onu_reconciliation"] = acs_onu_reconciliation;
+        // Total lemah eksplisit (di luar makro json besar):
+        // lemah non-kritis + kritis, satu angka untuk semua permukaan.
+        out["summary"]["weak_total"] = json!(rx_warning + rx_critical);
+        out["summary"]["weak_note"] =
+            json!("Total sinyal lemah = lemah non-kritis + kritis");
+        out["summary"]["onu_critical"] = json!(onu_critical);
+        out["summary"]["onu_weak_non_critical"] =
+            json!((onu_weak - onu_critical).max(0));
         for (key, value) in [
             ("isolated_detected", isolated_detected),
             ("isolated_pppoe", ppp_isolir_total),
@@ -3046,6 +3086,84 @@ mod tests {
         ));
         let db = Db::open(path.to_str().unwrap()).unwrap();
         (db, path)
+    }
+
+    #[test]
+    fn offline_tetap_berpasangan_dan_iis_tidak_dobel() {
+        // 6 modem offline di ACS tetapi ONU-nya online di OLT:
+        // pencocokan tidak boleh mensyaratkan modem online.
+        // IIS nama terpotong: satu baris pembanding, bukan baris
+        // modem-saja + ONU-saja yang dobel di Briefing.
+        let (db, path) = temp_db("offline-iis");
+        let old = (OffsetDateTime::now_utc() - time::Duration::days(2))
+            .format(&Rfc3339).unwrap();
+        for i in 1..=6 {
+            let mut dev = sample_device(&format!("dev-off{i}"));
+            dev.pppoe_username = format!("MDM{i}-PELANGGAN{i}");
+            dev.rx_power = Some(-28.0);
+            db.upsert_device_inform(&dev, &HashMap::new()).unwrap();
+            db.conn().execute(
+                "UPDATE devices SET last_inform=?2 WHERE id=?1",
+                params![dev.id, old]).unwrap();
+        }
+        let mut iis = sample_device("dev-iis");
+        iis.pppoe_username = "@NUS-IIS-SUSANTI".into();
+        iis.rx_power = Some(-26.02);
+        db.upsert_device_inform(&iis, &HashMap::new()).unwrap();
+
+        let olt_id = db.list_olts().unwrap()[0].id;
+        let mut onus: Vec<OltOnuRecord> = (1..=6).map(|i| OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: i.to_string(),
+            name: format!("MDM{i}-PELANGGAN{i}"),
+            mac: format!("11:11:11:11:11:{i:02}"), pon_port: 1,
+            status: "online".into(), rx_power: Some(-28.5),
+            tx_power: Some(2.0), distance_m: Some(500),
+            last_seen: now_rfc3339(),
+        }).collect();
+        onus.push(OltOnuRecord {
+            olt_id, olt_name: String::new(), idx: "9".into(),
+            name: "NUS-IIS-SUSAN-5G".into(),
+            mac: "11:11:11:11:11:10".into(), pon_port: 1,
+            status: "online".into(), rx_power: Some(-27.44),
+            tx_power: Some(2.0), distance_m: Some(500),
+            last_seen: now_rfc3339(),
+        });
+        db.replace_olt_onus(olt_id, &onus).unwrap();
+
+        let v = db.insights("admin", Some(true)).unwrap();
+        assert_eq!(v["summary"]["offline"], 6, "{}", v["summary"]);
+        assert_eq!(v["summary"]["onu_online"], 7);
+        assert_eq!(v["summary"]["onu_unmatched"], 0,
+            "offline tetap berpasangan: {}", v["summary"]);
+        assert_eq!(v["rx_compare"]["compared_pairs"], 7);
+        assert_eq!(v["rx_compare"]["modem_only"], 0);
+        assert_eq!(v["rx_compare"]["olt_only"], 0);
+        // IIS tepat satu contoh (tidak dobel modem/ONU).
+        let examples = v["rx_compare"]["examples"].as_array().unwrap();
+        let iis_rows = examples.iter().filter(|e|
+            e["device_id"] == "dev-iis"
+            || e["onu_name"] == "NUS-IIS-SUSAN-5G").count();
+        assert_eq!(iis_rows, 1, "{examples:?}");
+        // Hitungan lemah menjumlah + kritis PON terhitung.
+        assert_eq!(v["summary"]["weak_total"],
+            v["summary"]["rx_warning"].as_i64().unwrap()
+                + v["summary"]["rx_critical"].as_i64().unwrap());
+        let pon = v["pon_capacity"].as_array().unwrap().iter()
+            .find(|p| p["port"] == 1).unwrap();
+        assert_eq!(pon["critical"], 7, "{pon}");
+        assert_eq!(pon["weak"].as_i64().unwrap(),
+            pon["weak_non_critical"].as_i64().unwrap()
+                + pon["critical"].as_i64().unwrap());
+        // Prioritas: skor eksplisit, urutan skor menurun (Pusat=TV).
+        let prio = v["priorities"].as_array().unwrap();
+        assert!(prio.iter().all(|p| p["score"].is_number()));
+        let scores: Vec<i64> = prio.iter()
+            .map(|p| p["score"].as_i64().unwrap()).collect();
+        let mut sorted = scores.clone();
+        sorted.sort_by(|a, b| b.cmp(a));
+        assert_eq!(scores, sorted);
+        assert_eq!(v["summary"]["priorities"], prio.len() as i64);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

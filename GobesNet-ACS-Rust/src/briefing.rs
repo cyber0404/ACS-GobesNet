@@ -391,10 +391,23 @@ fn rx_compare_lines(rx: Option<&RxCompareBriefing>) -> String {
         }
         // Basi hanya bila bacaannya ada tetapi tidak segar; sisi
         // yang belum cocok/belum terbaca sudah disebut di alasan.
-        if e.rx_modem.is_some() && !e.modem_fresh {
+        // Jam sampel masa depan disebut apa adanya (bukan segar).
+        let future = |ts: &Option<String>| {
+            use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+            ts.as_deref()
+                .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok())
+                .map(|dt| dt.unix_timestamp()
+                    - OffsetDateTime::now_utc().unix_timestamp() > 300)
+                .unwrap_or(false)
+        };
+        if e.rx_modem.is_some() && future(&e.modem_at) {
+            notes.push("jam sampel modem di masa depan, dianggap basi".to_string());
+        } else if e.rx_modem.is_some() && !e.modem_fresh {
             notes.push("data modem basi".to_string());
         }
-        if e.rx_olt.is_some() && !e.olt_fresh {
+        if e.rx_olt.is_some() && future(&e.olt_at) {
+            notes.push("jam sampel OLT di masa depan, dianggap basi".to_string());
+        } else if e.rx_olt.is_some() && !e.olt_fresh {
             notes.push("data OLT basi".to_string());
         }
         out.push_str(&format!(

@@ -1,7 +1,7 @@
 name: Release GobesNet-ACS-Rust
 
 # Rilis binary untuk tombol Update ACS di panel.
-# Cara pakai: buat tag versi, mis. v0.3.11, lalu push tag itu.
+# Cara pakai: buat tag versi, mis. v0.3.16, lalu push tag itu.
 # PENTING: jangan pakai container Alpine / runner ARM — JS action
 # (checkout, action-gh-release) gagal di sana. Semua job jalan di
 # runner x64 biasa, cross-compile aarch64 di dalam docker musl-cross.
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versi rilis tanpa v, mis. 0.3.11"
+        description: "Versi rilis tanpa v, mis. 0.3.16"
         required: true
 
 permissions:

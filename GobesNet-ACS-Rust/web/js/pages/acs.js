@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.33';
-import { icon } from '../core/icons.js?v=0.3.33';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.33';
-import { renderPagination } from '../core/pagination.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
-import { cleanDisplayText, esc, queueCountsOf, queueLabelText, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../core/utils.js?v=0.3.33';
+import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.34';
+import { icon } from '../core/icons.js?v=0.3.34';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.34';
+import { renderPagination } from '../core/pagination.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
+import { cleanDisplayText, esc, queueCountsOf, queueLabelText, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../core/utils.js?v=0.3.34';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.
@@ -576,6 +576,7 @@ export async function renderAcs(view, { force = false } = {}) {
           <span class="tag tag-on">${t('Jalur aplikasi lain aktif')}</span>
         </div>
       </header>
+      <p class="snapshot-stamp-line">${snapshotStampHtml(tasksPage.generated_at ?? tasksPage.snapshot_at ?? loadedAt, { manual: state.autoPollOn === false })}${tasksPage.generated_at == null && tasksPage.snapshot_at == null ? ` <span class="muted">${t('(jam halaman dimuat; server belum mengirim jam snapshot ACS)')}</span>` : ''}</p>
       <p class="page-help">${t('Menu ini untuk aturan otomatis dan jarang perlu diubah. Preset adalah aturan siap pakai, provision adalah perintah otomatis, parameter virtual adalah data buatan dari data modem, firmware adalah file pembaruan modem. Kalau ragu, jangan ubah apa pun — cukup lihat Riwayat perintah.')}</p>
 
       <section class="panel acs-panel">

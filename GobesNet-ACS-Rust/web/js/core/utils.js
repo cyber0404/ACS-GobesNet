@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.33';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.34';
 
 export function esc(value) {
   return String(value ?? '')
@@ -105,6 +105,8 @@ export function taskStatusLabel(status) {
     failed: t('Gagal'),
     cancelled: t('Dibatalkan'),
     canceled: t('Dibatalkan'),
+    skipped: t('Dilewati'),
+    skip: t('Dilewati'),
   }[String(status || '').toLowerCase()] || String(status || '-');
 }
 
@@ -116,6 +118,8 @@ export function taskStatusTagClass(status) {
     failed: 'tag-off',
     cancelled: 'tag-warn',
     canceled: 'tag-warn',
+    skipped: 'tag-warn',
+    skip: 'tag-warn',
   }[String(status || '').toLowerCase()] || 'tag-info';
 }
 
@@ -498,9 +502,12 @@ function rxMissingLine(name, text) {
   return `<span class="rx-line is-missing"><span class="rx-src">${esc(name)}:</span> ${esc(text)}</span>`;
 }
 
-function rxBasisText(basis) {
+export function rxBasisText(basis) {
   const raw = String(basis || '').trim();
   if (!raw) return '';
+  // Server kadang mengirim label jadi ("cocok dari MAC"): tampil sekali
+  // apa adanya, jangan dibungkus lagi jadi "cocok dari cocok dari MAC".
+  if (/^cocok dari\b/i.test(raw)) return raw;
   const known = {
     manual: t('cocok dari mapping manual'),
     mac_serial: t('cocok dari MAC/serial'),
@@ -589,7 +596,10 @@ export function rxCompareHtml(compare, opts = {}) {
     notes.push(t('ambang lemah ≤ {weak} dBm, kritis ≤ {critical} dBm',
       { weak: formatNumber(weakThr, 2), critical: formatNumber(critThr, 2) }));
   }
-  const basis = matched === true ? rxBasisText(compare.match_basis) : '';
+  const basisRaw = matched === true ? rxBasisText(compare.match_basis) : '';
+  // Label server bisa sudah memuat cara cocok; jangan tampil dua kali.
+  const basis = basisRaw && rxCompareLabel(compare, rxCompareStatus(compare)).includes(basisRaw)
+    ? '' : basisRaw;
   if (basis) notes.push(basis);
   // Catatan yang wajib terlihat di semua permukaan (Perangkat, Pusat,
   // SmartOLT, detail), bukan hanya di tooltip/detail.
@@ -617,7 +627,7 @@ export function rxCompareHtml(compare, opts = {}) {
       : String(compare.olt_name));
   }
 
-  const title = [t('Jam data dalam WIB'), ...notes, ...visibleNotes].join(' • ');
+  const title = [...new Set([t('Jam data dalam WIB'), ...notes, ...visibleNotes])].join(' • ');
   const noteParts = full ? [...notes, ...visibleNotes.filter((n) => !notes.includes(n))]
     : visibleNotes;
   const noteLine = noteParts.length

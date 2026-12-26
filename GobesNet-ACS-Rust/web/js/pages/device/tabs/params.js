@@ -1,7 +1,7 @@
-import { esc, searchMatches } from '../../../core/utils.js?v=0.3.33';
-import { t } from '../../../core/i18n.js?v=0.3.33';
-import { state } from '../../../core/state.js?v=0.3.33';
-import { isSensitivePath } from '../context.js?v=0.3.33';
+import { esc, searchMatches } from '../../../core/utils.js?v=0.3.34';
+import { t } from '../../../core/i18n.js?v=0.3.34';
+import { state } from '../../../core/state.js?v=0.3.34';
+import { isSensitivePath } from '../context.js?v=0.3.34';
 
 export const PARAM_PAGE_SIZE = 100;
 

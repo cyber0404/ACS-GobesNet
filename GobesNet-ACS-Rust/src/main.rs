@@ -243,6 +243,40 @@ async fn main() -> anyhow::Result<()> {
     // sesudah terkirim terverifikasi.
     tokio::spawn(telegram_backup::run_scheduler(database.clone()));
 
+    // Refresh RX ringan fleet beranggaran: modem online yang RX-nya
+    // basi >30 menit diantrekan baca jalur RX profil saja (bukan
+    // subtree penuh), maks 20 modem per menit, tanpa summon massal
+    // (tugas jalan pada sesi inform berikutnya). Dedupe antrean +
+    // backoff otomatis di enqueue_task mencegah spam; modem yang
+    // sudah punya tugas RX auto menunggu dilewati kandidat.
+    // Matikan lewat setting rx_auto_refresh_enabled=false.
+    let rx_db = database.clone();
+    let rx_vendor = vendor_engine.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let settings = rx_db.get_all_settings().unwrap_or_default();
+            if settings.get("rx_auto_refresh_enabled")
+                .map(|v| v == "false").unwrap_or(false) {
+                continue;
+            }
+            let db = rx_db.clone();
+            let vendor = rx_vendor.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let candidates = db.rx_refresh_candidates(20).unwrap_or_default();
+                for (id, oui, manufacturer, model) in candidates {
+                    let paths = vendor.rx_refresh_paths(&oui, &manufacturer, &model);
+                    if paths.is_empty() { continue; }
+                    let _ = db.enqueue_task(&id, "get_params", &serde_json::json!({
+                        "paths": paths, "auto": true, "rx_auto": true,
+                    }));
+                }
+            }).await;
+        }
+    });
+
     info!("⚡ Gobes Net ACS (Pure Rust) v{} started!", env!("CARGO_PKG_VERSION"));
     info!("   ├─ CWMP / TR-069 Server : http://0.0.0.0:{}", cwmp_port);
     info!("   ├─ GenieACS NBI API     : http://0.0.0.0:{}", nbi_port);

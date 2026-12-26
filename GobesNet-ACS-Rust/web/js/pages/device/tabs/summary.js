@@ -1,14 +1,14 @@
-import { dbmText, deviceOnlineInfo, esc, formatUptime, liveAgeHtml, primarySsidInfo, rxCompareHtml, temperatureText, vendorProfileLabel } from '../../../core/utils.js?v=0.3.33';
-import { icon } from '../../../core/icons.js?v=0.3.33';
-import { state } from '../../../core/state.js?v=0.3.33';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.33';
+import { dbmText, deviceOnlineInfo, esc, formatUptime, liveAgeHtml, primarySsidInfo, rxCompareHtml, temperatureText, vendorProfileLabel } from '../../../core/utils.js?v=0.3.34';
+import { icon } from '../../../core/icons.js?v=0.3.34';
+import { state } from '../../../core/state.js?v=0.3.34';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.34';
 import {
   bandBreakdownHtml,
   formatDbm,
   isPortMappingEnabled,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.33';
+} from '../derive.js?v=0.3.34';
 
 function formatMetric(value, unit, digits = 2) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return t('belum terbaca');

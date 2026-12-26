@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.33';
-import { icon } from '../core/icons.js?v=0.3.33';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.33';
-import { renderPagination } from '../core/pagination.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
-import { backendSearchTerms, deviceSearchFields, esc, onlineTagForDevice, primarySsidInfo, rxCompareHtml, searchMatches, temperatureText, vendorProfileLabel } from '../core/utils.js?v=0.3.33';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.34';
+import { icon } from '../core/icons.js?v=0.3.34';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.34';
+import { renderPagination } from '../core/pagination.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
+import { backendSearchTerms, deviceSearchFields, esc, onlineTagForDevice, primarySsidInfo, rxCompareHtml, searchMatches, temperatureText, snapshotStampHtml, vendorProfileLabel } from '../core/utils.js?v=0.3.34';
 
 const FILTERS = [
   ['all', t('Semua')],
@@ -257,6 +257,7 @@ export async function renderDevices(view, { force = false } = {}) {
 }
 
 async function renderDevicesInner(view, seq, force = false) {
+  const loadedAt = Date.now();
   const fetchOpts = { timeoutMs: 15000, ...(force ? { cache: 'no-store' } : {}) };
   const query = state.devSearch.trim();
   const terms = backendSearchTerms(query);
@@ -381,6 +382,7 @@ async function renderDevicesInner(view, seq, force = false) {
           </button>
         </div>
       </header>
+      <p class="snapshot-stamp-line">${snapshotStampHtml(response.generated_at ?? response.snapshot_at ?? loadedAt, { manual: state.autoPollOn === false })}${response.generated_at == null && response.snapshot_at == null ? ` <span class="muted">${t('(jam halaman dimuat; server belum mengirim jam snapshot daftar modem)')}</span>` : ''}</p>
       <p class="page-help">${t('Cara pakai: ketik akun internet (PPPoE), nama WiFi (SSID), atau nomor seri di kotak cari, lalu klik Detail pada modemnya. RX adalah kekuatan sinyal yang masuk ke modem; makin dekat ke 0 makin bagus, angka sangat negatif berarti sinyal lemah dan perlu dicek. Kolom RX menampilkan dua sumber berdampingan: bacaan modem dan bacaan OLT beserta jam datanya (WIB); selisih lebih dari 1 dB ditandai perlu cek mapping/konektor, dan label lemah dibedakan terkonfirmasi atau belum terkonfirmasi.')}</p>
 
       <section class="panel devices-controls">

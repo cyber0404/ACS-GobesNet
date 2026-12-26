@@ -141,7 +141,17 @@ fn finite(rx: Option<f64>) -> Option<f64> {
 }
 
 fn age_secs(now_unix: i64, at_unix: Option<i64>) -> Option<i64> {
-    at_unix.map(|at| (now_unix - at).max(0))
+    // Jam sampel jauh di masa depan bukan umur 0/segar: umurnya
+    // belum diketahui dan bacaannya dianggap basi (label jujur),
+    // bukan ditampilkan seolah baru saja terbaca.
+    at_unix.and_then(|at| {
+        let age = now_unix - at;
+        if age < -300 { None } else { Some(age.max(0)) }
+    })
+}
+
+fn is_future(now_unix: i64, reading: &SourceReading) -> bool {
+    reading.at_unix.map(|at| at - now_unix > 300).unwrap_or(false)
 }
 
 /// Segar = ada bacaan, ada jam data, umur tidak melewati batas, dan jam
@@ -218,6 +228,7 @@ struct SourceEval {
     fresh: bool,
     fresh_weak: bool,
     fresh_critical: bool,
+    future: bool,
     consecutive_weak: u32,
     consecutive_critical: u32,
 }
@@ -240,6 +251,7 @@ fn eval_source(
             fresh: false,
             fresh_weak: false,
             fresh_critical: false,
+            future: false,
             consecutive_weak: 0,
             consecutive_critical: 0,
         };
@@ -271,6 +283,7 @@ fn eval_source(
         fresh,
         fresh_weak: fresh && weak,
         fresh_critical: fresh && critical,
+        future: is_future(now_unix, reading),
         consecutive_weak: consecutive_at_or_below(now_unix, reading, weak_threshold),
         consecutive_critical: consecutive_at_or_below(now_unix, reading, critical_threshold),
     }
@@ -446,10 +459,14 @@ pub fn evaluate(input: &RxCompareInput) -> RxCompare {
     if diff_needs_check && !input.ambiguous {
         label.push_str(" • perlu cek mapping/konektor");
     }
-    if modem.stale {
+    if modem.future {
+        label.push_str(" • jam data modem di masa depan, dianggap basi");
+    } else if modem.stale {
         label.push_str(" • data modem basi");
     }
-    if olt.stale {
+    if olt.future {
+        label.push_str(" • jam data OLT di masa depan, dianggap basi");
+    } else if olt.stale {
         label.push_str(" • data OLT basi");
     }
     if input.ambiguous {

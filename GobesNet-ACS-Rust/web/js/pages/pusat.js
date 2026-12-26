@@ -1,8 +1,8 @@
-import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.33';
-import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.33';
-import { state } from '../core/state.js?v=0.3.33';
-import { esc, liveAgeHtml, queueCountsOf, queueLabelText, rxCompareHtml, searchMatches, snapshotFreshness, snapshotStampText } from '../core/utils.js?v=0.3.33';
-import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.33';
+import { api, APP_VERSION, auditActionLabel, plainServerText, readLastGood, retryDelayMs, storeLastGood, weakConfirmedSummaryText } from '../core/api.js?v=0.3.34';
+import { formatDateTime, localeCode, t } from '../core/i18n.js?v=0.3.34';
+import { state } from '../core/state.js?v=0.3.34';
+import { esc, liveAgeHtml, queueCountsOf, queueLabelText, rxCompareHtml, searchMatches, snapshotFreshness, snapshotStampText } from '../core/utils.js?v=0.3.34';
+import { noteInsightsSnapshot } from '../core/ui-prefs.js?v=0.3.34';
 
 // Pusat Kendali + Mode TV NOC (frontend 0.3.3).
 // Semua data dari GET /api/insights. Backend dikembangkan paralel, jadi
@@ -744,12 +744,15 @@ function summaryCounts(d) {
   const isolated = !isolatedKnown ? null
     : countOf(s, ['isolated_count', 'total_isolir', 'isolated', 'isolir'])
       ?? (d.available ? d.isolated.length : null);
-  // Satu sumber: angka ringkasan = panjang daftar yang benar-benar
-  // dikirim server, supaya tidak beda dengan isi daftarnya.
-  const priorities = d.available ? d.priorities.length
-    : countOf(s, ['priorities_total', 'priorities']);
-  const mapping = d.available ? d.mapping.length
-    : countOf(s, ['mapping_suggestions_total', 'mapping_suggestions']);
+  // Angka ringkasan server (summary.priorities/mapping_suggestions)
+  // yang dipakai; panjang daftar hanya cadangan bila server belum
+  // mengirim angkanya. Frontend tidak menghitung ulang sendiri.
+  const priorities = countOf(s, ['priorities_total'])
+    ?? (typeof s.priorities === 'number' ? s.priorities : null)
+    ?? (d.available ? d.priorities.length : countOf(s, ['priorities']));
+  const mapping = countOf(s, ['mapping_suggestions_total'])
+    ?? (typeof s.mapping_suggestions === 'number' ? s.mapping_suggestions : null)
+    ?? (d.available ? d.mapping.length : countOf(s, ['mapping_suggestions']));
   const queue = queueCounts(d);
   const notYetReported = notYetEarly;
   return { online, offline, total, weak, isolated, mtIsolir, mtIsolirActive, mtIsolirOffline, mtIsolirPartial, priorities, mapping, queue, notYetReported };
@@ -1540,18 +1543,22 @@ function auditHtml(d) {
     return visible ? html : html.replace('<li', '<li hidden');
   }).join('');
   const anyVisible = visibleEvents > 0;
+  // Jujur soal yang benar-benar tampil: baris di layar (kejadian serupa
+  // digabung ×N), bukan total catatan seolah semua tampil.
+  const shownRows = q ? groups.filter(({ rows: gr }) => searchMatches(q, [gr.map(auditHaystack).join(' ')])).length
+    : Math.min(15, groups.length);
   const footer = q
-    ? t('Menampilkan {shown} hasil cocok dari {total} catatan audit.', { shown: visibleEvents, total: d.audit.length })
-    : (visibleEvents < d.audit.length
-      ? t('Menampilkan {shown} pertama dari {total}.', { shown: visibleEvents, total: d.audit.length })
-      : t('Menampilkan semua {total} catatan audit.', { total: d.audit.length }));
+    ? t('Menampilkan {shown} baris hasil cocok dari {rows} baris ({total} catatan audit; kejadian serupa digabung).', { shown: shownRows, rows: groups.length, total: d.audit.length })
+    : (shownRows < groups.length
+      ? t('Menampilkan {shown} baris pertama dari {rows} baris ({total} catatan audit; kejadian serupa digabung).', { shown: shownRows, rows: groups.length, total: d.audit.length })
+      : t('Menampilkan semua {rows} baris ({total} catatan audit).', { rows: groups.length, total: d.audit.length }));
   return `<div class="pusat-filter">
       <input type="search" class="input-search" data-audit-search value="${esc(auditSearch)}"
         placeholder="${esc(t('Cari audit…'))}" title="${esc(t('Cari audit: nama, aksi, modem…'))}" aria-label="${esc(t('Cari audit'))}">
     </div>
     <ol class="pusat-list" data-audit-list>${rows}</ol>
     <p class="pusat-empty" data-audit-empty ${anyVisible ? 'hidden' : ''}>${esc(t('Tidak ada catatan audit yang cocok dengan pencarian.'))}</p>
-    <p class="pusat-note" data-audit-note data-audit-total="${d.audit.length}">${esc(footer)}</p>`;
+    <p class="pusat-note" data-audit-note data-audit-total="${d.audit.length}" data-audit-rows="${groups.length}">${esc(footer)}</p>`;
 }
 
 function fmtMbpsPusat(bps) {
@@ -2069,7 +2076,7 @@ function paintPusat(view, raw, meta = {}) {
          </div><div data-signal-chart>${signalChartHtml(d.signal[range], range, d)}</div>`, 'pusat-span-2')}
       ${panel(t('Kapasitas PON'), t('PON adalah jalur/port di OLT; angkanya jumlah ONU. Bar penuh berarti jalur habis.'), ponHtml(d))}
       ${panel(t('Saran cocokkan ONU'), t('ONU dari OLT yang belum cocok dengan modem di ACS.'), mappingHtml(d))}
-      ${panel(t('Firmware lama'), t('Modem yang versi perangkat lunaknya sudah lama.'), firmwareHtml(d))}
+      ${panel(t('Firmware lama'), t('Modem yang versinya lebih lama dari versi terbaru model yang sama; daftar ini per modem, bukan kelompok model.'), firmwareHtml(d))}
       ${panel(t('Keamanan'), t('Hasil cek keamanan panel dan modem.'), securityHtml(d))}
       ${panel(t('Pelanggan terisolir'), t('Beserta sumber isolirnya, supaya jelas siapa yang mengisolir.'), isolatedHtml(d))}
       ${panel(t('Cadangan & restore'), t('Cadangan data ACS dan restore terakhir.'), backupHtml(d))}
@@ -2139,11 +2146,11 @@ function paintPusat(view, raw, meta = {}) {
       auditSearch = auditInput.value;
       const q = auditSearch.trim();
       let visible = 0;
+      let visibleRows = 0;
       view.querySelectorAll('[data-audit-list] > li').forEach((row, idx) => {
         const show = q ? searchMatches(q, [row.dataset.auditSearchText || row.textContent]) : idx < 15;
         row.hidden = !show;
-        // Baris gabungan ×N dihitung sebanyak kejadian di dalamnya.
-        if (show) visible += Number(row.dataset.auditCount || 1);
+        if (show) { visible += Number(row.dataset.auditCount || 1); visibleRows += 1; }
       });
       const empty = view.querySelector('[data-audit-empty]');
       if (empty) empty.hidden = visible > 0;
@@ -2152,11 +2159,12 @@ function paintPusat(view, raw, meta = {}) {
       const note = view.querySelector('[data-audit-note]');
       if (note) {
         const total = Number(note.dataset.auditTotal || 0);
+        const totalRows = Number(note.dataset.auditRows || 0);
         note.textContent = q
-          ? t('Menampilkan {shown} hasil cocok dari {total} catatan audit.', { shown: visible, total })
-          : (visible < total
-            ? t('Menampilkan {shown} pertama dari {total}.', { shown: visible, total })
-            : t('Menampilkan semua {total} catatan audit.', { total }));
+          ? t('Menampilkan {shown} baris hasil cocok dari {rows} baris ({total} catatan audit; kejadian serupa digabung).', { shown: visibleRows, rows: totalRows, total })
+          : (visibleRows < totalRows
+            ? t('Menampilkan {shown} baris pertama dari {rows} baris ({total} catatan audit; kejadian serupa digabung).', { shown: visibleRows, rows: totalRows, total })
+            : t('Menampilkan semua {rows} baris ({total} catatan audit).', { rows: totalRows, total }));
       }
     });
   }

@@ -310,7 +310,7 @@ pub struct CwmpState {
     /// di worker async membuat 227 inform bersamaan sesudah restart
     /// memarkir semua worker tokio di mutex/DB dan panel admin
     /// (GET / statis sekalipun) timeout >15 detik di STB
-    /// (0.3.30/0.3.33, rollback 0.3.28 panel hidup). Sekarang isi
+    /// (0.3.30/0.3.34, rollback 0.3.28 panel hidup). Sekarang isi
     /// handler jalan di blocking pool dengan gerbang ini; antrean
     /// modem menunggu di sisi async yang murah, worker async bebas
     /// untuk panel/NBI.

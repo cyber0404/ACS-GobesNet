@@ -1,37 +1,37 @@
-import { $, beginRender, checkServerVersion, currentRenderSeq as currentSeq, setPageLoading, toast } from './core/api.js?v=0.3.33';
-import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.33';
-import { checkAuth, login } from './core/auth.js?v=0.3.33';
-import { applyLogo, syncBranding } from './core/branding.js?v=0.3.33';
-import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.33';
-import { pageTitles, state } from './core/state.js?v=0.3.33';
-import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.33';
-import { esc, snapshotAgeText, snapshotFreshness, snapshotStampText } from './core/utils.js?v=0.3.33';
-import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.33';
-import { handleUiEscape, initUiPrefs, openPalette, syncUiPrefsAfterAuth, uiActions } from './core/ui-prefs.js?v=0.3.33';
+import { $, beginRender, checkServerVersion, currentRenderSeq as currentSeq, setPageLoading, toast } from './core/api.js?v=0.3.34';
+import { getAction, registerActions, setRenderer } from './core/actions.js?v=0.3.34';
+import { checkAuth, login } from './core/auth.js?v=0.3.34';
+import { applyLogo, syncBranding } from './core/branding.js?v=0.3.34';
+import { applyStateFromLocation, syncUrlFromState } from './core/router.js?v=0.3.34';
+import { pageTitles, state } from './core/state.js?v=0.3.34';
+import { startAutoPoll, updateAutoPollUi } from './core/status.js?v=0.3.34';
+import { esc, snapshotAgeText, snapshotFreshness, snapshotStampText } from './core/utils.js?v=0.3.34';
+import { initI18n, localeCode, t } from './core/i18n.js?v=0.3.34';
+import { handleUiEscape, initUiPrefs, openPalette, syncUiPrefsAfterAuth, uiActions } from './core/ui-prefs.js?v=0.3.34';
 
-import { renderDashboard } from './pages/dashboard.js?v=0.3.33';
-import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.33';
-import { renderDevices } from './pages/devices.js?v=0.3.33';
-import { renderDeviceDetail } from './pages/device/index.js?v=0.3.33';
-import { renderAcs } from './pages/acs.js?v=0.3.33';
-import { renderFaults } from './pages/faults.js?v=0.3.33';
-import { renderOlt } from './pages/olt.js?v=0.3.33';
-import { renderMikrotik } from './pages/mikrotik.js?v=0.3.33';
-import { renderBriefing } from './pages/briefing.js?v=0.3.33';
-import { renderSettings } from './pages/settings/index.js?v=0.3.33';
-import { renderImport } from './pages/import.js?v=0.3.33';
-import { renderProfiles } from './pages/profiles.js?v=0.3.33';
+import { renderDashboard } from './pages/dashboard.js?v=0.3.34';
+import { renderPusat, renderTv } from './pages/pusat.js?v=0.3.34';
+import { renderDevices } from './pages/devices.js?v=0.3.34';
+import { renderDeviceDetail } from './pages/device/index.js?v=0.3.34';
+import { renderAcs } from './pages/acs.js?v=0.3.34';
+import { renderFaults } from './pages/faults.js?v=0.3.34';
+import { renderOlt } from './pages/olt.js?v=0.3.34';
+import { renderMikrotik } from './pages/mikrotik.js?v=0.3.34';
+import { renderBriefing } from './pages/briefing.js?v=0.3.34';
+import { renderSettings } from './pages/settings/index.js?v=0.3.34';
+import { renderImport } from './pages/import.js?v=0.3.34';
+import { renderProfiles } from './pages/profiles.js?v=0.3.34';
 
-import { acsActions } from './actions/acs.js?v=0.3.33';
-import { appActions } from './actions/app.js?v=0.3.33';
-import { deviceActions } from './actions/devices.js?v=0.3.33';
-import { deviceDetailActions } from './actions/device-detail.js?v=0.3.33';
-import { faultsActions, importActions } from './actions/misc.js?v=0.3.33';
-import { settingsActions } from './actions/settings.js?v=0.3.33';
-import { oltActions } from './actions/olt.js?v=0.3.33';
-import { mikrotikActions } from './actions/mikrotik.js?v=0.3.33';
-import { briefingActions } from './actions/briefing.js?v=0.3.33';
-import { initCindy } from './cindy.js?v=0.3.33';
+import { acsActions } from './actions/acs.js?v=0.3.34';
+import { appActions } from './actions/app.js?v=0.3.34';
+import { deviceActions } from './actions/devices.js?v=0.3.34';
+import { deviceDetailActions } from './actions/device-detail.js?v=0.3.34';
+import { faultsActions, importActions } from './actions/misc.js?v=0.3.34';
+import { settingsActions } from './actions/settings.js?v=0.3.34';
+import { oltActions } from './actions/olt.js?v=0.3.34';
+import { mikrotikActions } from './actions/mikrotik.js?v=0.3.34';
+import { briefingActions } from './actions/briefing.js?v=0.3.34';
+import { initCindy } from './cindy.js?v=0.3.34';
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -113,7 +113,7 @@ async function renderPage(options = {}) {
   // Skeleton menggantikan isi lama sinkron, lalu beri browser dua frame
   // untuk benar-benar melukisnya sebelum fetch dimulai. Tanpa ini klik
   // menu/filter/detail bisa terlihat masih menampilkan konten lama.
-  setPageLoading(true, { skeleton: Boolean(options.skeleton) });
+  setPageLoading(true, { skeleton: Boolean(options.skeleton), title: pageTitles[state.page] || '' });
   try {
     if (options.skeleton) {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -364,6 +364,9 @@ function startClock() {
 async function initApp() {
   initI18n();
   applyStateFromLocation();
+  // Header/judul tab benar sejak awal (sebelum cek login selesai),
+  // bukan "Dasbor" untuk semua rute.
+  updateChrome();
   setRenderer(renderPage);
   registerActions({
     ...appActions,

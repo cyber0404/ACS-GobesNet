@@ -102,7 +102,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.33.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.34.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -560,6 +560,26 @@ mod tests {
     }
 
     #[test]
+    fn laporan_update_manual_dan_rollback_jujur() {
+        // Imam rollback manual ke 0.3.28 sesudah catatan 0.3.28->0.3.30 gagal.
+        let note = super::manual_change_note(
+            "0.3.28", Some("0.3.28"), Some("0.3.30"), Some("failed")).unwrap();
+        assert!(note.contains("berjalan sekarang 0.3.28"), "{note}");
+        assert!(note.contains("bukan versi baru"), "{note}");
+        // Binary lain dipasang manual di luar catatan.
+        let note = super::manual_change_note(
+            "0.3.31", Some("0.3.28"), Some("0.3.30"), Some("failed")).unwrap();
+        assert!(note.contains("manual"), "{note}");
+        assert!(note.contains("tidak diklaim"), "{note}");
+        // Update otomatis mencapai target: tidak ada catatan manual.
+        assert!(super::manual_change_note(
+            "0.3.30", Some("0.3.28"), Some("0.3.30"), Some("done")).is_none());
+        // Tanpa catatan: versi berjalan disebut apa adanya.
+        let note = super::manual_change_note("0.3.28", None, None, None).unwrap();
+        assert!(note.contains("berjalan sekarang 0.3.28"), "{note}");
+    }
+
+    #[test]
     fn update_version_compare() {
         assert!(is_newer("v0.3.6", "0.3.5"));
         assert!(is_newer("0.4.0", "0.3.9"));
@@ -680,6 +700,27 @@ fn update_health_status(
     (status, last_health_fail.is_some(), last_health_fail)
 }
 
+/// Catatan jujur bila versi yang BERJALAN tidak sama dengan
+/// catatan update otomatis terakhir: itu update/rollback manual
+/// (mis. Imam memasang binary lama lewat PuTTY), bukan hasil
+/// update otomatis dan bukan pula kegagalan yang disembunyikan.
+fn manual_change_note(
+    current: &str,
+    from_version: Option<&str>,
+    to_version: Option<&str>,
+    attempt_status: Option<&str>,
+) -> Option<String> {
+    match (from_version, to_version) {
+        (Some(from), Some(to)) if current != from && current != to => Some(format!(
+            "Versi yang berjalan sekarang {current}, berbeda dari catatan update otomatis terakhir ({from} -> {to}); kemungkinan dipasang/di-rollback manual, jadi hasil update otomatis terakhir tidak diklaim untuk versi ini")),
+        (Some(from), Some(to)) if current == from && attempt_status == Some("failed") => Some(format!(
+            "Versi yang berjalan sekarang {current} adalah versi sebelum update ke {to} (rollback/gagal), bukan versi baru")),
+        (None, None) => Some(format!(
+            "Tidak ada catatan update otomatis; versi yang berjalan sekarang {current} (mungkin dipasang manual)")),
+        _ => None,
+    }
+}
+
 /// Verifikasi data sesudah Update: "sebelum" dari catatan yang
 /// ditulis saat update dimulai, atau — untuk update yang
 /// dijalankan versi lama yang belum mencatat — dari database
@@ -714,6 +755,11 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
     let log = backup_dir.as_deref().map(read_update_log).unwrap_or_default();
     let (status_kini, riwayat_health_gagal, health_gagal_terakhir) =
         update_health_status(&log, env!("CARGO_PKG_VERSION"));
+    let manual_note = manual_change_note(
+        env!("CARGO_PKG_VERSION"),
+        recorded.as_ref().and_then(|r| r["from_version"].as_str()),
+        recorded.as_ref().and_then(|r| r["to_version"].as_str()),
+        attempt_status.as_deref());
     let recorded_at = recorded.as_ref()
         .and_then(|rec| rec["at"].as_str().map(|v| v.to_string()));
     let recorded_unix = recorded_at.as_deref()
@@ -799,6 +845,8 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
             "riwayat_health_gagal": riwayat_health_gagal,
             "health_gagal_terakhir": health_gagal_terakhir,
             "current_version": env!("CARGO_PKG_VERSION"),
+            "running_version": env!("CARGO_PKG_VERSION"),
+            "manual_change_note": manual_note,
         });
     }
     let (intact, decreased) = verification_compare(&before, &after);
@@ -851,6 +899,8 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
         "riwayat_health_gagal": riwayat_health_gagal,
         "health_gagal_terakhir": health_gagal_terakhir,
         "current_version": env!("CARGO_PKG_VERSION"),
+        "running_version": env!("CARGO_PKG_VERSION"),
+        "manual_change_note": manual_note,
     })
 }
 
