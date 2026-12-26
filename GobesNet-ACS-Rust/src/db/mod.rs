@@ -1,12 +1,12 @@
 use anyhow::Result;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, params_from_iter, Connection};
+use rusqlite::{params, params_from_iter, Connection, ErrorCode, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 mod insights;
 mod mikrotik;
@@ -1067,6 +1067,15 @@ struct PoolInner {
     available: Condvar,
     total: AtomicUsize,
     max: usize,
+    /// Satu antrean penulis untuk jalur panas inform + backup.
+    /// SQLite WAL hanya mengizinkan satu penulis; enam koneksi pool
+    /// yang berebut menulis membuat transaksi deferred gagal
+    /// "database is locked" saat naik dari baca ke tulis (busy
+    /// handler tidak berlaku untuk upgrade snapshot). Mengantre di
+    /// mutex proses jauh lebih murah daripada gagal + modem retry.
+    write_lock: Mutex<()>,
+    locked_retries: AtomicU64,
+    locked_failures: AtomicU64,
 }
 
 struct PooledConn {
@@ -1114,14 +1123,35 @@ pub struct Db {
 fn open_connection(path: &str) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
-        "PRAGMA busy_timeout = 5000;
+        "PRAGMA busy_timeout = 10000;
          PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
          PRAGMA cache_size = -2048;
          PRAGMA temp_store = MEMORY;
+         PRAGMA wal_autocheckpoint = 1000;
          PRAGMA journal_size_limit = 16777216;",
     )?;
     Ok(conn)
+}
+
+/// Error SQLite sibuk/terkunci yang layak dicoba lagi.
+fn is_sqlite_busy(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code())
+            .map(|code| matches!(code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+            .unwrap_or(false)
+    }) || err.to_string().contains("database is locked")
+        || err.to_string().contains("database table is locked")
+}
+
+/// Jeda retry locked: naik bertahap + jitter dari id modem agar
+/// 227 modem tidak bangun dan berebut pada milidetik yang sama.
+fn busy_retry_delay(attempt: u32, seed: &str) -> std::time::Duration {
+    let base = (25u64 << attempt.min(4)).min(400);
+    let hash = seed.bytes().fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+    let jitter = (hash.wrapping_add(attempt as u64 * 17)) % 50;
+    std::time::Duration::from_millis(base + jitter)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2501,11 +2531,26 @@ impl Db {
                 available: Condvar::new(),
                 total: AtomicUsize::new(1),
                 max,
+                write_lock: Mutex::new(()),
+                locked_retries: AtomicU64::new(0),
+                locked_failures: AtomicU64::new(0),
             }),
         })
     }
 
     pub fn db_path(&self) -> String { self.inner.path.clone() }
+
+    fn write_guard(&self) -> MutexGuard<'_, ()> {
+        // Mutex keracunan (thread panik saat menulis) tidak boleh
+        // mematikan semua inform berikutnya; ambil alih antreannya.
+        self.inner.write_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// (retry karena terkunci, gagal akhir karena terkunci) sejak start.
+    pub fn sqlite_lock_stats(&self) -> (u64, u64) {
+        (self.inner.locked_retries.load(Ordering::Relaxed),
+         self.inner.locked_failures.load(Ordering::Relaxed))
+    }
 
     pub fn process_started_unix(&self) -> i64 { self.started_unix }
 
@@ -2544,10 +2589,8 @@ impl Db {
 
     /// Salinan database konsisten untuk backup sebelum update.
     pub fn backup_db_to(&self, dest: &std::path::Path) -> Result<()> {
-        let conn = self.conn();
-        let dest = dest.to_string_lossy().replace('\'', "''");
-        conn.execute_batch(&format!("VACUUM INTO '{dest}'"))?;
-        Ok(())
+        self.backup_database(dest.to_str()
+            .ok_or_else(|| anyhow::anyhow!("Path backup tidak valid"))?)
     }
 
     fn conn(&self) -> PooledConn {
@@ -2616,8 +2659,45 @@ impl Db {
         param_map: &HashMap<String, (String, String)>,
         prune_prefixes: &[String],
     ) -> Result<()> {
+        // Antre satu penulis + retry terbatas berjitter bila penulis
+        // lain di luar antrean ini (mis. tugas panel) masih memegang
+        // kunci. Inform tidak dibuang pada locked pertama; jeda
+        // tidur (bukan spin) agar CPU STB tidak terbakar.
+        const MAX_ATTEMPTS: u32 = 10;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let result = {
+                let _guard = self.write_guard();
+                self.upsert_device_inform_once(dev, param_map, prune_prefixes)
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(e) if is_sqlite_busy(&e) && attempt < MAX_ATTEMPTS => {
+                    self.inner.locked_retries.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(busy_retry_delay(attempt, &dev.id));
+                }
+                Err(e) => {
+                    if is_sqlite_busy(&e) {
+                        self.inner.locked_failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    fn upsert_device_inform_once(
+        &self,
+        dev: &DeviceRecord,
+        param_map: &HashMap<String, (String, String)>,
+        prune_prefixes: &[String],
+    ) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        // IMMEDIATE: ambil kunci tulis di awal transaksi supaya
+        // busy_timeout benar-benar menunggu. Deferred (bawaan)
+        // membaca dulu lalu gagal seketika saat upgrade ke tulis.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for prefix in prune_prefixes {
             let p = prefix.trim();
             if p.is_empty() {
@@ -3099,6 +3179,20 @@ impl Db {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
         Ok(result)
+    }
+
+    /// Checkpoint berkala: PASSIVE tidak menunggu/mengunci penulis
+    /// inform (TRUNCATE tiap 30 detik ikut berebut kunci tulis).
+    /// Hanya jalan bila WAL sudah cukup besar.
+    pub fn checkpoint_wal_passive(&self) -> Result<Option<(i64, i64, i64)>> {
+        let wal = std::fs::metadata(format!("{}-wal", self.inner.path))
+            .map(|m| m.len()).unwrap_or(0);
+        if wal < 4 * 1024 * 1024 { return Ok(None); }
+        let conn = self.conn();
+        let result = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(Some(result))
     }
 
     pub fn update_device_cr_creds(&self, device_id: &str, user: &str, pass: &str) -> Result<usize> {
@@ -3681,7 +3775,7 @@ impl Db {
 
     pub fn delete_devices_bulk(&self, ids: &[String]) -> Result<usize> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("CREATE TABLE IF NOT EXISTS deleted_devices (id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)", [])?;
         let mut deleted = 0usize;
         for id in ids {
@@ -3899,7 +3993,7 @@ impl Db {
 
     pub fn save_settings(&self, items: &HashMap<String, String>) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -4004,10 +4098,45 @@ impl Db {
         Ok(items)
     }
 
+    /// Backup online bertahap (SQLite Backup API), bukan VACUUM
+    /// INTO: VACUUM memegang database selama menyalin ratusan MB
+    /// sehingga inform modem ikut terkunci. Backup API menyalin
+    /// per potongan halaman dan tidur sebentar antar potongan,
+    /// penulis inform tetap jalan di sela-selanya dan CPU tidak
+    /// spin. Hasil tetap salinan konsisten satu titik waktu.
     pub fn backup_database(&self, dest: &str) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("VACUUM INTO ?1", params![dest])?;
-        Ok(())
+        if std::path::Path::new(dest).exists() {
+            anyhow::bail!("Berkas tujuan backup sudah ada: {dest}");
+        }
+        let src = self.conn();
+        let mut dst = Connection::open(dest)?;
+        dst.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL;")?;
+        let result = (|| -> Result<()> {
+            let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
+            loop {
+                match backup.step(128)? {
+                    rusqlite::backup::StepResult::Done => break,
+                    rusqlite::backup::StepResult::More => {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    rusqlite::backup::StepResult::Busy
+                    | rusqlite::backup::StepResult::Locked => {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    _ => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+            Ok(())
+        })();
+        drop(dst);
+        if result.is_err() {
+            // Jangan tinggalkan backup setengah jadi yang dikira utuh.
+            let _ = std::fs::remove_file(dest);
+            let _ = std::fs::remove_file(format!("{dest}-wal"));
+            let _ = std::fs::remove_file(format!("{dest}-shm"));
+            let _ = std::fs::remove_file(format!("{dest}-journal"));
+        }
+        result
     }
 
 
@@ -4099,7 +4228,7 @@ impl Db {
     }
     pub fn record_status_snapshot(&self)->Result<usize>{
         let (states, _, _, _) = self.online_states();
-        let mut conn=self.conn(); let tx=conn.transaction()?; let now=now_rfc3339();
+        let mut conn=self.conn(); let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)?; let now=now_rfc3339();
         let devices:Vec<(String,String,i64)>={let mut stmt=tx.prepare("SELECT id,last_inform,uptime_seconds FROM devices")?;
             let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?; let mut v=Vec::new(); for r in rows{v.push(r?);} v};
         let mut changed=0usize;
@@ -4206,7 +4335,7 @@ impl Db {
     }
     /// Hapus OLT beserta cache ONU + histori miliknya saja.
     pub fn delete_olt(&self, id:i64)->Result<bool>{
-        let mut conn=self.conn(); let tx=conn.transaction()?;
+        let mut conn=self.conn(); let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![id])?;
         tx.execute("DELETE FROM olt_history WHERE olt_id=?1",params![id])?;
         tx.execute("DELETE FROM onu_device_map WHERE olt_id=?1",params![id])?;
@@ -4234,7 +4363,7 @@ impl Db {
     }
     /// Ganti cache ONU satu OLT saja; OLT lain tidak disentuh.
     pub fn replace_olt_onus(&self, olt_id:i64, onus:&[OltOnuRecord])->Result<()>{
-        let mut conn=self.conn(); let tx=conn.transaction()?;
+        let mut conn=self.conn(); let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM olt_onus WHERE olt_id=?1",params![olt_id])?;
         {let mut stmt=tx.prepare("INSERT INTO olt_onus(olt_id,idx,name,mac,pon_port,status,rx_power,tx_power,distance_m,last_seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)")?;
         for o in onus{stmt.execute(params![olt_id,o.idx,o.name,o.mac,o.pon_port,o.status,o.rx_power,o.tx_power,o.distance_m,o.last_seen])?;}}
@@ -6763,5 +6892,114 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn inform_bersamaan_banyak_tidak_ada_yang_hilang_terkunci() {
+        // 227 modem inform nyaris bersamaan: antrean satu penulis +
+        // transaksi IMMEDIATE membuat semuanya tersimpan, tanpa
+        // gagal "database is locked" dan tanpa spin CPU.
+        let path = std::env::temp_dir().join(format!("rust-acs-lock-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let started = std::time::Instant::now();
+        let mut handles = Vec::new();
+        for i in 0..227 {
+            let db = db.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut params = HashMap::new();
+                for j in 0..20 {
+                    params.insert(
+                        format!("InternetGatewayDevice.DeviceInfo.Param{j}"),
+                        (format!("nilai-{i}-{j}"), "xsd:string".to_string()));
+                }
+                db.upsert_device_inform(&sample_device(&format!("dev-lock-{i}")), &params)
+            }));
+        }
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30),
+            "227 inform bersamaan terlalu lama: {:?}", started.elapsed());
+        assert_eq!(db.list_devices(None).unwrap().len(), 227);
+        let (_retries, failures) = db.sqlite_lock_stats();
+        assert_eq!(failures, 0);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn inform_menunggu_kunci_penulis_luar_lalu_tersimpan() {
+        // Penulis di luar antrean (koneksi lain) memegang kunci
+        // tulis sebentar: inform menunggu (busy_timeout/retry),
+        // tidak dibuang.
+        let path = std::env::temp_dir().join(format!("rust-acs-extlock-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.upsert_device_inform(&sample_device("dev-awal"), &HashMap::new()).unwrap();
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("PRAGMA busy_timeout = 10000; BEGIN IMMEDIATE; UPDATE settings SET value=value WHERE key='devices_baseline_at';").unwrap();
+        let db2 = db.clone();
+        let handle = std::thread::spawn(move || {
+            db2.upsert_device_inform(&sample_device("dev-menunggu"), &HashMap::new())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        raw.execute_batch("COMMIT;").unwrap();
+        drop(raw);
+        handle.join().unwrap().unwrap();
+        assert!(db.get_device("dev-menunggu").unwrap().is_some());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn backup_online_bersamaan_inform_tetap_jalan() {
+        // Backup Telegram/update bersamaan inform: salinan utuh
+        // dan inform tidak gagal terkunci.
+        let path = std::env::temp_dir().join(format!("rust-acs-bkconc-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let backup = std::env::temp_dir().join(format!("rust-acs-bkconc-out-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        for i in 0..50 {
+            let mut params = HashMap::new();
+            for j in 0..50 {
+                params.insert(format!("InternetGatewayDevice.Param{j}"),
+                    ("x".repeat(200), "xsd:string".to_string()));
+            }
+            db.upsert_device_inform(&sample_device(&format!("dev-bk-{i}")), &params).unwrap();
+        }
+        let db2 = db.clone();
+        let dest = backup.to_string_lossy().to_string();
+        let handle = std::thread::spawn(move || db2.backup_database(&dest));
+        for i in 50..100 {
+            db.upsert_device_inform(&sample_device(&format!("dev-bk-{i}")), &HashMap::new()).unwrap();
+        }
+        handle.join().unwrap().unwrap();
+        let copied = Connection::open(&backup).unwrap();
+        let count: i64 = copied.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0)).unwrap();
+        assert!(count >= 50, "backup hanya {count} perangkat");
+        let integrity: String = copied.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        drop(copied);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn retry_locked_terbatas_berjitter_tidak_spin() {
+        for attempt in 1..=10u32 {
+            let d = busy_retry_delay(attempt, "dev-apa-saja");
+            assert!(d >= std::time::Duration::from_millis(25));
+            assert!(d <= std::time::Duration::from_millis(450),
+                "jeda retry {attempt} terlalu lama: {d:?}");
+        }
+        // Jitter: modem berbeda tidak bangun serentak.
+        let delays: std::collections::HashSet<_> = (0..50)
+            .map(|i| busy_retry_delay(3, &format!("dev-{i}")))
+            .collect();
+        assert!(delays.len() > 5);
+        assert!(is_sqlite_busy(&anyhow::anyhow!("database is locked")));
+        assert!(!is_sqlite_busy(&anyhow::anyhow!("kolom tidak ada")));
     }
 }

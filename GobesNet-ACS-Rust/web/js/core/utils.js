@@ -1,4 +1,4 @@
-import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.31';
+import { formatDateTime, formatNumber, localeCode, parseServerDate, t } from './i18n.js?v=0.3.32';
 
 export function esc(value) {
   return String(value ?? '')

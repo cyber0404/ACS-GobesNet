@@ -102,7 +102,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.31.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.32.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -403,7 +403,7 @@ async fn apply_inner(st: &ApiState, actor: &str) -> Result<String, String> {
     record_attempt(st, actor, "running", "backup binary dan database",
         env!("CARGO_PKG_VERSION"), &version, &counts_before, None);
     log_line(&backup_dir, "SHA256 binary cocok");
-    // Backup binary lama + DB (VACUUM INTO = salinan konsisten).
+    // Backup binary lama + DB (backup online bertahap = salinan konsisten).
     if let Err(e) = std::fs::copy(&exe, backup_dir.join("rust-acs.bak")) {
         let err = format!("Backup binary lama gagal: {e}. Update berhenti, binary tidak diubah, versi {} tetap jalan.", env!("CARGO_PKG_VERSION"));
         record_attempt(st, actor, "failed", "backup binary",

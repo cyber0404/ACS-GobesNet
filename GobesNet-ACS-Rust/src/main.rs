@@ -140,7 +140,7 @@ async fn main() -> anyhow::Result<()> {
             let db = checkpoint_db.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = db.reset_stale_running_tasks(300);
-                let _ = db.checkpoint_wal();
+                let _ = db.checkpoint_wal_passive();
             })
             .await;
         }

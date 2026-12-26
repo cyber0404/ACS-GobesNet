@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.31';
-import { icon } from '../core/icons.js?v=0.3.31';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.31';
-import { renderPagination } from '../core/pagination.js?v=0.3.31';
-import { state } from '../core/state.js?v=0.3.31';
-import { esc, snapshotStampHtml } from '../core/utils.js?v=0.3.31';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.32';
+import { icon } from '../core/icons.js?v=0.3.32';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.32';
+import { renderPagination } from '../core/pagination.js?v=0.3.32';
+import { state } from '../core/state.js?v=0.3.32';
+import { esc, snapshotStampHtml } from '../core/utils.js?v=0.3.32';
 
 function decodeXmlEntities(value) {
   return String(value || '')

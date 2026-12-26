@@ -1,15 +1,15 @@
-import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.31';
-import { icon } from '../../core/icons.js?v=0.3.31';
-import { formatDateTime, t } from '../../core/i18n.js?v=0.3.31';
-import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.31';
-import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.31';
-import { renderBrandingSection } from './sections/branding.js?v=0.3.31';
-import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.31';
-import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.31';
-import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.31';
-import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.31';
-import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.31';
-import { cleanDisplayText, esc, updateVerificationHtml } from '../../core/utils.js?v=0.3.31';
+import { api, auditActionLabel, currentRenderSeq, plainServerText, renderStale } from '../../core/api.js?v=0.3.32';
+import { icon } from '../../core/icons.js?v=0.3.32';
+import { formatDateTime, t } from '../../core/i18n.js?v=0.3.32';
+import { renderAutoRefreshSection } from './sections/auto-refresh.js?v=0.3.32';
+import { renderOpticalThresholdsSection } from './sections/optical-thresholds.js?v=0.3.32';
+import { renderBrandingSection } from './sections/branding.js?v=0.3.32';
+import { renderSecurityAuthSection } from './sections/security-auth.js?v=0.3.32';
+import { renderBulkAcsSection } from './sections/bulk-acs.js?v=0.3.32';
+import { renderBulkAccountSection } from './sections/bulk-account.js?v=0.3.32';
+import { renderHealthAlarmSection } from './sections/health-alarm.js?v=0.3.32';
+import { renderVendorProfilesSection } from './sections/vendor-profiles.js?v=0.3.32';
+import { cleanDisplayText, esc, updateVerificationHtml } from '../../core/utils.js?v=0.3.32';
 
 const SETTINGS_TABS = [
   ['umum', 'refresh', t('Umum'), t('Cek ulang otomatis & batas sinyal')],
@@ -119,7 +119,7 @@ export async function renderSettings(view) {
               </div></div>
               <div id="updateRes" class="result-text">${t('Klik Cek versi terbaru untuk memeriksa versi baru di GitHub.')}</div>
               <div id="updateVerify">${updateVerificationHtml(updateStatus)}</div>
-              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.31.')}</p>
+              <p class="field-hint">${t('Versi baru diterbitkan berkala; nomor versi contohnya v0.3.32.')}</p>
               </div></section>
             <section class="panel settings-span-12"><div class="panel-head"><div>
               <h2>${t('SmartOLT (multi-OLT)')}</h2>

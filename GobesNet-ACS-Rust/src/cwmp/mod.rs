@@ -11,10 +11,34 @@ use base64::Engine as _;
 use reqwest::header::WWW_AUTHENTICATE;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tracing::{info, warn};
 
 static GLOBAL_CR_CREDS: OnceLock<RwLock<(String, String)>> = OnceLock::new();
+
+/// Ringkasan log error simpan inform: kegagalan sesudah retry
+/// dicatat paling sering sekali per menit beserta jumlahnya,
+/// bukan satu baris WARN per modem (spam log membakar CPU/disk).
+static INFORM_DB_ERRORS: AtomicU64 = AtomicU64::new(0);
+static INFORM_DB_ERROR_LAST_LOG: AtomicU64 = AtomicU64::new(0);
+
+fn log_inform_db_error(err: &anyhow::Error) {
+    let count = INFORM_DB_ERRORS.fetch_add(1, Ordering::Relaxed) + 1;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0);
+    let last = INFORM_DB_ERROR_LAST_LOG.load(Ordering::Relaxed);
+    if last == 0 || now.saturating_sub(last) >= 60 {
+        if INFORM_DB_ERROR_LAST_LOG
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            INFORM_DB_ERRORS.store(0, Ordering::Relaxed);
+            warn!("DB upsert_device_inform gagal sesudah retry: {count} kejadian sejak ringkasan terakhir, contoh terakhir: {err}");
+        }
+    }
+}
 
 pub fn set_global_cr_creds(user: &str, pass: &str) {
     let lock = GLOBAL_CR_CREDS.get_or_init(|| RwLock::new(("acs".into(), "acs123".into())));
@@ -657,7 +681,7 @@ pub async fn cwmp_handler(
 
             let is_new = existing_device.is_none();
             if let Err(e) = state.db.upsert_device_inform(&record, &inf.params) {
-                warn!("DB upsert_device_inform error: {}", e);
+                log_inform_db_error(&e);
             }
 
             // Evaluate matching Presets & Provisions on Inform
@@ -1169,9 +1193,12 @@ pub async fn cwmp_handler(
                             dev.active_devices = tel.active_devices;
                         }
                         if tel.uptime_seconds > 0 { dev.uptime_seconds = tel.uptime_seconds; }
-                        let _ = state
+                        if let Err(e) = state
                             .db
-                            .upsert_device_inform_with_prune(&dev, &params, &prune_prefixes);
+                            .upsert_device_inform_with_prune(&dev, &params, &prune_prefixes)
+                        {
+                            log_inform_db_error(&e);
+                        }
                     }
                 }
                 return dispatch_next_or_close(&state, &sid);
@@ -1226,7 +1253,7 @@ pub async fn cwmp_handler(
                                         if let Ok(Some(mut dev)) = state.db.get_device(&sess.device_id) {
                                             dev.connection_request_user = cr_u;
                                             dev.connection_request_pass = cr_p;
-                                            let _ = state.db.upsert_device_inform(&dev, &HashMap::new());
+                                            if let Err(e) = state.db.upsert_device_inform(&dev, &HashMap::new()) { log_inform_db_error(&e); }
                                         }
                                     }
                                     _ => warn!(
@@ -1262,7 +1289,7 @@ pub async fn cwmp_handler(
                             }
                             if !applied_map.is_empty() {
                                 if let Ok(Some(dev)) = state.db.get_device(&sess.device_id) {
-                                    let _ = state.db.upsert_device_inform(&dev, &applied_map);
+                                    if let Err(e) = state.db.upsert_device_inform(&dev, &applied_map) { log_inform_db_error(&e); }
                                 }
                             }
                         }
