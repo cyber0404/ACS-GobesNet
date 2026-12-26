@@ -11,7 +11,6 @@ mod telegram_backup;
 mod vendor;
 
 use axum::{routing::any, Router};
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tracing::info;
@@ -68,11 +67,7 @@ async fn main() -> anyhow::Result<()> {
         cwmp::set_global_cr_creds(cu, cp);
     }
 
-    let cwmp_state = cwmp::CwmpState {
-        db: database.clone(),
-        vendor: vendor_engine.clone(),
-        sessions: Arc::new(Mutex::new(HashMap::new())),
-    };
+    let cwmp_state = cwmp::CwmpState::new(database.clone(), vendor_engine.clone());
     let cwmp_sessions = cwmp_state.sessions.clone();
     let cwmp_app = Router::new()
         .route("/", any(cwmp::cwmp_handler))
@@ -205,25 +200,30 @@ async fn main() -> anyhow::Result<()> {
     // alarm 60 detik + pekerjaan lain di loop itu. Berurutan antar
     // OLT agar walk SNMP tidak menumpuk di STB kecil.
     let olt_db = database.clone();
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            let due_olts: Vec<db::OltRecord> = olt_db.list_olts().unwrap_or_default()
-                .into_iter()
-                .filter(|o| o.polling_enabled && db::olt_poll_due(&o.last_poll_at, o.poll_secs))
-                .collect();
-            for olt in due_olts {
-                let db = olt_db.clone();
-                let (olt_id, olt_name) = (olt.id, olt.name.clone());
-                match tokio::task::spawn_blocking(move || olt::poll_olt(&db, olt_id)).await {
-                    Ok(Ok(count)) => info!("SmartOLT {olt_name}: {count} ONU terbaca"),
-                    Ok(Err(e)) => tracing::warn!("SmartOLT {olt_name} polling gagal: {e}"),
-                    Err(_) => {}
-                }
+    // Loop OLT seluruhnya sinkron (query DB tiap detik + walk SNMP):
+    // jalankan di thread blocking khusus, bukan worker async yang
+    // juga melayani panel admin.
+    std::thread::spawn(move || loop {
+        let due_olts: Vec<db::OltRecord> = olt_db.list_olts().unwrap_or_default()
+            .into_iter()
+            .filter(|o| o.polling_enabled && db::olt_poll_due(&o.last_poll_at, o.poll_secs))
+            .collect();
+        for olt in due_olts {
+            let (olt_id, olt_name) = (olt.id, olt.name.clone());
+            match olt::poll_olt(&olt_db, olt_id) {
+                Ok(count) => info!("SmartOLT {olt_name}: {count} ONU terbaca"),
+                Err(e) => tracing::warn!("SmartOLT {olt_name} polling gagal: {e}"),
             }
         }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    });
+
+    // Backfill/maintenance berat sekali jalan di latar sesudah
+    // listener terikat: panel menjawab dulu, backfill menyusul
+    // tanpa memblokir startup (dulu di Db::open sebelum bind).
+    let maintenance_db = database.clone();
+    tokio::task::spawn_blocking(move || {
+        maintenance_db.run_deferred_maintenance();
     });
 
     // MikroTik TIDAK dipolling latar (keputusan Imam 2026-12-25:

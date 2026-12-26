@@ -1,7 +1,7 @@
-import { cleanDisplayText, esc, queueLabelText, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../../../core/utils.js?v=0.3.32';
-import { state } from '../../../core/state.js?v=0.3.32';
-import { plainServerText, taskTypeLabel } from '../../../core/api.js?v=0.3.32';
-import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.32';
+import { cleanDisplayText, esc, queueLabelText, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../../../core/utils.js?v=0.3.33';
+import { state } from '../../../core/state.js?v=0.3.33';
+import { plainServerText, taskTypeLabel } from '../../../core/api.js?v=0.3.33';
+import { formatDateTime, t } from '../../../core/i18n.js?v=0.3.33';
 
 const TASK_ROW_LIMIT = 50;
 

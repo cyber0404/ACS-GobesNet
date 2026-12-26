@@ -1,8 +1,8 @@
-import { api } from '../core/api.js?v=0.3.32';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.32';
-import { syncUrlFromState } from '../core/router.js?v=0.3.32';
-import { state } from '../core/state.js?v=0.3.32';
-import { esc, liveAgeHtml, temperatureText } from '../core/utils.js?v=0.3.32';
+import { api } from '../core/api.js?v=0.3.33';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.33';
+import { syncUrlFromState } from '../core/router.js?v=0.3.33';
+import { state } from '../core/state.js?v=0.3.33';
+import { esc, liveAgeHtml, temperatureText } from '../core/utils.js?v=0.3.33';
 
 // Halaman MikroTik MANUAL SAJA (keputusan Imam 2026-12-25, CPU
 // MikroTik naik): TIDAK ada polling/refresh otomatis berkala dari

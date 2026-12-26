@@ -102,7 +102,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.32.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.33.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));

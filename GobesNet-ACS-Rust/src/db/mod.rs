@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 
 mod insights;
 mod mikrotik;
@@ -360,11 +360,14 @@ fn core_tokens(v: &str) -> Vec<String> {
 /// @NUS-IIS-SUSANTI-5G: tiap token sama atau satu token adalah
 /// awalan token lain (>=4 huruf), minimal satu terpotong, token
 /// lain persis sama. Hanya dipakai unik satu lawan satu.
+#[allow(dead_code)]
 pub fn core_truncated_match(a:&str,b:&str)->bool{
-    let (ta,tb)=(core_tokens(a),core_tokens(b));
+    core_truncated_tokens_match(&core_tokens(a),&core_tokens(b))
+}
+fn core_truncated_tokens_match(ta:&[String],tb:&[String])->bool{
     if ta.len()<2||ta.len()!=tb.len(){return false;}
     let mut truncated=false;
-    for (x,y) in ta.iter().zip(&tb){
+    for (x,y) in ta.iter().zip(tb.iter()){
         if x==y{continue;}
         let (short,long)=if x.len()<y.len(){(x,y)}else{(y,x)};
         if short.len()>=4 && long.starts_with(short.as_str()){truncated=true;}
@@ -459,6 +462,11 @@ pub fn resolve_onu_device_pairs_excluding(
             match_norm(&d.id), core_name_key(&d.pppoe),
         ))
         .collect();
+    // Token inti dihitung sekali per modem/ONU: dulu
+    // core_truncated_match mengalokasi Vec<String> untuk SETIAP
+    // pasangan (229x227) pada tiap hitung snapshot.
+    let dev_core_tokens: Vec<Vec<String>> = free_devices
+        .iter().map(|d| core_tokens(&d.pppoe)).collect();
     // (kekuatan, basis, indeks modem, indeks ONU, dibatalkan manual)
     let mut edges: Vec<(u8, &'static str, usize, usize, bool)> = Vec::new();
     for (oi, onu) in free_onus.iter().enumerate() {
@@ -466,6 +474,7 @@ pub fn resolve_onu_device_pairs_excluding(
             match_norm(&onu.mac), match_norm(&onu.name),
             match_norm_acct(&onu.name), core_name_key(&onu.name),
         );
+        let onu_core_tokens = core_tokens(&onu.name);
         for (di, dev) in free_devices.iter().enumerate() {
             let (m, sn, pp, pp_acct, idn, pp_core) = &dev_keys[di];
             let (m, sn, pp, pp_acct, idn, pp_core) = (
@@ -488,7 +497,7 @@ pub fn resolve_onu_device_pairs_excluding(
                 (3, "pppoe")
             } else if on_core.len() >= 3 && on_core == pp_core {
                 (2, "core_name")
-            } else if core_truncated_match(&onu.name, &dev.pppoe) {
+            } else if core_truncated_tokens_match(&onu_core_tokens, &dev_core_tokens[di]) {
                 // Nama terpotong hanya bila identitas kuat tidak
                 // bertentangan: MAC/serial dua sisi yang sama-sama
                 // ada tetapi beda = bukan pasangan ini.
@@ -1074,6 +1083,12 @@ struct PoolInner {
     /// handler tidak berlaku untuk upgrade snapshot). Mengantre di
     /// mutex proses jauh lebih murah daripada gagal + modem retry.
     write_lock: Mutex<()>,
+    /// Cache pengaturan TTL pendek: get_all_settings dipanggil
+    /// 2x per inform + tiap scheduler; tanpa cache 227 inform
+    /// bersamaan membaca tabel settings ratusan kali/detik.
+    /// save_settings membatalkan cache seketika; penulisan langsung
+    /// lain (flag migrasi) terbaca maks 2 detik kemudian.
+    settings_cache: RwLock<Option<(std::time::Instant, HashMap<String, String>)>>,
     locked_retries: AtomicU64,
     locked_failures: AtomicU64,
 }
@@ -2404,24 +2419,11 @@ impl Db {
                 params![col], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
             if !has { conn.execute(ddl, [])?; }
         }
-        // Backfill jam sampel RX modem lama (0.3.29): kolom baru
-        // 0.3.29 kosong untuk modem lama dan inform biasa tidak
-        // membawa parameter RX, jadi label selalu "basi" tanpa jam.
-        // Jam parameter RX terakhir yang tersimpan adalah jam
-        // sampel aslinya.
-        let _ = conn.execute(
-            "UPDATE devices SET rx_updated_at = COALESCE((\
-               SELECT MAX(p.updated_at) FROM device_parameters p \
-               WHERE p.device_id = devices.id AND (\
-                 lower(p.path) LIKE '%.rxpower' OR lower(p.path) LIKE '%.opticalpower' \
-                 OR lower(p.path) LIKE '%.opticalsignallevel' \
-                 OR p.path IN ('VirtualParameters.RXPower','VirtualParameters.redaman'))), '') \
-             WHERE rx_power IS NOT NULL AND trim(rx_updated_at) = ''", []);
-        // Tugas opsional lama yang ditandai gagal (0.3.29): data
-        // opsional tidak didukung bukan kegagalan perintah.
-        let _ = conn.execute(
-            "UPDATE tasks SET status='skipped' WHERE status='failed' \
-             AND result LIKE 'Dilewati: bagian data opsional%'", []);
+        // Backfill 0.3.29 (jam sampel RX + tugas opsional skipped)
+        // TIDAK lagi di Db::open: dulu jalan tiap restart sebelum
+        // listener terikat dan memindai device_parameters/tasks
+        // 500 MB. Sekarang sekali jalan berflag di latar sesudah
+        // panel menjawab (run_deferred_maintenance).
         // Indeks pencarian/histori (0.3.24): SSID semua slot dicari
         // tanpa memindai seluruh device_parameters per modem, dan
         // sampel RX terakhir per modem/ONU diambil lewat indeks
@@ -2446,7 +2448,11 @@ impl Db {
              CREATE INDEX IF NOT EXISTS idx_rx_history_created_cover \
                 ON rx_history(created_at, device_id, rx_power, id); \
              CREATE INDEX IF NOT EXISTS idx_audit_log_action_id \
-                ON audit_log(action, id DESC);",
+                ON audit_log(action, id DESC); \
+             CREATE INDEX IF NOT EXISTS idx_tasks_device_created \
+                ON tasks(device_id, created_at DESC, id DESC); \
+             CREATE INDEX IF NOT EXISTS idx_tasks_device_type_status \
+                ON tasks(device_id, task_type, status, updated_at DESC);",
         )?;
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_olt_history_created \
@@ -2522,7 +2528,7 @@ impl Db {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|n| *n >= 1)
-            .unwrap_or(6);
+            .unwrap_or(12);
         Ok(Self {
             started_unix: OffsetDateTime::now_utc().unix_timestamp(),
             inner: Arc::new(PoolInner {
@@ -2532,6 +2538,7 @@ impl Db {
                 total: AtomicUsize::new(1),
                 max,
                 write_lock: Mutex::new(()),
+                settings_cache: RwLock::new(None),
                 locked_retries: AtomicU64::new(0),
                 locked_failures: AtomicU64::new(0),
             }),
@@ -2539,6 +2546,34 @@ impl Db {
     }
 
     pub fn db_path(&self) -> String { self.inner.path.clone() }
+
+    /// Maintenance sekali jalan berflag, dipanggil di latar sesudah
+    /// listener terikat. Backfill jam sampel RX modem lama (jam
+    /// parameter RX terakhir = jam sampel asli) dan tugas opsional
+    /// lama failed -> skipped. Flag membuat restart berikutnya
+    /// tidak memindai ulang database besar.
+    pub fn run_deferred_maintenance(&self) {
+        let settings = self.get_all_settings().unwrap_or_default();
+        if settings.get("deferred_maintenance_0333").map(|v| v == "true").unwrap_or(false) {
+            return;
+        }
+        let conn = self.conn();
+        let _ = conn.execute(
+            "UPDATE devices SET rx_updated_at = COALESCE((\
+               SELECT MAX(p.updated_at) FROM device_parameters p \
+               WHERE p.device_id = devices.id AND (\
+                 lower(p.path) LIKE '%.rxpower' OR lower(p.path) LIKE '%.opticalpower' \
+                 OR lower(p.path) LIKE '%.opticalsignallevel' \
+                 OR p.path IN ('VirtualParameters.RXPower','VirtualParameters.redaman'))), '') \
+             WHERE rx_power IS NOT NULL AND trim(rx_updated_at) = ''", []);
+        let _ = conn.execute(
+            "UPDATE tasks SET status='skipped' WHERE status='failed' \
+             AND result LIKE 'Dilewati: bagian data opsional%'", []);
+        drop(conn);
+        let mut flag = HashMap::new();
+        flag.insert("deferred_maintenance_0333".to_string(), "true".to_string());
+        let _ = self.save_settings(&flag);
+    }
 
     fn write_guard(&self) -> MutexGuard<'_, ()> {
         // Mutex keracunan (thread panik saat menulis) tidak boleh
@@ -2623,10 +2658,10 @@ impl Db {
             // -> mikrotik_summary) tidak boleh buntu selamanya bila
             // semua koneksi pool sedang dipegang pemanggil bersarang
             // (temuan audit 0.3.20: Briefing/TV macet >1 menit).
-            // Lewat 15 detik, buka koneksi limpahan sementara; pool
+            // Lewat 3 detik, buka koneksi limpahan sementara; pool
             // hanya tumbuh saat benar-benar macet.
             let (guard, timeout) = self.inner.available
-                .wait_timeout(idle, std::time::Duration::from_secs(15))
+                .wait_timeout(idle, std::time::Duration::from_secs(3))
                 .expect("sqlite pool wait");
             if timeout.timed_out() {
                 drop(guard);
@@ -3980,6 +4015,13 @@ impl Db {
     }
 
     pub fn get_all_settings(&self) -> Result<HashMap<String, String>> {
+        if let Ok(cache) = self.inner.settings_cache.read() {
+            if let Some((at, map)) = cache.as_ref() {
+                if at.elapsed() < std::time::Duration::from_secs(2) {
+                    return Ok(map.clone());
+                }
+            }
+        }
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
         let mut map = HashMap::new();
@@ -3988,7 +4030,16 @@ impl Db {
             let (k, v) = r?;
             map.insert(k, v);
         }
+        if let Ok(mut cache) = self.inner.settings_cache.write() {
+            *cache = Some((std::time::Instant::now(), map.clone()));
+        }
         Ok(map)
+    }
+
+    fn invalidate_settings_cache(&self) {
+        if let Ok(mut cache) = self.inner.settings_cache.write() {
+            *cache = None;
+        }
     }
 
     pub fn save_settings(&self, items: &HashMap<String, String>) -> Result<()> {
@@ -4003,6 +4054,7 @@ impl Db {
             }
         }
         tx.commit()?;
+        self.invalidate_settings_cache();
         // Jeda inform berubah: provision bootstrap bawaan ikut angka
         // pengaturan yang sama, tidak tertinggal di angka lama.
         sync_bootstrap_provision_conn(&conn)?;
@@ -5875,6 +5927,38 @@ mod tests {
             online_reason: String::new(),
             online_evidence: Vec::new(),
         }
+    }
+
+    #[test]
+    fn cache_settings_dibatalkan_saat_simpan_dan_maintenance_berflag() {
+        let path = std::env::temp_dir().join(format!("rust-acs-cache-{}-{}.db", std::process::id(), now_rfc3339().replace(':', "-")));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mut items = HashMap::new();
+        items.insert("uji_cache".to_string(), "satu".to_string());
+        db.save_settings(&items).unwrap();
+        assert_eq!(db.get_all_settings().unwrap().get("uji_cache").map(|v| v.as_str()), Some("satu"));
+        items.insert("uji_cache".to_string(), "dua".to_string());
+        db.save_settings(&items).unwrap();
+        // Cache tidak boleh menyajikan nilai lama sesudah simpan.
+        assert_eq!(db.get_all_settings().unwrap().get("uji_cache").map(|v| v.as_str()), Some("dua"));
+
+        // Maintenance latar: backfill jam RX + flag sekali jalan.
+        let mut dev = sample_device("dev-maint");
+        dev.rx_power = Some(-22.5);
+        dev.rx_updated_at = String::new();
+        let mut params = HashMap::new();
+        params.insert(
+            "InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower".to_string(),
+            ("12345".to_string(), "xsd:int".to_string()));
+        db.upsert_device_inform(&dev, &params).unwrap();
+        db.run_deferred_maintenance();
+        let after = db.get_device("dev-maint").unwrap().unwrap();
+        assert!(!after.rx_updated_at.trim().is_empty(), "jam sampel RX terisi backfill");
+        assert_eq!(db.get_all_settings().unwrap()
+            .get("deferred_maintenance_0333").map(|v| v.as_str()), Some("true"));
+        // Jalan kedua: flag membuat maintenance tidak memindai ulang.
+        db.run_deferred_maintenance();
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

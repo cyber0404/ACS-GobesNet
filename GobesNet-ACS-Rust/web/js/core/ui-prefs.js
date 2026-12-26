@@ -11,11 +11,11 @@
 //   (/api/insights): lencana + panel, toast hanya untuk anomali baru
 //   dengan jeda anti-spam, tanpa bunyi dan tanpa endpoint tambahan.
 // - urutan kartu dasbor naik/turun (diingat)
-import { $, api, toast } from './api.js?v=0.3.32';
-import { getAction, refresh } from './actions.js?v=0.3.32';
-import { state } from './state.js?v=0.3.32';
-import { t } from './i18n.js?v=0.3.32';
-import { esc, liveAgeHtml, searchMatches, snapshotMsOf, snapshotStampText } from './utils.js?v=0.3.32';
+import { $, api, toast } from './api.js?v=0.3.33';
+import { getAction, refresh } from './actions.js?v=0.3.33';
+import { state } from './state.js?v=0.3.33';
+import { t } from './i18n.js?v=0.3.33';
+import { esc, liveAgeHtml, searchMatches, snapshotMsOf, snapshotStampText } from './utils.js?v=0.3.33';
 
 const KEY = {
   collapsed: 'rust_acs_sidebar_collapsed',

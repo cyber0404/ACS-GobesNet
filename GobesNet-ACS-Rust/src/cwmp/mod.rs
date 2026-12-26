@@ -305,6 +305,64 @@ pub struct CwmpState {
     pub db: Db,
     pub vendor: VendorEngine,
     pub sessions: Arc<Mutex<HashMap<String, CwmpSession>>>,
+    /// Batas konkurensi pemrosesan CWMP. Seluruh isi handler CWMP
+    /// sinkron (SQLite + antrean penulis): menjalankannya langsung
+    /// di worker async membuat 227 inform bersamaan sesudah restart
+    /// memarkir semua worker tokio di mutex/DB dan panel admin
+    /// (GET / statis sekalipun) timeout >15 detik di STB
+    /// (0.3.30/0.3.33, rollback 0.3.28 panel hidup). Sekarang isi
+    /// handler jalan di blocking pool dengan gerbang ini; antrean
+    /// modem menunggu di sisi async yang murah, worker async bebas
+    /// untuk panel/NBI.
+    pub gate: Arc<tokio::sync::Semaphore>,
+}
+
+impl CwmpState {
+    pub fn new(db: Db, vendor: VendorEngine) -> Self {
+        let permits = std::env::var("CWMP_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(1, 32))
+            .unwrap_or(8);
+        Self {
+            db,
+            vendor,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            gate: Arc::new(tokio::sync::Semaphore::new(permits)),
+        }
+    }
+}
+
+/// Anggaran fleet untuk tugas baca otomatis (refresh RX/telemetri):
+/// sesudah restart semua modem serentak basi dan mengantre tugas
+/// get_params dalam menit yang sama (gelombang tugas + respons
+/// parameter besar). Batasi enqueue otomatis per menit; modem yang
+/// belum kebagian mencoba lagi pada inform berikutnya (60 detik),
+/// jadi redaman tetap segar dalam beberapa menit tanpa badai.
+static AUTO_TASK_BUDGET: Mutex<[(i64, u32); 2]> = Mutex::new([(0, 0), (0, 0)]);
+fn auto_task_budget(kind: usize, limit_per_minute: u32) -> bool {
+    let minute = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 60) as i64)
+        .unwrap_or(0);
+    auto_task_budget_at(kind, limit_per_minute, minute)
+}
+fn auto_task_budget_at(kind: usize, limit_per_minute: u32, minute: i64) -> bool {
+    match AUTO_TASK_BUDGET.lock() {
+        Ok(mut g) => {
+            let slot = &mut g[kind.min(1)];
+            if slot.0 != minute {
+                *slot = (minute, 0);
+            }
+            if slot.1 >= limit_per_minute {
+                false
+            } else {
+                slot.1 += 1;
+                true
+            }
+        }
+        Err(_) => true,
+    }
 }
 
 fn extract_sid(headers: &HeaderMap) -> Option<String> {
@@ -505,7 +563,34 @@ pub async fn cwmp_handler(
     State(state): State<CwmpState>,
     headers: HeaderMap,
     body: String,
-) -> impl IntoResponse {
+) -> axum::response::Response {
+    // Gerbang + blocking pool: lihat catatan di CwmpState::gate.
+    // Menunggu gerbang di sisi async tidak memarkir worker; isi
+    // handler yang sinkron tidak pernah jalan di worker async.
+    let permit = match state.gate.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let blocking_state = state.clone();
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        cwmp_handler_blocking(&blocking_state, headers, body)
+    })
+    .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            warn!("CWMP worker gagal: {err}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+fn cwmp_handler_blocking(
+    state: &CwmpState,
+    headers: HeaderMap,
+    body: String,
+) -> axum::response::Response {
     let settings = state.db.get_all_settings().unwrap_or_default();
     let cwmp_auth_enabled = settings
         .get("cwmp_auth_enabled")
@@ -762,7 +847,7 @@ pub async fn cwmp_handler(
             }
 
             // Auto-provision ConnectionRequest credentials & PeriodicInformInterval (configurable without scripts)
-            let settings = state.db.get_all_settings().unwrap_or_default();
+            // (settings dari awal handler, tidak dibaca ulang per inform)
             let auto_cr_sync = settings.get("auto_cr_sync_enabled").map(|v| v != "false").unwrap_or(true);
             let cr_user = settings.get("cr_username").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "acs".into());
             let cr_pass = settings.get("cr_password").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "acs123".into());
@@ -775,11 +860,20 @@ pub async fn cwmp_handler(
                 .to_string();
             let prefix = if data_model == "TR-181" { "Device.ManagementServer" } else { "InternetGatewayDevice.ManagementServer" };
 
-            let existing_dev = state.db.get_device(&device_id).ok().flatten();
-            let cr_synced = existing_dev
-                .as_ref()
-                .map(|d| d.connection_request_user == cr_user && d.connection_request_pass == cr_pass)
-                .unwrap_or(false);
+            // Nilai CR efektif sesudah upsert: dari inform bila ada,
+            // selain itu nilai lama di DB (existing_device).
+            let eff_cr_user = if !record.connection_request_user.is_empty() {
+                record.connection_request_user.clone()
+            } else {
+                existing_device.as_ref().map(|d| d.connection_request_user.clone()).unwrap_or_default()
+            };
+            let eff_cr_pass = if !record.connection_request_pass.is_empty() {
+                record.connection_request_pass.clone()
+            } else {
+                existing_device.as_ref().map(|d| d.connection_request_pass.clone()).unwrap_or_default()
+            };
+            let cr_synced = existing_device.is_some()
+                && eff_cr_user == cr_user && eff_cr_pass == cr_pass;
 
             if auto_cr_sync && !cr_synced {
                 let _ = state.db.enqueue_task(
@@ -798,7 +892,7 @@ pub async fn cwmp_handler(
             }
 
             // Optional No-Script Auto-Provision: Migrate ACS URL on Inform
-            let all_params = state.db.get_device_params_map(&device_id).unwrap_or_default();
+            let all_params = &merged;
             let is_boot = is_new || inf.events.iter().any(|ev| ev.contains("0 BOOTSTRAP") || ev.contains("1 BOOT"));
             if settings.get("bulk_acs_url_enabled").map(|v| v == "true").unwrap_or(false)
                 && settings.get("bulk_acs_url_auto").map(|v| v == "true").unwrap_or(false)
@@ -942,6 +1036,11 @@ pub async fn cwmp_handler(
                 }
             }
 
+            // Daftar tugas dibaca SEKALI per inform (dulu 3x:
+            // RX, telemetri, diagnostik) — tiap list_tasks memindai
+            // riwayat tugas modem ini.
+            let pending_tasks = state.db.list_tasks(Some(&device_id)).unwrap_or_default();
+            let mut rx_task_enqueued = false;
             // Refresh redaman ringan: repo rujukan memaksa parameter
             // RX segar tiap virtual parameter dievaluasi. Di sini
             // hanya jalur RX persis profil yang diminta ulang bila
@@ -959,10 +1058,9 @@ pub async fn cwmp_handler(
                     Some(age) => age > 300,
                     None => true,
                 };
-                let pending_now = state.db.list_tasks(Some(&device_id)).unwrap_or_default();
-                let has_pending_get = pending_now.iter().any(|t|
+                let has_pending_get = pending_tasks.iter().any(|t|
                     (t.status == "pending" || t.status == "running") && t.task_type == "get_params");
-                let recent_rx_try = pending_now.iter().any(|t|
+                let recent_rx_try = pending_tasks.iter().any(|t|
                     t.task_type == "get_params"
                     && t.payload.to_lowercase().contains("rxpower")
                     && crate::db::is_recent_rfc3339(&t.created_at, if rx_age.is_some() { 300 } else { 900 }));
@@ -970,9 +1068,9 @@ pub async fn cwmp_handler(
                     .map(|v| v != "false").unwrap_or(true);
                 if auto_on && rx_stale && !has_pending_get && !recent_rx_try {
                     let paths = state.vendor.rx_refresh_paths(&oui, &inf.manufacturer, &model_name);
-                    if !paths.is_empty() {
-                        let _ = state.db.enqueue_task(&device_id, "get_params",
-                            &serde_json::json!({ "paths": paths, "auto": true }));
+                    if !paths.is_empty() && auto_task_budget(0, 45) {
+                        rx_task_enqueued = state.db.enqueue_task(&device_id, "get_params",
+                            &serde_json::json!({ "paths": paths, "auto": true })).is_ok();
                     }
                 }
             }
@@ -984,8 +1082,9 @@ pub async fn cwmp_handler(
                 .get("auto_refresh_enabled")
                 .map(|v| v != "false")
                 .unwrap_or(true);
-            let pending = state.db.list_tasks(Some(&device_id)).unwrap_or_default();
-            let has_pending_get = pending.iter().any(|t| (t.status == "pending" || t.status == "running") && t.task_type == "get_params");
+            let pending = &pending_tasks;
+            let has_pending_get = rx_task_enqueued
+                || pending.iter().any(|t| (t.status == "pending" || t.status == "running") && t.task_type == "get_params");
             // RX belum terbaca bukan alasan melewati throttle tiap
             // inform: modem tanpa parameter optik akan mengantre
             // subtree penuh tiap 60 detik selamanya (spam telemetri).
@@ -1073,7 +1172,7 @@ pub async fn cwmp_handler(
                         effective_paths.push(effective);
                     }
                 }
-                if !effective_paths.is_empty() {
+                if !effective_paths.is_empty() && (full_refresh || auto_task_budget(1, 24)) {
                     let _ = state.db.enqueue_task(
                         &device_id,
                         "get_params",
@@ -1829,4 +1928,24 @@ fn extract_digest_field(header: &str, key: &str) -> Option<String> {
         pos = after_key;
     }
     None
+}
+
+#[cfg(test)]
+mod budget_tests {
+    #[test]
+    fn anggaran_fleet_membatasi_enqueue_otomatis_per_menit() {
+        // Kind khusus tes agar tidak berebut dengan jalur produksi
+        // pada proses tes yang sama: slot 1 dipakai telemetri,
+        // jadi pakai batas kecil dan hitung dari keadaan awal slot
+        // itu hanya bila belum terpakai menit ini.
+        // Menit jauh di masa depan agar tidak berebut slot produksi.
+        let minute = 9_999_999_999i64;
+        let mut allowed = 0;
+        for _ in 0..10 {
+            if super::auto_task_budget_at(1, 3, minute) { allowed += 1; }
+        }
+        assert_eq!(allowed, 3, "maks 3/menit");
+        // Menit berikutnya anggaran segar lagi.
+        assert!(super::auto_task_budget_at(1, 3, minute + 1));
+    }
 }

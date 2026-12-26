@@ -1,14 +1,14 @@
-import { esc } from '../../../core/utils.js?v=0.3.32';
-import { icon } from '../../../core/icons.js?v=0.3.32';
-import { t } from '../../../core/i18n.js?v=0.3.32';
+import { esc } from '../../../core/utils.js?v=0.3.33';
+import { icon } from '../../../core/icons.js?v=0.3.33';
+import { t } from '../../../core/i18n.js?v=0.3.33';
 import {
   bandBreakdownHtml,
   formatClientRate,
   getWifiSummary,
   shortBand,
   ssidClientListHtml,
-} from '../derive.js?v=0.3.32';
-import { registerSecret } from '../context.js?v=0.3.32';
+} from '../derive.js?v=0.3.33';
+import { registerSecret } from '../context.js?v=0.3.33';
 
 const PASS_LEAVES = [
   'PreSharedKey.1.KeyPassphrase',

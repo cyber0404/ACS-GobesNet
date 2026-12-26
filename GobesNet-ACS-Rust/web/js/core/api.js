@@ -1,7 +1,7 @@
-import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.32';
+import { formatNumber, t, translateServerText } from './i18n.js?v=0.3.33';
 
 export const $ = (selector) => document.querySelector(selector);
-export const APP_VERSION = '0.3.32';
+export const APP_VERSION = '0.3.33';
 let versionReloading = false;
 
 // Penjaga race navigasi: tiap renderPage menaikkan nomor render.

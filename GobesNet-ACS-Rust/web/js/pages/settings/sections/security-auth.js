@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.32';
-import { icon } from '../../../core/icons.js?v=0.3.32';
-import { t } from '../../../core/i18n.js?v=0.3.32';
+import { esc } from '../../../core/utils.js?v=0.3.33';
+import { icon } from '../../../core/icons.js?v=0.3.33';
+import { t } from '../../../core/i18n.js?v=0.3.33';
 
 export function renderSecurityAuthSection(settings) {
   const nbiOn = settings.nbi_auth_enabled === 'true';
