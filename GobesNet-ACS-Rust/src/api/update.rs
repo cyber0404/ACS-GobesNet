@@ -883,7 +883,7 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
                 "catatan saat update dimulai".to_string(),
                 rec["from_version"].as_str().map(|v| v.to_string()),
                 rec["to_version"].as_str().map(|v| v.to_string()),
-                recorded_at,
+                recorded_at.clone(),
             ),
             _ => (
                 backup_before.unwrap_or(serde_json::Value::Null),
@@ -899,15 +899,9 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
             ),
         }
     };
-    // Jam selesai tidak boleh mendahului backup/sehat: pakai yang
-    // paling akhir antara catatan mulai dan cap folder backup.
-    let at = match (at.as_deref().and_then(crate::db::rfc3339_unix), backup_stamp) {
-        (Some(rec), Some(bak)) if bak > rec => Some(
-            time::OffsetDateTime::from_unix_timestamp(bak)
-                .map(|dt| dt.format(&time::format_description::well_known::Rfc3339).unwrap_or_default())
-                .unwrap_or_default()),
-        _ => at,
-    };
+    // Jam catatan update tidak ditimpa cap folder backup lama:
+    // itu membuat jam laporan salah/mundur. Backup punya label
+    // jamnya sendiri (last_backup_label, WIB).
     let at_human = at.as_deref().and_then(human_wib_rfc3339);
     let last_backup_at = backup_stamp.map(|secs| {
         time::OffsetDateTime::from_unix_timestamp(secs)
@@ -947,10 +941,13 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
     let failed = attempt_status.as_deref() == Some("failed")
         || (to_version.is_some() && !target_reached
             && attempt_status.as_deref() != Some("running"));
-    let success = target_reached && !failed
-        && attempt_status.as_deref() != Some("running");
+    // Versi target sudah berjalan sesudah restart = sehat,
+    // walau catatan terakhir masih "running"/
+    // "installed_pending_restart" (proses lama mati sebelum
+    // sempat menulis selesai). Bukan "hasil belum jelas".
+    let success = target_reached && !failed;
     let result_status = if UPDATING.load(std::sync::atomic::Ordering::SeqCst)
-        || attempt_status.as_deref() == Some("running") { "running" }
+        || (attempt_status.as_deref() == Some("running") && !success) { "running" }
         else if failed { "failed" }
         else if success { "healthy" } else { "unknown" };
     serde_json::json!({
@@ -985,6 +982,14 @@ fn update_verification(st: &ApiState) -> serde_json::Value {
         "to_version": to_version,
         "at": at,
         "at_human": at_human,
+        "started_at": recorded_at,
+        "started_at_human": recorded_at.as_deref().and_then(human_wib_rfc3339),
+        "finished_at": if success {
+            Some(st.db.process_started_at())
+        } else { None },
+        "finished_at_human": if success {
+            human_wib_rfc3339(&st.db.process_started_at())
+        } else { None },
         "last_backup_at": last_backup_at,
         "last_backup_label": last_backup_label,
         "status_kini": status_kini,

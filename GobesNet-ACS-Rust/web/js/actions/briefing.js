@@ -1,7 +1,7 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.35';
-import { refresh } from '../core/actions.js?v=0.3.35';
-import { t } from '../core/i18n.js?v=0.3.35';
-import { BRIEFING_DEFAULT_TIMES, briefingHourlyTimes, briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.35';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.36';
+import { refresh } from '../core/actions.js?v=0.3.36';
+import { t } from '../core/i18n.js?v=0.3.36';
+import { BRIEFING_DEFAULT_TIMES, briefingHourlyTimes, briefingTimeRowHtml, briefingTimesEmptyRowHtml } from '../pages/briefing.js?v=0.3.36';
 
 async function run(el, work) {
   if (el && 'disabled' in el) el.disabled = true;

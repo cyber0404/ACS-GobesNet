@@ -184,11 +184,37 @@ fn device_to_genie_json_canonical(
         }),
     );
 
-    // GenieACS-compatible VirtualParameters block
+    // GenieACS-compatible VirtualParameters block.
+    // RXPower/redaman = RX utama (OLT bila berpasangan, pembanding
+    // utama Imam); RX modem basi tetap terpisah RXPowerModem agar
+    // Billing/NOC tidak menampilkan redaman basi sebagai utama.
     let mut vp = Map::new();
-    if let Some(rx) = d.rx_power {
+    let primary_rx = canonical
+        .and_then(|c| c["rx_primary_dbm"].as_f64())
+        .or(d.rx_power);
+    if let Some(rx) = primary_rx {
         vp.insert("RXPower".into(), vp_leaf(Value::String(format!("{:.2}", rx))));
         vp.insert("redaman".into(), vp_leaf(Value::String(format!("{:.2}", rx))));
+    }
+    if let Some(rx) = d.rx_power {
+        vp.insert("RXPowerModem".into(), vp_leaf(Value::String(format!("{:.2}", rx))));
+    }
+    // Nama pencarian manusiawi: Billing mencari "IIS SUSANTI"
+    // (spasi), sedangkan PPPoE "@NUS-IIS-SUSANTI" tidak ketemu.
+    let human_name = |raw: &str| raw.trim().trim_start_matches('@')
+        .replace(['-', '_', '.'], " ")
+        .split_whitespace().collect::<Vec<_>>().join(" ");
+    let display_name = canonical
+        .and_then(|c| c["acs_name"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(human_name)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| human_name(&d.pppoe_username));
+    if !display_name.is_empty() {
+        for key in ["Name", "CustomerName", "DisplayName", "SearchName"] {
+            vp.insert(key.into(), vp_leaf(Value::String(display_name.clone())));
+        }
+        obj.insert("_name".into(), Value::String(display_name));
     }
     if let Some(tx) = d.tx_power {
         vp.insert("TXPower".into(), vp_leaf(Value::String(format!("{:.2}", tx))));
@@ -621,6 +647,11 @@ fn nbi_list_devices_sync(
             .filter(|item| !item.is_empty())
             .collect()
     });
+    // Tanpa projection pun listing ringan (metadata +
+    // VirtualParameters + _gobesnet): memuat semua parameter
+    // 227 modem membuat respons raksasa/lambat sehingga
+    // dashboard/NOC Billing menandai ACS basi/terputus.
+    // Parameter lengkap tetap di GET /devices/{id}.
     let metadata_only = projections
         .as_ref()
         .map(|paths| {
@@ -628,7 +659,7 @@ fn nbi_list_devices_sync(
                 path.starts_with('_') || path == "VirtualParameters" || path.starts_with("VirtualParameters.")
             })
         })
-        .unwrap_or(false);
+        .unwrap_or(true);
 
     // Snapshot kanonis dari cache 10 detik: polling Billing tidak
     // menghitung ulang resolver 227x227 tiap request.
@@ -648,7 +679,9 @@ fn nbi_list_devices_sync(
     let mut out: Vec<Value> = Vec::new();
     for d in &page {
         let value = if metadata_only {
-            let paths = projections.as_ref().unwrap();
+            let default_paths = vec!["_lastInform".to_string(), "_tags".to_string(),
+                "_deviceId".to_string(), "VirtualParameters".to_string()];
+            let paths = projections.as_ref().unwrap_or(&default_paths);
             let mut obj = Map::new();
             obj.insert("_id".into(), Value::String(d.id.clone()));
             let mut wants_virtual_params = false;
@@ -684,6 +717,12 @@ fn nbi_list_devices_sync(
                 if let Some(vp) = full.get("VirtualParameters") {
                     obj.insert("VirtualParameters".into(), vp.clone());
                 }
+                if let Some(g) = full.get("_gobesnet") {
+                    obj.insert("_gobesnet".into(), g.clone());
+                }
+                if let Some(n) = full.get("_name") {
+                    obj.insert("_name".into(), n.clone());
+                }
             }
             Value::Object(obj)
         } else {
@@ -711,6 +750,7 @@ async fn nbi_list_devices(
             let mut headers = HeaderMap::new();
             headers.insert("Total", total.to_string().parse().unwrap());
             headers.insert("X-Total-Count", total.to_string().parse().unwrap());
+            headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             (StatusCode::OK, headers, Json(out)).into_response()
         }
         Ok(Err((code, msg))) => {
@@ -752,21 +792,31 @@ async fn nbi_get_device(
 }
 
 async fn nbi_gobesnet_reconciliation(State(st): State<NbiState>) -> impl IntoResponse {
-    match st.db.canonical_identity_snapshot_cached() {
-        Ok(v) => (StatusCode::OK, Json(serde_json::json!({
+    let db = st.db.clone();
+    let result = tokio::task::spawn_blocking(move || db.canonical_identity_snapshot_cached()).await;
+    let no_store = [(header::CACHE_CONTROL, "no-store")];
+    match result {
+        Ok(Ok(v)) => (StatusCode::OK, no_store, Json(serde_json::json!({
             "ok": true, "generated_at": v["generated_at"],
             "source": v["source"], "reconciliation": v["reconciliation"],
-        }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+        }))).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, no_store,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, no_store,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
 }
 
 async fn nbi_gobesnet_devices(State(st): State<NbiState>) -> impl IntoResponse {
-    match st.db.canonical_identity_snapshot_cached() {
-        Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))),
+    let db = st.db.clone();
+    let result = tokio::task::spawn_blocking(move || db.canonical_identity_snapshot_cached()).await;
+    let no_store = [(header::CACHE_CONTROL, "no-store")];
+    match result {
+        Ok(Ok(v)) => (StatusCode::OK, no_store, Json(v)).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, no_store,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, no_store,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
 }
 
@@ -1293,6 +1343,12 @@ mod file_name_tests {
         assert_eq!(item["VirtualParameters"]["RXPrimary"]["_value"], "-27.44");
         assert_eq!(item["VirtualParameters"]["RXPrimarySource"]["_value"], "OLT");
         assert_eq!(item["VirtualParameters"]["RXPowerModem"]["_value"], "-26.02");
+        // RXPower utama = OLT kritis, bukan modem basi.
+        assert_eq!(item["VirtualParameters"]["RXPower"]["_value"], "-27.44");
+        assert_eq!(item["VirtualParameters"]["redaman"]["_value"], "-27.44");
+        // Nama pencarian spasi untuk Billing.
+        assert_eq!(item["VirtualParameters"]["CustomerName"]["_value"], "NUS IIS SUSANTI");
+        assert_eq!(item["_name"], "NUS IIS SUSANTI");
         assert_eq!(item["VirtualParameters"]["MappingStatus"]["_value"], "matched");
         assert_eq!(item["VirtualParameters"]["ONUName"]["_value"], "NUS-IIS-SUSAN-5G");
 
@@ -1318,6 +1374,16 @@ mod file_name_tests {
             .send().await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(db.get_device("dev-iis").unwrap().unwrap().tags.len(), 1);
+
+        // Listing tanpa projection tetap ringan + segar (NOC):
+        // VirtualParameters/_gobesnet ada, parameter mentah tidak.
+        let resp = client.get(format!("{base}/devices")).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        let list: Value = resp.json().await.unwrap();
+        assert_eq!(list[0]["VirtualParameters"]["RXPower"]["_value"], "-27.44");
+        assert_eq!(list[0]["_gobesnet"]["rx_primary_dbm"], -27.44);
+        assert!(list[0].get("InternetGatewayDevice").is_none());
 
         // Limit raksasa dibatasi, total tetap jujur di header.
         let resp = client.get(format!("{base}/devices?limit=999999"))

@@ -1,9 +1,9 @@
-import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.35';
-import { refresh } from '../core/actions.js?v=0.3.35';
-import { formatNumber, t } from '../core/i18n.js?v=0.3.35';
-import { esc } from '../core/utils.js?v=0.3.35';
-import { state } from '../core/state.js?v=0.3.35';
-import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.35';
+import { $, api, confirmDialog, toast } from '../core/api.js?v=0.3.36';
+import { refresh } from '../core/actions.js?v=0.3.36';
+import { formatNumber, t } from '../core/i18n.js?v=0.3.36';
+import { esc } from '../core/utils.js?v=0.3.36';
+import { state } from '../core/state.js?v=0.3.36';
+import { clearMtPendingDelete, fmtBytes, fmtMbps, fmtTotalBytes, getMtData, getMtPendingDelete, mtDeleteConfirmHtml, mtInterfaceCheckboxes, refreshMtLive, setMtPendingDelete } from '../pages/mikrotik.js?v=0.3.36';
 
 function setResult(text, isError = false) {
   const box = $('#mtFormRes');

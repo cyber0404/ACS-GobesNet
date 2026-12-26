@@ -1,8 +1,8 @@
-import { api, toast, currentRenderSeq, readLastGood, renderStale, storeLastGood } from '../core/api.js?v=0.3.35';
-import { icon } from '../core/icons.js?v=0.3.35';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.35';
-import { state } from '../core/state.js?v=0.3.35';
-import { esc, liveAgeHtml, snapshotAgeText, snapshotMsOf, snapshotStampHtml } from '../core/utils.js?v=0.3.35';
+import { api, toast, currentRenderSeq, readLastGood, renderStale, storeLastGood } from '../core/api.js?v=0.3.36';
+import { icon } from '../core/icons.js?v=0.3.36';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.36';
+import { state } from '../core/state.js?v=0.3.36';
+import { esc, liveAgeHtml, snapshotAgeText, snapshotMsOf, snapshotStampHtml } from '../core/utils.js?v=0.3.36';
 
 // Keputusan Imam: jadwal fleksibel, jam kirim boleh berapa pun (2x, 7x, ...).
 // Bawaan 07:00 + 17:00 hanya bila server belum punya jadwal tersimpan.

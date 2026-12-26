@@ -275,16 +275,34 @@ async fn main() -> anyhow::Result<()> {
             }
             let db = rx_db.clone();
             let vendor = rx_vendor.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            // Enqueue saja membuat tugas menunggu inform berikutnya
+            // (antrean 4 menunggu 0 berjalan, RX tetap basi
+            // berjam-jam). Cara AliJaya/GenieACS: sesudah enqueue,
+            // summon modem lewat connection request agar sesi
+            // CWMP jalan sekarang. Anggaran tetap 20/menit.
+            let queued = tokio::task::spawn_blocking(move || {
+                let mut out = Vec::new();
                 let candidates = db.rx_refresh_candidates(20).unwrap_or_default();
                 for (id, oui, manufacturer, model) in candidates {
                     let paths = vendor.rx_refresh_paths(&oui, &manufacturer, &model);
                     if paths.is_empty() { continue; }
-                    let _ = db.enqueue_task(&id, "get_params", &serde_json::json!({
+                    if db.enqueue_task(&id, "get_params", &serde_json::json!({
                         "paths": paths, "auto": true, "rx_auto": true,
-                    }));
+                    })).is_ok() {
+                        if let Ok(Some(dev)) = db.get_device(&id) {
+                            out.push((dev.connection_request_url,
+                                dev.connection_request_user,
+                                dev.connection_request_pass));
+                        }
+                    }
                 }
-            }).await;
+                out
+            }).await.unwrap_or_default();
+            for (url, user, pass) in queued {
+                if !url.is_empty() {
+                    let _ = cwmp::summon_device(&url, &user, &pass).await;
+                }
+            }
         }
     });
 

@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.3.35';
+import { t } from './i18n.js?v=0.3.36';
 
 const VENDOR_LIST_FIELDS = [
   // Pencocokan perangkat

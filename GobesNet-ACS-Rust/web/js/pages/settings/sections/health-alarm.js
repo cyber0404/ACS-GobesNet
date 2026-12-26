@@ -1,6 +1,6 @@
-import { esc, liveAgeHtml, queueLabelText } from '../../../core/utils.js?v=0.3.35';
-import { icon } from '../../../core/icons.js?v=0.3.35';
-import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.35';
+import { esc, liveAgeHtml, queueLabelText } from '../../../core/utils.js?v=0.3.36';
+import { icon } from '../../../core/icons.js?v=0.3.36';
+import { formatDateTime, formatNumber, t } from '../../../core/i18n.js?v=0.3.36';
 
 export function renderHealthAlarmSection(settings, healthResp) {
   const h = healthResp?.health || {};

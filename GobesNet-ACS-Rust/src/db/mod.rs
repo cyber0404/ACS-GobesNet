@@ -520,9 +520,16 @@ pub fn resolve_onu_device_pairs_excluding(
                 || (!on.is_empty() && on == m)
             {
                 (5, "mac")
-            } else if mac_adjacent(&om, m) || mac_adjacent(&on, m) {
+            } else if (mac_adjacent(&om, m) || mac_adjacent(&on, m))
+                && ((!on_acct.is_empty() && (on_acct == pp_acct || on == pp))
+                    || (on_core.len() >= 3 && on_core == pp_core)
+                    || core_truncated_tokens_match(&onu_core_tokens, &dev_core_tokens[di]))
+            {
                 // PON MAC modem dan WAN MAC bisa beda satu angka
-                // terakhir; hanya unik satu lawan satu yang diterima.
+                // terakhir, TETAPI hanya bila nama ikut mendukung.
+                // MAC±1 sendirian pernah memasangkan nama yang
+                // sama sekali beda (pasangan mencurigakan); itu
+                // tidak ditebak, biar manual/ambigu.
                 (4, "mac_adjacent")
             } else if !on_acct.is_empty() && (on_acct == pp_acct || on == pp) {
                 (3, "pppoe")
@@ -897,6 +904,19 @@ pub fn classify_online(
         None => true,
     };
     if !evidence.is_empty() {
+        // Bukti ONU/PPPoE hidup + inform belum terlalu lama:
+        // online, bukan "belum melapor" berkepanjangan sesudah
+        // restart (51 modem tertahan padahal ONU online).
+        if inform_age.map(|age| (-60..=1800).contains(&age)).unwrap_or(false) {
+            return OnlineInfo {
+                state: ONLINE_STATE_ONLINE.to_string(),
+                label: "Online".to_string(),
+                reason: format!(
+                    "Inform terakhir dalam 30 menit dan {} menunjukkan modem hidup",
+                    evidence.join(" dan ")),
+                evidence,
+            };
+        }
         if inform_before_restart {
             return OnlineInfo {
                 state: ONLINE_STATE_BELUM.to_string(),
@@ -2011,6 +2031,7 @@ fn device_filter_counts(
     thresholds: RxThresholds,
     matched: Option<&HashSet<String>>,
     states: &HashMap<String, OnlineInfo>,
+    crit_ids: &HashSet<String>,
 ) -> Result<HashMap<String, i64>> {
     let mut counts: HashMap<String, i64> = HashMap::new();
     for key in ["all", "online", "offline", "belum_melapor_sejak_restart",
@@ -2041,7 +2062,10 @@ fn device_filter_counts(
             }
             _ => *counts.get_mut("offline").unwrap() += 1,
         }
-        if rx.map(|v| v <= thresholds.alarm).unwrap_or(false) {
+        // Kritis dari RX utama: modem ATAU OLT pasangannya
+        // (IIS modem -26,02 tetapi OLT -27,44 wajib terhitung).
+        if crit_ids.contains(&id)
+            || rx.map(|v| v <= thresholds.alarm).unwrap_or(false) {
             *counts.get_mut("crit").unwrap() += 1;
         }
         if rx.is_none() || pppoe.is_empty() || ssid.is_empty() {
@@ -3103,6 +3127,13 @@ impl Db {
     }
 
     pub fn list_devices_page(&self, query: &DeviceListQuery) -> Result<DeviceListPage> {
+        let crit_ids = {
+            let conn = self.conn();
+            let thresholds = rx_thresholds_from_conn(&conn)
+                .unwrap_or(RxThresholds { optimal: -24.0, good: -26.0, alarm: -27.0 });
+            drop(conn);
+            self.critical_device_ids(thresholds.alarm)
+        };
         let conn = self.conn();
         let search = query.q.as_deref().unwrap_or("").trim().to_lowercase();
         let status = query.status.as_deref().unwrap_or("").trim().to_lowercase();
@@ -3145,8 +3176,12 @@ impl Db {
 
         match status.as_str() {
             "crit" | "critical" => {
-                clauses.push("(rx_power IS NOT NULL AND rx_power <= ?)".to_string());
+                // RX modem kritis ATAU RX OLT pasangan kritis.
+                let (clause, vals) = id_in_clause(&crit_ids);
+                clauses.push(format!(
+                    "((rx_power IS NOT NULL AND rx_power <= ?) OR {clause})"));
                 values.push(SqlValue::Real(thresholds.alarm));
+                values.extend(vals);
             }
             "incomplete" => clauses.push("(rx_power IS NULL OR pppoe_username = '' OR wlan_ssid = '')".to_string()),
             _ => {}
@@ -3243,7 +3278,7 @@ impl Db {
                 item.online_evidence = info.evidence.clone();
             }
         }
-        let counts = device_filter_counts(&conn, thresholds, matched.as_ref(), &states)?;
+        let counts = device_filter_counts(&conn, thresholds, matched.as_ref(), &states, &crit_ids)?;
         Ok(DeviceListPage {
             page: Paged::new(items, total, page, limit),
             counts,
@@ -4607,6 +4642,27 @@ impl Db {
     /// Resolusi pasangan modem<->ONU sekali muat untuk semua
     /// permukaan (satu sumber kebenaran, lihat
     /// `resolve_onu_device_pairs`).
+    /// Modem kritis dari RX utama (OLT pembanding utama +
+    /// laporan modem): filter/chip kritis tidak lagi 0 padahal
+    /// OLT menunjukkan kritis.
+    pub fn critical_device_ids(&self, alarm: f64) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if let Ok(resolution) = self.pair_resolution() {
+            if let Ok(onus) = self.list_olt_onus(None) {
+                for onu in onus {
+                    if onu.rx_power.map(|rx| rx <= alarm).unwrap_or(false) {
+                        if let Some(pair) = resolution.by_onu.get(&(onu.olt_id, onu.idx.clone())) {
+                            if !resolution.ambiguous_devices.contains(&pair.device_id) {
+                                out.insert(pair.device_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn pair_resolution(&self) -> Result<PairResolution> {
         let devices: Vec<MatchDevice> = {
             let conn = self.conn();
@@ -5863,11 +5919,16 @@ mod tests {
         assert_eq!(r.by_onu[&(1, "1".into())].device_id, "serial");
         assert_eq!(r.by_onu[&(1, "1".into())].basis, "serial");
 
-        // MAC PON beda satu angka terakhir, unik.
-        let devices = vec![match_dev("d1", "AA:BB:CC:DD:EE:10", "SN1", "LAIN")];
-        let onus = vec![match_onu("1", "ONU-X", "AA:BB:CC:DD:EE:11")];
+        // MAC PON beda satu angka terakhir + nama mendukung.
+        let devices = vec![match_dev("d1", "AA:BB:CC:DD:EE:10", "SN1", "MDM1-UKUN-AP")];
+        let onus = vec![match_onu("1", "MDM6-UKUN-AP", "AA:BB:CC:DD:EE:11")];
         let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
         assert_eq!(r.by_device["d1"].basis, "mac_adjacent");
+        // MAC±1 sendirian, nama beda total: tidak ditebak.
+        let devices = vec![match_dev("d1", "AA:BB:CC:DD:EE:10", "SN1", "GNP-APEH")];
+        let onus = vec![match_onu("1", "TMP6-IIS-ASIAH", "AA:BB:CC:DD:EE:11")];
+        let r = resolve_onu_device_pairs(&devices, &onus, &HashMap::new());
+        assert!(r.by_device.is_empty());
 
         // Nama inti ambigu: dua modem, tidak dipasangkan.
         let devices = vec![
@@ -6464,11 +6525,14 @@ mod tests {
         let started = now - 900;
         let fmt = |unix: i64| OffsetDateTime::from_unix_timestamp(unix)
             .unwrap().format(&Rfc3339).unwrap();
-        // Inform sebelum restart + PPPoE aktif: belum melapor.
+        // Inform baru sebelum restart + bukti hidup: online
+        // (pulih cepat, tidak tertahan belum melapor).
         let info = classify_online(&fmt(started - 120), now, started, true, false);
-        assert_eq!(info.state, ONLINE_STATE_BELUM);
-        // Inform sebelum restart + ONU online: belum melapor.
+        assert_eq!(info.state, ONLINE_STATE_ONLINE);
         let info = classify_online(&fmt(started - 120), now, started, false, true);
+        assert_eq!(info.state, ONLINE_STATE_ONLINE);
+        // Inform lama sebelum restart + bukti: belum melapor.
+        let info = classify_online(&fmt(started - 3600), now, started, false, true);
         assert_eq!(info.state, ONLINE_STATE_BELUM);
         // Inform basi sesudah restart + bukti: online berdasarkan bukti.
         let info = classify_online(&fmt(now - 3600), now, started - 7200, true, false);

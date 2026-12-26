@@ -19,10 +19,10 @@
 // - TTS hanya untuk balasan penting (field `speak` pendek dari
 //   server + prompt konfirmasi), bisa dimatikan, tidak menumpuk.
 
-import { api } from './core/api.js?v=0.3.35';
-import { refresh } from './core/actions.js?v=0.3.35';
-import { state } from './core/state.js?v=0.3.35';
-import { snapshotMsOf, snapshotStampText } from './core/utils.js?v=0.3.35';
+import { api } from './core/api.js?v=0.3.36';
+import { refresh } from './core/actions.js?v=0.3.36';
+import { state } from './core/state.js?v=0.3.36';
+import { snapshotMsOf, snapshotStampText } from './core/utils.js?v=0.3.36';
 
 const VOICE_KEY = 'rust_acs_cindy_voice';
 const WAKE_KEY = 'rust_acs_cindy_wake';
