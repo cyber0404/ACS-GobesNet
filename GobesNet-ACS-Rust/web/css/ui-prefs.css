@@ -267,7 +267,7 @@ html[data-theme="light"] .mt-rx{color:#92400e}html[data-theme="light"] .mt-tx{co
   .content { padding-top: 10px; }
 }
 
-/* Audit live 0.3.36: teks tidak terpotong/terbelah.
+/* Audit live 0.3.37: teks tidak terpotong/terbelah.
    - Kotak port sidebar layar pendek: baris bertumpuk penuh, label
      utuh + port tidak menyempit (menu di atasnya yang menggulir).
    - Overlay Tampilan tidak keluar tepi kanan layar sempit.

@@ -223,20 +223,51 @@ fn device_to_genie_json_canonical(
         vp.insert("temp".into(), vp_leaf(Value::String(format!("{:.1}", t))));
         vp.insert("gettemp".into(), vp_leaf(Value::String(format!("{:.1}", t))));
     }
-    if !d.wlan_ssid.is_empty() {
-        vp.insert("WlanSSID".into(), vp_leaf(Value::String(d.wlan_ssid.clone())));
+    // Nama VirtualParameters persis patokan genieacs-multitab-mod
+    // (39 VP) agar Billing yang membaca gaya GenieACS menemukan
+    // IP/SSID/client/SW/uptime, bukan "Tanpa IP"/"SW -".
+    // wlan_ssids tersimpan berlabel "WLAN1: nama (Aktif)"; Billing
+    // butuh nama bersihnya saja.
+    let clean_ssid = |raw: &str| -> String {
+        let name = raw.split_once(": ").map(|(_, rest)| rest).unwrap_or(raw);
+        let name = name.rsplit_once(" (").map(|(n, _)| n).unwrap_or(name).trim();
+        if name.is_empty() || name == "(kosong)" || name.contains("Belum terbaca") {
+            String::new()
+        } else { name.to_string() }
+    };
+    let ssid1 = if !d.wlan_ssid.is_empty() { d.wlan_ssid.clone() }
+        else { d.wlan_ssids.first().map(|s| clean_ssid(s)).unwrap_or_default() };
+    if !ssid1.is_empty() {
+        for key in ["WlanSSID", "WlanSSID1", "SSID"] {
+            vp.insert(key.into(), vp_leaf(Value::String(ssid1.clone())));
+        }
+    }
+    if let Some(ssid2) = d.wlan_ssids.get(1).map(|s| clean_ssid(s))
+        .filter(|s| !s.is_empty()) {
+        vp.insert("WlanSSID2".into(), vp_leaf(Value::String(ssid2)));
     }
     if !d.wlan_password.is_empty() {
         vp.insert("WlanPassword".into(), vp_leaf(Value::String(d.wlan_password.clone())));
+        vp.insert("WlanKey1".into(), vp_leaf(Value::String(d.wlan_password.clone())));
     }
     if !d.pppoe_username.is_empty() {
         vp.insert("pppoeUsername".into(), vp_leaf(Value::String(d.pppoe_username.clone())));
         vp.insert("pppUsername".into(), vp_leaf(Value::String(d.pppoe_username.clone())));
     }
-    if !d.pppoe_ip.is_empty() {
-        vp.insert("pppoeIP".into(), vp_leaf(Value::String(d.pppoe_ip.clone())));
-        vp.insert("pppIP".into(), vp_leaf(Value::String(d.pppoe_ip.clone())));
-        vp.insert("WanIP".into(), vp_leaf(Value::String(d.pppoe_ip.clone())));
+    // IP: PPPoE utama, cadangan IP manajemen/inform, terakhir host
+    // ConnectionRequestURL. Dulu ip_address tidak pernah dikirim
+    // ke NBI sehingga Billing menampilkan "Tanpa IP".
+    let cr_host = d.connection_request_url
+        .split("://").nth(1).unwrap_or_default()
+        .split(['/', ':', '@']).filter(|s| !s.is_empty())
+        .last().unwrap_or_default().to_string();
+    let wan_ip = [&d.pppoe_ip, &d.ip_address, &cr_host].into_iter()
+        .find(|s| !s.trim().is_empty()).cloned().unwrap_or_default();
+    if !wan_ip.is_empty() {
+        for key in ["pppoeIP", "pppIP", "WanIP", "IPAddress",
+                    "ManagementIP", "ExternalIPAddress"] {
+            vp.insert(key.into(), vp_leaf(Value::String(wan_ip.clone())));
+        }
     }
     if !d.vlan_id.is_empty() {
         vp.insert("VlanID".into(), vp_leaf(Value::String(d.vlan_id.clone())));
@@ -246,15 +277,30 @@ fn device_to_genie_json_canonical(
         vp.insert("PonMode".into(), vp_leaf(Value::String(d.pon_mode.clone())));
     }
     if !d.software_version.is_empty() {
-        vp.insert("softwareVersion".into(), vp_leaf(Value::String(d.software_version.clone())));
+        for key in ["softwareVersion", "SoftwareVersion", "SWVersion"] {
+            vp.insert(key.into(), vp_leaf(Value::String(d.software_version.clone())));
+        }
     }
     if !d.hardware_version.is_empty() {
-        vp.insert("hardwareVersion".into(), vp_leaf(Value::String(d.hardware_version.clone())));
+        for key in ["hardwareVersion", "HardwareVersion"] {
+            vp.insert(key.into(), vp_leaf(Value::String(d.hardware_version.clone())));
+        }
     }
-    vp.insert("activedevices".into(), vp_leaf(Value::Number(d.active_devices.into())));
-    vp.insert("userconnected".into(), vp_leaf(Value::Number(d.active_devices.into())));
-    vp.insert("uptimeDevice".into(), vp_leaf(Value::Number(d.uptime_seconds.into())));
-    vp.insert("uptime".into(), vp_leaf(Value::Number(d.uptime_seconds.into())));
+    let model = if !d.model_name.is_empty() { &d.model_name } else { &d.product_class };
+    if !model.is_empty() {
+        vp.insert("DeviceModel".into(), vp_leaf(Value::String(model.clone())));
+        vp.insert("ModelName".into(), vp_leaf(Value::String(model.clone())));
+    }
+    if let Some(t) = d.temperature {
+        vp.insert("Suhu".into(), vp_leaf(Value::String(format!("{t:.1}"))));
+    }
+    for key in ["activedevices", "userconnected", "TotalAssociatedDevices",
+                "ConnectedDevices", "ClientCount", "ActiveDevices"] {
+        vp.insert(key.into(), vp_leaf(Value::Number(d.active_devices.into())));
+    }
+    for key in ["uptimeDevice", "uptime", "Uptime", "getpppuptime", "PonUptime"] {
+        vp.insert(key.into(), vp_leaf(Value::Number(d.uptime_seconds.into())));
+    }
     vp.insert("MacAddress".into(), vp_leaf(Value::String(d.wan_mac.clone())));
     // Identitas kanonis OLT vs ACS untuk Billing: RXPower lama tetap
     // RX modem, RX OLT/selisih/status mapping field terpisah agar
@@ -286,6 +332,43 @@ fn device_to_genie_json_canonical(
     }
     obj.insert("VirtualParameters".into(), Value::Object(vp));
 
+    // Jalur standar TR-098/TR-181 ringkas dari kolom perangkat:
+    // Billing gaya GenieACS membaca IP/SW/client dari jalur ini,
+    // dan listing ringan 0.3.37 membuangnya sehingga tampil
+    // "Tanpa IP"/"SW -"/"dev tersambung -". Parameter mentah
+    // asli (detail) menimpa nilai ringkas ini di bawah.
+    let wan_ip = [&d.pppoe_ip, &d.ip_address].into_iter()
+        .find(|s| !s.trim().is_empty()).cloned().unwrap_or_default();
+    let model = if !d.model_name.is_empty() { &d.model_name } else { &d.product_class };
+    let mut synthetic: Vec<(String, String, &str)> = vec![
+        ("InternetGatewayDevice.DeviceInfo.UpTime".into(),
+         d.uptime_seconds.to_string(), "xsd:unsignedInt"),
+        ("Device.DeviceInfo.UpTime".into(),
+         d.uptime_seconds.to_string(), "xsd:unsignedInt"),
+        ("InternetGatewayDevice.LANDevice.1.Hosts.HostNumberOfEntries".into(),
+         d.active_devices.to_string(), "xsd:unsignedInt"),
+        ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations".into(),
+         d.active_devices.to_string(), "xsd:unsignedInt"),
+    ];
+    for (path, value) in [
+        ("InternetGatewayDevice.DeviceInfo.SoftwareVersion", &d.software_version),
+        ("Device.DeviceInfo.SoftwareVersion", &d.software_version),
+        ("InternetGatewayDevice.DeviceInfo.HardwareVersion", &d.hardware_version),
+        ("InternetGatewayDevice.DeviceInfo.ModelName", model),
+        ("InternetGatewayDevice.DeviceInfo.SerialNumber", &d.serial_number),
+        ("InternetGatewayDevice.DeviceInfo.Manufacturer", &d.manufacturer),
+        ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress", &wan_ip),
+        ("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.ExternalIPAddress", &wan_ip),
+        ("Device.IP.Interface.1.IPv4Address.1.IPAddress", &wan_ip),
+        ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID", &d.wlan_ssid),
+    ] {
+        if !value.is_empty() {
+            synthetic.push((path.into(), value.clone(), "xsd:string"));
+        }
+    }
+    for (p, v, t) in &synthetic {
+        insert_nested(&mut obj, p, v, t);
+    }
     for (p, v, t) in params {
         insert_nested(&mut obj, p, v, t);
     }
@@ -498,21 +581,26 @@ fn field_values_for_nbi(
                     "RXPower" | "redaman" => num_values(d.rx_power, 2),
                     "TXPower" => num_values(d.tx_power, 2),
                     "temp" | "gettemp" => num_values(d.temperature, 1),
-                    "WlanSSID" | "getWlanPass24G-1" => nonempty_values(&d.wlan_ssid),
-                    "WlanPassword" => nonempty_values(&d.wlan_password),
+                    "WlanSSID" | "WlanSSID1" | "SSID" | "getWlanPass24G-1" => nonempty_values(&d.wlan_ssid),
+                    "WlanPassword" | "WlanKey1" => nonempty_values(&d.wlan_password),
                     "pppoeUsername" | "pppUsername" | "pppoeUsername2" => nonempty_values(&d.pppoe_username),
-                    "pppoeIP" | "pppIP" | "WanIP" => nonempty_values(&d.pppoe_ip),
+                    "pppoeIP" | "pppIP" | "WanIP" | "IPAddress" | "ManagementIP" | "ExternalIPAddress" => {
+                        nonempty_values(if d.pppoe_ip.is_empty() { &d.ip_address } else { &d.pppoe_ip })
+                    }
                     "VlanID" | "vlan" => nonempty_values(&d.vlan_id),
                     "PonMode" => nonempty_values(&d.pon_mode),
-                    "activedevices" | "userconnected" => {
+                    "activedevices" | "userconnected" | "TotalAssociatedDevices" | "ConnectedDevices" | "ClientCount" | "ActiveDevices" => {
                         if d.active_devices > 0 { vec![d.active_devices.to_string()] } else { vec!["0".to_string()] }
                     }
-                    "uptimeDevice" | "uptime" => {
+                    "uptimeDevice" | "uptime" | "Uptime" | "getpppuptime" | "PonUptime" => {
                         if d.uptime_seconds > 0 { vec![d.uptime_seconds.to_string()] } else { Vec::new() }
                     }
                     "MacAddress" => nonempty_values(&d.wan_mac),
-                    "softwareVersion" => nonempty_values(&d.software_version),
-                    "hardwareVersion" => nonempty_values(&d.hardware_version),
+                    "softwareVersion" | "SoftwareVersion" | "SWVersion" => nonempty_values(&d.software_version),
+                    "hardwareVersion" | "HardwareVersion" => nonempty_values(&d.hardware_version),
+                    "DeviceModel" | "ModelName" => nonempty_values(
+                        if d.model_name.is_empty() { &d.product_class } else { &d.model_name }),
+                    "Suhu" => num_values(d.temperature, 1),
                     _ => Vec::new(),
                 };
                 if !mapped.is_empty() {
@@ -540,7 +628,7 @@ fn field_values_for_nbi(
             {
                 nonempty_values(&d.pppoe_username)
             } else if lower.ends_with(".externalipaddress") || lower.ends_with(".localipaddress") {
-                nonempty_values(&d.pppoe_ip)
+                nonempty_values(if d.pppoe_ip.is_empty() { &d.ip_address } else { &d.pppoe_ip })
             } else if lower.ends_with(".rxpower") {
                 num_values(d.rx_power, 2)
             } else if lower.ends_with(".txpower") {
@@ -722,6 +810,13 @@ fn nbi_list_devices_sync(
                 }
                 if let Some(n) = full.get("_name") {
                     obj.insert("_name".into(), n.clone());
+                }
+                // Jalur standar ringkas (IP/SW/client/uptime) ikut
+                // listing ringan; tanpa ini Billing "Tanpa IP".
+                for root in ["InternetGatewayDevice", "Device"] {
+                    if let Some(v) = full.get(root) {
+                        obj.insert(root.into(), v.clone());
+                    }
                 }
             }
             Value::Object(obj)
@@ -1383,13 +1478,65 @@ mod file_name_tests {
         let list: Value = resp.json().await.unwrap();
         assert_eq!(list[0]["VirtualParameters"]["RXPower"]["_value"], "-27.44");
         assert_eq!(list[0]["_gobesnet"]["rx_primary_dbm"], -27.44);
-        assert!(list[0].get("InternetGatewayDevice").is_none());
+        assert_eq!(list[0]["InternetGatewayDevice"]["DeviceInfo"]["SoftwareVersion"]["_value"], "V1");
 
         // Limit raksasa dibatasi, total tetap jujur di header.
         let resp = client.get(format!("{base}/devices?limit=999999"))
             .send().await.unwrap();
         assert_eq!(resp.status(), 200);
         assert_eq!(resp.headers()["x-total-count"], "1");
+
+        // Fixture screenshot Billing 2026-12-26: BBK1-ANAN OLT
+        // cache Terhubung RX -17,82 tetapi Tanpa IP/SW -/dev -.
+        let anan: DeviceRecord = serde_json::from_value(serde_json::json!({
+            "id": "dev-anan", "oui": "AC5474", "manufacturer": "ZTE",
+            "product_class": "F670L", "model_name": "F670L",
+            "serial_number": "AC:54:74:36:09:61",
+            "software_version": "V9.0.10P1N12", "hardware_version": "V9.0",
+            "data_model": "TR-098", "vendor_profile": "",
+            "connection_request_url": "http://192.168.99.10:7547/cr",
+            "connection_request_user": "", "connection_request_pass": "",
+            "ip_address": "192.168.99.10", "last_inform": now_rfc3339(),
+            "inform_events": "", "tags": ["BBK1-ANAN"],
+            "rx_power": -17.82, "rx_updated_at": now_rfc3339(),
+            "tx_power": 2.1, "temperature": 41.0, "pon_mode": "GPON",
+            "wlan_ssid": "BBK1-ANAN", "wlan_ssids": ["BBK1-ANAN", "BBK1-ANAN-5G"],
+            "wlan_password": "", "pppoe_username": "@BBK1-ANAN",
+            "pppoe_ip": "10.10.1.5", "wan_mac": "AC:54:74:36:09:61",
+            "vlan_id": "100", "active_devices": 3, "uptime_seconds": 86400
+        })).unwrap();
+        db.upsert_device_inform(&anan, &HashMap::from([
+            ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID".into(),
+             ("BBK1-ANAN".into(), "xsd:string".into())),
+            ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Enable".into(),
+             ("1".into(), "xsd:boolean".into())),
+            ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID".into(),
+             ("BBK1-ANAN-5G".into(), "xsd:string".into())),
+            ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.Enable".into(),
+             ("1".into(), "xsd:boolean".into())),
+        ])).unwrap();
+        let resp = client.get(format!("{base}/devices")).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let list: Value = resp.json().await.unwrap();
+        let a = list.as_array().unwrap().iter()
+            .find(|d| d["_id"] == "dev-anan").expect("BBK1-ANAN ada");
+        let vp = &a["VirtualParameters"];
+        assert_eq!(vp["pppoeIP"]["_value"], "10.10.1.5");
+        assert_eq!(vp["WanIP"]["_value"], "10.10.1.5");
+        assert_eq!(vp["SoftwareVersion"]["_value"], "V9.0.10P1N12");
+        assert_eq!(vp["TotalAssociatedDevices"]["_value"], 3);
+        assert_eq!(vp["WlanSSID1"]["_value"], "BBK1-ANAN");
+        assert_eq!(vp["WlanSSID2"]["_value"], "BBK1-ANAN-5G");
+        assert_eq!(vp["pppoeUsername"]["_value"], "@BBK1-ANAN");
+        assert_eq!(vp["RXPower"]["_value"], "-17.82");
+        assert_eq!(vp["getpppuptime"]["_value"], 86400);
+        let igd = &a["InternetGatewayDevice"];
+        assert_eq!(igd["DeviceInfo"]["SoftwareVersion"]["_value"], "V9.0.10P1N12");
+        assert_eq!(igd["WANDevice"]["1"]["WANConnectionDevice"]["1"]
+            ["WANPPPConnection"]["1"]["ExternalIPAddress"]["_value"], "10.10.1.5");
+        assert_eq!(igd["LANDevice"]["1"]["Hosts"]["HostNumberOfEntries"]["_value"], "3");
+        assert_eq!(igd["LANDevice"]["1"]["WLANConfiguration"]["1"]
+            ["TotalAssociations"]["_value"], "3");
 
         server.abort();
         let _ = std::fs::remove_file(&path);

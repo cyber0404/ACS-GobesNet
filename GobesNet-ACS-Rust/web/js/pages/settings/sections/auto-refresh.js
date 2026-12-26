@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.36';
-import { icon } from '../../../core/icons.js?v=0.3.36';
-import { t } from '../../../core/i18n.js?v=0.3.36';
+import { esc } from '../../../core/utils.js?v=0.3.37';
+import { icon } from '../../../core/icons.js?v=0.3.37';
+import { t } from '../../../core/i18n.js?v=0.3.37';
 
 const REFRESH_MODULES = [
   ['wan', t('<strong>WAN & optik</strong> (RX/TX, suhu, PPPoE, IP)')],

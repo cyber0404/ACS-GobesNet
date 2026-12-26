@@ -1,18 +1,18 @@
-import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.36';
-import { icon } from '../../core/icons.js?v=0.3.36';
-import { state } from '../../core/state.js?v=0.3.36';
-import { deviceOnlineInfo, esc, formatUptime, liveAgeHtml, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.36';
-import { formatNumber, t } from '../../core/i18n.js?v=0.3.36';
-import { createDeviceContext } from './context.js?v=0.3.36';
-import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.36';
-import { renderSummaryTab } from './tabs/summary.js?v=0.3.36';
-import { renderWanTab } from './tabs/wan.js?v=0.3.36';
-import { renderWlanTab } from './tabs/wlan.js?v=0.3.36';
-import { renderLanTab } from './tabs/lan.js?v=0.3.36';
-import { renderUserTab } from './tabs/user.js?v=0.3.36';
-import { renderDiagTab } from './tabs/diag.js?v=0.3.36';
-import { renderParamsTab } from './tabs/params.js?v=0.3.36';
-import { renderTasksTab } from './tabs/tasks.js?v=0.3.36';
+import { api, currentRenderSeq, renderStale} from '../../core/api.js?v=0.3.37';
+import { icon } from '../../core/icons.js?v=0.3.37';
+import { state } from '../../core/state.js?v=0.3.37';
+import { deviceOnlineInfo, esc, formatUptime, liveAgeHtml, rxLevel, snapshotStampHtml, temperatureText } from '../../core/utils.js?v=0.3.37';
+import { formatNumber, t } from '../../core/i18n.js?v=0.3.37';
+import { createDeviceContext } from './context.js?v=0.3.37';
+import { bandBreakdownHtml, formatDbm } from './derive.js?v=0.3.37';
+import { renderSummaryTab } from './tabs/summary.js?v=0.3.37';
+import { renderWanTab } from './tabs/wan.js?v=0.3.37';
+import { renderWlanTab } from './tabs/wlan.js?v=0.3.37';
+import { renderLanTab } from './tabs/lan.js?v=0.3.37';
+import { renderUserTab } from './tabs/user.js?v=0.3.37';
+import { renderDiagTab } from './tabs/diag.js?v=0.3.37';
+import { renderParamsTab } from './tabs/params.js?v=0.3.37';
+import { renderTasksTab } from './tabs/tasks.js?v=0.3.37';
 
 const TAB_RENDERERS = {
   summary: renderSummaryTab,
