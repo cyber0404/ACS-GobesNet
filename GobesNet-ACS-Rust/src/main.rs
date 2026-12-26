@@ -277,7 +277,7 @@ async fn main() -> anyhow::Result<()> {
             let vendor = rx_vendor.clone();
             // Enqueue saja membuat tugas menunggu inform berikutnya
             // (antrean 4 menunggu 0 berjalan, RX tetap basi
-            // berjam-jam). Cara AliJaya/GenieACS: sesudah enqueue,
+            // berjam-jam). Cara GenieACS: sesudah enqueue,
             // summon modem lewat connection request agar sesi
             // CWMP jalan sekarang. Anggaran tetap 20/menit.
             let queued = tokio::task::spawn_blocking(move || {
