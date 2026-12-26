@@ -1,5 +1,5 @@
-import { esc } from '../../../core/utils.js?v=0.3.34';
-import { t } from '../../../core/i18n.js?v=0.3.34';
+import { esc } from '../../../core/utils.js?v=0.3.35';
+import { t } from '../../../core/i18n.js?v=0.3.35';
 
 export function renderLanTab({ params, pmap, editCell }) {
   const lhBase = 'InternetGatewayDevice.LANDevice.1.LANHostConfigManagement';

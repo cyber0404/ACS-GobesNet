@@ -1,7 +1,7 @@
-import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.34';
-import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.34';
-import { state } from '../core/state.js?v=0.3.34';
-import { esc, rxBasisText, rxCompareHtml, snapshotStampHtml } from '../core/utils.js?v=0.3.34';
+import { api, currentRenderSeq, renderStale} from '../core/api.js?v=0.3.35';
+import { formatDateTime, formatNumber, t } from '../core/i18n.js?v=0.3.35';
+import { state } from '../core/state.js?v=0.3.35';
+import { esc, rxBasisText, rxCompareHtml, snapshotStampHtml } from '../core/utils.js?v=0.3.35';
 
 // Kesegaran hidup: umur dihitung dari waktu sukses terakhir terhadap
 // jam sekarang (bukan angka diam dari server), dan basi bila umur

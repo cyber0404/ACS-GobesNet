@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=0.3.34';
+import { t } from './i18n.js?v=0.3.35';
 
 function pageWindow(page, totalPages) {
   if (totalPages <= 7) {

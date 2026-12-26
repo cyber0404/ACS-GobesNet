@@ -1,6 +1,6 @@
-import { esc } from '../../../core/utils.js?v=0.3.34';
-import { icon } from '../../../core/icons.js?v=0.3.34';
-import { t } from '../../../core/i18n.js?v=0.3.34';
+import { esc } from '../../../core/utils.js?v=0.3.35';
+import { icon } from '../../../core/icons.js?v=0.3.35';
+import { t } from '../../../core/i18n.js?v=0.3.35';
 
 function targetOptions(profiles, selected) {
   const target = selected || 'online';

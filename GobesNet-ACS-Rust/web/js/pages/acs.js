@@ -1,9 +1,9 @@
-import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.34';
-import { icon } from '../core/icons.js?v=0.3.34';
-import { formatDateTime, t } from '../core/i18n.js?v=0.3.34';
-import { renderPagination } from '../core/pagination.js?v=0.3.34';
-import { state } from '../core/state.js?v=0.3.34';
-import { cleanDisplayText, esc, queueCountsOf, queueLabelText, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../core/utils.js?v=0.3.34';
+import { api, currentRenderSeq, plainServerText, renderStale, taskTypeLabel } from '../core/api.js?v=0.3.35';
+import { icon } from '../core/icons.js?v=0.3.35';
+import { formatDateTime, t } from '../core/i18n.js?v=0.3.35';
+import { renderPagination } from '../core/pagination.js?v=0.3.35';
+import { state } from '../core/state.js?v=0.3.35';
+import { cleanDisplayText, esc, queueCountsOf, queueLabelText, searchMatches, snapshotStampHtml, taskStatusLabel, taskStatusTagClass, taskStuckInfo } from '../core/utils.js?v=0.3.35';
 
 // Jeda laporan berkala dari Pengaturan; kosong/tidak valid = bawaan
 // 60 detik dan ditandai jujur, bukan diklaim dari pengaturan.

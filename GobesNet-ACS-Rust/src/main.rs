@@ -47,7 +47,15 @@ async fn main() -> anyhow::Result<()> {
     let db_path = std::env::var("DB_PATH").unwrap_or_else(|_| "rust-acs.db".to_string());
     let profiles_dir = std::env::var("PROFILES_DIR").ok();
 
-    api::update::prune_acs_disk_on_startup(&db_path);
+    // Patokan sederhana repo rujukan: port hidup dulu. Rotasi disk,
+    // backup, dan maintenance tidak boleh menahan listener panel
+    // (0.3.34: rotasi 353 MB sebelum bind, curl connection refused).
+    let cwmp_addr = SocketAddr::from(([0, 0, 0, 0], cwmp_port));
+    let admin_addr = SocketAddr::from(([0, 0, 0, 0], admin_port));
+    let nbi_addr = SocketAddr::from(([0, 0, 0, 0], nbi_port));
+    let cwmp_listener = tokio::net::TcpListener::bind(cwmp_addr).await?;
+    let admin_listener = tokio::net::TcpListener::bind(admin_addr).await?;
+    let nbi_listener = tokio::net::TcpListener::bind(nbi_addr).await?;
     let database = db::Db::open(&db_path)?;
     match database.reset_running_tasks() {
         Ok(n) if n > 0 => info!("Reset {} orphan running task(s) to pending at startup", n),
@@ -103,20 +111,23 @@ async fn main() -> anyhow::Result<()> {
     // Snapshot panel dihitung sejak server naik dan disegarkan
     // berkala di latar: Dasbor/Pusat/TV/Cindy tidak menunggu
     // halaman pertama dibuka dan tidak basi belasan menit.
-    api::ensure_insights_refresher(&api_state);
-    let admin_app = api::admin_router(api_state);
+    let admin_app = api::admin_router(api_state.clone());
     let nbi_app = nbi::nbi_router(nbi::NbiState {
         db: database.clone(),
         vendor: vendor_engine.clone(),
     });
 
-    let cwmp_addr = SocketAddr::from(([0, 0, 0, 0], cwmp_port));
-    let admin_addr = SocketAddr::from(([0, 0, 0, 0], admin_port));
-    let nbi_addr = SocketAddr::from(([0, 0, 0, 0], nbi_port));
-
-    let cwmp_listener = tokio::net::TcpListener::bind(cwmp_addr).await?;
-    let admin_listener = tokio::net::TcpListener::bind(admin_addr).await?;
-    let nbi_listener = tokio::net::TcpListener::bind(nbi_addr).await?;
+    api::ensure_insights_refresher(&api_state);
+    // Rotasi disk sesudah listener terikat, ditunda 30 detik agar
+    // panel/CWMP/NBI menjawab dulu; tetap ketat (update-backups
+    // simpan 2, cadangan simpan 3, CSV lama dibersihkan).
+    let prune_db_path = db_path.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            api::update::prune_acs_disk_on_startup(&prune_db_path);
+        }).await;
+    });
 
     // Keep SQLite WAL bounded under heavy CWMP write bursts (checkpoint can
     // otherwise starve while many ONTs are reporting concurrently).
@@ -305,6 +316,16 @@ mod version_consistency_tests {
         let v = env!("CARGO_PKG_VERSION");
         assert!(include_str!("../web/index.html").contains(&format!("v{v}")), "footer/login tertinggal");
         assert!(include_str!("../web/js/core/api.js").contains(&format!("APP_VERSION = '{v}'")), "APP_VERSION/TV tertinggal");
+    }
+
+    #[test]
+    fn listener_hidup_sebelum_rotasi_dan_maintenance() {
+        let main = include_str!("main.rs");
+        let bind = main.find("TcpListener::bind(admin_addr)").unwrap();
+        let prune = main.find("prune_acs_disk_on_startup(&prune_db_path)").unwrap();
+        let insights = main.find("ensure_insights_refresher(&api_state)").unwrap();
+        assert!(bind < prune && bind < insights);
+        assert!(!main.contains(concat!("prune_acs_disk_on_startup(&db", "_path)")));
     }
 
     #[test]

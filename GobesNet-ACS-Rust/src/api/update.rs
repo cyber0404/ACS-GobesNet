@@ -102,7 +102,7 @@ async fn fetch_latest_release() -> Result<serde_json::Value, String> {
     let resp = client.get(&url).header("Accept", "application/vnd.github+json")
         .send().await.map_err(|e| format!("Tidak bisa menghubungi GitHub: {e}"))?;
     if resp.status().as_u16() == 404 {
-        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.34.".into());
+        return Err("Belum ada rilis (Release) di GitHub. Rilis dibuat dari tag versi, contoh v0.3.35.".into());
     }
     if !resp.status().is_success() {
         return Err(format!("GitHub menjawab HTTP {}. Coba lagi nanti.", resp.status().as_u16()));
@@ -333,6 +333,97 @@ pub async fn apply_update(State(st): State<ApiState>, headers: HeaderMap) -> imp
     }))).into_response()
 }
 
+
+/// Unduh binary streaming ke berkas sementara dengan resume
+/// Range dan retry terbatas. Cara lama `.bytes()` menahan 30 MB
+/// di memori dan satu putus koneksi = "error decoding response
+/// body" tanpa sisa unduhan yang bisa dilanjutkan.
+async fn download_resumable(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &std::path::Path,
+    expected_size: u64,
+) -> Result<String, String> {
+    let mut last_err = String::new();
+    for attempt in 0..4u32 {
+        let have = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        if expected_size > 0 && have == expected_size {
+            break;
+        }
+        let mut req = client.get(url);
+        if have > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+        }
+        match req.send().await {
+            Ok(mut resp) => {
+                let status = resp.status();
+                if have > 0 && status == reqwest::StatusCode::OK {
+                    // Server mengabaikan Range: mulai dari nol.
+                    let _ = std::fs::remove_file(dest);
+                } else if !status.is_success()
+                    && status != reqwest::StatusCode::PARTIAL_CONTENT {
+                    last_err = format!("GitHub menjawab HTTP {}", status.as_u16());
+                    tokio::time::sleep(std::time::Duration::from_secs(2 << attempt)).await;
+                    continue;
+                }
+                let append = have > 0
+                    && status == reqwest::StatusCode::PARTIAL_CONTENT;
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true).write(true).append(append).open(dest)
+                    .map_err(|e| format!("Buat berkas unduhan gagal: {e}"))?;
+                let mut failed = false;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if file.write_all(&chunk).is_err() {
+                                last_err = "Tulis berkas unduhan gagal (disk?)".into();
+                                failed = true;
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            last_err = format!("Unduhan terputus: {e}");
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                let _ = file.sync_all();
+                let now = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+                if !failed && (expected_size == 0 || now >= expected_size) {
+                    break;
+                }
+                if attempt == 3 {
+                    return Err(format!(
+                        "Unduh binary gagal sesudah 4 percobaan ({last_err}); \
+                         {now} dari {expected_size} byte tersimpan untuk dilanjutkan, \
+                         versi lama tetap jalan"));
+                }
+            }
+            Err(e) => {
+                last_err = format!("Tidak bisa menghubungi GitHub: {e}");
+                if attempt == 3 {
+                    return Err(format!("Unduh binary gagal: {last_err}"));
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2 << attempt)).await;
+    }
+    // Hash streaming, bukan membaca ulang 30 MB ke memori.
+    let mut file = std::fs::File::open(dest)
+        .map_err(|e| format!("Berkas unduhan tidak terbaca: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        use std::io::Read;
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 async fn apply_inner(st: &ApiState, actor: &str) -> Result<String, String> {
     let rel = fetch_latest_release().await?;
     let info = release_info(&rel);
@@ -384,13 +475,18 @@ async fn apply_inner(st: &ApiState, actor: &str) -> Result<String, String> {
     if expected.len() != 64 {
         return Err("Isi file .sha256 tidak valid; pembaruan dibatalkan.".into());
     }
-    let bytes = client.get(&asset_url).send().await.map_err(|e| format!("Unduh binary gagal: {e}"))?
-        .bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() < 1_000_000 {
+    record_attempt(st, actor, "running", "unduh binary (streaming, bisa dilanjutkan)",
+        env!("CARGO_PKG_VERSION"), &version, &counts_before, None);
+    let stamp_dl = chrono_stamp();
+    let tmp_dl = exe_dir.join(format!(".rust-acs.new-{stamp_dl}"));
+    let actual = download_resumable(&client, &asset_url, &tmp_dl, asset_size).await?;
+    let downloaded = std::fs::metadata(&tmp_dl).map(|m| m.len()).unwrap_or(0);
+    if downloaded < 1_000_000 {
+        let _ = std::fs::remove_file(&tmp_dl);
         return Err("Binary hasil unduhan terlalu kecil; pembaruan dibatalkan.".into());
     }
-    let actual = sha256_hex(&bytes);
     if actual != expected {
+        let _ = std::fs::remove_file(&tmp_dl);
         return Err("SHA256 binary tidak cocok; pembaruan dibatalkan, versi lama tetap jalan.".into());
     }
 
@@ -418,13 +514,9 @@ async fn apply_inner(st: &ApiState, actor: &str) -> Result<String, String> {
         return Err(err);
     }
 
-    // Tulis binary baru di samping, uji --version, baru tukar.
-    let tmp = exe_dir.join(format!(".rust-acs.new-{stamp}"));
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(&bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
+    // Binary baru sudah di berkas sementara hasil streaming:
+    // uji --version, baru tukar.
+    let tmp = tmp_dl;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     let out = std::process::Command::new(&tmp).arg("--version").output()
         .map_err(|e| format!("Binary baru tidak bisa dijalankan: {e}"))?;
